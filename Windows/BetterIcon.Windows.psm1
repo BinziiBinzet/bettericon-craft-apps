@@ -489,7 +489,9 @@ function Get-SvgArtworkType {
     Initialize-BetterIcon
     $exe = Join-Path $PSScriptRoot 'BetterIcon-Tray.exe'
     if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
-        $output = Join-Path (Get-BetterIconStateDirectory) ('launcher\' + (Get-BetterIconVersion))
+        # A source checkout builds the renderer once per version, in the folder Start-Tray.ps1 builds the tray in.
+        # The test suites name a folder of their own, so their runs leave this account's BetterIcon state alone.
+        $output = if ($env:BETTERICON_TRAY_BUILD) { Get-FullPath $env:BETTERICON_TRAY_BUILD } else { Join-Path (Get-BetterIconStateDirectory) ('launcher\' + (Get-BetterIconVersion)) }
         $exe = Join-Path $output 'BetterIcon-Tray.exe'
         if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
             # A separate local build process avoids reimporting this module while
