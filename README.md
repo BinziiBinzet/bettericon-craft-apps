@@ -98,6 +98,8 @@ Export personal packs as ZIPs to share them, or submit your artwork in a pull re
 
 **Skewd by OmegaDarling** gives ArtCraft apps the look of physical tools, from a calendar envelope for MailCraft to a weeding hook for StencilCraft. It includes 21 app icons and 20 matching catch-all document icons, one per document app. In BetterIcon 1.30.1, refresh the catalog in **Manage Icons** to find the app and file type packs. Both ZIPs also include StencilCraft artwork for manual use. [Preview Skewd](Craft-Icons-OmegaDarling/Skewd.png) · [App icon ZIP](Craft-Icons-OmegaDarling/Skewd/Skewd.zip?raw=1) · [File type ZIP](Craft-Icons-OmegaDarling/Skewd_filetypes/Skewd_filetypes.zip?raw=1)
 
+**Skewd on Squares** mounts the same 21 app icons and 20 catch-all document icons on satin ceramic tiles tinted to each app’s color. Refresh the catalog to choose this style in either picker. The ZIPs include StencilCraft for manual use in BetterIcon 1.30.1. [Preview the apps](Craft-Icons-OmegaDarling/Skewd%20on%20Squares.png) · [Preview the file icons](Craft-Icons-OmegaDarling/Skewd%20on%20Squares_filetypes/Preview.png) · [App icon ZIP](Craft-Icons-OmegaDarling/Skewd%20on%20Squares/Skewd%20on%20Squares.zip?raw=1) · [File type ZIP](Craft-Icons-OmegaDarling/Skewd%20on%20Squares_filetypes/Skewd%20on%20Squares_filetypes.zip?raw=1)
+
 OmegaDarling’s nine earlier styles each include 20 app icons and 96 file icon designs, one per listed extension. Most community icons also come as a lighter WebP copy, at most 1,024 pixels per side. BetterIcon 1.29.0 and later download the WebP where the computer can read it and the PNG otherwise. [Browse OmegaDarling’s artwork](Craft-Icons-OmegaDarling/)
 
 Existing `Craft-Icons-Zach` theme IDs remain compatible.
