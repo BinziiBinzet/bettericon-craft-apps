@@ -10,6 +10,9 @@ if ($UsePackagedExecutable) {
     $build = @{ Executable = $executable }
 }
 else { $build = & (Join-Path $PSScriptRoot 'Build-Tray.ps1') -OutputDirectory $output }
+# The workers draw SVG artwork with this tray program. Without it, a source checkout's workers would build their own copy
+# in this account's BetterIcon state.
+$env:BETTERICON_TRAY_BUILD = $output
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 # Launch only this disposable probe, never a user's installed app or document.
 $probeSource = Join-Path $output 'LaunchProbe.cs'

@@ -114,7 +114,7 @@ try {
         # folders, never paths from the request file or test settings from the environment.
         if (-not (Test-Elevated)) { throw 'All-users changes require an administrator PowerShell window. Preview with -WhatIf is available without elevation.' }
         if ($request.StateDirectory -or @($request.ShortcutDirectory | Where-Object { $_ }).Count) { throw 'Shared re-apply does not accept other folders.' }
-        $env:BETTERICON_DOWNLOAD_STATE = $null; $env:BETTERICON_PACK_SOURCE = $null
+        $env:BETTERICON_DOWNLOAD_STATE = $null; $env:BETTERICON_PACK_SOURCE = $null; $env:BETTERICON_TRAY_BUILD = $null
         # WebP test settings too, whatever a standard user's environment carried into this process.
         foreach ($name in @([Environment]::GetEnvironmentVariables().Keys)) {
             if ([string]$name -like 'BETTERICON_WEBP_*' -or [string]$name -like 'BETTERICON_LIBWEBP_*') { [Environment]::SetEnvironmentVariable([string]$name, $null, 'Process') }

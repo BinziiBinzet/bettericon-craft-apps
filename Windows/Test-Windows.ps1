@@ -18,6 +18,8 @@ $null = [IO.Directory]::CreateDirectory($testRoot)
 # The module takes its pack list from a refreshed list in the pack state when there is one. These checks
 # are about the artwork beside this checkout, so the list this account's own BetterIcon saved stays out of them.
 $env:BETTERICON_DOWNLOAD_STATE = Join-Path $testRoot 'pack state'
+# In a source checkout the module builds a tray program to draw SVG artwork. It is built here, not in this account's state.
+$env:BETTERICON_TRAY_BUILD = Join-Path $testRoot 'tray build'
 $script:checks = New-Object 'Collections.Generic.List[object]'
 $testFailure = $null
 
@@ -76,6 +78,8 @@ try {
         Assert $svgFrames 'SVG conversion produces all seven native ICO sizes on this PowerShell runtime'
     }
     finally { $svgReader.Dispose() }
+    $renderer = & (Get-Module BetterIcon.Windows) { (Get-SvgArtworkType).Assembly.Location }
+    Assert ($renderer -ieq (Join-Path $PSScriptRoot 'BetterIcon-Tray.exe') -or $renderer -ieq (Join-Path $env:BETTERICON_TRAY_BUILD 'BetterIcon-Tray.exe')) 'SVG artwork is drawn by the tray program beside the module or, in a source checkout, by one built in the test folder, never by one in this account''s BetterIcon state'
     [IO.File]::WriteAllBytes((Join-Path $svgFolder 'PhotoCraft.ico'), $svgBytes)
     # A PNG for the fixtures below. Cardboard's icons have WebP twins, which a pack folder shows first; the PNG is beside it.
     $rasterSource = [IO.Path]::ChangeExtension(@(Get-BetterIconThemeIcon -Theme Cardboard)[0].PreviewPath, '.png')

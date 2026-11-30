@@ -7,6 +7,8 @@ Set-StrictMode -Version Latest
 Import-Module (Join-Path $PSScriptRoot 'BetterIcon.Windows.psm1') -Force
 $root = Join-Path $ArtifactDirectory ('bettericon-tray-tests-' + [guid]::NewGuid().ToString('N'))
 $links = Join-Path $root 'links'; $state = Join-Path $root 'state'
+# In a source checkout the workers build their SVG renderer here, not in this account's BetterIcon state.
+$env:BETTERICON_TRAY_BUILD = Join-Path $root 'tray build'
 $null = [IO.Directory]::CreateDirectory($links)
 $checks = New-Object 'Collections.Generic.List[object]'
 $failure = $null

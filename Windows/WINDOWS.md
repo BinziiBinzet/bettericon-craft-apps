@@ -280,7 +280,11 @@ into `%LOCALAPPDATA%\BetterIcon-Craft Apps\build-dependencies`, verifying the lo
 SHA-512 hashes before embedding them in the EXE. Later local builds reuse the
 verified cache. The packaged app and packaged command-line installer use the
 embedded renderer offline. Using SVG from a source checkout without a built EXE
-builds that renderer locally on first use. See `THIRD-PARTY-NOTICES.md` for licenses.
+builds that renderer locally on first use, in the same
+`%LOCALAPPDATA%\BetterIcon-Craft Apps\launcher\<version>` folder that `Start-Tray.cmd`
+builds the tray in. `Test-Windows.ps1`, `Test-Tray.ps1` and `Test-TrayUI.ps1` set
+`BETTERICON_TRAY_BUILD` to a folder in their own test directory, so their runs build
+or reuse the renderer there and never in that folder. See `THIRD-PARTY-NOTICES.md` for licenses.
 
 The app installer uses [Inno Setup](https://jrsoftware.org/inno-setup/downloads) on the local build machine (validated with 7.1.1). Verify its [official signature](https://jrsoftware.org/inno-setup/downloads/verify) before running the compiler installer. `Build-AppInstaller.ps1` can also build the Windows ZIP when `-PackagePath` is omitted. It checks the payload version, emits SHA-256 and JSON receipts, and retains a staging directory for inspection. Signing the final executable requires the distributor's own code-signing certificate; this repository does not contain one.
 
