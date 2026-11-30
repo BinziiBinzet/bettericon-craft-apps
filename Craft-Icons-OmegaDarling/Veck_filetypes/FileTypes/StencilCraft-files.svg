@@ -3,15 +3,15 @@
 <desc id="desc">Folded file sheet for StencilCraft, using Stencil sheet from app option 03.</desc>
 <defs><linearGradient id="main" x1="0%" y1="0%" x2="85%" y2="100%"><stop offset="0%" stop-color="#D6A2F5"/><stop offset="30%" stop-color="#AC66CD"/><stop offset="68%" stop-color="#873B9D"/><stop offset="100%" stop-color="#702387"/></linearGradient><linearGradient id="light" x1="0%" y1="0%" x2="85%" y2="100%"><stop offset="0%" stop-color="#F3DCF8"/><stop offset="52%" stop-color="#C990E0"/><stop offset="100%" stop-color="#B56EC8"/></linearGradient><linearGradient id="deep" x1="0%" y1="0%" x2="85%" y2="100%"><stop offset="0%" stop-color="#702387"/><stop offset="62%" stop-color="#55246E"/><stop offset="100%" stop-color="#3F2055"/></linearGradient>
   <linearGradient id="veck-plate-face" x1="0%" y1="0%" x2="85%" y2="100%">
-    <stop offset="0" stop-color="#785589"/><stop offset=".48" stop-color="#634372"/><stop offset="1" stop-color="#4d335b"/>
+    <stop offset="0" stop-color="#867e89"/><stop offset=".48" stop-color="#7f7483"/><stop offset="1" stop-color="#726777"/>
   </linearGradient>
   <linearGradient id="veck-plate-edge" x1="0%" y1="0%" x2="65%" y2="100%">
-    <stop offset="0" stop-color="#543762"/><stop offset=".58" stop-color="#543762"/><stop offset="1" stop-color="#3b2747"/>
+    <stop offset="0" stop-color="#766b7a"/><stop offset=".58" stop-color="#6f6572"/><stop offset="1" stop-color="#635967"/>
   </linearGradient>
 <linearGradient id="vf-jacket" x1="0" y1="0" x2=".82" y2="1"><stop offset="0" stop-color="#b38dc2"/><stop offset="0.39" stop-color="#702387"/><stop offset="1" stop-color="#4b2161"/></linearGradient><linearGradient id="vf-hinge" x1="0" y1="0" x2=".82" y2="1"><stop offset="0" stop-color="#7b5189"/><stop offset="1" stop-color="#dccbd5"/></linearGradient><linearGradient id="vf-turn" x1="0" y1="0" x2=".85" y2=".95"><stop offset="0" stop-color="#f5e9d9"/><stop offset="0.46" stop-color="#dac6da"/><stop offset="1" stop-color="#8f63a0"/></linearGradient><linearGradient id="vf-paper" x1="0" y1="0" x2=".82" y2="1"><stop offset="0" stop-color="#fffdf6"/><stop offset="0.5" stop-color="#efe8e8"/><stop offset="1" stop-color="#cbbbd0"/></linearGradient></defs>
   <g id="veck-rounded-square">
     <rect x="4" y="4" width="120" height="120" rx="27" fill="url(#veck-plate-edge)"/>
-    <rect x="4.85" y="4.65" width="118.3" height="116.8" rx="26.15" fill="#a080ac"/>
+    <rect x="4.85" y="4.65" width="118.3" height="116.8" rx="26.15" fill="#9d94a0"/>
     <rect x="5.1" y="6" width="117.8" height="115.45" rx="25.85" fill="url(#veck-plate-face)"/>
   </g>
   <g id="veck-document" aria-label="Folded file sheet">

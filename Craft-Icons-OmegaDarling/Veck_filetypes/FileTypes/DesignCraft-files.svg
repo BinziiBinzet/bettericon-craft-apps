@@ -1,14 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128"><title>DesignCraft file — Folded signature</title><desc>Folded file sheet for DesignCraft, using Folded signature from app option 04.</desc><defs><linearGradient id="p" x1="0%" y1="0%" x2="100%" y2="65%"><stop offset="0.000" stop-color="#b0d947"/><stop offset="0.500" stop-color="#7BB51C"/><stop offset="1.000" stop-color="#599132"/></linearGradient><linearGradient id="top" x1="0%" y1="0%" x2="100%" y2="40%"><stop offset="0.000" stop-color="#e6f69a"/><stop offset="0.500" stop-color="#b0d947"/><stop offset="1.000" stop-color="#7BB51C"/></linearGradient><linearGradient id="bright" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0.000" stop-color="#e6f69a"/><stop offset="1.000" stop-color="#b0d947"/></linearGradient><linearGradient id="shade" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0.000" stop-color="#7BB51C"/><stop offset="0.500" stop-color="#599132"/><stop offset="1.000" stop-color="#365e42"/></linearGradient><linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="65%"><stop offset="0.000" stop-color="#ffa871"/><stop offset="0.500" stop-color="#ed7069"/><stop offset="1.000" stop-color="#ca536e"/></linearGradient><linearGradient id="paper" x1="0%" y1="0%" x2="100%" y2="65%"><stop offset="0.000" stop-color="#fff8e9"/><stop offset="0.500" stop-color="#fce6d9"/><stop offset="1.000" stop-color="#e5cfda"/></linearGradient><linearGradient id="iron" x1="0%" y1="0%" x2="100%" y2="50%"><stop offset="0.000" stop-color="#b1acbb"/><stop offset="0.500" stop-color="#81788d"/><stop offset="1.000" stop-color="#625a71"/></linearGradient>
   <linearGradient id="veck-plate-face" x1="0%" y1="0%" x2="85%" y2="100%">
-    <stop offset="0" stop-color="#657744"/><stop offset=".48" stop-color="#536837"/><stop offset="1" stop-color="#3e5129"/>
+    <stop offset="0" stop-color="#7a876d"/><stop offset=".48" stop-color="#6e7f5c"/><stop offset="1" stop-color="#61734f"/>
   </linearGradient>
   <linearGradient id="veck-plate-edge" x1="0%" y1="0%" x2="65%" y2="100%">
-    <stop offset="0" stop-color="#45572e"/><stop offset=".58" stop-color="#45572e"/><stop offset="1" stop-color="#29381e"/>
+    <stop offset="0" stop-color="#647652"/><stop offset=".58" stop-color="#607050"/><stop offset="1" stop-color="#536342"/>
   </linearGradient>
 <linearGradient id="vf-jacket" x1="0" y1="0" x2=".82" y2="1"><stop offset="0" stop-color="#b8d78b"/><stop offset="0.39" stop-color="#7BB51C"/><stop offset="1" stop-color="#506b2a"/></linearGradient><linearGradient id="vf-hinge" x1="0" y1="0" x2=".82" y2="1"><stop offset="0" stop-color="#809358"/><stop offset="1" stop-color="#dedfc6"/></linearGradient><linearGradient id="vf-turn" x1="0" y1="0" x2=".85" y2=".95"><stop offset="0" stop-color="#f6f3d1"/><stop offset="0.46" stop-color="#dce6c2"/><stop offset="1" stop-color="#94b168"/></linearGradient><linearGradient id="vf-paper" x1="0" y1="0" x2=".82" y2="1"><stop offset="0" stop-color="#fffdf6"/><stop offset="0.5" stop-color="#f0efe3"/><stop offset="1" stop-color="#ccd2bf"/></linearGradient></defs>
   <g id="veck-rounded-square">
     <rect x="4" y="4" width="120" height="120" rx="27" fill="url(#veck-plate-edge)"/>
-    <rect x="4.85" y="4.65" width="118.3" height="116.8" rx="26.15" fill="#91a565"/>
+    <rect x="4.85" y="4.65" width="118.3" height="116.8" rx="26.15" fill="#919e84"/>
     <rect x="5.1" y="6" width="117.8" height="115.45" rx="25.85" fill="url(#veck-plate-face)"/>
   </g>
   <g id="veck-document" aria-label="Folded file sheet">
