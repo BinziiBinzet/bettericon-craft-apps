@@ -598,6 +598,36 @@ button.link {
 body.iconOnly .tile span {
   display: none;
 }
+/* A developer build's pill, over the lower right corner of its icon. Its height and ring follow the icon size (size in
+   popup.js). The ring is the color behind the icons, which keeps the pill apart from artwork of any color. */
+.tile.dev {
+  position: relative;
+}
+.tile .devTag {
+  position: absolute;
+  top: calc(7px + var(--size) - var(--dev-height) - var(--dev-ring));
+  right: calc(50% - var(--size) / 2 + var(--dev-ring));
+  box-sizing: border-box;
+  height: var(--dev-height);
+  min-width: min(calc(var(--dev-height) * 2), calc(var(--size) - 2 * var(--dev-ring)));
+  max-width: calc(var(--size) - 2 * var(--dev-ring));
+  padding: 0 calc(var(--dev-height) * 0.42);
+  border-radius: var(--dev-height);
+  background: var(--accent);
+  color: var(--accent-ink);
+  box-shadow: 0 0 0 var(--dev-ring) var(--surface);
+  font-style: normal;
+  font-weight: 700;
+  font-size: calc(var(--dev-height) * 0.7);
+  line-height: var(--dev-height);
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  pointer-events: none;
+}
+body.noDevTag .tile .devTag {
+  display: none;
+}
 .check input {
   appearance: none;
   border: 1px solid var(--border);

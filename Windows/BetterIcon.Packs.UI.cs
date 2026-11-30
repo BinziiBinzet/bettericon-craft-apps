@@ -210,6 +210,9 @@ namespace BetterIcon.Tray
 
     public sealed partial class LauncherForm
     {
+        // The tray menu's switches for developer builds: whether the Launcher shows them, and the pill on their tiles.
+        internal const string DevBuildsItem = "Show developer builds in the Launcher";
+        internal const string DevTagItem = "Show dev tag on developer builds";
         // What each control and menu item does, shown when the pointer rests on it.
         internal static class Tips
         {
@@ -235,6 +238,7 @@ namespace BetterIcon.Tray
             public const string RestoreOriginalFiles = "Put your files' original icons back. You see the list before anything changes.";
             public const string AppTile = "Click to open. Right-click to choose its icon or restore its default.";
             public const string PreviewTile = "Right-click to choose this app's icon or restore its default.";
+            public const string DevTile = "Click to open. A developer build shows the applied pack's icon for its app.";
             public static readonly Dictionary<string, string> Menu = new Dictionary<string, string>(StringComparer.Ordinal) {
                 { "Open BetterIcon", "Open the BetterIcon window." },
                 { "Launch an ArtCraft app", "Open one of your installed ArtCraft apps." },
@@ -245,6 +249,8 @@ namespace BetterIcon.Tray
                 { "Restore original icons...", "Put your apps' original icons back. You see the list before anything changes." },
                 { "Manage Icons...", "Open the Manage Icons tab." },
                 { "Change hotkey...", "Change the keyboard shortcut that opens the Launcher." },
+                { DevBuildsItem, "Show the developer builds ArtCraft Launcher installed, in the Launcher and in this menu's launch list." },
+                { DevTagItem, "Mark developer builds in the Launcher with a small dev tag on their icons." },
                 { "Open at login", "Start BetterIcon in the tray when you sign in to Windows." },
                 { "Exit BetterIcon", "Close BetterIcon. Applied icons stay, but they are not put back after app updates until BetterIcon runs again." },
                 { "From ZIP...", "Add a pack from a ZIP file." },

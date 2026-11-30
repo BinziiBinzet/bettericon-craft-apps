@@ -239,6 +239,8 @@ class Entry:
     # Found in an applications folder of the data folders, where installs put entries, rather than on the Desktop or in
     # a folder added in the tray menu.
     standard: bool = True
+    # The entry of a developer build: a nightly package, which names its entry ai.storyteller.<app>.nightly.desktop.
+    dev: bool = False
 
 
 class Catalog:
@@ -323,7 +325,8 @@ def discover(apps_dir, folders=()):
             if not craft:
                 continue
             target = path if personal else apps_dir / appid
-            entries[appid] = Entry(appid, name, craft, path, target, info, standard)
+            entries[appid] = Entry(appid, name, craft, path, target, info, standard,
+                                   dev=NIGHTLY_ENTRY.fullmatch(path.name) is not None)
     # ArtCraft Launcher leads the grid. The other apps follow by name.
     return dict(sorted(entries.items(), key=lambda pair: (pair[1].craft != LEAD, pair[1].name.casefold())))
 
@@ -350,6 +353,226 @@ def launch_entries(entries):
             best[key] = index
     kept = set(best.values())
     return [entry for index, entry in enumerate(entries) if index in kept]
+
+
+# ---- Developer builds ------------------------------------------------------------------------------------------------
+# ArtCraft Launcher installs developer builds (nightly versions) beside the stable apps. It keeps its list of them, and
+# the copies it unpacks for itself, under one folder of its own, the root:
+#   installed.json       what it installed: each app's id, its nightly version, the kind of package and the program
+#   apps/<id>/<id>       the program of an unpacked archive (TarGz), or apps/<id>/<id>-nightly.AppImage (AppImage)
+#   profiles/<id>        the settings the developer build keeps, apart from the stable app's
+# It starts every kind with "--launch-profile nightly-v1 --profile-root <profiles/id> --": an unpacked copy by its
+# program, from the program's folder; a package of the system's (Deb, Rpm, ArchPkg) by /usr/bin/<id>-nightly; a Flatpak
+# with "flatpak run --user". BetterIcon starts each the same way, so it opens with the same settings from either place.
+# An unpacked copy has no menu entry and gets a tile of its own (developer_builds). A package brings a menu entry named
+# ai.storyteller.<app>.nightly.desktop, which discover finds like any other entry and marks as a developer build. That
+# entry would start the build with other settings, so developer_packages gives the launcher's way to start it.
+NIGHTLY_ENTRY = re.compile(r"ai\.storyteller\.[a-z0-9_.-]+\.nightly\.desktop", re.I)
+DEV_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+DEV_VERSION = re.compile(r"\d+\.\d+\.\d+-nightly(?:[.+][0-9A-Za-z.+-]*)?")
+DEV_LIST_LIMIT = 8 * 1024 * 1024
+# ArtCraft has some twenty apps. Records past this many are not looked at.
+DEV_RECORD_LIMIT = 256
+DEV_NAMES = {"ArtCraftLauncher": "ArtCraft Launcher", "CraftAnything": "Craft Anything"}
+# Where a system package of a developer build puts its program.
+SYSTEM_PROGRAMS = Path("/usr/bin")
+
+
+@dataclass
+class DevBuild:
+    id: str
+    name: str
+    craft: str
+    # The program in the app's own folder under the root.
+    program: Path
+    arguments: list
+    version: str
+    # The picture the build carries beside its program (a Path), when it has one.
+    badge: object = None
+    # That program as the launcher names it, which is how it is started: the launcher finds a running build by this.
+    started: str = ""
+    dev: bool = True
+
+
+def developer_root():
+    """Where ArtCraft Launcher keeps the developer builds it unpacks: its own folder in the user's data folder."""
+    return Path(GLib.get_user_data_dir()) / "artcraft-launcher" / "pre-release" / "v1"
+
+
+def developer_stamp(root):
+    """Changes when the launcher installs, updates or removes a developer build."""
+    try:
+        status = os.stat(Path(root) / "installed.json")
+        return f"{status.st_size}|{status.st_mtime_ns}"
+    except (OSError, TypeError, ValueError):
+        return ""
+
+
+def developer_list(root):
+    """{app id: record} of ArtCraft Launcher's list under the root. A list that is missing, damaged, too large, not a file
+    of its own or not the launcher's gives {}, and so does anything that goes wrong while it is read: it is another
+    program's file. It uses no Gtk and no state of the app."""
+    try:
+        listing = Path(os.path.abspath(root)) / "installed.json"
+        # Opened without following a link and without waiting on a pipe, and read no further than the limit.
+        with os.fdopen(os.open(listing, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC), "rb") as file:
+            status = os.fstat(file.fileno())
+            if not stat.S_ISREG(status.st_mode) or status.st_size > DEV_LIST_LIMIT:
+                return {}
+            data = file.read(DEV_LIST_LIMIT + 1)
+        if len(data) > DEV_LIST_LIMIT:
+            return {}
+        apps = json.loads(data.decode("utf-8")).get("apps")
+        if not isinstance(apps, dict):
+            return {}
+        return {key: apps[key] for key in sorted(key for key in apps if isinstance(key, str))[:DEV_RECORD_LIMIT]}
+    except FileNotFoundError:
+        return {}
+    except Exception as exc:  # noqa: BLE001 - another program's files never stop BetterIcon's own apps from showing
+        log("developer builds:", reason(exc))
+        return {}
+
+
+def _own(path, folder):
+    """A folder or a file that is itself there, not a link to somewhere else."""
+    status = os.lstat(path)
+    return stat.S_ISDIR(status.st_mode) if folder else stat.S_ISREG(status.st_mode)
+
+
+def _developer_build(root, key, record):
+    if not DEV_ID.fullmatch(key) or not isinstance(record, dict):
+        return None
+    version, kind, recorded = record.get("version"), record.get("kind"), record.get("path")
+    # Only a nightly the launcher unpacked into its own folder, for this account: a package of the system's has a menu
+    # entry instead.
+    tail = {"TarGz": key, "AppImage": key + "-nightly.AppImage"}.get(kind if isinstance(kind, str) else None)
+    if (tail is None or not isinstance(version, str) or len(version) > 128 or not DEV_VERSION.fullmatch(version)
+            or record.get("needs_root") is True):
+        return None
+    folder = root / "apps" / key
+    program = folder / tail
+    if not _own(folder, True) or not _own(program, False) or not os.access(program, os.X_OK):
+        return None
+    # The launcher's record must name that program: a plain absolute path that ends in apps/<id>/<program> and is the
+    # same path, or the path of where that program really is. The launcher writes where a folder really is, so the two
+    # differ when the home folder is reached through a link. Nothing the list names is looked at to tell: only this
+    # account's own program is.
+    place = f"/apps/{key}/{tail}"
+    if (not isinstance(recorded, str) or len(recorded) > 4096 or not recorded.startswith("/") or "\0" in recorded
+            or not recorded.endswith(place) or os.path.normpath(recorded) != recorded):
+        return None
+    if recorded != str(program) and recorded != os.path.realpath(program):
+        return None
+    letters = re.sub(r"[^a-z0-9]", "", key)
+    craft = next((name for name in CRAFT if name.lower() == letters), "")
+    badge = folder / (key + "-nightly.png")
+    # The launcher names the profile beside the program it recorded, spelled the same way.
+    profile = recorded[:-len(place)] + "/profiles/" + key
+    return DevBuild("dev:" + key, (DEV_NAMES.get(craft, craft) or key) + " Nightly", craft, program,
+                    ["--launch-profile", "nightly-v1", "--profile-root", profile, "--"], version,
+                    badge if badge.is_file() and not badge.is_symlink() else None, recorded)
+
+
+def developer_builds(root, records=None):
+    """The developer builds ArtCraft Launcher unpacked under the root, by app id, from its list (read here unless its
+    records are given). Whatever goes wrong with one record leaves that one out. It uses no Gtk and no state of the app."""
+    found = []
+    try:
+        root = Path(os.path.abspath(root))
+        records = developer_list(root) if records is None else records
+        for key in sorted(records):
+            try:
+                build = _developer_build(root, key, records[key])
+            except (OSError, ValueError):
+                continue
+            if build:
+                found.append(build)
+    except Exception as exc:  # noqa: BLE001 - another program's files never stop BetterIcon's own apps from showing
+        log("developer builds:", reason(exc))
+    return found
+
+
+@dataclass
+class DevPackage:
+    """A developer build ArtCraft Launcher installed as a package: one of the system's, or a Flatpak of the user's. It
+    has a menu entry, which discover finds. This is how the launcher starts it."""
+    id: str
+    # The name of its menu entry's file.
+    entry: str
+    # The program and the arguments the launcher starts it with, and the folder it starts in (None for a Flatpak).
+    command: list
+    cwd: object
+    # The launcher's folder of settings for it. A Flatpak reaches it only when it is there.
+    profile: Path
+    sandboxed: bool
+    version: str
+
+
+def developer_packages(root, records=None, programs=None, find=None):
+    """{menu entry file name: DevPackage} of the developer builds in ArtCraft Launcher's list that are packages (the
+    list is read here unless its records are given). The launcher starts a system package (deb, rpm, Arch) by its
+    program, /usr/bin/<id>-nightly, and a Flatpak with 'flatpak run --user', each with its own profile for the build,
+    under the root. The menu entry of such a package starts the build with other settings, so the Launcher starts it
+    this way instead. It uses no Gtk and no state of the app."""
+    found = {}
+    programs = Path(programs or SYSTEM_PROGRAMS)
+    find = find or GLib.find_program_in_path
+    try:
+        root = Path(os.path.abspath(root))
+        records = developer_list(root) if records is None else records
+        # The app refuses a profile reached through a link, so the profile is named by where the root really is.
+        profiles = Path(os.path.realpath(root)) / "profiles"
+        flatpak = looked = None
+        for key in sorted(records):
+            record = records[key]
+            if not DEV_ID.fullmatch(key) or not isinstance(record, dict):
+                continue
+            version, kind, recorded = record.get("version"), record.get("kind"), record.get("path")
+            if not isinstance(version, str) or len(version) > 128 or not DEV_VERSION.fullmatch(version):
+                continue
+            profile = profiles / key
+            arguments = ["--launch-profile", "nightly-v1", "--profile-root", str(profile), "--"]
+            if kind in ("Deb", "Rpm", "ArchPkg"):
+                # The launcher records a system package by its one program, installed for every account.
+                program = programs / (key + "-nightly")
+                if recorded != str(program) or record.get("needs_root") is not True:
+                    continue
+                if not os.path.isfile(program) or not os.access(program, os.X_OK):
+                    continue
+                package = DevPackage(key, f"ai.storyteller.{key}.nightly.desktop", [str(program), *arguments],
+                                     program.parent, profile, False, version)
+            elif kind == "Flatpak":
+                # Flatpak allows a hyphen only in an ID's last part, so the launcher writes the app's as underscores.
+                name = "ai.storyteller." + key.replace("-", "_") + ".nightly"
+                if recorded != name or record.get("needs_root") is not False:
+                    continue
+                if not looked:
+                    flatpak, looked = find("flatpak"), True
+                if not flatpak:
+                    continue
+                # The launcher gives the Flatpak its profile folder, unless the folder's name would end the option early.
+                reach = [] if ":" in str(profile) else ["--filesystem=" + str(profile)]
+                package = DevPackage(key, name + ".desktop", [str(flatpak), "run", "--user", *reach, name, *arguments],
+                                     None, profile, True, version)
+            else:
+                continue
+            found.setdefault(package.entry, package)
+    except Exception as exc:  # noqa: BLE001 - another program's files never stop BetterIcon's own apps from showing
+        log("developer builds:", reason(exc))
+    return found
+
+
+def with_developer_builds(entries, builds):
+    """The Launcher's tiles: the entries in their order, with each developer build where its name falls among them. A
+    build of ArtCraft Launcher stays with it at the head. The others fall among the apps after it."""
+    merged = list(entries)
+    for build in sorted(builds, key=lambda item: item.name.casefold()):
+        leads, name = build.craft == LEAD, build.name.casefold()
+        later = next((index for index, entry in enumerate(merged)
+                      if (leads and entry.name.casefold() > name if entry.craft == LEAD
+                          else leads or entry.name.casefold() > name)), len(merged))
+        merged.insert(later, build)
+    return merged
 
 
 def desktop_icon(data, icon):

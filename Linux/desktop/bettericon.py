@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """BetterIcon's Linux desktop entry point."""
+import errno
 import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 import os
 import re
+import stat
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -24,7 +27,8 @@ gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, GdkX11, Gio, GLib, Gtk
 
 from catalog import (CRAFT, DEFAULT_ID, DEFAULT_KEY, LEAD, OPENING_PACK, PROJECT, VERSION, Catalog, DesktopIcons,
-                     launch_entries, load_json, log, reason)
+                     developer_builds, developer_list, developer_packages, developer_root, developer_stamp,
+                     launch_entries, load_json, log, reason, with_developer_builds)
 from project_icons import ProjectIcons, ReviewChanged
 from packs import FORMATS, Packs, app_name, format_label, left_out_text, scaled
 from shortcuts import KEYS, backend, label
@@ -169,6 +173,11 @@ class BetterIcon(Gtk.Application):
         self.hover_job = None
         # The BetterIcon icon last given to the tray and the window: each is read from its file only when it changes.
         self.brand_shown = None
+        # The developer builds ArtCraft Launcher unpacked, the ones it installed as packages by their menu entry's
+        # name, and its list's stamp when they were read.
+        self.dev_builds = []
+        self.dev_packages = {}
+        self.dev_stamp = None
         self.tray_preview = None
         self.tray_hover_generation = 0
         # GNOME's own interface settings, when that schema is installed. Files follows its icon theme.
@@ -225,6 +234,8 @@ class BetterIcon(Gtk.Application):
         self.icons = DesktopIcons(self.catalog.data)
         self.projects = ProjectIcons(self.catalog.data, self.packs.formats)
         self.popup = Popup(self, self.catalog, RES, self.action, self.error)
+        # ArtCraft Launcher installs and removes developer builds at any time: its list is looked at before the window shows.
+        self.popup.before_show = self.show_current_dev_builds
         self.tray = Gtk.StatusIcon()
         self.tray.set_title("BetterIcon for ArtCraft")
         self.tray.set_tooltip_text("BetterIcon for ArtCraft")
@@ -232,6 +243,7 @@ class BetterIcon(Gtk.Application):
         self.tray.connect("popup-menu", self.menu)
         self.tray.set_visible(True)
         self.catalog.discover()
+        self.read_dev_builds()
         try:
             self.shortcut = backend(LAUNCH, lambda: self.popup.open("launcher"))
             self.shortcut.use(self.catalog.prefs["hotkey"])
@@ -642,6 +654,112 @@ class BetterIcon(Gtk.Application):
             return format_label(formats[row["key"]]) if row["key"] in formats else row["key"]
         return sorted({named(types[k]) for k in kinds if k in types})
 
+    def read_dev_builds(self):
+        root = developer_root()
+        self.dev_stamp = developer_stamp(root)
+        records = developer_list(root)
+        self.dev_builds = developer_builds(root, records)
+        self.dev_packages = developer_packages(root, records)
+
+    def show_current_dev_builds(self):
+        """Before the window or the tray menu opens: the Launcher follows the developer builds ArtCraft Launcher has now."""
+        if developer_stamp(developer_root()) == self.dev_stamp:
+            return
+        # A build the launcher installed as a package is known by its menu entry, so the entries are looked for again.
+        self.catalog.discover()
+        self.read_dev_builds()
+        if self.popup.ready:
+            self.render()
+
+    def has_dev_builds(self):
+        return bool(self.dev_builds) or any(entry.dev for entry in self.catalog.entries.values())
+
+    def dev_tag_shown(self):
+        """The pill is on until it was turned off."""
+        return self.catalog.prefs.get("devTag") is not False
+
+    def dev_builds_shown(self):
+        """Developer builds are in the Launcher until they are hidden."""
+        return self.catalog.prefs.get("devBuilds") is not False
+
+    def toggle_dev_builds(self):
+        shown = not self.dev_builds_shown()
+        self.catalog.update(devBuilds=shown)
+        self.status = ("Developer builds are shown in the Launcher." if shown
+                       else "Developer builds are hidden from the Launcher.")
+        self.render()
+
+    def toggle_dev_tag(self):
+        shown = not self.dev_tag_shown()
+        self.catalog.update(devTag=shown)
+        self.status = "Developer builds show the dev tag." if shown else "Developer builds show no dev tag."
+        self.render()
+
+    def launch_dev_build(self, build):
+        """Start a developer build the way ArtCraft Launcher does: its program, from its own folder, with the launcher's
+        profile for it. The program is named as the launcher names it, which is how the launcher tells that a build is
+        running before it updates or removes one."""
+        program = Path(build.started or build.program)
+        self.start_program([str(program), *build.arguments], program.parent, build.name)
+
+    def launch_dev_package(self, package, name):
+        """Start a developer build that is a package the way ArtCraft Launcher does, with the launcher's profile for it."""
+        if package.sandboxed:
+            # A Flatpak reaches only the folders it is given, and only ones that are there. The launcher makes the
+            # profile's folder, for the account alone, before it starts one. The other builds make their own. A link
+            # where a folder belongs is never followed.
+            for folder in (package.profile.parent, package.profile):
+                try:
+                    found = os.lstat(folder)
+                except FileNotFoundError:
+                    os.mkdir(folder, 0o700)
+                    continue
+                if not stat.S_ISDIR(found.st_mode):
+                    raise NotADirectoryError(errno.ENOTDIR, "ArtCraft Launcher's settings folder is not a folder", str(folder))
+        self.start_program(package.command, package.cwd, name)
+
+    def start_program(self, command, folder, name):
+        """Start a program apart from BetterIcon. The launcher's rendering choices stay out of it, as for every app the
+        Launcher opens. As ArtCraft Launcher does, its first second is watched: a build that stops at once with an error
+        did not open, while one that stops without one may have handed over to a copy that is already open."""
+        env = dict(os.environ)
+        for key, original in _DESKTOP_ENV.items():
+            if original is None:
+                env.pop(key, None)
+            else:
+                env[key] = original
+        child = subprocess.Popen(command, cwd=str(folder) if folder else None, env=env, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+        def watch():
+            try:
+                code = child.wait(1)
+            except subprocess.TimeoutExpired:
+                # It is running. Waiting for its end keeps a finished program from lingering in the process list.
+                child.wait()
+                return
+            if code:
+                GLib.idle_add(self.dev_start_failed, name)
+        Thread(target=watch, daemon=True).start()
+
+    def dev_start_failed(self, name):
+        self.status = f"{name} closed as soon as it started."
+        self.render()
+        self.tell(f"{name} did not stay open", "It closed as soon as it started. Open it from ArtCraft Launcher to see why.")
+        return False
+
+    def tell(self, title, details):
+        """A message for something the Launcher tab has no line for, such as a developer build that would not open."""
+        dlg = Gtk.MessageDialog(transient_for=self.popup.win, modal=True, message_type=Gtk.MessageType.WARNING,
+                                buttons=Gtk.ButtonsType.OK, text=title)
+        dlg.format_secondary_text(details)
+        self.popup.native = True
+        try:
+            dlg.run()
+        finally:
+            dlg.destroy()
+            self.popup.native = False
+
     def launch_context(self):
         context = Gdk.Display.get_default().get_app_launch_context()
         for key, original in _DESKTOP_ENV.items():
@@ -661,6 +779,10 @@ class BetterIcon(Gtk.Application):
         name = (records or {}).get(str(entry.target), {}).get("originalIcon") or entry.info.get_string("Icon")
         if name and Path(name).is_absolute() and Path(name).is_file():
             return Path(name)
+        return self.generic_icon(name)
+
+    def generic_icon(self, name=None):
+        """The icon theme's picture for an icon name, or for a program when it has none."""
         theme = Gtk.IconTheme.get_default()
         for candidate in [name, "application-x-executable"]:
             if candidate:
@@ -695,8 +817,26 @@ class BetterIcon(Gtk.Application):
         for entry in self.catalog.entries.values():
             own[entry.id] = self.system_icon(entry, records)
             originals.setdefault(entry.craft, own[entry.id])
-        # Copies of one entry, such as a menu entry and the same entry on the Desktop, share one tile.
-        for entry in launch_entries(list(self.catalog.entries.values())):
+        # Copies of one entry, such as a menu entry and the same entry on the Desktop, share one tile. The developer
+        # builds ArtCraft Launcher unpacked have no entry: each gets a tile where its name falls.
+        # Hidden in the tray menu, developer builds leave the Launcher: the unpacked ones, and the menu entries of the
+        # ones that are packages.
+        with_dev = self.dev_builds_shown()
+        listed = [entry for entry in launch_entries(list(self.catalog.entries.values())) if with_dev or not entry.dev]
+        for entry in with_developer_builds(listed, self.dev_builds if with_dev else []):
+            if not hasattr(entry, "info"):
+                # A developer build looks like its app: the applied pack's artwork for it, or its own picture with the
+                # original icons, and while every entry of the stable app was given its own icon back.
+                art = None
+                stable = [e.id for e in self.catalog.entries.values() if e.craft == entry.craft and not e.dev]
+                kept = bool(stable) and all(key in (p.get("restored") or []) for key in stable)
+                if p.get("appliedPack") != DEFAULT_ID and entry.craft and not kept:
+                    saved = recorded.get(entry.craft)
+                    art = Path(saved) if saved and Path(saved).is_file() else applied_icons.get(entry.craft)
+                apps.append(dict(id=entry.id, name=entry.name, craft=entry.craft, dev=True,
+                                 hint=f"{entry.name}\nDeveloper build {entry.version}",
+                                 image=self.art(art or entry.badge or self.generic_icon())))
+                continue
             original = own[entry.id]
             art = None
             if p.get("appliedPack") != DEFAULT_ID and entry.id not in (p.get("restored") or []):
@@ -704,7 +844,7 @@ class BetterIcon(Gtk.Application):
                 art = Path(saved) if saved and Path(saved).is_file() else applied_icons.get(entry.craft)
                 # When the pack's artwork is not on this computer, the entry's own icon is the one that was applied.
                 art = art or self.system_icon(entry)
-            apps.append(dict(id=entry.id, name=entry.name, craft=entry.craft, hint=str(entry.file),
+            apps.append(dict(id=entry.id, name=entry.name, craft=entry.craft, hint=str(entry.file), dev=entry.dev,
                              image=self.art(art or original)))
         # ArtCraft Launcher leads the pack's icons when the pack draws it.
         drawn = sorted((originals if pack.id == DEFAULT_ID else pack.icons).items(), key=lambda item: (item[0] != LEAD, item[0]))
@@ -895,6 +1035,7 @@ class BetterIcon(Gtk.Application):
         self.popup.open("tray", rect if ok else None, orientation)
 
     def menu(self, icon, button, timestamp):
+        self.show_current_dev_builds()
         menu = self.tray_menu = Gtk.Menu()
         choices = [("Open Launcher", lambda: self.popup.open()), ("Manage Icons…", lambda: self.popup.open("manage")),
                    ("Refresh available icon packs", self.refresh_packs), ("Refresh installed apps", self.refresh), ("Add an applications folder…", self.folder),
@@ -930,6 +1071,20 @@ class BetterIcon(Gtk.Application):
         submenu.connect("hide", lambda *_: self.clear_tray_preview())
         menu.connect("hide", lambda *_: self.clear_tray_preview())
         menu.insert(themes, 2)
+        # Offered while a developer build is installed: whether the Launcher shows developer builds, and the pill on
+        # their tiles. Both are on until they are turned off here. A hidden build has no pill to choose.
+        if self.has_dev_builds():
+            shown = Gtk.CheckMenuItem.new_with_label("Show developer builds in the Launcher")
+            shown.set_active(self.dev_builds_shown())
+            shown.set_tooltip_text("Show the developer builds ArtCraft Launcher installed in the Launcher.")
+            shown.connect("activate", lambda _: self.toggle_dev_builds())
+            menu.insert(shown, len(choices))
+            tag = Gtk.CheckMenuItem.new_with_label("Show dev tag on developer builds")
+            tag.set_active(self.dev_tag_shown())
+            tag.set_sensitive(self.dev_builds_shown())
+            tag.set_tooltip_text("Mark developer builds in the Launcher with a small dev tag on their icons.")
+            tag.connect("activate", lambda _: self.toggle_dev_tag())
+            menu.insert(tag, len(choices) + 1)
         menu.show_all()
         menu.popup(None, None, Gtk.StatusIcon.position_menu, icon, button, timestamp)
 
@@ -1375,6 +1530,7 @@ class BetterIcon(Gtk.Application):
 
     def refresh(self):
         self.catalog.discover()
+        self.read_dev_builds()
         self.render()
 
     def show_key(self):
@@ -1670,8 +1826,27 @@ class BetterIcon(Gtk.Application):
         elif name == "hide":
             pop.hide()
         elif name == "launch":
+            build = next((item for item in self.dev_builds if item.id == v.get("id")), None)
             entry = self.catalog.entries.get(v.get("id"))
-            if entry:
+            # A developer build that is a package has a menu entry, which would start it with other settings than
+            # ArtCraft Launcher does.
+            package = self.dev_packages.get(entry.file.name) if entry and entry.dev and not build else None
+            if build or package:
+                name = (build or entry).name
+                try:
+                    if build:
+                        self.launch_dev_build(build)
+                    else:
+                        self.launch_dev_package(package, name)
+                except OSError as exc:
+                    # The Launcher follows what is there now, and says why nothing opened: its tab has no status line.
+                    self.status = f"Couldn't open {name}: {reason(exc)}."
+                    self.read_dev_builds()
+                    self.render()
+                    self.tell(f"Couldn't open {name}", reason(exc))
+                    return
+                pop.hide()
+            elif entry:
                 entry.info.launch([], self.launch_context())
                 pop.hide()
         elif name == "changeHotkey" and not pop.modal:

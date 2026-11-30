@@ -16,6 +16,8 @@ TRANSPARENT.load_from_data(b"window { background-color: rgba(0, 0, 0, 0); }")
 class Popup:
     def __init__(self, app, catalog, resources, action, report):
         self.catalog, self.action, self.report = catalog, action, report
+        # Called before the window shows, for what the app looks at again each time it opens.
+        self.before_show = None
         self.tab = "launcher"
         self.ready = self.modal = self.native = False
         self.resize_timer = self.dismisser = 0
@@ -304,6 +306,8 @@ class Popup:
         else:
             top = y - min(h, bh) // 2
         self.place(tab, (x, top), work)
+        if self.before_show:
+            self.before_show()
         self.win.show()
         self.win.present_with_time(Gdk.CURRENT_TIME)
         self.web.grab_focus()

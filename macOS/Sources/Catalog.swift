@@ -80,7 +80,11 @@ struct AppEntry: Hashable {
 struct AppCatalog {
     let locations: [(URL, Scope)]
     let includeSystemReferences: Bool
-    init(locations: [(URL, Scope)]? = nil) {
+    /// ArtCraft Launcher's folder of developer builds. An app inside it is never an entry, also while it runs or sits in
+    /// the Dock: the Launcher shows it as a developer build, and Apply and Restore leave it alone.
+    let developerBuilds: URL?
+    init(locations: [(URL, Scope)]? = nil, developerBuilds: URL? = nil) {
+        self.developerBuilds = developerBuilds
         includeSystemReferences = locations == nil
         self.locations =
             locations ?? [
@@ -105,7 +109,7 @@ struct AppCatalog {
             target = url
         }
         let basename = url.deletingPathExtension().lastPathComponent
-        guard let found = Self.identify(target) else { return nil }
+        guard let found = Self.identify(target), !DeveloperBuilds.holds(target, root: developerBuilds) else { return nil }
         return AppEntry(name: basename, craft: found.craft, url: url, launchURL: target, bundleID: found.bundleID, scope: scope)
     }
     /// The ArtCraft app an app bundle is, and its bundle ID: by a Storyteller bundle ID, or else by the bundle's name.
@@ -380,6 +384,11 @@ struct Preferences: Codable {
     var pendingPacks: [String]?
     // Folders whose files keep a file type pack's icons: folder path to pack ID.
     var fileFolders: [String: String]?
+    /// The "dev" pill on developer builds in the Launcher. On until it is turned off in the menu bar menu, so nil is on.
+    var devTag: Bool?
+    /// Developer builds in the Launcher and the menu's launch list. Shown until they are hidden in the menu bar menu, so
+    /// nil is shown.
+    var devBuilds: Bool?
     /// The pack a build that carried every pack opened with. A saved choice of it may never have been made by the user.
     static let openingPack = "Craft-Icons-Zach/Cardboard"
     var selected = Preferences.openingPack

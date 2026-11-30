@@ -320,14 +320,14 @@ import WebKit
         let published = try PublishedPacks(resources: resources, state: root.appendingPathComponent("test-pack-cache"))
         var packs = try published.list()
         try check(
-            packs.count == 41 && packs.allSatisfy { $0.status == "Download" && $0.icons.isEmpty && $0.appFiles.isEmpty }
+            packs.count == 43 && packs.allSatisfy { $0.status == "Download" && $0.icons.isEmpty && $0.appFiles.isEmpty }
                 && !fm.fileExists(atPath: resources.appendingPathComponent("Packs").path),
-            "the installer lists 41 packs and carries none of their artwork")
+            "the installer lists 43 packs and carries none of their artwork")
         let komplett = packs.filter { $0.id.hasPrefix("Craft-Icons-Komplett/") }
         let mike = packs.filter { $0.id.hasPrefix("Craft-Icons-Mike22/") }
         try check(komplett.count == 5 && komplett.allSatisfy { !$0.canApps && $0.canFiles && $0.icons.isEmpty }
             && mike.count == 3 && mike.allSatisfy { $0.canApps && $0.canFiles }
-            && packs.filter(\.canFiles).count == 17 && packs.filter(\.canApps).count == 27,
+            && packs.filter(\.canFiles).count == 18 && packs.filter(\.canApps).count == 28,
             "Komplett's five packs and Mike22's three file type sets are file type packs")
         // Cardboard's PNG files serve as PNG art in the checks below, so it is fetched without its WebP twins. The others
         // come as the Mac fetches them: an icon's WebP twin alone.
@@ -712,11 +712,11 @@ import WebKit
             (() => {
               const komplett = model.packs.filter(p => p.id.startsWith('Craft-Icons-Komplett/'));
               return komplett.length === 5 && komplett.every(p => !p.canApps && p.canFiles) &&
-                model.packs.filter(p => p.canFiles && !p.default && !p.personal).length === 17 &&
+                model.packs.filter(p => p.canFiles && !p.default && !p.personal).length === 18 &&
                 model.packs.find(p => p.default).canFiles;
             })()
             """)
-        try check(lists as? Bool == true, "the file type list holds the seventeen file type packs and the original file icons")
+        try check(lists as? Bool == true, "the file type list holds the eighteen file type packs and the original file icons")
         var trayImage = false
         var flatItems = 0, fileItems = 0
         host.statusMenu { menu, _ in
@@ -3247,6 +3247,334 @@ import WebKit
             "an app on which BetterIcon gave way to the user's own icon shows that icon in the Launcher, not the pack")
         retire([host])
     }
+    /// Developer builds in the Launcher. The folder that stands in for ArtCraft Launcher's is the fixture's own, with
+    /// small programs that write down how they were started.
+    @MainActor static func developerBuildChecks(resources: URL, root given: URL) async throws {
+        // The launcher records where a folder really is, so the checks name their own folder that way too.
+        try fm.createDirectory(at: given, withIntermediateDirectories: true)
+        let root = URL(fileURLWithPath: DeveloperBuilds.realPath(given.path) ?? given.path, isDirectory: true)
+        let icon = resources.appendingPathComponent("BetterIcon.icns")
+        let user = root.appendingPathComponent("Applications"), all = root.appendingPathComponent("Shared")
+        for folder in [user, all] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let teal = try paint(root.appendingPathComponent("teal.png"), NSColor(srgbRed: 0.1, green: 0.6, blue: 0.6, alpha: 1))
+        let stable = try fixtureApp(all, "PhotoCraft", id: "local.bettericon.dev.photo", icon: icon)
+        let install = try Installation(resources: resources, fixture: root)
+        guard let builds = install.developerBuilds else { throw Problem("the fixture has no developer builds folder") }
+        try check(
+            builds.path == root.appendingPathComponent("Developer Builds").path && DeveloperBuilds.find(builds).isEmpty
+                && DeveloperBuilds.stamp(builds) == "" && DeveloperBuilds.find(nil).isEmpty && DeveloperBuilds.stamp(nil) == "",
+            "without ArtCraft Launcher's list there are no developer builds, and a fixture looks only in its own folder")
+        let photoVersion = "0.23.1-nightly.20261129.46221376645.1.ge0b1d8ff5fe9", filmVersion = "0.21.0-nightly.20261130.1.1.g431d5df1b1d0"
+        let script = """
+            #!/bin/sh
+            { pwd; for a in "$@"; do printf '%s\\n' "$a"; done; } > "$0.started.$$.tmp"
+            mv "$0.started.$$.tmp" "$0.started.$$"
+
+            """
+        /// A nightly app as the launcher unpacks it: apps/<id>/<Name> Nightly.app, with a program that records its start.
+        func nightly(_ base: URL, _ id: String, _ name: String, bundleID: String? = nil, executable: String? = nil) throws -> URL {
+            let app = base.appendingPathComponent("apps/\(id)/\(name) Nightly.app")
+            let program = app.appendingPathComponent("Contents/MacOS/\(name)")
+            try fm.createDirectory(at: program.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.createDirectory(at: app.appendingPathComponent("Contents/Resources"), withIntermediateDirectories: true)
+            try Data(script.utf8).write(to: program)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
+            try fm.copyItem(at: icon, to: app.appendingPathComponent("Contents/Resources/Original.icns"))
+            let plist = [
+                "CFBundleIdentifier": bundleID ?? "ai.storyteller.\(id).nightly", "CFBundleName": name + " Nightly",
+                "CFBundlePackageType": "APPL", "CFBundleExecutable": executable ?? name, "CFBundleIconFile": "Original",
+            ]
+            try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(
+                to: app.appendingPathComponent("Contents/Info.plist"))
+            return program
+        }
+        func record(_ version: String, _ kind: String, _ path: String) -> [String: Any] {
+            ["version": version, "kind": kind, "path": path, "installed_at": 1_796_046_094, "files": [path], "needs_root": false]
+        }
+        func list(_ records: [String: Any]) throws {
+            try fm.createDirectory(at: builds, withIntermediateDirectories: true)
+            try JSONSerialization.data(withJSONObject: ["apps": records]).write(to: builds.appendingPathComponent("installed.json"))
+        }
+        let photo = try nightly(builds, "photocraft", "PhotoCraft"), film = try nightly(builds, "filmcraft", "FilmCraft")
+        let stencil = try nightly(builds, "stencilcraft", "StencilCraft")
+        // Another path to the launcher's folder, through a link, and one that leads into the folder from outside.
+        let alias = root.appendingPathComponent("builds-alias")
+        try fm.createSymbolicLink(at: alias, withDestinationURL: builds)
+        let inside = root.appendingPathComponent("apps-link")
+        try fm.createSymbolicLink(at: inside, withDestinationURL: builds.appendingPathComponent("apps"))
+        let throughLink = try nightly(builds, "cadcraft", "CADCraft"), rooted = try nightly(builds, "designcraft", "DesignCraft")
+        let wrongID = try nightly(builds, "wordcraft", "WordCraft", bundleID: "ai.storyteller.wordcraft")
+        let wrongProgram = try nightly(builds, "gridcraft", "GridCraft", executable: "Other")
+        let stableVersion = try nightly(builds, "pdfcraft", "PdfCraft")
+        let otherKind = try nightly(builds, "soundcraft", "SoundCraft")
+        let roundabout = try nightly(builds, "mailcraft", "MailCraft")
+        let lineBreak = try nightly(builds, "anicraft", "AniCraft")
+        let here = try nightly(builds, "deckcraft", "DeckCraft")
+        let elsewhere = try nightly(root.appendingPathComponent("elsewhere"), "deckcraft", "DeckCraft")
+        // A link where the app should be.
+        let linked = builds.appendingPathComponent("apps/lightcraft/LightCraft Nightly.app")
+        try fm.createDirectory(at: linked.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: linked, withDestinationURL: photo.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent())
+        let good: [String: Any] = [
+            "photocraft": record(photoVersion, "PortableZip", photo.path), "filmcraft": record(filmVersion, "PortableZip", film.path),
+            "stencilcraft": record("0.1.0-nightly", "PortableZip", stencil.path),
+        ]
+        let refused: [String: Any] = [
+            "wordcraft": record(photoVersion, "PortableZip", wrongID.path), "gridcraft": record(photoVersion, "PortableZip", wrongProgram.path),
+            "pdfcraft": record("0.23.0", "PortableZip", stableVersion.path), "soundcraft": record(photoVersion, "Dmg", otherKind.path),
+            "mailcraft": record(photoVersion, "PortableZip", builds.path + "/apps/../apps/mailcraft/MailCraft Nightly.app/Contents/MacOS/MailCraft"),
+            "anicraft": record("0.3.0-nightly\n", "PortableZip", lineBreak.path), "deckcraft": record(photoVersion, "PortableZip", elsewhere.path),
+            "lightcraft": record(photoVersion, "PortableZip", linked.path + "/Contents/MacOS/PhotoCraft"),
+            "vectorcraft": record(photoVersion, "PortableZip", builds.path + "/apps/vectorcraft/VectorCraft Nightly.app/Contents/MacOS/VectorCraft"),
+            "../photocraft": record(photoVersion, "PortableZip", photo.path), "PhotoCraft": record(photoVersion, "PortableZip", photo.path),
+            "effectcraft": "0.26.0-nightly",
+            "cadcraft": record(photoVersion, "PortableZip", alias.path + "/apps/cadcraft/CADCraft Nightly.app/Contents/MacOS/CADCraft"),
+            "designcraft": record(photoVersion, "PortableZip", rooted.path).merging(["needs_root": true]) { _, marked in marked },
+        ]
+        _ = (roundabout, here, throughLink)
+        try list(good.merging(refused) { first, _ in first })
+        let found = DeveloperBuilds.find(builds)
+        try check(
+            found.map(\.id) == ["filmcraft", "photocraft", "stencilcraft"] && found.map(\.program.path) == [film.path, photo.path, stencil.path]
+                && found.map(\.version) == [filmVersion, photoVersion, "0.1.0-nightly"],
+            "the developer builds are the nightly versions ArtCraft Launcher unpacked, each the app in its own folder; found \(found.map(\.id))")
+        try check(
+            found.count == 3,
+            "an app with another bundle ID or another program, a stable version, another kind of package, an app recorded by a roundabout path, through a link or as another file, a link, a missing app, a copy marked as installed for the whole computer, an unsafe id and a version that ends in a line break are not developer builds")
+        try check(
+            found.map(\.name) == ["FilmCraft Nightly", "PhotoCraft Nightly", "StencilCraft Nightly"]
+                && found.map(\.craft) == ["FilmCraft", "PhotoCraft", ""] && found.map(\.tileID) == ["dev:filmcraft", "dev:photocraft", "dev:stencilcraft"],
+            "a developer build takes its app's own name, and its app from the launcher's id")
+        let profile = ["--launch-profile", "nightly-v1", "--profile-root"]
+        try check(
+            found[1].arguments == profile + [builds.path + "/profiles/photocraft", "--"]
+                && found[0].arguments == profile + [builds.path + "/profiles/filmcraft", "--"]
+                && found.map(\.opened.path) == [film, photo, stencil].map { $0.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path },
+            "a developer build is opened by the name the launcher recorded, with the launcher's own profile for it")
+        // The account's folders reached through a link: the launcher records where the app really is.
+        let reached = DeveloperBuilds.find(alias).first { $0.id == "photocraft" }
+        try check(
+            reached?.bundle.path == alias.path + "/apps/photocraft/PhotoCraft Nightly.app"
+                && reached?.opened.path == builds.path + "/apps/photocraft/PhotoCraft Nightly.app"
+                && reached?.arguments == profile + [builds.path + "/profiles/photocraft", "--"],
+            "when the launcher's folder is reached through a link the build is found, and opened by where the launcher recorded it with the profile beside that")
+        // What stands in for the list must be a file of its own: nothing waits on a pipe or follows a link.
+        let linkedList = root.appendingPathComponent("Linked List"), piped = root.appendingPathComponent("Piped List")
+        for folder in [linkedList, piped] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        try fm.createSymbolicLink(
+            at: linkedList.appendingPathComponent("installed.json"), withDestinationURL: builds.appendingPathComponent("installed.json"))
+        guard mkfifo(piped.appendingPathComponent("installed.json").path, 0o600) == 0 else {
+            throw Problem("the developer build checks could not make a pipe")
+        }
+        try check(
+            DeveloperBuilds.find(linkedList).isEmpty && DeveloperBuilds.find(piped).isEmpty && DeveloperBuilds.find(builds).count == 3,
+            "a list that is a link to another file, or a pipe, means no developer builds, and BetterIcon does not wait on it")
+        // An app whose name has a space: the launcher's folder leaves the space out, and its id has a hyphen.
+        let more = root.appendingPathComponent("More Builds")
+        let anything = try nightly(more, "craft-anything", "CraftAnything")
+        try JSONSerialization.data(withJSONObject: ["apps": ["craft-anything": record(photoVersion, "PortableZip", anything.path)]])
+            .write(to: more.appendingPathComponent("installed.json"))
+        let spaced = DeveloperBuilds.find(more)
+        try check(
+            spaced.map(\.name) == ["Craft Anything Nightly"] && spaced.map(\.craft) == ["CraftAnything"]
+                && spaced.first?.arguments == profile + [more.path + "/profiles/craft-anything", "--"],
+            "Craft Anything's developer build is named with its space, and takes its profile by the launcher's id; found \(spaced.map(\.name))")
+        let stamp = DeveloperBuilds.stamp(builds)
+        try Data("{\"apps\":{\"photocraft\":".utf8).write(to: builds.appendingPathComponent("installed.json"))
+        let damaged = DeveloperBuilds.find(builds)
+        try Data("[1,2,3]".utf8).write(to: builds.appendingPathComponent("installed.json"))
+        try check(
+            damaged.isEmpty && DeveloperBuilds.find(builds).isEmpty && !stamp.isEmpty && DeveloperBuilds.stamp(builds) != stamp,
+            "a damaged list, or one that is not the launcher's, means no developer builds, and a changed list has another stamp")
+        try list(good.merging(refused) { first, _ in first })
+        // The search for apps never takes a developer build for an app, as it would for one that runs or sits in the Dock.
+        let nightlyApp = photo.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        try check(
+            install.catalog.app(at: nightlyApp) == nil && AppCatalog(locations: []).app(at: nightlyApp)?.craft == "PhotoCraft"
+                && install.catalog.discover().map(\.url.path) == [stable.standardizedFileURL.path],
+            "an app inside the launcher's folder of developer builds is never an entry for Apply and Restore, though its bundle ID is PhotoCraft's nightly")
+        // A running build names its app by where the folder really is, which is another path when a folder on the way is a link.
+        let byLink = URL(fileURLWithPath: alias.path + "/apps/photocraft/PhotoCraft Nightly.app")
+        let fromOutside = URL(fileURLWithPath: inside.path + "/photocraft/PhotoCraft Nightly.app")
+        try check(
+            install.catalog.app(at: byLink) == nil && AppCatalog(locations: []).app(at: byLink)?.craft == "PhotoCraft"
+                && install.catalog.app(at: fromOutside) == nil && AppCatalog(locations: []).app(at: fromOutside)?.craft == "PhotoCraft",
+            "nor is it an entry when its path reaches the launcher's folder through a link, to the folder or into it")
+        // A Finder alias to the build in the Applications folder: discovery follows an alias to its app.
+        let shortcut = user.appendingPathComponent("PhotoCraft Nightly")
+        try URL.writeBookmarkData(
+            nightlyApp.bookmarkData(options: .suitableForBookmarkFile, includingResourceValuesForKeys: nil, relativeTo: nil), to: shortcut)
+        let unguarded = AppCatalog(locations: [(user, .personal), (all, .shared)]).discover()
+        try check(
+            unguarded.contains { $0.launchURL.lastPathComponent == "PhotoCraft Nightly.app" }
+                && install.catalog.discover().map(\.url.path) == [stable.standardizedFileURL.path],
+            "the search for apps follows a Finder alias to its app, and leaves out one that leads to a developer build")
+        // The teal pack is applied to the stable PhotoCraft.
+        let pack = Pack(id: "Checks/DevTeal", name: "DevTeal", author: "Checks", icons: ["PhotoCraft": teal, "FilmCraft": teal])
+        let store = AppIcons(install.state.appendingPathComponent("App Icons"))
+        let apps = install.catalog.discover()
+        let plan = store.review(apps: apps, pack: pack, scope: .shared, restore: false)
+        let result = try store.perform(plan, apps: apps, pack: pack)
+        guard !result.changed.isEmpty, result.errors.isEmpty else { throw Problem("the developer build fixture did not take the pack") }
+        let iconFile = nightlyApp.appendingPathComponent("Icon\r")
+        try check(
+            !fm.fileExists(atPath: iconFile.path) && !store.hasRecord(nightlyApp.standardizedFileURL.path),
+            "Apply puts no icon on a developer build")
+        // An earlier version took an open developer build for an app and gave it the pack's icon.
+        let earlier = AppCatalog(locations: [])
+        guard let mistaken = earlier.app(at: nightlyApp) else { throw Problem("the developer build fixture is not an app") }
+        let mistake = store.review(apps: [mistaken], pack: pack, scope: nil, restore: false)
+        let marked = try store.perform(mistake, apps: [mistaken], pack: pack)
+        guard marked.errors.isEmpty, fm.fileExists(atPath: iconFile.path), store.hasRecord(mistaken.url.path) else {
+            throw Problem("the developer build fixture did not take an icon the way an earlier version gave one")
+        }
+        _ = try updatePreferences(install.state) {
+            $0.defaultPaths.subtract(result.changed)
+            $0.noteApplied(plan, result, pack: pack)
+        }
+        let host = try startHost(install)
+        _ = await settled(host)
+        let cleaned = await waitUntil(45) { !fm.fileExists(atPath: iconFile.path) && !store.hasRecord(mistaken.url.path) }
+        try check(
+            cleaned && host.alertsShown == 0,
+            "an icon an earlier version put on a developer build is taken off again when BetterIcon starts, so ArtCraft Launcher opens the build again")
+        var opened: [DevBuild] = []
+        host.openDevBuild = { build, done in
+            opened.append(build)
+            done(nil)
+        }
+        func tiles() async -> [[String: Any]] {
+            await js(host, "model.apps.map(a => ({name: a.name, dev: Boolean(a.dev), id: a.id, image: a.image, hint: a.hint}))") as? [[String: Any]] ?? []
+        }
+        func names(_ rows: [[String: Any]], dev: Bool? = nil) -> [String] {
+            rows.filter { dev == nil || $0["dev"] as? Bool == dev }.compactMap { $0["name"] as? String }
+        }
+        _ = await jsUntil(host, "model.apps.filter(a => a.dev).length === 3", 15)
+        var rows = await tiles()
+        try check(
+            names(rows) == ["FilmCraft Nightly", "PhotoCraft", "PhotoCraft Nightly", "StencilCraft Nightly"]
+                && names(rows, dev: true) == ["FilmCraft Nightly", "PhotoCraft Nightly", "StencilCraft Nightly"] && host.devBuilds.count == 3,
+            "the Launcher shows the developer builds among the installed apps, each by its name; tiles \(names(rows))")
+        func row(_ name: String) -> [String: Any] { rows.first { $0["name"] as? String == name } ?? [:] }
+        let stencilArt = host.scheme.source(of: row("StencilCraft Nightly")["image"] as? String ?? "")
+        try check(
+            row("PhotoCraft Nightly")["image"] as? String == artLink(teal) && row("PhotoCraft")["image"] as? String == artLink(teal)
+                && row("FilmCraft Nightly")["image"] as? String == artLink(teal)
+                && stencilArt?.app == true && stencilArt?.url.lastPathComponent == "StencilCraft Nightly.app"
+                && row("PhotoCraft Nightly")["hint"] as? String == "PhotoCraft Nightly\nDeveloper build " + photoVersion,
+            "a developer build shows the applied pack's artwork for its app, its own icon when the pack has none for it, and its tile names its nightly version")
+        let pills = await js(host, """
+            (() => { const tiles = [...el('apps').children], dev = tiles.filter(t => t.classList.contains('dev'));
+              const inside = dev.every(t => { const p = t.querySelector('.devTag').getBoundingClientRect(), i = t.querySelector('img').getBoundingClientRect();
+                return p.width > 0 && p.left >= i.left && p.top >= i.top + i.height / 2 - 1 && p.right <= i.right && p.bottom <= i.bottom && p.right > i.left + i.width / 2; });
+              return dev.length === 3 && inside && !document.body.classList.contains('noDevTag')
+                && tiles.filter(t => !t.classList.contains('dev')).every(t => !t.querySelector('.devTag'))
+                && dev.every(t => t.querySelector('.devTag').textContent === 'dev'); })()
+            """) as? Bool
+        try check(pills == true, "only a developer build's tile has the pill, in its icon's lower right corner, and it is on until turned off")
+        _ = await js(host, """
+            (() => { const t = [...el('apps').children].find(t => t.getAttribute('aria-label') === 'PhotoCraft Nightly');
+              t.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX: 5, clientY: 5})); return true; })()
+            """)
+        let noMenu = await js(host, "el('menu').hidden && selected.apps === 'dev:photocraft'") as? Bool
+        try check(noMenu == true, "a developer build's tile has no icon menu: BetterIcon never gives a developer build an icon")
+        // The menu bar menu, captured instead of shown.
+        func menuItems() -> (launch: [NSMenuItem], tag: NSMenuItem?) {
+            var shown: NSMenu?
+            host.statusMenu { menu, _ in shown = menu }
+            let launch = shown?.items.first { $0.title == "Launch an ArtCraft app" }?.submenu?.items ?? []
+            return (launch, shown?.items.first { $0.title == "Show dev tag on developer builds" })
+        }
+        func choose(_ item: NSMenuItem?) { if let item, let action = item.action { NSApp.sendAction(action, to: item.target, from: item) } }
+        var menu = menuItems()
+        try check(
+            menu.launch.map(\.title) == ["FilmCraft Nightly", "PhotoCraft (shared)", "PhotoCraft Nightly", "StencilCraft Nightly"]
+                && menu.tag?.state == .on && menu.tag?.toolTip?.isEmpty == false
+                && menu.launch[2].toolTip == "Open this developer build, version \(photoVersion).",
+            "the menu bar's launch menu lists the developer builds as the Launcher does, and the menu offers the dev tag, checked")
+        choose(menu.tag)
+        let hidden = await jsUntil(host, "document.body.classList.contains('noDevTag') && [...document.querySelectorAll('.devTag')].every(p => getComputedStyle(p).display === 'none')", 10)
+        let offStatus = await statusText(host)
+        try check(
+            hidden && storedPrefs(install)?.devTag == false && host.prefs.appliedPack == pack.id
+                && offStatus == "Developer builds show no dev tag.",
+            "turning the dev tag off in the menu hides the pill and is saved with the other preferences")
+        menu = menuItems()
+        let unchecked = menu.tag?.state == .off
+        choose(menu.tag)
+        let back = await jsUntil(host, "!document.body.classList.contains('noDevTag')", 10)
+        let onStatus = await statusText(host)
+        try check(
+            unchecked && back && storedPrefs(install)?.devTag == true && onStatus == "Developer builds show the dev tag.",
+            "the menu shows the choice, and turning it on again brings the pill back")
+        // Developer builds can leave the Launcher and the launch menu altogether.
+        func shownItem() -> NSMenuItem? {
+            var captured: NSMenu?
+            host.statusMenu { menu, _ in captured = menu }
+            return captured?.items.first { $0.title == "Show developer builds in the Launcher" }
+        }
+        let shownFirst = shownItem()
+        try check(
+            shownFirst?.state == .on && shownFirst?.toolTip?.isEmpty == false && menuItems().tag?.isEnabled == true,
+            "the menu also offers to show developer builds in the Launcher, checked")
+        choose(shownFirst)
+        let devGone = await jsUntil(host, "model.apps.every(a => !a.dev)", 10)
+        let hiddenStatus = await statusText(host)
+        menu = menuItems()
+        try check(
+            devGone && storedPrefs(install)?.devBuilds == false && hiddenStatus == "Developer builds are hidden from the Launcher."
+                && menu.launch.map(\.title) == ["PhotoCraft (shared)"] && menu.tag?.isEnabled == false
+                && shownItem()?.state == .off && host.devBuilds.count == 3,
+            "turning it off takes the developer builds out of the Launcher and the launch menu and is saved, and the dev tag cannot be chosen meanwhile")
+        choose(shownItem())
+        let devBack = await jsUntil(host, "model.apps.filter(a => a.dev).length === 3", 10)
+        let shownStatus = await statusText(host)
+        menu = menuItems()
+        try check(
+            devBack && storedPrefs(install)?.devBuilds == true && shownStatus == "Developer builds are shown in the Launcher."
+                && menu.launch.map(\.title) == ["FilmCraft Nightly", "PhotoCraft (shared)", "PhotoCraft Nightly", "StencilCraft Nightly"]
+                && menu.tag?.isEnabled == true,
+            "turning it on again brings the developer builds back where they were")
+        func listing() -> [String] {
+            (fm.enumerator(atPath: builds.path)?.allObjects as? [String] ?? []).sorted()
+        }
+        let before = listing()
+        _ = await js(host, "send('launch', {id: 'dev:photocraft'}); true")
+        let started = await waitUntil(15) { opened.count == 1 }
+        let windowHidden = await waitUntil(5) { !host.window.isVisible }
+        try check(
+            started && windowHidden && opened.first?.opened.path == nightlyApp.path
+                && opened.first?.arguments == profile + [builds.path + "/profiles/photocraft", "--"] && host.alertsShown == 0,
+            "opening a developer build opens its app, as the launcher names it, with the launcher's profile for it, and hides the window; opened \(opened.map(\.opened.path))")
+        choose(menu.launch.first { $0.title == "FilmCraft Nightly" })
+        let menuStarted = await waitUntil(15) { opened.count == 2 }
+        try check(
+            menuStarted && opened.last?.id == "filmcraft" && opened.last?.arguments == profile + [builds.path + "/profiles/filmcraft", "--"],
+            "the menu bar's launch menu opens a developer build the same way")
+        try check(listing() == before, "BetterIcon writes nothing in the launcher's folder: the app makes its own profile")
+        // With the original icons, a developer build shows its own.
+        _ = try updatePreferences(install.state) { $0.appliedPack = Pack.defaults.id; $0.appliedArt = nil }
+        host.prefs.appliedPack = Pack.defaults.id
+        host.prefs.appliedArt = nil
+        // ArtCraft Launcher removes one while BetterIcon runs.
+        try list(good.filter { $0.key != "filmcraft" })
+        host.show()
+        _ = await jsUntil(host, "model.apps.filter(a => a.dev).length === 2", 15)
+        rows = await tiles()
+        let ownArt = host.scheme.source(of: row("PhotoCraft Nightly")["image"] as? String ?? "")
+        try check(
+            names(rows, dev: true) == ["PhotoCraft Nightly", "StencilCraft Nightly"] && ownArt?.app == true
+                && ownArt?.url.lastPathComponent == "PhotoCraft Nightly.app",
+            "opening the window shows the developer builds the launcher has now, each with its own icon while the original icons are in the Launcher")
+        try list([:])
+        menu = menuItems()
+        let none = await jsUntil(host, "model.apps.every(a => !a.dev)", 15)
+        try check(
+            menu.tag == nil && menu.launch.map(\.title) == ["PhotoCraft (shared)"] && none && host.devBuilds.isEmpty
+                && storedPrefs(install)?.devTag == true,
+            "opening the menu does too: with no developer build left it no longer offers the dev tag, and the saved choice stays")
+        retire([host])
+    }
     /// A copy of a release put into place with its resource forks and extended attributes, as a Finder copy keeps a
     /// custom icon, by another process.
     static func copyInstall(_ app: URL, with release: URL) throws {
@@ -5452,6 +5780,9 @@ import WebKit
         try await part("superseded downloads") { try supersededChecks(resources: resources, root: out.appendingPathComponent("superseded")) }
         try await part("leftover downloads") { try await leftoverChecks(resources: resources, root: out.appendingPathComponent("leftover")) }
         try await part("launcher artwork") { try await gridChecks(resources: resources, root: out.appendingPathComponent("grid")) }
+        try await part("developer builds") {
+            try await developerBuildChecks(resources: resources, root: out.appendingPathComponent("dev-builds"))
+        }
         try await part("new apps") { try await newAppChecks(resources: resources, root: out.appendingPathComponent("new-apps")) }
     }
     /// Run one group of checks. In soft mode a group that stops early is reported and the run goes on. With
