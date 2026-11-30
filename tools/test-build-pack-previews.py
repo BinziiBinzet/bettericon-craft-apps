@@ -118,6 +118,23 @@ class PackPreviewTests(unittest.TestCase):
         self.assertEqual(self.build(), "")
         self.assertCentre(PACK, RED)
 
+    def test_featured_app_can_use_an_uncataloged_png(self):
+        self.add(f"{PACK}/ArtCraftLauncher.png", solid(RED, "PNG"))
+        self.add(f"{PACK}/AniCraft.png", solid(GREEN, "PNG"))
+        self.add(f"{PACK}/CADCraft.png", solid(RED, "PNG"))
+        source = self.root / PACK / "png" / "StencilCraft.png"
+        source.parent.mkdir()
+        source.write_bytes(A16)
+        (self.previews / "featured-apps.tsv").write_text("Artist\tSolid\tStencilCraft\n", encoding="utf-8")
+        self.assertEqual(self.build(), "")
+        self.assertEqual(self.index()[0][4], "ArtCraftLauncher,AniCraft,StencilCraft")
+        self.assertCentre(PACK, BLUE, tile=2)
+
+        # When the app is added to the inventory, use its normal preferred artwork.
+        self.add(f"{PACK}/StencilCraft.webp", red_webp())
+        self.assertEqual(self.build(PACK), "")
+        self.assertCentre(PACK, RED, tile=2)
+
     def test_animated_webp_falls_back_to_png(self):
         # The PNG is green, a colour neither frame of A15 has, so the tile shows that the PNG was drawn.
         self.add(f"{PACK}/PhotoCraft.webp", A15)

@@ -1,23 +1,25 @@
 # OmegaDarling icon themes
 
-Skewd, Skewd on Squares and Veck each contain 21 app icons, including ArtCraft Launcher and StencilCraft. The nine earlier themes each contain 20 app icons, including the launcher.
+Each theme contains 21 app icons, including ArtCraft Launcher and StencilCraft. The nine animal themes use a glasswing butterfly for StencilCraft. Each wing frames openings like a stencil.
 
-| Theme | Example sheet |
-| --- | --- |
-| [Cardboard](Cardboard/) | [Preview](8.%20Cardboard.png) |
-| [Edgework](Edgework/) | [Preview](3.%20Edgework.png) |
-| [Foldmark](Foldmark/) | [Preview](4.%20Foldmark.png) |
-| [HyGel](HyGel/) | [Preview](1.%20HyGel.png) |
-| [Ink](Ink/) | [Preview](Ink.png) |
-| [Irridiant](Irridiant/) | [Preview](2.%20Irridiant.png) |
-| [KnivesAndFeathers](KnivesAndFeathers/) | [Preview](5.%20KnivesAndFeathers.png) |
-| [NegativeSpace](NegativeSpace/) | [Preview](7.%20NegativeSpace.png) |
-| [Pop](Pop/) | [Preview](Pop.png) |
-| [Skewd](Skewd/) | [Preview](Skewd.png) |
-| [Skewd on Squares](Skewd%20on%20Squares/) | [Preview](Skewd%20on%20Squares.png) |
-| [Veck](Veck/) | [Preview](Veck.png) |
+| Theme | Example sheet | App icon ZIP |
+| --- | --- | --- |
+| [Cardboard](Cardboard/) | [Preview](8.%20Cardboard.png) | [Download](Cardboard/Cardboard.zip?raw=1) |
+| [Edgework](Edgework/) | [Preview](3.%20Edgework.png) | [Download](Edgework/Edgework.zip?raw=1) |
+| [Foldmark](Foldmark/) | [Preview](4.%20Foldmark.png) | [Download](Foldmark/Foldmark.zip?raw=1) |
+| [HyGel](HyGel/) | [Preview](1.%20HyGel.png) | [Download](HyGel/HyGel.zip?raw=1) |
+| [Ink](Ink/) | [Preview](Ink.png) | [Download](Ink/Ink.zip?raw=1) |
+| [Irridiant](Irridiant/) | [Preview](2.%20Irridiant.png) | [Download](Irridiant/Irridiant.zip?raw=1) |
+| [Knives and Feathers](KnivesAndFeathers/) | [Preview](5.%20KnivesAndFeathers.png) | [Download](KnivesAndFeathers/KnivesAndFeathers.zip?raw=1) |
+| [Negative Space](NegativeSpace/) | [Preview](7.%20NegativeSpace.png) | [Download](NegativeSpace/NegativeSpace.zip?raw=1) |
+| [Pop](Pop/) | [Preview](Pop.png) | [Download](Pop/Pop.zip?raw=1) |
+| [Skewd](Skewd/) | [Preview](Skewd.png) | [Download](Skewd/Skewd.zip?raw=1) |
+| [Skewd on Squares](Skewd%20on%20Squares/) | [Preview](Skewd%20on%20Squares.png) | [Download](Skewd%20on%20Squares/Skewd%20on%20Squares.zip?raw=1) |
+| [Veck](Veck/) | [Preview](Veck.png) | [Download](Veck/Veck.zip?raw=1) |
 
-Edgework and Foldmark include editable SVG sources and approved full-resolution PNGs. BetterIcon 1.26.3 downloads the 20 recognized app icons in each of those two themes as SVG. Veck includes editable SVGs and full-resolution PNGs for both apps and documents. The other themes use full-resolution PNGs. CADCraft uses the ant mascot in the nine earlier themes.
+BetterIcon 1.30.1 imports the 20 apps it recognizes from each ZIP. For manual use, extract `StencilCraft.png` from the ZIP. Refresh the catalog in **Manage Icons** to see the glasswing in the animal packs’ hover previews.
+
+Edgework and Foldmark include editable SVG sources and full-resolution PNGs. Veck includes editable SVGs and full-resolution PNGs for both apps and documents. Editable glasswing artwork is also available for Ink, Negative Space, and Pop. CADCraft uses the ant mascot in all nine animal themes.
 
 - Edgework [SVG sources](Edgework/svg/) and [PNG exports](Edgework/png/)
 - Foldmark [SVG sources](Foldmark/svg/) and [PNG exports](Foldmark/png/)
