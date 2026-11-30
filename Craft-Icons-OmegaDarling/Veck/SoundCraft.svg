@@ -3,15 +3,15 @@
 <desc id="desc">Three staggered faders and a bank of meter lights on a rounded turquoise mixing console.</desc>
 <defs><linearGradient id="main" x1="0%" y1="0%" x2="85%" y2="100%"><stop offset="0%" stop-color="#77F5E7"/><stop offset="30%" stop-color="#28D4D7"/><stop offset="68%" stop-color="#14A9C4"/><stop offset="100%" stop-color="#167DAD"/></linearGradient><linearGradient id="light" x1="0%" y1="0%" x2="85%" y2="100%"><stop offset="0%" stop-color="#C7FFF2"/><stop offset="52%" stop-color="#53DDDE"/><stop offset="100%" stop-color="#30B3C7"/></linearGradient><linearGradient id="ink" x1="0%" y1="0%" x2="85%" y2="100%"><stop offset="0%" stop-color="#13465E"/><stop offset="100%" stop-color="#153B50"/></linearGradient><linearGradient id="deep" x1="0%" y1="0%" x2="85%" y2="100%"><stop offset="0%" stop-color="#167DAD"/><stop offset="62%" stop-color="#13465E"/><stop offset="100%" stop-color="#153B50"/></linearGradient><linearGradient id="paper" x1="0%" y1="0%" x2="85%" y2="100%"><stop offset="0%" stop-color="#FFFEF5"/><stop offset="67%" stop-color="#F9EED9"/><stop offset="100%" stop-color="#E3D1BD"/></linearGradient>
   <linearGradient id="veck-plate-face" x1="0%" y1="0%" x2="85%" y2="100%">
-    <stop offset="0" stop-color="#eaf5f7"/><stop offset=".48" stop-color="#cee5eb"/><stop offset="1" stop-color="#a5cfdd"/>
+    <stop offset="0" stop-color="#243f54"/><stop offset=".48" stop-color="#193143"/><stop offset="1" stop-color="#102635"/>
   </linearGradient>
   <linearGradient id="veck-plate-edge" x1="0%" y1="0%" x2="65%" y2="100%">
-    <stop offset="0" stop-color="#90b0c1"/><stop offset=".58" stop-color="#90b0c1"/><stop offset="1" stop-color="#5a8ca0"/>
+    <stop offset="0" stop-color="#253c51"/><stop offset=".58" stop-color="#253c51"/><stop offset="1" stop-color="#0a1d2a"/>
   </linearGradient>
 </defs>
   <g id="veck-rounded-square">
     <rect x="4" y="4" width="120" height="120" rx="27" fill="url(#veck-plate-edge)"/>
-    <rect x="4.85" y="4.65" width="118.3" height="116.8" rx="26.15" fill="#f1fafb"/>
+    <rect x="4.85" y="4.65" width="118.3" height="116.8" rx="26.15" fill="#4a647a"/>
     <rect x="5.1" y="6" width="117.8" height="115.45" rx="25.85" fill="url(#veck-plate-face)"/>
   </g>
   <g id="veck-foreground" transform="translate(9.92 8.95) scale(.845)">
