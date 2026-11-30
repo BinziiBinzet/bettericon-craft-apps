@@ -6,7 +6,7 @@
 - A developer build shows the applied pack's artwork for its app, with a small **dev** pill at the lower right of its icon. The pill is on by default. To hide it, right-click the tray icon and clear **Show dev tag on developer builds**. To keep developer builds out of the Launcher altogether, clear **Show developer builds in the Launcher** in the same menu.
 - macOS and Linux show developer builds the same way, with the same pill, and the same item in the menu bar menu and the tray menu. On Linux, ArtCraft Launcher installs a developer build as a Flatpak or a system package where it can. Such a build's own menu entry gets the pill, and BetterIcon starts it as the launcher does, so it opens with the same settings from either place.
 - macOS: BetterIcon no longer takes a developer build that is open or in the Dock for an app to give an icon to. An icon on it breaks the signature ArtCraft Launcher checks, so the launcher stopped opening that build. An icon an earlier version put on one is taken off when this version starts.
-- The pack list that ships with BetterIcon now includes **Skewd by OmegaDarling**, with app icons and matching document icons. Earlier versions list it after **Refresh available icon packs**.
+- The pack list that ships with BetterIcon now includes three new styles by OmegaDarling: **Skewd**, **Skewd on Squares** and **Veck**, each with app icons and matching document icons. Earlier versions list them after **Refresh available icon packs**.
 
 ## 1.30.1 - 2026-11-29
 
