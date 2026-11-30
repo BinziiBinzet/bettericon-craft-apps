@@ -1,6 +1,10 @@
 "use strict";
 
 let packAnchor, hoverRow, hoverTimer, hoverToken = 0, pointerPosition;
+// While a list is open: the strip of each row whose preview came, and whether one has been shown. A row seen before
+// then needs no lookup, and once a preview is showing the next row waits 60 ms instead of 180.
+let previewURLs = new Map(), previewShown = false;
+const previewKey = row => row.dataset.group + "\n" + row.dataset.id;
 
 // The default pack keeps each app's own icons. In the file type list it keeps each file type's own.
 function packTitle(pack, group) {
@@ -18,10 +22,12 @@ function setPackButtons(state) {
     button.replaceChildren(label);
   }
 }
-function clearPackHover() {
+// keep leaves the shown strip in place, for one that will take its place at once.
+function clearPackHover(keep = false) {
   clearTimeout(hoverTimer);
   hoverToken++;
   hoverRow = null;
+  if (keep) return;
   const image = el("hoverPreview");
   image.onload = null;
   image.hidden = true;
@@ -32,24 +38,33 @@ function closePackPicker(focus = false) {
   if (!list || list.hidden) return;
   list.hidden = true;
   clearPackHover();
+  previewURLs = new Map();
+  previewShown = false;
   pointerPosition = null;
   packAnchor.setAttribute("aria-expanded", "false");
   if (focus) packAnchor.focus();
 }
 function requestPackPreview(row) {
   if (row === hoverRow) return;
-  clearPackHover();
+  const known = row && row.dataset.preview === "true" ? previewURLs.get(previewKey(row)) : undefined;
+  // A strip seen before takes the last one's place at once. Otherwise the last row's artwork never stands beside this
+  // row, and goes as the pointer arrives.
+  clearPackHover(Boolean(known) && previewShown);
   if (!row) return;
   hoverRow = row;
   if (row.dataset.preview !== "true") return;
   const token = hoverToken;
-  hoverTimer = setTimeout(() => send("previewPack", { id: row.dataset.id, token, group: row.dataset.group }), 180);
+  if (known && previewShown) { packPreview(row.dataset.id, token, known); return; }
+  hoverTimer = setTimeout(() => known ? packPreview(row.dataset.id, token, known)
+    : send("previewPack", { id: row.dataset.id, token, group: row.dataset.group }), previewShown ? 60 : 180);
 }
 function packPreview(id, token, url) {
   if (token !== hoverToken || !hoverRow || hoverRow.dataset.id !== id || el("packOptions").hidden) return;
+  previewURLs.set(previewKey(hoverRow), url);
   const image = el("hoverPreview");
   image.onload = () => {
     if (token !== hoverToken || !hoverRow || !image.naturalWidth) return;
+    previewShown = true;
     const list = el("packOptions").getBoundingClientRect(), row = hoverRow.getBoundingClientRect();
     let left = list.right + 5, top = row.top;
     if (left + image.offsetWidth > innerWidth || left + 214 > innerWidth) {
@@ -64,7 +79,9 @@ function packPreview(id, token, url) {
     image.style.top = Math.max(4, Math.min(top, innerHeight - 78)) + "px";
     image.hidden = false;
   };
-  image.src = url;
+  // The same address again raises no load event.
+  if (image.getAttribute("src") === url && image.complete && image.naturalWidth) image.onload();
+  else image.src = url;
 }
 function openPackPicker(group) {
   const anchor = el(group === "files" ? "filePacks" : "packs"), list = el("packOptions");

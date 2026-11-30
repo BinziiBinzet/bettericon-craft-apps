@@ -1,5 +1,14 @@
 # Windows installer changelog
 
+## 1.30.1 - 2026-11-29
+
+- Returning to an icon pack you have seen is immediate. BetterIcon keeps the artwork it has decoded, up to 64 MB, rather than reading every file again: on a test PC a 96-icon file type pack came back in about 60 ms instead of 1.9 seconds, and a 20-icon app pack in about 35 ms instead of 0.6 seconds. Choosing a pack also no longer redraws the Launcher or the other preview.
+- The loading bar is drawn over the bottom of the window, so the page no longer moves when it appears, and it appears only when loading takes longer than 150 ms.
+- Dragging the icon size slider no longer stalls the window when it passes 128, 256 or 512 pixels. The icons follow the slider at once, and sharper artwork is read, and the size saved, when you let go.
+- Hover previews in the pack lists and the tray menu: a preview stored on this PC is prepared while the pointer rests on its row. Once one is showing, the next row's comes after 60 ms instead of 175, and a preview shown before appears at once, without the window blinking. A preview that has to be downloaded still waits the full pause.
+- **Apply icons** and **Restore** no longer start a separate background step afterwards just to read the list of apps again, which took about 4 seconds.
+- macOS and Linux get the same loading bar and faster hover previews. Arrow keys no longer redraw the whole Launcher, and Ctrl+scroll zoom saves the size once you stop scrolling. On Linux, returning to a pack takes about 15 ms instead of 50–75 ms, and choosing a pack updates only that pack. On the Mac, BetterIcon checks each downloaded WebP file once per session, and the search for apps after Apply runs in the background.
+
 ## 1.30.0 - 2026-11-24
 
 - BetterIcon recognizes artwork for all 96 listed file extensions. All nine OmegaDarling file type packs now include 96 designs, including separate GLB, glTF, and OBJ art. Older packs still cover the extensions of their original file groups.

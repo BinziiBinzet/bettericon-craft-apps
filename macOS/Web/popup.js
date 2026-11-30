@@ -39,11 +39,17 @@ function requestTab(name) {
 }
 function reset(pageName) {
   if (activeDialog()) return;
+  // Opening the window rebuilds the grids only when a filter or a selection has to go.
+  const changed = prefix !== "" || selected.apps !== "" || selected.preview !== "";
   prefix = "";
   selected.apps = "";
   selected.preview = "";
   tab(pageName || "launcher");
-  if (model) grids();
+  if (model && changed) grids();
+  else {
+    highlightHoveredApp(null);
+    pressApp(null);
+  }
 }
 function iconURL(base, size) {
   return base + "?size=" + Math.min(4096, Math.round(size * window.devicePixelRatio));
@@ -405,11 +411,17 @@ function packUpdateCount(count) {
     text("packUpdateDescription", "");
   }
 }
+// The bar appears only once an operation has lasted 150 ms, so a quick pack change finishes without it. It goes in the
+// same frame as the update that usually follows.
+let busyTimer = 0;
 function busy(message) {
   working = Boolean(message);
   el("refreshPacks").disabled = working;
-  el("busy").hidden = !working;
-  el("busy").firstElementChild.textContent = message || "";
+  clearTimeout(busyTimer);
+  if (working) {
+    el("busy").firstElementChild.textContent = message;
+    if (el("busy").hidden) busyTimer = setTimeout(() => { if (working) el("busy").hidden = false; }, 150);
+  } else requestAnimationFrame(() => { if (!working) el("busy").hidden = true; });
   for (const section of [el("launcher"), el("manage"), document.querySelector("nav"), el("offer"), el("loginNotice")])
     section.inert = working;
   for (const dialog of document.querySelectorAll("dialog[open]")) dialog.inert = working;
@@ -601,7 +613,11 @@ document.addEventListener("keydown", (e) => {
             ),
           );
     selected[id] = items[i].id;
-    grid(id, items);
+    // The tiles stay; only their selection changes. A grid that no longer matches the list is built again.
+    const tiles = el(id).children;
+    if (tiles.length === items.length && items.every((item, n) => tiles[n].dataset.key === item.id))
+      for (const tile of tiles) tile.setAttribute("aria-selected", String(tile.dataset.key === selected[id]));
+    else grid(id, items);
     el(id).children[i].scrollIntoView({ block: "nearest", inline: "nearest" });
   } else if (page !== "launcher") return;
   else if (e.key === "Enter" && i >= 0) send("launch", { id: items[i].id });
@@ -620,7 +636,8 @@ document.addEventListener("keydown", (e) => {
   } else return;
   e.preventDefault();
 });
-let zoomAt = 0;
+let zoomAt = 0,
+  zoomTimer = 0;
 el("launcher").addEventListener(
   "wheel",
   (e) => {
@@ -628,9 +645,11 @@ el("launcher").addEventListener(
     e.preventDefault();
     if (Date.now() - zoomAt < 65 || !e.deltaY) return;
     zoomAt = Date.now();
-    send("size", {
-      value: Math.min(model.maxSize, Math.max(24, model.prefs.size + (e.deltaY < 0 ? 8 : -8))),
-    });
+    // As while the slider is dragged, the grid follows at once. The size is saved, and the artwork drawn at it, once
+    // the wheel has stopped.
+    size(Math.min(model.maxSize, Math.max(24, model.prefs.size + (e.deltaY < 0 ? 8 : -8))));
+    clearTimeout(zoomTimer);
+    zoomTimer = setTimeout(() => send("size", { value: model.prefs.size }), 250);
   },
   { passive: false },
 );

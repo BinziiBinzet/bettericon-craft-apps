@@ -233,6 +233,10 @@ class Popup:
         probe.set_visual(screen.get_rgba_visual())
         probe.get_style_context().add_provider(TRANSPARENT, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         probe.add_events(Gdk.EventMask.POINTER_MOTION_MASK)
+        # With the pointer at rest no motion event comes, but once the probe is up the X server learns where the
+        # pointer is. A position that differs from the one it had is that place: the window need not wait out the
+        # 150 ms. A pointer still where the X server last saw it waits as before.
+        _, last_x, last_y = pointer.get_position()
 
         def finish(position=None):
             if self.probe is not probe:
@@ -256,12 +260,23 @@ class Popup:
             finish()
             return False
 
+        def learned():
+            if self.probe is not probe:
+                return False
+            _, x, y = pointer.get_position()
+            if (x, y) == (last_x, last_y):
+                return True
+            GLib.source_remove(timer)
+            finish((x, y))
+            return False
+
         probe.connect("motion-notify-event", moved)
         timer = GLib.timeout_add(150, expired)
         # One pixel short of each edge, so the compositor does not treat it as a fullscreen window.
         probe.move(left + 1, top + 1)
         probe.resize(max(1, right - left - 2), max(1, bottom - top - 2))
         probe.show()
+        GLib.timeout_add(10, learned)
 
     def open(self, source="launcher", tray_rect=None, orientation=None):
         if self.modal or self.native:

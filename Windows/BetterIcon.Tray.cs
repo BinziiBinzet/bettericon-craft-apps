@@ -265,6 +265,9 @@ namespace BetterIcon.Tray
         // In fixture mode, copies of downloaded packs that an earlier update left on disk are removed after start only when
         // this is set: the milliseconds after start, and between tries while BetterIcon is busy.
         public int? PackSweepDelay { get; set; }
+        // Outside the fixtures the loading bar waits 150 ms before it appears. In fixture mode it appears at once unless
+        // this sets the wait in milliseconds.
+        public int? LoadingIndicatorDelay { get; set; }
         public string InstallerBusyFile { get; set; }
         public string InstallerLogFile { get; set; }
         // Fixture mode never starts an elevated helper: "Cancel" (the default) or "Allow" stands in for Windows' answer.
@@ -600,8 +603,11 @@ namespace BetterIcon.Tray
         readonly LauncherGridView apps;
         readonly List<ListViewItem> appTiles = new List<ListViewItem>();
         readonly List<Bitmap> appArtwork = new List<Bitmap>();
-        sealed class ArtworkSource { public string Path; public int Index, MaximumSize; }
+        // Stamp names the file with its size and modification time (ThumbnailCache.Stamp), or is null when it can't be read.
+        sealed class ArtworkSource { public string Path, Stamp; public int Index, MaximumSize; }
         readonly List<ArtworkSource> appSources = new List<ArtworkSource>();
+        // Decoded artwork kept across pack changes and redraws of the grids, 64 MB at most.
+        readonly ThumbnailCache thumbnails = new ThumbnailCache(64L * 1024 * 1024);
         bool renderingArtwork;
         readonly Label filterHint = new Label();
         readonly LinkLabel launcherShortcut = new LinkLabel();
@@ -651,6 +657,7 @@ namespace BetterIcon.Tray
             themes.EnablePreviews(previewStore); fileThemes.EnablePreviews(previewStore, true);
             trayHover = new PackHoverPreview(previewStore, this);
             trayMenu.Closed += delegate { trayHover.Clear(); };
+            trayMenu.Opening += delegate { trayHover.WarmUp(); };
             library = new PackLibrary(Path.Combine(state, "packs"));
             if (fixture != null) fixtureLog = Path.Combine(state, "tray-events.jsonl");
             try { if (File.Exists(preferencesPath)) preferences = new JavaScriptSerializer().Deserialize<Preferences>(File.ReadAllText(preferencesPath)) ?? preferences; } catch (Exception) { }
@@ -743,7 +750,7 @@ namespace BetterIcon.Tray
         {
             if (disposing && trayHover != null) trayHover.Dispose();
             if (disposing && runningTaskbarIcons != null) runningTaskbarIcons.Dispose();
-            if (disposing) { packCheckTimer.Dispose(); if (packSweepTimer != null) packSweepTimer.Dispose(); StopUpdateWatch(); DisposeRoundedWindow(); if (hotkey != null) hotkey.Dispose(); DisposeAppearance(); ClearAppArtwork(); ClearPackArtwork(); ClearFileArtwork(); }
+            if (disposing) { packCheckTimer.Dispose(); if (packSweepTimer != null) packSweepTimer.Dispose(); loadingDelay.Dispose(); StopUpdateWatch(); DisposeRoundedWindow(); if (hotkey != null) hotkey.Dispose(); DisposeAppearance(); ClearAppArtwork(); ClearPackArtwork(); ClearFileArtwork(); thumbnails.Clear(); }
             base.Dispose(disposing);
         }
 
@@ -1077,6 +1084,17 @@ namespace BetterIcon.Tray
         static extern bool DestroyIcon(IntPtr icon);
         internal static Bitmap Thumbnail(string path, Icon fallback, int size = 48, int iconIndex = 0)
         {
+            return TryThumbnail(path, size, iconIndex) ?? FallbackThumbnail(fallback, size);
+        }
+        static Bitmap FallbackThumbnail(Icon fallback, int size)
+        {
+            Bitmap image = new Bitmap(size, size);
+            using (Graphics canvas = Graphics.FromImage(image)) canvas.DrawIcon(fallback, new Rectangle(0, 0, size, size));
+            return image;
+        }
+        // Null when the file can't be read as artwork.
+        static Bitmap TryThumbnail(string path, int size, int iconIndex)
+        {
             Bitmap image = new Bitmap(size, size);
             try {
                 if (String.IsNullOrEmpty(path) || !File.Exists(path)) throw new IOException();
@@ -1103,11 +1121,55 @@ namespace BetterIcon.Tray
                     float width = source.Width * ratio, height = source.Height * ratio;
                     canvas.DrawImage(source, (size-width)/2, (size-height)/2, width, height);
                 }
+                return image;
             }
-            catch (Exception) { using (Graphics canvas = Graphics.FromImage(image)) canvas.DrawIcon(fallback, new Rectangle(0, 0, size, size)); }
+            catch (Exception) { image.Dispose(); return null; }
+        }
+        // Artwork decoded at one of the cache sizes, from the thumbnail cache when the same file was decoded at that size
+        // before. Artwork that can't be read shows the fallback icon and is not kept.
+        static Bitmap CachedThumbnail(ThumbnailCache cache, ArtworkSource source, Icon fallback, int size)
+        {
+            string key = ThumbnailCache.Key(source.Stamp, source.Index, size);
+            Bitmap image = cache.Find(key);
+            if (image != null) return image;
+            image = TryThumbnail(source.Path, size, source.Index);
+            if (image == null) return FallbackThumbnail(fallback, size);
+            cache.Keep(key, image);
             return image;
         }
+        // Artwork is decoded at 128, 256, 512 or more pixels, the first of these at or above the icon size, and never above
+        // the artwork's own size.
+        static int DecodedSize(int iconSize, ArtworkSource source)
+        {
+            int size = 128; while (size < iconSize) size *= 2;
+            return Math.Min(size, source.MaximumSize);
+        }
         static string PreviewPath(ThemeIcon artwork) { return String.IsNullOrEmpty(artwork.PreviewPath) ? artwork.Path : artwork.PreviewPath; }
+        // A file's description is kept with its stamp, so describing a pack again opens no file that hasn't changed.
+        static ArtworkSource DescribeCachedArtwork(ThumbnailCache cache, string path, int index)
+        {
+            path = path ?? "";
+            string stamp = ThumbnailCache.Stamp(path);
+            int side;
+            if (cache.TryGetSide(ThumbnailCache.Key(stamp, index, 0), out side)) return new ArtworkSource { Path = path, Stamp = stamp, Index = index, MaximumSize = side };
+            ArtworkSource source = DescribeArtwork(path, index);
+            source.Stamp = stamp;
+            cache.KeepSide(ThumbnailCache.Key(stamp, index, 0), source.MaximumSize);
+            return source;
+        }
+        // The PNG header (signature, then the IHDR chunk) gives the artwork's size without decoding it.
+        static int PngSide(string path)
+        {
+            byte[] header = new byte[24];
+            using (FileStream stream = File.OpenRead(path)) if (stream.Read(header, 0, header.Length) != header.Length) throw new IOException("Truncated PNG.");
+            byte[] signature = { 137, 80, 78, 71, 13, 10, 26, 10 };
+            for (int i = 0; i < signature.Length; i++) if (header[i] != signature[i]) throw new IOException("Not a PNG file.");
+            if (header[12] != 'I' || header[13] != 'H' || header[14] != 'D' || header[15] != 'R') throw new IOException("Invalid PNG header.");
+            int width = (header[16] << 24) | (header[17] << 16) | (header[18] << 8) | header[19];
+            int height = (header[20] << 24) | (header[21] << 16) | (header[22] << 8) | header[23];
+            if (width <= 0 || height <= 0) throw new IOException("Invalid PNG size.");
+            return Math.Max(width, height);
+        }
         static ArtworkSource DescribeArtwork(string path, int index)
         {
             path = path ?? "";
@@ -1115,7 +1177,7 @@ namespace BetterIcon.Tray
             try {
                 string extension = Path.GetExtension(path).ToLowerInvariant();
                 if (extension == ".svg") maximum = Preferences.MaximumIconSize;
-                else if (extension == ".png") using (Image source = Image.FromFile(path)) maximum = Math.Max(source.Width, source.Height);
+                else if (extension == ".png") maximum = PngSide(path);
                 else if (extension == ".webp") { int side = WebpArtwork.Side(path); maximum = side > 0 ? side : 128; }
                 else if (extension == ".ico") using (BinaryReader reader = new BinaryReader(File.OpenRead(path))) {
                     if (reader.ReadUInt16() == 0 && reader.ReadUInt16() == 1) {
@@ -1138,15 +1200,16 @@ namespace BetterIcon.Tray
         }
         void AddArtwork(List<Bitmap> images, List<ArtworkSource> sources, string path, int index)
         {
-            sources.Add(DescribeArtwork(path, index)); images.Add(Thumbnail(path, Icon, 128, index));
+            // Read straight at the size the grids show, rather than at 128 px and again larger.
+            ArtworkSource source = DescribeCachedArtwork(thumbnails, path, index);
+            sources.Add(source); images.Add(CachedThumbnail(thumbnails, source, Icon, DecodedSize(preferences.IconSize, source)));
         }
         void EnsureArtworkSize(List<Bitmap> images, List<ArtworkSource> sources, int size)
         {
-            int requested = 128; while (requested < size) requested *= 2;
             for (int i = 0; i < images.Count; i++) {
-                int needed = Math.Min(requested, sources[i].MaximumSize);
+                int needed = DecodedSize(size, sources[i]);
                 if (images[i].Width >= needed) continue;
-                Bitmap replacement = Thumbnail(sources[i].Path, Icon, needed, sources[i].Index);
+                Bitmap replacement = CachedThumbnail(thumbnails, sources[i], Icon, needed);
                 images[i].Dispose(); images[i] = replacement;
             }
         }
@@ -1220,13 +1283,15 @@ namespace BetterIcon.Tray
             }
             finally { apps.EndUpdate(); }
         }
-        void ResizeAppIcons()
+        // keepArtwork shows the artwork at hand at the new size, while the icon size slider is dragged; larger artwork is
+        // read once it is let go.
+        void ResizeAppIcons(bool keepArtwork = false)
         {
             ListViewItem selected = apps.SelectedItems.Count == 1 ? apps.SelectedItems[0] : null;
             int size = preferences.IconSize;
             apps.BeginUpdate();
             try {
-                EnsureArtworkSize(appArtwork, appSources, size);
+                if (!keepArtwork) EnsureArtworkSize(appArtwork, appSources, size);
                 apps.SetArtwork(appArtwork, size);
                 FilterApps();
                 if (selected != null && apps.Items.Contains(selected)) {
@@ -1433,6 +1498,7 @@ namespace BetterIcon.Tray
             string theme = selected.Id, scope = ChooseShortcutScope(false);
             if (scope == null) { status.Text = "Cancelled. No icons changed."; return; }
             bool refresh = false;
+            AppEntry[] fresh = null;
             SetBusy(true, "Preparing a preview. No icons changed yet...");
             try {
                 await WaitForReconcile();
@@ -1443,18 +1509,20 @@ namespace BetterIcon.Tray
                     (scope == "AllUsers" ? "Windows will request administrator access. " : "") + "Missing or ambiguous artwork is skipped.";
                 if (!Review("Review icon changes", note, preview.Plan.Select(p => new[] { p.Status == "Ready" && ChangedOutside(p.Change) ? "Changed" : p.Status, p.Shortcut, p.Reason }), count > 0, "Apply theme")) { status.Text = "Cancelled. No icons changed."; return; }
                 status.Text = "Applying theme...";
-                WorkerReply result = await worker.Run(new WorkerRequest { Action = "Apply", Theme = theme, Scope = scope, ExpectedPlan = preview.Plan }, scope == "AllUsers" && !IsAdministrator());
+                bool elevated = scope == "AllUsers" && !IsAdministrator();
+                WorkerReply result = await worker.Run(new WorkerRequest { Action = "Apply", Theme = theme, Scope = scope, ExpectedPlan = preview.Plan }, elevated);
                 // The Launcher adopts a pack once Windows has accepted it for at least one shortcut.
                 if (result.Results.Any(r => r.Status == "Applied" || r.Status == "Unchanged")) RememberAppliedTheme(selected);
                 ForgetReapplyItems(scope, result.Results, "Applied", "Unchanged");
                 RememberOwnWrites(result.Results, false);
                 if (scope == "AllUsers") SharedScopeChanged();
                 RememberRestoredShortcuts(result.Results, false); refresh = true;
+                if (!elevated) fresh = result.Apps;
                 ShowResults(result.Results, "Theme applied");
             }
             catch (Exception error) { Report(error); }
             finally { SetBusy(false, null); }
-            if (refresh) await RefreshAfterChange();
+            if (refresh) await RefreshAfterChange(fresh);
         }
         // Keep successful per-shortcut defaults visible in the launcher across restarts.
         // A later successful pack application replaces only the affected overrides.
@@ -1468,9 +1536,21 @@ namespace BetterIcon.Tray
             }
             preferences.DefaultShortcuts = defaults.OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToArray(); SavePreferences();
         }
-        async Task RefreshAfterChange()
+        // apps: the shortcuts as the worker that changed them listed them afterwards. Without that list (an elevated worker may
+        // run under another account), the catalog is read again.
+        async Task RefreshAfterChange(AppEntry[] apps = null)
         {
             string message = status.Text;
+            if (apps != null && catalog != null && !IsDisposed && !Disposing) {
+                catalog.Apps = apps;
+                if (fixtureLog == null) {
+                    if (runningTaskbarIcons == null) runningTaskbarIcons = new RunningTaskbarIcons();
+                    runningTaskbarIcons.Update(catalog.Apps);
+                }
+                // The pack now applied, drawn mostly from the thumbnail cache.
+                RenderSelection(); RebuildTrayMenu();
+                return;
+            }
             await RefreshCatalog();
             status.Text = message;
         }
@@ -1478,6 +1558,7 @@ namespace BetterIcon.Tray
         {
             if (busy) return;
             bool refresh = false;
+            AppEntry[] fresh = null;
             string scope = ChooseShortcutScope(true, application);
             if (scope == null) { status.Text = "Cancelled. No icons changed."; return; }
             SetBusy(true, "Checking original shortcut backups...");
@@ -1503,17 +1584,19 @@ namespace BetterIcon.Tray
                 string note = "Restore " + (application == null ? "all original ArtCraft shortcuts" : "only " + application + " shortcuts") + " in " + (scope == "AllUsers" ? "shared locations (administrator access required)." : "your locations.") + (fixtureLog != null ? " Test shortcuts only." : "") + "\r\nLater user edits and app updates are preserved. Backups and icon files remain available for recovery.";
                 if (!Review("Review restoration", note, preview.Results.Select(r => new[] { r.Status, r.Shortcut, r.Message }), true, "Restore original icons")) { status.Text = "Cancelled. No icons changed."; return; }
                 status.Text = "Restoring original icons...";
-                WorkerReply result = await worker.Run(new WorkerRequest { Action = "Restore", Scope = scope, Application = application, ExpectedStateHash = preview.StateHash }, scope == "AllUsers" && !IsAdministrator());
+                bool elevated = scope == "AllUsers" && !IsAdministrator();
+                WorkerReply result = await worker.Run(new WorkerRequest { Action = "Restore", Scope = scope, Application = application, ExpectedStateHash = preview.StateHash }, elevated);
                 if (application == null && result.Results.Any(r => r.Status == "Restored")) RememberAppliedTheme(null);
                 ForgetReapplyItems(scope, result.Results, "Restored");
                 RememberOwnWrites(result.Results, false);
                 if (scope == "AllUsers") SharedScopeChanged();
                 RememberRestoredShortcuts(result.Results, true); refresh = true;
+                if (!elevated) fresh = result.Apps;
                 ShowResults(result.Results, "Original icons restored");
             }
             catch (Exception error) { Report(error); }
             finally { SetBusy(false, null); }
-            if (refresh) await RefreshAfterChange();
+            if (refresh) await RefreshAfterChange(fresh);
         }
         void ShowResults(ResultItem[] results, string success)
         {

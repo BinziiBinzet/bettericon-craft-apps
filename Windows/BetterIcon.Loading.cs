@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Imaging;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -9,6 +11,110 @@ using System.Windows.Forms;
 
 namespace BetterIcon.Tray
 {
+    // Pack artwork decoded at the sizes the grids use, kept across pack changes: returning to a pack shows it without
+    // decoding its files again. An entry names the file with its size and modification time, so a changed or updated
+    // file is decoded again. Callers get their own copy of each image. Once the kept images pass the limit, the least
+    // recently used go first. Safe to use from the window thread and the thread pool at once.
+    sealed class ThumbnailCache
+    {
+        sealed class Entry { public string Key; public Bitmap Image; public long Bytes; }
+        readonly object gate = new object();
+        readonly Dictionary<string, LinkedListNode<Entry>> images = new Dictionary<string, LinkedListNode<Entry>>(StringComparer.OrdinalIgnoreCase);
+        readonly LinkedList<Entry> recent = new LinkedList<Entry>();
+        // The largest size each file's artwork offers, as LauncherForm.DescribeArtwork found it.
+        readonly Dictionary<string, int> sides = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        readonly long limit;
+        long bytes;
+        public ThumbnailCache(long limitBytes) { limit = limitBytes; }
+        // The file's full path, length and last write time, or null when it isn't there or can't be read.
+        public static string Stamp(string path)
+        {
+            if (String.IsNullOrEmpty(path)) return null;
+            try {
+                FileInfo file = new FileInfo(path);
+                if (!file.Exists) return null;
+                return file.FullName + "|" + file.Length.ToString(CultureInfo.InvariantCulture) + "|" + file.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture);
+            }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+            catch (ArgumentException) { return null; }
+            catch (NotSupportedException) { return null; }
+            catch (System.Security.SecurityException) { return null; }
+        }
+        public static string Key(string stamp, int index, int size)
+        {
+            return stamp == null ? null : stamp + "|" + index.ToString(CultureInfo.InvariantCulture) + "|" + size.ToString(CultureInfo.InvariantCulture);
+        }
+        public Bitmap Find(string key)
+        {
+            if (key == null) return null;
+            lock (gate) {
+                LinkedListNode<Entry> node;
+                if (!images.TryGetValue(key, out node)) return null;
+                recent.Remove(node); recent.AddFirst(node);
+                return Copy(node.Value.Image);
+            }
+        }
+        public void Keep(string key, Bitmap image)
+        {
+            long size = (long)image.Width * image.Height * 4;
+            if (key == null || size > limit) return;
+            Bitmap copy = Copy(image);
+            lock (gate) {
+                LinkedListNode<Entry> old;
+                if (images.TryGetValue(key, out old)) Remove(old);
+                images[key] = recent.AddFirst(new Entry { Key = key, Image = copy, Bytes = size });
+                bytes += size;
+                while (bytes > limit && recent.Last != null) Remove(recent.Last);
+            }
+        }
+        public bool TryGetSide(string key, out int side)
+        {
+            side = 0;
+            if (key == null) return false;
+            lock (gate) return sides.TryGetValue(key, out side);
+        }
+        public void KeepSide(string key, int side)
+        {
+            if (key == null) return;
+            lock (gate) { if (sides.Count >= 8192) sides.Clear(); sides[key] = side; }
+        }
+        public void Clear()
+        {
+            lock (gate) {
+                foreach (Entry entry in recent) entry.Image.Dispose();
+                recent.Clear(); images.Clear(); sides.Clear(); bytes = 0;
+            }
+        }
+        void Remove(LinkedListNode<Entry> node)
+        {
+            recent.Remove(node); images.Remove(node.Value.Key); bytes -= node.Value.Bytes; node.Value.Image.Dispose();
+        }
+        // A copy of the pixels themselves: a GDI+ clone may share them with the original.
+        internal static Bitmap Copy(Bitmap source)
+        {
+            Bitmap copy = new Bitmap(source.Width, source.Height, PixelFormat.Format32bppArgb);
+            Rectangle bounds = new Rectangle(0, 0, source.Width, source.Height);
+            try {
+                BitmapData from = source.LockBits(bounds, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                try {
+                    BitmapData to = copy.LockBits(bounds, ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+                    try {
+                        int length = checked(source.Width * 4); byte[] row = new byte[length];
+                        for (int y = 0; y < source.Height; y++) {
+                            Marshal.Copy(IntPtr.Add(from.Scan0, y * from.Stride), row, 0, length);
+                            Marshal.Copy(row, 0, IntPtr.Add(to.Scan0, y * to.Stride), length);
+                        }
+                    }
+                    finally { copy.UnlockBits(to); }
+                }
+                finally { source.UnlockBits(from); }
+                return copy;
+            }
+            catch { copy.Dispose(); throw; }
+        }
+    }
+
     // A native combo changes its selected index while browsing, including on arrow keys.
     // Only activating a list row or confirming it with Enter may initiate a download.
     sealed class PackPicker : AppearanceComboBox
@@ -89,6 +195,7 @@ namespace BetterIcon.Tray
         protected override void OnDropDown(EventArgs e)
         {
             browsing = true;
+            if (hover != null) hover.WarmUp();
             // Two pickers share the row, so let the list grow to show each full pack name.
             int widest = Width;
             foreach (object item in Items) widest = Math.Max(widest, TextRenderer.MeasureText(item.ToString(), Font).Width + SystemInformation.VerticalScrollBarWidth + 12);
@@ -177,6 +284,10 @@ namespace BetterIcon.Tray
         readonly TableLayoutPanel loadingPanel = new TableLayoutPanel();
         readonly Label loadingMessage = new Label();
         readonly ProgressBar loadingProgress = new ThemedProgressBar();
+        // The bar appears only once an operation has lasted this long, so a quick pack change finishes without it.
+        readonly System.Windows.Forms.Timer loadingDelay = new System.Windows.Forms.Timer();
+        int loadingWait;
+        bool loadingWanted;
         Task packLoadTask = Task.FromResult(0);
         ThemeEntry loadingTheme;
         object loadingFileTheme;
@@ -187,7 +298,13 @@ namespace BetterIcon.Tray
         void BuildLoadingIndicator()
         {
             ConfigureIndicator(loadingPanel, loadingMessage, loadingProgress);
-            Controls.Add(loadingPanel);
+            // Drawn over the bottom of the window, inside its margin, so showing or hiding it never resizes the pages.
+            loadingPanel.Dock = DockStyle.None;
+            loadingPanel.Bounds = new Rectangle(Padding.Left, ClientSize.Height - Padding.Bottom - loadingPanel.Height, Math.Max(1, ClientSize.Width - Padding.Horizontal), loadingPanel.Height);
+            loadingPanel.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
+            Controls.Add(loadingPanel); loadingPanel.BringToFront();
+            loadingWait = fixtureSettings == null ? 150 : Math.Max(0, fixtureSettings.LoadingIndicatorDelay ?? 0);
+            loadingDelay.Tick += delegate { loadingDelay.Stop(); if (loadingWanted && !IsDisposed) RevealLoading(); };
         }
         static void ConfigureIndicator(TableLayoutPanel panel, Label label, ProgressBar bar)
         {
@@ -212,7 +329,21 @@ namespace BetterIcon.Tray
         }
         void ShowLoading(bool value, string message)
         {
-            UpdateIndicator(loadingPanel, loadingMessage, loadingProgress, value, message);
+            loadingWanted = value;
+            if (!value || loadingWait <= 0 || loadingPanel.Visible) {
+                loadingDelay.Stop();
+                UpdateIndicator(loadingPanel, loadingMessage, loadingProgress, value, message);
+                if (value) loadingPanel.BringToFront();
+                return;
+            }
+            // Not on screen yet: the message waits in the bar for the moment it appears.
+            if (!String.IsNullOrEmpty(message)) loadingMessage.Text = loadingMessage.AccessibleName = loadingProgress.AccessibleName = message;
+            if (!loadingDelay.Enabled) { loadingDelay.Interval = loadingWait; loadingDelay.Start(); }
+        }
+        void RevealLoading()
+        {
+            UpdateIndicator(loadingPanel, loadingMessage, loadingProgress, true, null);
+            loadingPanel.BringToFront();
         }
         static string PackActivity(ThemeEntry theme)
         {
@@ -246,18 +377,45 @@ namespace BetterIcon.Tray
             public void Dispose() { foreach (Bitmap image in Images) image.Dispose(); }
         }
         // Decode off the window thread so painting and the progress animation continue.
-        static PreparedArtwork Prepare(List<ArtworkRequest> requests, int size, Icon fallback)
+        static PreparedArtwork Prepare(List<ArtworkRequest> requests, int size, Icon fallback, ThumbnailCache cache)
         {
             PreparedArtwork result = new PreparedArtwork(requests);
             try {
-                int cacheSize = 128; while (cacheSize < size) cacheSize *= 2;
                 foreach (ArtworkRequest request in requests) {
-                    ArtworkSource source = DescribeArtwork(request.Path, request.Index);
-                    result.Sources.Add(source); result.Images.Add(Thumbnail(source.Path, fallback, Math.Min(cacheSize, source.MaximumSize), source.Index));
+                    ArtworkSource source = DescribeCachedArtwork(cache, request.Path, request.Index);
+                    result.Sources.Add(source); result.Images.Add(CachedThumbnail(cache, source, fallback, DecodedSize(size, source)));
                 }
                 return result;
             }
             catch { result.Dispose(); throw; }
+        }
+        // A pack whose artwork is all in the thumbnail cache, ready at once on the window thread. Null when an image would
+        // have to be decoded or the pack can't be read: the loading path then does that work, and reports what goes wrong.
+        PreparedArtwork PrepareFromCache(Func<List<ArtworkRequest>> requests, int size)
+        {
+            PreparedArtwork result = null;
+            try {
+                result = new PreparedArtwork(requests());
+                foreach (ArtworkRequest request in result.Items) {
+                    ArtworkSource source = DescribeCachedArtwork(thumbnails, request.Path, request.Index);
+                    Bitmap image = thumbnails.Find(ThumbnailCache.Key(source.Stamp, source.Index, DecodedSize(size, source)));
+                    if (image == null) { result.Dispose(); return null; }
+                    result.Sources.Add(source); result.Images.Add(image);
+                }
+                return result;
+            }
+            catch (Exception) { if (result != null) result.Dispose(); return null; }
+        }
+        // After one grid gets new artwork, that grid is drawn at the icon size. The others stay as they are unless the new
+        // artwork changed the largest size on offer, and with it the shared icon size.
+        void ResizeForNewArtwork(bool packGrid, bool fileGrid)
+        {
+            int before = preferences.IconSize;
+            UpdateIconSizeLimit();
+            bool all = preferences.IconSize != before;
+            if (all) ResizeAppIcons();
+            if (all || packGrid) ResizePackIcons();
+            if (all || fileGrid) ResizeFileIcons();
         }
         static List<ArtworkRequest> PackRequests(ThemeEntry theme, AppEntry[] installed)
         {
@@ -325,26 +483,33 @@ namespace BetterIcon.Tray
             string previous = renderedThemeId ?? preferences.Theme;
             AppEntry[] installed = catalog.Apps.ToArray();
             int size = preferences.IconSize;
-            loadingTheme = selected; SetBusy(true, PackActivity(selected));
             PreparedArtwork prepared = null;
+            bool loading = false;
             try {
-                // Show feedback immediately, then keep file I/O and decoding off the
-                // window thread so painting and the progress animation can continue.
-                await Task.Yield();
-                if (selected.HasDownload) {
-                    await DownloadTheme(selected, false);
+                // A pack seen before is still in the thumbnail cache. It appears at once, without the loading state.
+                if (!selected.HasDownload) prepared = PrepareFromCache(() => PackRequests(selected, installed), size);
+                if (prepared == null) {
+                    loading = true; loadingTheme = selected; SetBusy(true, PackActivity(selected));
+                    // Show feedback immediately, then keep file I/O and decoding off the
+                    // window thread so painting and the progress animation can continue.
+                    await Task.Yield();
+                    if (selected.HasDownload) {
+                        await DownloadTheme(selected, false);
+                        if (IsDisposed || Disposing) return;
+                        status.Text = PackActivity(selected);
+                        ShowLoading(true, status.Text);
+                    }
+                    ThumbnailCache cache = thumbnails;
+                    using (Icon fallback = (Icon)Icon.Clone())
+                        prepared = await Task.Run(() => Prepare(PackRequests(selected, installed), size, fallback, cache));
                     if (IsDisposed || Disposing) return;
-                    status.Text = PackActivity(selected);
-                    ShowLoading(true, status.Text);
                 }
-                using (Icon fallback = (Icon)Icon.Clone())
-                    prepared = await Task.Run(() => Prepare(PackRequests(selected, installed), size, fallback));
-                if (IsDisposed || Disposing) return;
                 packPreview.BeginUpdate();
                 try {
                     Display(packPreview, packArtwork, packSources, prepared);
                     packDetails.Text = PackDetails(selected);
-                    UpdateIconSizeLimit(); ResizeAppIcons(); ResizePackIcons(); ResizeFileIcons(); UpdatePackButtons();
+                    // Browsing app packs leaves the Launcher and the file type preview as they are.
+                    ResizeForNewArtwork(true, false); UpdatePackButtons();
                     renderedThemeId = selected.Id;
                 }
                 finally { packPreview.EndUpdate(); }
@@ -365,8 +530,10 @@ namespace BetterIcon.Tray
             }
             finally {
                 if (prepared != null) prepared.Dispose();
-                loadingTheme = null;
-                if (!IsDisposed && !Disposing) SetBusy(false, null);
+                if (loading) {
+                    loadingTheme = null;
+                    if (!IsDisposed && !Disposing) SetBusy(false, null);
+                }
             }
         }
         // After an upgrade from a build that carried every pack, the chosen packs are still saved but are no
@@ -466,19 +633,25 @@ namespace BetterIcon.Tray
             ThemeEntry selected = SelectedFileTheme;
             string previous = renderedFileThemeId;
             int size = preferences.IconSize;
-            loadingFileTheme = fileThemes.SelectedItem; SetBusy(true, PackActivity(selected));
             PreparedArtwork prepared = null;
+            bool loading = false;
             try {
-                await Task.Yield();
-                if (selected != null && selected.HasDownload) {
-                    await DownloadTheme(selected, true);
+                // A pack seen before is still in the thumbnail cache. It appears at once, without the loading state.
+                if (selected == null || !selected.HasDownload) prepared = PrepareFromCache(() => FileRequests(selected), size);
+                if (prepared == null) {
+                    loading = true; loadingFileTheme = fileThemes.SelectedItem; SetBusy(true, PackActivity(selected));
+                    await Task.Yield();
+                    if (selected != null && selected.HasDownload) {
+                        await DownloadTheme(selected, true);
+                        if (IsDisposed || Disposing) return;
+                        status.Text = PackActivity(selected);
+                        ShowLoading(true, status.Text);
+                    }
+                    ThumbnailCache cache = thumbnails;
+                    using (Icon fallback = (Icon)Icon.Clone())
+                        prepared = await Task.Run(() => Prepare(FileRequests(selected), size, fallback, cache));
                     if (IsDisposed || Disposing) return;
-                    status.Text = PackActivity(selected);
-                    ShowLoading(true, status.Text);
                 }
-                using (Icon fallback = (Icon)Icon.Clone())
-                    prepared = await Task.Run(() => Prepare(FileRequests(selected), size, fallback));
-                if (IsDisposed || Disposing) return;
                 DisplayFilePack(selected, prepared);
                 renderedFileThemeId = selected == null ? null : selected.Id;
                 preferences.FileTheme = renderedFileThemeId;
@@ -496,8 +669,10 @@ namespace BetterIcon.Tray
             }
             finally {
                 if (prepared != null) prepared.Dispose();
-                loadingFileTheme = null;
-                if (!IsDisposed && !Disposing) SetBusy(false, null);
+                if (loading) {
+                    loadingFileTheme = null;
+                    if (!IsDisposed && !Disposing) SetBusy(false, null);
+                }
             }
         }
     }

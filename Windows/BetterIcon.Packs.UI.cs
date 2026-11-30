@@ -379,18 +379,40 @@ namespace BetterIcon.Tray
         {
             Button button = Button(text, width); button.Click += delegate { action(); }; packButtons.Add(button); return button;
         }
+        // True while the slider's thumb is held and the grids show the artwork they had, larger artwork still unread.
+        bool iconSizeDragged;
+        int iconSizeBeforeDrag;
         void ChangeIconSize()
         {
             int previous = preferences.IconSize;
             preferences.IconSize = iconSizeSlider.Value;
             SyncIconSizeValue();
-            try { ResizeAppIcons(); ResizePackIcons(); ResizeFileIcons(); }
+            // While the thumb is dragged the grids follow at once with the artwork they have. Larger artwork is read, and
+            // the size saved, when it is let go.
+            bool dragging = iconSizeSlider.Capture && Control.MouseButtons != MouseButtons.None;
+            if (dragging && !iconSizeDragged) iconSizeBeforeDrag = previous;
+            if (!ResizeAllIcons(previous, dragging)) return;
+            iconSizeDragged = dragging;
+            if (!dragging) SaveIconSize();
+        }
+        void FinishIconSizeDrag()
+        {
+            if (!iconSizeDragged || IsDisposed || Disposing) return;
+            iconSizeDragged = false;
+            if (ResizeAllIcons(iconSizeBeforeDrag, false)) SaveIconSize();
+        }
+        bool ResizeAllIcons(int previous, bool keepArtwork)
+        {
+            try { ResizeAppIcons(keepArtwork); ResizePackIcons(keepArtwork); ResizeFileIcons(keepArtwork); return true; }
             catch (Exception error) {
                 if (!(error is OutOfMemoryException) && !(error is System.Runtime.InteropServices.ExternalException)) throw;
                 previous = Math.Min(previous, iconSizeSlider.Maximum);
                 preferences.IconSize = previous; iconSizeSlider.Value = previous;
-                status.Text = "Could not display that size. Try a smaller size."; return;
+                status.Text = "Could not display that size. Try a smaller size."; return false;
             }
+        }
+        void SaveIconSize()
+        {
             try { WritePreferences(); status.Text = "Launcher icon size saved."; }
             catch (IOException) { status.Text = "Launcher icon size changed for this session, but could not be saved."; }
             catch (UnauthorizedAccessException) { status.Text = "Launcher icon size changed for this session, but could not be saved."; }
@@ -624,6 +646,8 @@ namespace BetterIcon.Tray
             resetIconSize.Text = "Reset"; SettingsButton(resetIconSize); resetIconSize.AccessibleName = "Reset launcher icon size";
             resetIconSize.Click += delegate { iconSizeSlider.Value = Preferences.DefaultIconSize; };
             iconSizeSlider.ValueChanged += delegate { ChangeIconSize(); };
+            iconSizeSlider.MouseCaptureChanged += delegate { if (!iconSizeSlider.Capture) FinishIconSizeDrag(); };
+            iconSizeSlider.MouseUp += delegate { FinishIconSizeDrag(); };
             sizing.Controls.Add(iconSizeSlider, 1, 0); sizing.Controls.Add(sizeValue, 2, 0); sizing.Controls.Add(resetIconSize, 3, 0);
             SettingsRow(launcher, sizing);
             settingsContent.Controls.Add(launcher, 0, 2);
@@ -668,7 +692,8 @@ namespace BetterIcon.Tray
             root.Controls.Add(footer, 0, 1);
             settingsScroll.ClientSizeChanged += delegate { LayoutManageIcons(); };
             settingsContent.Layout += delegate { LayoutManageIcons(); };
-            settingsPage.VisibleChanged += delegate { if (settingsPage.Visible) LayoutManageIcons(); };
+            // The hover previews' decoder is prepared in the background as Manage Icons opens, well before a pack list does.
+            settingsPage.VisibleChanged += delegate { if (settingsPage.Visible) { LayoutManageIcons(); previewStore.WarmUp(); } };
         }
         void LayoutManageIcons()
         {
@@ -758,17 +783,18 @@ namespace BetterIcon.Tray
             try {
                 Display(filePreview, fileArtwork, fileSources, prepared);
                 filePackDetails.Text = FilePackDetails(theme);
-                UpdateIconSizeLimit(); ResizeAppIcons(); ResizePackIcons(); ResizeFileIcons();
+                // Browsing file type packs leaves the Launcher and the app pack preview as they are.
+                ResizeForNewArtwork(false, true);
             }
             finally { filePreview.EndUpdate(); }
             ShowFilePreview(theme != null);
             UpdatePackButtons();
         }
-        void ResizeFileIcons()
+        void ResizeFileIcons(bool keepArtwork = false)
         {
             filePreview.BeginUpdate();
             try {
-                EnsureArtworkSize(fileArtwork, fileSources, preferences.IconSize);
+                if (!keepArtwork) EnsureArtworkSize(fileArtwork, fileSources, preferences.IconSize);
                 filePreview.SetArtwork(fileArtwork, preferences.IconSize);
             }
             finally { filePreview.EndUpdate(); }
@@ -794,11 +820,11 @@ namespace BetterIcon.Tray
             UpdatePackButtons();
         }
         void ClearPackArtwork() { foreach (Bitmap image in packArtwork) image.Dispose(); packArtwork.Clear(); packSources.Clear(); }
-        void ResizePackIcons()
+        void ResizePackIcons(bool keepArtwork = false)
         {
             packPreview.BeginUpdate();
             try {
-                EnsureArtworkSize(packArtwork, packSources, preferences.IconSize);
+                if (!keepArtwork) EnsureArtworkSize(packArtwork, packSources, preferences.IconSize);
                 packPreview.SetArtwork(packArtwork, preferences.IconSize);
                 // Leave room for at least one complete row, including names, at the largest size.
                 LayoutManageIcons();
