@@ -73,11 +73,11 @@ namespace BetterIcon.Tray
             using (var sha = SHA256.Create())
                 return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").Equals(entry.Hash, StringComparison.OrdinalIgnoreCase) ? bytes : null;
         }
-        public Bitmap Load(ThemeEntry theme, CancellationToken token) { return Read(theme, token, false); }
+        public Bitmap Load(ThemeEntry theme, CancellationToken token) { return Read(theme, token, false, true); }
         // The file type list shows a pack's file artwork, not its app icons.
         public Bitmap LoadFiles(ThemeEntry theme, CancellationToken token)
         {
-            try { return Read(theme, token, true); }
+            try { return Read(theme, token, true, true); }
             catch (OperationCanceledException) { throw; }
             catch (Exception) {
                 // A strip that cannot be fetched gives way to the pack's own artwork when it is here.
@@ -85,20 +85,82 @@ namespace BetterIcon.Tray
                 return LocalPreview(theme, token, true);
             }
         }
-        Bitmap Read(ThemeEntry theme, CancellationToken token, bool fileList)
+        // The preview when it needs no download: a strip on this computer, or the pack's own artwork. Null otherwise, and
+        // when anything goes wrong: Load and LoadFiles then try again and handle it.
+        public Bitmap LoadLocal(ThemeEntry theme, bool fileList, CancellationToken token)
+        {
+            try { return Read(theme, token, fileList, false); }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception) { return null; }
+        }
+        // A strip decoded before, to show at once. Null when it has to be read first.
+        public Bitmap Decoded(ThemeEntry theme, bool fileList)
+        {
+            if (theme == null || theme.IsDefault || theme.Managed) return null;
+            try { Entry entry; return Listed(theme, fileList, out entry) ? Remembered(entry.Hash) : null; }
+            catch (Exception) { return null; }
+        }
+        // The artwork in a pack's FileTypes folder has a strip of its own. A pack of file artwork alone has one strip.
+        bool Listed(ThemeEntry theme, bool fileList, out Entry entry)
+        {
+            return fileList
+                ? catalog.Value.TryGetValue(theme.Id + "/FileTypes", out entry) || (theme.IconCount == 0 && catalog.Value.TryGetValue(theme.Id, out entry))
+                : catalog.Value.TryGetValue(theme.Id, out entry);
+        }
+        // A strip that was shown, kept by its SHA-256: browsing back over its row needs no file read or decode. Strips read
+        // for rows the pointer only passed over are not kept.
+        public void Keep(ThemeEntry theme, bool fileList, Bitmap shown)
+        {
+            if (theme == null || theme.IsDefault || theme.Managed || shown == null) return;
+            try { Entry entry; if (Listed(theme, fileList, out entry)) Remember(entry.Hash, shown); }
+            catch (Exception error) { Trace.WriteLine("BetterIcon hover preview: " + error.Message); }
+        }
+        const int KeptStrips = 48;
+        readonly object keptGate = new object();
+        readonly Dictionary<string, Bitmap> kept = new Dictionary<string, Bitmap>(StringComparer.OrdinalIgnoreCase);
+        Bitmap Remembered(string hash)
+        {
+            lock (keptGate) { Bitmap strip; return kept.TryGetValue(hash, out strip) ? ThumbnailCache.Copy(strip) : null; }
+        }
+        void Remember(string hash, Bitmap strip)
+        {
+            Bitmap copy = ThumbnailCache.Copy(strip);
+            lock (keptGate) {
+                if (kept.ContainsKey(hash)) { copy.Dispose(); return; }
+                if (kept.Count >= KeptStrips) { foreach (Bitmap old in kept.Values) old.Dispose(); kept.Clear(); }
+                kept[hash] = copy;
+            }
+        }
+        int warmed;
+        // The first decode in a process takes a fraction of a second while .NET prepares the decoder. Doing it once when a
+        // pack list or the tray menu opens keeps that out of the first hover. Its strip is not kept.
+        public void WarmUp()
+        {
+            if (Interlocked.Exchange(ref warmed, 1) != 0) return;
+            ThreadPool.QueueUserWorkItem(delegate {
+                try {
+                    Entry entry = catalog.Value.Values.FirstOrDefault(item => !item.Online);
+                    byte[] bytes = entry == null ? null : Verified(Path.Combine(directory, entry.File), entry);
+                    if (bytes == null) return;
+                    SvgArtwork.RegisterEmbeddedAssemblies();
+                    using (DecodeWebP(bytes, entry.Count * (Cell + Gap) - Gap)) { }
+                }
+                catch (Exception error) { Trace.WriteLine("BetterIcon preview warm-up: " + error.Message); }
+            });
+        }
+        Bitmap Read(ThemeEntry theme, CancellationToken token, bool fileList, bool fetchAllowed)
         {
             token.ThrowIfCancellationRequested();
             if (theme == null || theme.IsDefault) return null;
             if (theme.Managed) return LocalPreview(theme, token, fileList);
             Entry entry;
-            // The artwork in a pack's FileTypes folder has a strip of its own. A pack of file artwork alone has one strip.
-            bool listed = fileList
-                ? catalog.Value.TryGetValue(theme.Id + "/FileTypes", out entry) || (theme.IconCount == 0 && catalog.Value.TryGetValue(theme.Id, out entry))
-                : catalog.Value.TryGetValue(theme.Id, out entry);
-            if (!listed) return theme.NeedsDownload ? null : LocalPreview(theme, token, fileList);
+            if (!Listed(theme, fileList, out entry)) return theme.NeedsDownload ? null : LocalPreview(theme, token, fileList);
+            Bitmap strip = Remembered(entry.Hash);
+            if (strip != null) return strip;
             string bundled = Path.Combine(directory, entry.File), cached = Path.Combine(cache, entry.Hash + ".webp");
             byte[] bytes = Verified(bundled, entry) ?? Verified(cached, entry);
             if (bytes == null) {
+                if (!fetchAllowed) return null;
                 if (!entry.Online && !File.Exists(Path.Combine(source, "OnDemand.tsv"))) return null;
                 const string raw = "https://raw.githubusercontent.com/BinziiBinzet/bettericon-craft-apps/";
                 string relative = "/PackPreviews/" + entry.File;
@@ -207,6 +269,9 @@ namespace BetterIcon.Tray
 
     sealed class PackHoverPreview : IDisposable
     {
+        // A preview waits this long on its row, so a pointer passing over the list starts nothing. Once one is showing,
+        // the next row's comes sooner.
+        const int FirstDwell = 175, NextDwell = 60;
         readonly PackPreviewStore store;
         readonly Control owner;
         CancellationTokenSource request;
@@ -214,8 +279,11 @@ namespace BetterIcon.Tray
         Rectangle row;
         PreviewWindow popup;
         readonly bool fileList;
+        // A preview has been shown since the pointer entered the list or menu.
+        bool browsing;
         public PackHoverPreview(PackPreviewStore source, Control control) : this(source, control, false) {}
         public PackHoverPreview(PackPreviewStore source, Control control, bool files) { store = source; owner = control; fileList = files; }
+        public void WarmUp() { store.WarmUp(); }
         public void Hover(ThemeEntry theme, Rectangle bounds)
         {
             if (theme == null || theme.IsDefault || bounds.IsEmpty) { Clear(); return; }
@@ -225,20 +293,31 @@ namespace BetterIcon.Tray
                 if (moved && popup != null && popup.IsShowing) popup.Place(row);
                 return;
             }
-            Clear(); current = theme; row = bounds;
+            CancelRequest(); current = theme;
+            // A strip decoded before takes the last one's place at once, in the same window, without a blink.
+            Bitmap ready = browsing && popup != null && popup.IsShowing ? store.Decoded(theme, fileList) : null;
+            if (ready != null) { popup.Display(ready, row, owner, theme.DisplayName); return; }
+            // The last row's artwork never stands beside this one.
+            if (popup != null) popup.ClearImage();
             request = new CancellationTokenSource();
-            DisplayAfterHover(theme, request);
+            DisplayAfterHover(theme, request, browsing ? NextDwell : FirstDwell);
         }
-        async void DisplayAfterHover(ThemeEntry theme, CancellationTokenSource pending)
+        async void DisplayAfterHover(ThemeEntry theme, CancellationTokenSource pending, int dwell)
         {
             Bitmap image = null;
             var token = pending.Token;
             try {
-                await Task.Delay(175, token);
-                image = await Task.Run(() => fileList ? store.LoadFiles(theme, token) : store.Load(theme, token), token);
+                // A strip on this computer is prepared while the pointer rests on the row. One that has to be downloaded
+                // waits until it has rested there.
+                Stopwatch rested = Stopwatch.StartNew();
+                image = await Task.Run(() => store.LoadLocal(theme, fileList, token), token);
+                int left = dwell - (int)rested.ElapsedMilliseconds;
+                if (left > 0) await Task.Delay(left, token);
+                if (image == null) image = await Task.Run(() => fileList ? store.LoadFiles(theme, token) : store.Load(theme, token), token);
                 if (image == null || token.IsCancellationRequested || request != pending || owner.IsDisposed || owner.Disposing) return;
                 if (popup == null) popup = new PreviewWindow();
-                popup.Display(image, row, owner, theme.DisplayName); image = null;
+                store.Keep(theme, fileList, image);
+                popup.Display(image, row, owner, theme.DisplayName); image = null; browsing = true;
             } catch (OperationCanceledException) {
             } catch (Exception error) {
                 // Hover failure leaves the menu usable. A later rollover can retry.
@@ -249,10 +328,14 @@ namespace BetterIcon.Tray
                 pending.Dispose();
             }
         }
+        void CancelRequest()
+        {
+            var old = request; request = null;
+            if (old != null) old.Cancel();
+        }
         public void Clear()
         {
-            var old = request; request = null; current = null;
-            if (old != null) old.Cancel();
+            CancelRequest(); current = null; browsing = false;
             if (popup != null) popup.ClearImage();
         }
         public void Dispose() { Clear(); if (popup != null) { popup.Dispose(); popup = null; } }
@@ -280,9 +363,11 @@ namespace BetterIcon.Tray
                 if (m.Msg == 0x0084) { m.Result = (IntPtr)(-1); return; } // HTTRANSPARENT
                 base.WndProc(ref m);
             }
+            // A window already showing takes the new artwork where it is, without hiding first.
             public void Display(Bitmap image, Rectangle anchor, Control owner, string title)
             {
-                ClearImage(); art = image; AccessibleName = title + " preview";
+                Bitmap old = art; art = image; AccessibleName = title + " preview";
+                if (old != null) old.Dispose();
                 BackColor = SystemInformation.HighContrast ? SystemColors.Window : owner.BackColor;
                 float scale;
                 using (var g = owner.CreateGraphics()) scale = g.DpiX / 96f;

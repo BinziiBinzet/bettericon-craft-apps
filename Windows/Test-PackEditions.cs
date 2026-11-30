@@ -80,7 +80,8 @@ static partial class PackEditionTests
         var menu = Field<ContextMenuStrip>(form, "trayMenu").Items.OfType<ToolStripMenuItem>().Single(i => i.Text == "Change icon theme");
         return menu.DropDownItems.Cast<ToolStripMenuItem>().Single(i => i.Text.StartsWith(pack.DisplayName + " (")).Text;
     }
-    static void SelectPack(Form form, string id, bool file, bool download, bool fails)
+    // seen: the pack was shown before in this window, so its artwork comes from the thumbnail cache at once.
+    static void SelectPack(Form form, string id, bool file, bool download, bool fails, bool seen = false)
     {
         var combo = Field<ComboBox>(form, file ? "fileThemes" : "themes");
         var label = Field<Label>(form, "loadingMessage");
@@ -102,10 +103,17 @@ static partial class PackEditionTests
             }
             string name = target.DisplayName + "...";
             string first = (download ? "Downloading " : "Loading ") + name;
+            bool reported = false;
+            if (seen) {
+                Check(Field<System.Threading.Tasks.Task>(form, "packLoadTask").IsCompleted && changes.Count == 0 && !bar.Visible && combo.SelectedItem == target,
+                    (file ? "File" : "App") + " picker shows " + target.DisplayName + ", seen before, at once and without loading");
+                var shown = Field<ListView>(form, file ? "filePreview" : "packPreview");
+                Check(shown.Items.Count > 0 && !target.NeedsDownload, "The selected artwork is ready");
+                return;
+            }
             Check(changes.FirstOrDefault() == first && bar.Visible && bar.MarqueeAnimationSpeed > 0 && bar.AccessibleName == first,
                 (file ? "File" : "App") + " picker immediately shows " + first);
             // A failed download reports once in a dialog. Close it so the load can finish.
-            bool reported = false;
             using (var dismiss = new System.Windows.Forms.Timer { Interval = 20 }) {
                 dismiss.Tick += delegate {
                     foreach (Form dialog in form.OwnedForms) if (dialog.Visible && dialog.Text == "BetterIcon") { reported = true; dialog.DialogResult = DialogResult.OK; dialog.Close(); }
@@ -218,9 +226,9 @@ static partial class PackEditionTests
                 SelectPack(form, second, true, lean, false);
                 Check(Find(fileCombo, second).ToString().EndsWith(lean ? " (Downloaded)" : " (Included)"), "A document pack shows its own availability once chosen");
                 Offline();
-                SelectPack(form, mixed, true, false, false);
+                SelectPack(form, mixed, true, false, false, true);
                 if (lean) SelectPack(form, "Craft-Icons-Komplett/Dunkel", true, true, true);
-                SelectPack(form, second, true, false, false);
+                SelectPack(form, second, true, false, false, true);
                 Check(Field<ListView>(form, "filePreview").Items.Cast<ListViewItem>().Any(row => row.Text == "PhotoCraft") && Field<ListView>(form, "filePreview").Visible, "File picker previews PhotoCraft document artwork");
                 var saved = json.Deserialize<Preferences>(File.ReadAllText(prefs));
                 Check(saved.Theme == first && saved.FileTheme == second, "Successful app and file choices are persisted independently");

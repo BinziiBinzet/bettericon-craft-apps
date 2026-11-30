@@ -338,6 +338,14 @@ class Packs:
         self.builtin = builtin
         self.reload()
 
+    def use_pack(self, pack):
+        """One published pack built again, with every other pack as it was. Both dictionaries are replaced whole, as
+        use_catalog and reload replace them, so code holding the earlier ones keeps a consistent view."""
+        if pack.id not in self.builtin:
+            return
+        self.builtin = {**self.builtin, pack.id: pack}
+        self.all = {**self.all, pack.id: pack}
+
     def build(self, row):
         """The Pack for one row of the helper's list. It touches no state of Packs, so the worker thread can ask too."""
         fallbacks = row.get("Fallbacks") or {}

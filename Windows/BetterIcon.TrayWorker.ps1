@@ -264,6 +264,8 @@ try {
             $options.ShortcutDirectory = $directories
             $options.ExpectedPlan = @($request.ExpectedPlan)
             $reply.Results = @(Install-BetterIconTheme @options @themeOptions -Confirm:$false)
+            # The shortcuts as they are now, so the tray needs no separate Catalog worker to show them.
+            $reply.Apps = @(Get-BetterIconApplication -ShortcutDirectory $directories -StateDirectory $request.StateDirectory | Sort-Object Name,Scope,Shortcut)
         }
         { $_ -in 'RestorePreview','Restore' } {
             # Old clients omit Application; null means all apps. Explicit empty
@@ -288,6 +290,7 @@ try {
                 if ($request.ExpectedStateHash -cne $stateHash) { throw 'The installation changed after preview. Review the restoration again.' }
                 $options.ExpectedStateHash = [string]$request.ExpectedStateHash
                 $reply.Results = @(Restore-BetterIcon @options -Confirm:$false)
+                $reply.Apps = @(Get-BetterIconApplication -ShortcutDirectory $directories -StateDirectory $request.StateDirectory | Sort-Object Name,Scope,Shortcut)
             }
         }
         default { throw 'Unknown tray operation.' }

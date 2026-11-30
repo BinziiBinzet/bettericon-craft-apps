@@ -144,9 +144,11 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private lazy var packSizes = PackSizes.load(install.resources)
     /// SHA-256 of artwork files the Launcher compares, remembered while each file stays the same.
     private var artDigests = [String: (stamp: String, digest: String)]()
+    /// Several lookups at once, so a strip that has to come from GitHub never holds up one that is on the Mac. The page
+    /// shows only the answer for the row the pointer is on.
     private let previewQueue: OperationQueue = {
         let queue = OperationQueue()
-        queue.maxConcurrentOperationCount = 1
+        queue.maxConcurrentOperationCount = 4
         queue.qualityOfService = .utility
         return queue
     }()
@@ -158,7 +160,13 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private var packs: [Pack] { library.visible(builtins) }
     private var fallback: Pack { packs.first { $0.id == "Craft-Icons-Zach/Cardboard" && $0.status != "Download" } ?? .defaults }
     private var selected: Pack { packs.first { $0.id == prefs.selected && $0.status != "Download" && $0.canApps } ?? fallback }
-    private var apps = [AppEntry](), maxSize = 1024
+    private var apps = [AppEntry]() { didSet { originalsLargest = nil } }
+    private var maxSize = 1024
+    /// The largest original app icon, measured once per list of apps rather than on every app pack choice: NSWorkspace
+    /// draws each app's icon to tell.
+    private var originalsLargest: Int?
+    /// Until the first search for installed apps has finished, the empty Launcher says it is looking.
+    private var appsSearched = false
     private var brandURLs = [String: String]()
     let scheme = ArtScheme()
     private(set) var web: WKWebView!
@@ -553,15 +561,16 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             if case .failure(let e) = result { NSLog("BetterIcon interface: %@", e.localizedDescription) }
         }
     }
-    private func rangeForSelection() {
-        let largest = selected.icons.values.map(Artwork.dimension).max() ?? 0
-        let originals =
-            apps.map { app -> Int in
-                if let file = icons.defaultPreview(app) { return Artwork.dimension(file) }
-                return NSWorkspace.shared.icon(forFile: app.url.path).representations.map(\.pixelsWide).filter {
-                    $0 > 0
-                }.max() ?? 0
+    /// known: the largest of the chosen pack's icons, when the work that checked them measured it already.
+    private func rangeForSelection(largest known: Int? = nil) {
+        let largest = known ?? selected.icons.values.map(Artwork.dimension).max() ?? 0
+        let originals = originalsLargest ?? apps.map { app -> Int in
+            if let file = icons.defaultPreview(app) { return Artwork.dimension(file) }
+            return NSWorkspace.shared.icon(forFile: app.url.path).representations.map(\.pixelsWide).filter {
+                $0 > 0
             }.max() ?? 0
+        }.max() ?? 0
+        originalsLargest = originals
         maxSize = min(4096, max(48, largest, originals))
         prefs.size = min(maxSize, max(24, prefs.size))
     }
@@ -641,6 +650,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             "status": shownStatus, "shortcut": shortcutText, "projectURL": Self.projectURL.absoluteString,
             "packUpdateCount": packUpdates?.count ?? 0,
         ]
+        if !appsSearched { state["emptyMessage"] = "Finding installed apps…" }
         // The Open at login box shows what macOS says, and is left out where there is no such option. While macOS waits
         // for the user to allow it, a note under the tabs, which both tabs show, says where.
         if loginItem != nil {
@@ -738,6 +748,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 }
             }
             self.apps = apps
+            self.appsSearched = true
             self.scheme.reset()
             self.rangeForSelection()
             self.resolveLocations()
@@ -1042,8 +1053,9 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             if !fresh.isEmpty { lines.append("Couldn’t put an icon back. " + fresh.joined(separator: " ")) }
         }
         if !lines.isEmpty { status = lines.joined(separator: " ") }
-        // New addresses make WebKit draw the apps' icons as they are now.
+        // New addresses make WebKit draw the apps' icons as they are now, and their original icons are measured again.
         scheme.reset()
+        originalsLargest = nil
         if working {
             call("showError", ["id": "status", "message": shownStatus])
         } else {
@@ -1429,15 +1441,18 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             return
         }
         let artwork = group == "files" ? published.fileArt(pack) : pack.icons
-        background("Loading " + pack.title + "…", work: {
+        background("Loading " + pack.title + "…", work: { () -> Int in
+            // The check measures each file; the largest size is passed on, so the window thread measures none again.
+            var largest = 0
             for file in artwork.values {
-                guard file.isFileURL, fm.isReadableFile(atPath: file.path), Artwork.dimension(file) > 0 else {
-                    throw Problem("Pack artwork could not be loaded.")
-                }
+                let side = file.isFileURL && fm.isReadableFile(atPath: file.path) ? Artwork.dimension(file) : 0
+                guard side > 0 else { throw Problem("Pack artwork could not be loaded.") }
+                largest = max(largest, side)
             }
-        }, done: { _ in
+            return largest
+        }, done: { largest in
             if group == "files" { self.prefs.fileSelected = id }
-            else { self.prefs.selected = id; self.rangeForSelection() }
+            else { self.prefs.selected = id; self.rangeForSelection(largest: largest) }
             self.status = group != "files" ? message
                 : pack.isDefault ? "Original file icons selected." : "File type icon pack selected."
             // Items of this list whose files cannot be used, such as an animated WebP, are named with the reason.
@@ -1530,12 +1545,9 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             found.skipped += left.map { ($0, "Packages and apps are left alone") }
             return found
         }
-        // Launch Services is asked which app opens each file of another type off the main thread.
-        if !others.isEmpty && urls.contains(where: engine.isUnlistedType) {
-            background("Looking at the chosen files…", work: plan) { self.confirmFiles($0, store: store, restore: restore) }
-        } else {
-            confirmFiles(plan(), store: store, restore: restore)
-        }
+        // The plan reads and hashes the artwork for each chosen file, and asks Launch Services which app opens each file
+        // of another type: off the main thread, so a large selection leaves the window responsive.
+        background("Looking at the chosen files…", work: plan) { self.confirmFiles($0, store: store, restore: restore) }
     }
     /// Show what Apply or Restore file icons does to the chosen files, and do it once the user confirms.
     private func confirmFiles(
@@ -1863,10 +1875,16 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             }
             let applying = self.background(
                 restore ? "Restoring original icons…" : "Applying icons to installed apps…",
-                work: { try self.icons.perform(plan, apps: discover(folders), pack: pack) },
-                done: { result in
+                // The apps are looked for again afterwards here too, off the main thread: the search reads every
+                // bundle in both Applications folders and on the Desktop.
+                work: { () -> (IconResult, [AppEntry]) in
+                    let result = try self.icons.perform(plan, apps: discover(folders), pack: pack)
+                    return (result, discover(folders))
+                },
+                done: { outcome in
+                let (result, found) = outcome
                 finish()
-                self.apps = discover(folders)
+                self.apps = found
                 self.scheme.reset()
                 if restore && result.changed.isEmpty && !result.defaults.isEmpty {
                     // Nothing needed changing: the apps already show their original icons.

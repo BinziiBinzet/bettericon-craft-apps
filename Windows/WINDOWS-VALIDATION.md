@@ -1,5 +1,21 @@
 # Windows validation
 
+## 1.30.1 thumbnail cache, the loading bar over the page, and quicker hover previews - 2026-11-29
+
+**Thumbnail cache.** `ThumbnailCache` (`BetterIcon.Loading.cs`) keeps decoded artwork across pack changes, 64 MB at most, least recently used first out. An entry names the file by its full path, length and last write time, with the icon index and the decoded size (128, 256, 512 or more pixels, as `DecodedSize` picks from the icon size), so a changed or updated file is decoded again. Callers get their own copy of each image; a copy is made from the pixels, never a GDI+ clone. A pack whose artwork is all in the cache is prepared on the window thread without `SetBusy`; otherwise the loading path decodes on the thread pool and fills the cache. After a pack change only its own grid is resized, unless the new artwork changed the shared icon size. `RenderSelection`, after Refresh, Apply, Restore and Remove pack, takes its artwork from the cache too. PNG sizes come from the IHDR header, no longer from a full decode. While the size slider's thumb is held, the grids are rescaled from the artwork they have; larger artwork is read, and the preferences written, when it is released.
+
+**The loading bar.** `loadingPanel` is no longer docked: it is anchored over the bottom of the window, above the pages, so the pages keep their size. It appears 150 ms after an operation starts; `FixtureConfig.LoadingIndicatorDelay` sets the wait in fixtures, which show it at once without it. `Test-Loading` checks the overlay, the delay and that a pack seen before returns without the loading state; `Test-PackEditions` expects its two revisits to come from the cache.
+
+**Hover previews.** A strip on disk is read while the pointer rests on its row; one that must be downloaded is fetched only after the full 175 ms. Once a preview has shown, the next row waits 60 ms. A strip that was shown is kept by its SHA-256 and replaces the last one at once in the same window, which is no longer hidden first; a row without such a strip still clears the last row's artwork at once. ImageSharp, which decodes the strips, is warmed up on the thread pool when Manage Icons, a pack list or the tray menu opens.
+
+**Apply and Restore.** Their workers return the app list, as Reapply does, so the tray no longer starts a catalog worker afterwards (4.3 to 4.5 s each on this PC). An elevated worker's list is not used, since it may run under another account; the catalog is read again then.
+
+**Measured** on this PC against the installed 1.30.0, alternating two rounds at 128 px from copies of saved state: revisiting a 20-icon app pack went from 561–567 ms to 35 ms and a 96-icon file pack from 1.87–1.88 s to 55–59 ms, without the loading state; a hover's next row from 187–203 to 65–74 ms, a row shown before from about 190 to 1 ms, and the first hover from 625–642 to 433–439 ms. A worker's two compiles took about 90 and 110 ms here, so the shortcut code was not taken from the tray program as first planned.
+
+Results on the 1.30.1 sources, with the libwebp fixture set: the real Setup 393 lifecycle checks, the native tray suite 842, the tray bridge 29, the shortcut suite 190, the pack edition suite 108 (two revisits now take one check fewer each), the catalog suite 66, the file icon suite 87, Test-TaskbarPins 14, Test-TaskbarWindows 22 and the pack list refresh 21; no fixture key was left. The Mac passes 549 checks and Linux 336 GUI checks and 16 Mutter checks; `go vet` and `go test` pass on both.
+
+Not tested: frame-by-frame capture on a physical display; slider drags with a real pointer (the suites set the slider's value); macOS timings.
+
 ## 1.30.0 a design for every file format, each app once, tooltips, and Clear local copy - 2026-11-24
 
 **A design for every file format.** BetterIcon reads a `FileTypes` design for each of the 96 extensions in `ProjectFileTypes.json`, and all nine OmegaDarling file type packs carry 96. On Windows a file class that opens just one listed extension takes that extension's design; a class that opens several keeps its group design. Since 1.29.1 the published catalog only gained 118 files in each of the nine packs, and no app pack changed. A pack's signature hashes its file list, so a copy of one of the nine downloaded earlier reports **Update available**.

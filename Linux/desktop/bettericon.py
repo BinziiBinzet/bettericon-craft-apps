@@ -164,8 +164,11 @@ class BetterIcon(Gtk.Application):
         self.pack_check_active = False
         self.pack_check = None
         self.pack_refresh_generation = 0
-        self.hover_worker = ThreadPoolExecutor(max_workers=1)
+        # Several at once, so a strip that has to come from GitHub never holds up one that is on this computer.
+        self.hover_worker = ThreadPoolExecutor(max_workers=4)
         self.hover_job = None
+        # The BetterIcon icon last given to the tray and the window: each is read from its file only when it changes.
+        self.brand_shown = None
         self.tray_preview = None
         self.tray_hover_generation = 0
         # GNOME's own interface settings, when that schema is installed. Files follows its icon theme.
@@ -674,8 +677,12 @@ class BetterIcon(Gtk.Application):
         variant = ("dark" if dark else "light") if p["variant"] == "auto" else p["variant"]
         color = p["color"] if p["color"] in COLORS else "sage"
         brand = f"betterIcon_icon_{color}_{variant}.png"
-        self.tray.set_from_file(str(RES / "Brand/32px" / brand))
-        self.popup.win.set_icon_from_file(str(RES / "Brand" / brand))
+        # The window's icon is a 1254-pixel image: decoding it on every render cost each pack change, slider release
+        # and zoom step most of its time.
+        if self.brand_shown != brand:
+            self.tray.set_from_file(str(RES / "Brand/32px" / brand))
+            self.popup.win.set_icon_from_file(str(RES / "Brand" / brand))
+            self.brand_shown = brand
         brands = {f"{c}_{v}": self.art(RES / "Brand/32px" / f"betterIcon_icon_{c}_{v}.png") for c in COLORS for v in ("dark", "light")}
         records = load_json(self.icons.file, {})
         apps, originals = [], {}
@@ -1198,26 +1205,29 @@ class BetterIcon(Gtk.Application):
             if rows is not None:
                 GLib.idle_add(self.popup.js, "busy", "Loading " + pack.model()["title"] + "…")
             row = next((row for row in (rows if rows is not None else self.packs.rows) if row["ID"] == key), None)
+            rebuilt = None
             if row is not None:
                 # Each WebP is decoded in full here, off the main thread, so the choice of each item's file, made
                 # again below and in done, gives way to the next file where a WebP fails. Nothing is converted or
                 # written yet: Apply icons makes the PNG copies of the icons it applies, on the worker.
                 self.packs.verify([row])
-                chosen = self.packs.build(row)
+                chosen = rebuilt = self.packs.build(row)
             else:
                 chosen = pack
             files = self.packs.file_art(chosen) if group == "files" else chosen.icons
             for file in files.values():
                 if not Path(file).is_file():
                     raise ValueError("Pack artwork could not be loaded.")
-            return rows
-        def done(rows):
+            return rows, rebuilt
+        def done(result):
+            rows, rebuilt = result
             if rows is not None:
                 # Only this pack's row: the offer's downloads may have brought others meanwhile.
                 self.packs.use_rows(rows, [key])
                 self.prune_packs([key])
-            else:
-                self.packs.use_catalog(self.packs.rows)
+            elif rebuilt is not None:
+                # verify judged only this pack's WebP files, so only this pack is built again, as the worker built it.
+                self.packs.use_pack(rebuilt)
             chosen = self.packs.all.get(key, pack)
             if group == "files":
                 self.catalog.update(fileSelected=key)

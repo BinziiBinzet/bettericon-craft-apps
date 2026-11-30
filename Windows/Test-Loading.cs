@@ -14,6 +14,12 @@ static class LoadingTests
 {
     static readonly BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
     static object Field(LauncherForm form, string name) { return typeof(LauncherForm).GetField(name, instance).GetValue(form); }
+    // Empties the form's thumbnail cache, so the next pack it shows is decoded and goes through loading.
+    public static void ClearThumbnails(LauncherForm form)
+    {
+        object cache = Field(form, "thumbnails");
+        cache.GetType().GetMethod("Clear").Invoke(cache, null);
+    }
     public static void Wait(LauncherForm form)
     {
         Wait((Task)Field(form, "packLoadTask"));
@@ -47,6 +53,8 @@ static class LoadingTests
             heartbeat.Tick += delegate { pulses++; observedBusy |= (bool)Field(form, "busy") && indicator.Visible; };
             try {
                 form.ShowManager(); pages.SelectedIndex = 1; heartbeat.Start();
+                ClearThumbnails(form);
+                Rectangle pagesBefore = pages.Bounds;
                 themes.SelectedItem = target;
                 check((bool)Field(form, "busy") && indicator.Visible && progress.Visible && progress.Style == ProgressBarStyle.Marquee && progress.MarqueeAnimationSpeed > 0 && message.Text == "Loading " + target.DisplayName + "...",
                     "Selecting a pack immediately shows its name and an animated loading indication");
@@ -54,9 +62,9 @@ static class LoadingTests
                     "Loading disables conflicting pack, launch, apply and zoom actions");
                 check(apps.Items.Count == oldAppCount && preview.Items.Count == oldPreviewCount && json.Deserialize<Preferences>(File.ReadAllText(preferencesPath)).Theme == before.Theme,
                     "Existing artwork and the saved pack remain intact while new previews load");
-                Rectangle overlap = Rectangle.Intersect(pages.Bounds, indicator.Bounds);
-                check((overlap.Width == 0 || overlap.Height == 0) && form.ClientRectangle.Contains(indicator.Bounds),
-                    "The loading indicator has its own space below both tabs without overlapping the popup");
+                check(pages.Bounds == pagesBefore && form.ClientRectangle.Contains(indicator.Bounds) && pages.Bounds.IntersectsWith(indicator.Bounds)
+                    && form.Controls.GetChildIndex(indicator) < form.Controls.GetChildIndex(pages),
+                    "The loading indicator is drawn over the bottom of the window, so both tabs keep their size");
                 Task pending = (Task)Field(form, "packLoadTask");
                 themes.SelectedItem = previous;
                 check(ReferenceEquals(themes.SelectedItem, target) && ReferenceEquals(pending, Field(form, "packLoadTask")),
@@ -93,6 +101,33 @@ static class LoadingTests
                 if (dialogFailure != null) throw dialogFailure;
                 check(errorSeen && !(bool)Field(form, "busy") && !indicator.Visible && themes.Enabled && !((IconGridView)apps).InputBlocked && !((IconGridView)preview).InputBlocked && ReferenceEquals(themes.SelectedItem, target) && json.Deserialize<Preferences>(File.ReadAllText(preferencesPath)).Theme == target.Id,
                     "A failed preview load clears loading and restores the last successful selection without saving the failed pack");
+
+                // Returning to a pack shown before takes its artwork from the thumbnail cache.
+                themes.SelectedItem = previous; Wait(form);
+                themes.SelectedItem = target;
+                check(((Task)Field(form, "packLoadTask")).IsCompleted && !(bool)Field(form, "busy") && !indicator.Visible && themes.Enabled && ReferenceEquals(themes.SelectedItem, target)
+                    && preview.Items.Count == target.IconCount && json.Deserialize<Preferences>(File.ReadAllText(preferencesPath)).Theme == target.Id,
+                    "Returning to a pack shows its artwork at once, without the loading state");
+
+                // Outside the test fixtures the bar waits 150 ms, so a quick change finishes without it.
+                FieldInfo wait = typeof(LauncherForm).GetField("loadingWait", instance);
+                int fixtureWait = (int)wait.GetValue(form);
+                wait.SetValue(form, 150);
+                try {
+                    ClearThumbnails(form);
+                    Stopwatch since = Stopwatch.StartNew(); long seen = -1;
+                    using (System.Windows.Forms.Timer watch = new System.Windows.Forms.Timer { Interval = 5 }) {
+                        watch.Tick += delegate { if (seen < 0 && indicator.Visible) seen = since.ElapsedMilliseconds; };
+                        watch.Start();
+                        themes.SelectedItem = previous;
+                        check((bool)Field(form, "busy") && !indicator.Visible && ((Label)Field(form, "status")).Text == "Loading " + previous.DisplayName + "...",
+                            "A pack that needs decoding names itself on the status line at once and holds the bar back");
+                        Wait(form); watch.Stop();
+                    }
+                    check((seen < 0 || seen >= 140) && !indicator.Visible && !(bool)Field(form, "busy") && ReferenceEquals(themes.SelectedItem, previous),
+                        "The loading bar appears only once an operation has lasted 150 ms (first seen at " + seen + " ms)");
+                }
+                finally { wait.SetValue(form, fixtureWait); }
             }
             finally {
                 heartbeat.Stop(); Control.CheckForIllegalCrossThreadCalls = threadChecks;

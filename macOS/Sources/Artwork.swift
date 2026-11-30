@@ -45,12 +45,23 @@ enum Artwork {
     /// Why a pack's artwork file cannot be used, or nil when it can. Only WebP is checked: the byte rule, then ImageIO's
     /// reading of the header, which costs a fraction of a millisecond. ImageIO does not look at the image data here, and
     /// it decodes image data that was damaged behind a valid header without an error, so such a file is not caught.
+    /// problem's answers in this session, by the file's path, size and modification date. Each listing of the packs
+    /// checks every downloaded WebP, at launch and again after each pack a bulk download brings, so a file that has not
+    /// changed is checked once. An empty string stands for no problem. NSCache is safe to use from any thread.
+    private static let checked = NSCache<NSString, NSString>()
     static func problem(_ url: URL) -> String? {
         guard url.pathExtension.lowercased() == "webp" else { return nil }
-        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
-            values.isRegularFile == true, values.isSymbolicLink != true, let size = values.fileSize, (1...maxBytes).contains(size),
-            let handle = try? FileHandle(forReadingFrom: url)
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]),
+            values.isRegularFile == true, values.isSymbolicLink != true, let size = values.fileSize, (1...maxBytes).contains(size)
         else { return webpDamaged }
+        let key = "\(url.path)|\(size)|\(values.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0)" as NSString
+        if let known = checked.object(forKey: key) { return known.length == 0 ? nil : known as String }
+        let found = examine(url, size: size)
+        checked.setObject((found ?? "") as NSString, forKey: key)
+        return found
+    }
+    private static func examine(_ url: URL, size: Int) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return webpDamaged }
         let head = (try? handle.read(upToCount: 30)) ?? Data()
         try? handle.close()
         if let problem = webpProblem(head, length: size) { return problem }
