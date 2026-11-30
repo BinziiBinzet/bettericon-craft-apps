@@ -100,6 +100,8 @@ Export personal packs as ZIPs to share them, or submit your artwork in a pull re
 
 **Skewd on Squares** mounts the same 21 app icons and 20 catch-all document icons on satin ceramic tiles tinted to each app’s color. Refresh the catalog to choose this style in either picker. The ZIPs include StencilCraft for manual use in BetterIcon 1.30.1. [Preview the apps](Craft-Icons-OmegaDarling/Skewd%20on%20Squares.png) · [Preview the file icons](Craft-Icons-OmegaDarling/Skewd%20on%20Squares_filetypes/Preview.png) · [App icon ZIP](Craft-Icons-OmegaDarling/Skewd%20on%20Squares/Skewd%20on%20Squares.zip?raw=1) · [File type ZIP](Craft-Icons-OmegaDarling/Skewd%20on%20Squares_filetypes/Skewd%20on%20Squares_filetypes.zip?raw=1)
 
+**Veck by OmegaDarling** uses layered vector shapes on rounded tiles, from AniCraft’s waving pencil to MaterialCraft’s jade shader ball. Each of its 20 document icons puts the corresponding app illustration on a folded sheet. The 21 app icons and 20 file icons are available as editable SVGs and PNGs. [Preview the apps](Craft-Icons-OmegaDarling/Veck.png) · [Preview the file icons](Craft-Icons-OmegaDarling/Veck_filetypes/Preview.png) · [App icon ZIP](Craft-Icons-OmegaDarling/Veck/Veck.zip?raw=1) · [File type ZIP](Craft-Icons-OmegaDarling/Veck_filetypes/Veck_filetypes.zip?raw=1)
+
 OmegaDarling’s nine earlier styles each include 20 app icons and 96 file icon designs, one per listed extension. Most community icons also come as a lighter WebP copy, at most 1,024 pixels per side. BetterIcon 1.29.0 and later download the WebP where the computer can read it and the PNG otherwise. [Browse OmegaDarling’s artwork](Craft-Icons-OmegaDarling/)
 
 Existing `Craft-Icons-Zach` theme IDs remain compatible.
