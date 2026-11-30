@@ -3,15 +3,15 @@
 <desc id="desc">A royal-blue manual typewriter with a cream page, a stepped keyboard and a carriage roller.</desc>
 <defs><linearGradient id="main" x1="0%" y1="0%" x2="85%" y2="100%"><stop offset="0%" stop-color="#87CCFF"/><stop offset="30%" stop-color="#6494FF"/><stop offset="68%" stop-color="#486CE8"/><stop offset="100%" stop-color="#3B5BDB"/></linearGradient><linearGradient id="light" x1="0%" y1="0%" x2="85%" y2="100%"><stop offset="0%" stop-color="#E6F4FF"/><stop offset="52%" stop-color="#A4C8FF"/><stop offset="100%" stop-color="#7EA0F4"/></linearGradient><linearGradient id="ink" x1="0%" y1="0%" x2="85%" y2="100%"><stop offset="0%" stop-color="#3443A2"/><stop offset="100%" stop-color="#263473"/></linearGradient><linearGradient id="deep" x1="0%" y1="0%" x2="85%" y2="100%"><stop offset="0%" stop-color="#3B5BDB"/><stop offset="62%" stop-color="#3443A2"/><stop offset="100%" stop-color="#263473"/></linearGradient><linearGradient id="paper" x1="0%" y1="0%" x2="85%" y2="100%"><stop offset="0%" stop-color="#FFFEF5"/><stop offset="67%" stop-color="#F9EED9"/><stop offset="100%" stop-color="#E3D1BD"/></linearGradient>
   <linearGradient id="veck-plate-face" x1="0%" y1="0%" x2="85%" y2="100%">
-    <stop offset="0" stop-color="#4f5c7b"/><stop offset=".48" stop-color="#8191b1"/><stop offset="1" stop-color="#c5cfdf"/>
+    <stop offset="0" stop-color="#798196"/><stop offset=".48" stop-color="#848fab"/><stop offset="1" stop-color="#97a3c0"/>
   </linearGradient>
   <linearGradient id="veck-plate-edge" x1="0%" y1="0%" x2="65%" y2="100%">
-    <stop offset="0" stop-color="#8293b3"/><stop offset=".58" stop-color="#8293b3"/><stop offset="1" stop-color="#7485aa"/>
+    <stop offset="0" stop-color="#7a85a1"/><stop offset=".58" stop-color="#717b95"/><stop offset="1" stop-color="#6c768f"/>
   </linearGradient>
 </defs>
   <g id="veck-rounded-square">
     <rect x="4" y="4" width="120" height="120" rx="27" fill="url(#veck-plate-edge)"/>
-    <rect x="4.85" y="4.65" width="118.3" height="116.8" rx="26.15" fill="#9facce"/>
+    <rect x="4.85" y="4.65" width="118.3" height="116.8" rx="26.15" fill="#a7afc3"/>
     <rect x="5.1" y="6" width="117.8" height="115.45" rx="25.85" fill="url(#veck-plate-face)"/>
   </g>
   <g id="veck-foreground" transform="translate(9.92 8.95) scale(.845)">
