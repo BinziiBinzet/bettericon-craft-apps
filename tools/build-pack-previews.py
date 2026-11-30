@@ -13,6 +13,9 @@ or when the artwork it shows has other names now. Adding another format of an ic
 WebP beside its PNG, keeps the names, so it does not draw the strip again either. Name a pack,
 or the start of one, to draw its strips again after its artwork changed.
 
+Optional PackPreviews/featured-apps.tsv rows give the author, theme, and app for the last
+tile. A featured app can use a master PNG before BetterIcon recognizes it in the catalog.
+
 Requires Pillow with WebP support and, for SVG artwork, resvg-py in the local export environment.
 Usage: build-pack-previews.py [pack ID or its beginning]...
 """
@@ -126,6 +129,14 @@ def main(redraw=()):
         sys.exit("Pillow lacks WebP support.")
     # Each tile lists its files as (path, SHA-256), one for each format.
     packs, files = defaultdict(lambda: defaultdict(list)), defaultdict(lambda: defaultdict(list))
+    featured = {}
+    features_path = OUTPUT / "featured-apps.tsv"
+    if features_path.is_file():
+        with features_path.open(encoding="utf-8", newline="") as stream:
+            for author, theme, app in csv.reader(stream, delimiter="\t"):
+                if (author, theme) in featured or not re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", app):
+                    raise ValueError(f"Invalid featured app for {author}/{theme}: {app}")
+                featured[author, theme] = app
 
     def add(candidates, path, digest, duplicate):
         # Canonical names make a second file in one format impossible. Keep the guard anyway.
@@ -174,7 +185,18 @@ def main(redraw=()):
         group = "Zach" if author == "OmegaDarling" else author
         icons = packs.get((author, theme))
         if icons:
-            apps = sorted(icons, key=lambda app: (app != "ArtCraftLauncher", app.casefold()))[:3]
+            apps = sorted(icons, key=lambda app: (app != "ArtCraftLauncher", app.casefold()))
+            app = featured.get((author, theme))
+            if app:
+                if app not in icons:
+                    folder = ROOT / f"Craft-Icons-{author}" / theme
+                    path = folder / (app + ".png")
+                    if not path.is_file():
+                        path = folder / "png" / path.name
+                    icons[app] = [(path, hashlib.sha256(path.read_bytes()).hexdigest())]
+                apps = [name for name in apps if name != app][:2] + [app]
+            else:
+                apps = apps[:3]
             catalog.append(entry(f"Craft-Icons-{group}/{theme}", icons, apps, label, f"{author}/{theme}"))
         drawn = files.get((author, theme))
         if drawn:

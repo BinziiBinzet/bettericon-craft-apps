@@ -102,7 +102,7 @@ Export personal packs as ZIPs to share them, or submit your artwork in a pull re
 
 **Veck by OmegaDarling** uses layered vector shapes on rounded tiles, from AniCraft’s waving pencil to MaterialCraft’s jade shader ball. Each of its 20 document icons puts the corresponding app illustration on a folded sheet. The 21 app icons and 20 file icons are available as editable SVGs and PNGs. [Preview the apps](Craft-Icons-OmegaDarling/Veck.png) · [Preview the file icons](Craft-Icons-OmegaDarling/Veck_filetypes/Preview.png) · [App icon ZIP](Craft-Icons-OmegaDarling/Veck/Veck.zip?raw=1) · [File type ZIP](Craft-Icons-OmegaDarling/Veck_filetypes/Veck_filetypes.zip?raw=1)
 
-OmegaDarling’s nine earlier styles each include 20 app icons and 96 file icon designs, one per listed extension. Most community icons also come as a lighter WebP copy, at most 1,024 pixels per side. BetterIcon 1.29.0 and later download the WebP where the computer can read it and the PNG otherwise. [Browse OmegaDarling’s artwork](Craft-Icons-OmegaDarling/)
+OmegaDarling’s nine animal styles each include 21 app icons, now with a glasswing butterfly for StencilCraft, and 96 separate file icon designs. The app ZIPs include StencilCraft for manual use. Most community icons also come as a lighter WebP copy, at most 1,024 pixels per side. BetterIcon 1.29.0 and later download the WebP where the computer can read it and the PNG otherwise. [Browse and download OmegaDarling’s packs](Craft-Icons-OmegaDarling/)
 
 Existing `Craft-Icons-Zach` theme IDs remain compatible.
 
