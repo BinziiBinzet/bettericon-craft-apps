@@ -3,15 +3,15 @@
 <desc id="desc">A tilted sheet of purple stencil plastic with a bridged rosette cutout and a registration hole.</desc>
 <defs><linearGradient id="main" x1="0%" y1="0%" x2="85%" y2="100%"><stop offset="0%" stop-color="#D6A2F5"/><stop offset="30%" stop-color="#AC66CD"/><stop offset="68%" stop-color="#873B9D"/><stop offset="100%" stop-color="#702387"/></linearGradient><linearGradient id="light" x1="0%" y1="0%" x2="85%" y2="100%"><stop offset="0%" stop-color="#F3DCF8"/><stop offset="52%" stop-color="#C990E0"/><stop offset="100%" stop-color="#B56EC8"/></linearGradient><linearGradient id="deep" x1="0%" y1="0%" x2="85%" y2="100%"><stop offset="0%" stop-color="#702387"/><stop offset="62%" stop-color="#55246E"/><stop offset="100%" stop-color="#3F2055"/></linearGradient>
   <linearGradient id="veck-plate-face" x1="0%" y1="0%" x2="85%" y2="100%">
-    <stop offset="0" stop-color="#faf8fb"/><stop offset=".48" stop-color="#f7f5f8"/><stop offset="1" stop-color="#f1eff6"/>
+    <stop offset="0" stop-color="#b4a9b8"/><stop offset=".48" stop-color="#aa9cb0"/><stop offset="1" stop-color="#998b9f"/>
   </linearGradient>
   <linearGradient id="veck-plate-edge" x1="0%" y1="0%" x2="65%" y2="100%">
-    <stop offset="0" stop-color="#b3a5c3"/><stop offset=".58" stop-color="#b3a5c3"/><stop offset="1" stop-color="#957faa"/>
+    <stop offset="0" stop-color="#a192a6"/><stop offset=".58" stop-color="#96899a"/><stop offset="1" stop-color="#7f7284"/>
   </linearGradient>
 </defs>
   <g id="veck-rounded-square">
     <rect x="4" y="4" width="120" height="120" rx="27" fill="url(#veck-plate-edge)"/>
-    <rect x="4.85" y="4.65" width="118.3" height="116.8" rx="26.15" fill="#fcfafc"/>
+    <rect x="4.85" y="4.65" width="118.3" height="116.8" rx="26.15" fill="#c0b6c4"/>
     <rect x="5.1" y="6" width="117.8" height="115.45" rx="25.85" fill="url(#veck-plate-face)"/>
   </g>
   <g id="veck-foreground" transform="translate(9.92 8.95) scale(.845)">
