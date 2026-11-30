@@ -23,7 +23,7 @@ Edgework and Foldmark include editable SVG sources and approved full-resolution 
 
 ## Skewd and Skewd on Squares
 
-Skewd uses each app’s color on a tool associated with its work. The matching file icons put those tools on folded ivory sheets. Skewd on Squares mounts the tools and documents on satin ceramic tiles tinted to the app colors. Both styles have 20 catch-all file designs, one per document app. Each design covers eligible unlisted files that open in its app by default and listed formats that lack their own artwork.
+Skewd uses each app’s color on a tool associated with its work. DesignCraft uses a green printer’s chase holding a picture block and metal type. The matching file icons put those tools on folded ivory sheets. Skewd on Squares mounts the tools and documents on satin ceramic tiles tinted to the app colors. Both styles have 20 catch-all file designs, one per document app. Each design covers eligible unlisted files that open in its app by default and listed formats that lack their own artwork.
 
 | Style | App icons | File icons |
 | --- | --- | --- |
