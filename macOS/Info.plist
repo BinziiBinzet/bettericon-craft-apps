@@ -6,8 +6,8 @@
   <key>CFBundleName</key><string>BetterIcon</string>
   <key>CFBundleDisplayName</key><string>BetterIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.30.1</string>
-  <key>CFBundleVersion</key><string>17</string>
+  <key>CFBundleShortVersionString</key><string>1.31.0</string>
+  <key>CFBundleVersion</key><string>18</string>
   <key>CFBundleIconFile</key><string>BetterIcon.icns</string>
   <key>LSMinimumSystemVersion</key><string>12.4</string>
   <key>LSUIElement</key><true/>

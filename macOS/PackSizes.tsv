@@ -1,5 +1,5 @@
 # Download size in bytes and file count of each pack in the installer's catalog where the computer reads WebP, then the size where it can't. Written by macOS/pack-sizes.py.
-#catalog	8c6c06bdac5654bac8fcadb7d6cf04f27c8716c137338f952da44ced001c6ba6
+#catalog	3d148efd44b5962f1a39bda951328a00da3d3532e0bb079befa2414fc8acd012
 Craft-Icons-4NovemberKilo/Mascots	1401282	9	56021705
 Craft-Icons-Cryogenn/ArtCraft iconPackage - Dark	351324	8	646862
 Craft-Icons-Cryogenn/ArtCraft iconPackage - Light	286242	8	1044558
@@ -37,6 +37,8 @@ Craft-Icons-Zach/NegativeSpace	1339380	20	26040943
 Craft-Icons-Zach/NegativeSpace_filetypes	2870096	96	19372000
 Craft-Icons-Zach/Pop	1496532	20	25333037
 Craft-Icons-Zach/Pop_filetypes	2283224	96	13410747
+Craft-Icons-Zach/Skewd	2385932	20	29913627
+Craft-Icons-Zach/Skewd_filetypes	1530696	19	17315188
 Craft-Icons-circleb/Root	1031254	15	14802248
 Craft-Icons-kOdeNeRA/Minimal Symbols	147920	11	1240023
 Craft-Icons-kristofp/Engraved Animals	968902	3	6743421

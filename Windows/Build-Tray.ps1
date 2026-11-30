@@ -24,6 +24,8 @@ $svgReference = ($svgDependencies | Where-Object Name -EQ 'Svg').Path
 $projectSources += (Join-Path $PSScriptRoot 'BetterIcon.PackPreviews.cs')
 # WebP artwork through Windows' decoder or BetterIcon's libwebp, and the optional downloads that bring them.
 $projectSources += @((Join-Path $PSScriptRoot 'BetterIcon.WebP.cs'), (Join-Path $PSScriptRoot 'BetterIcon.Downloads.UI.cs'))
+# The developer builds ArtCraft Launcher installs, and the pill that marks them in the Launcher.
+$projectSources += (Join-Path $PSScriptRoot 'BetterIcon.DevBuilds.cs')
 $resources += '/reference:' + ($svgDependencies | Where-Object Name -EQ 'SixLabors.ImageSharp').Path
 foreach ($style in @('clay','copper','mauve','ochre','sage','slate','stone','teal','grayscale','contrast')) {
     foreach ($mode in @('dark','light')) {

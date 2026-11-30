@@ -38,6 +38,10 @@ namespace BetterIcon.Tray
         // InFlux, or Damaged (empty or unreadable while Windows Installer is idle).
         public string Change { get; set; }
         public bool CanRestoreDefault { get { return RestoreAvailable || UsingDefaultIcon; } }
+        // A developer build that ArtCraft Launcher installed (DeveloperBuilds): it has no shortcut, and Target and Arguments
+        // start it. Version is its nightly version.
+        public bool DeveloperBuild { get; set; }
+        public string Version { get; set; }
     }
     public sealed class ThemeIcon { public string Application { get; set; } public string Path { get; set; } public string PreviewPath { get; set; } }
     // An item of a pack on this computer that is not shown or applied, because its only artwork is WebP that cannot be
@@ -257,6 +261,8 @@ namespace BetterIcon.Tray
         public string[] ShortcutDirectory { get; set; }
         // Which of the fixture's shortcut folders stand in for the Start menu. Without it, none does.
         public string[] StartMenuDirectory { get; set; }
+        // The folder that stands in for ArtCraft Launcher's developer builds. Without it, a fixture has none.
+        public string DeveloperBuildsDirectory { get; set; }
         public string StateDirectory { get; set; }
         public bool KeepOpenForAutomation { get; set; }
         public bool AutomaticPackChecks { get; set; }
@@ -293,6 +299,8 @@ namespace BetterIcon.Tray
         public string FileTheme { get; set; }
         public string[] DefaultShortcuts { get; set; }
         public bool ShowAppNames { get; set; }
+        // The "dev" pill on developer builds in the Launcher.
+        public bool ShowDevTag { get; set; }
         public Size LauncherWindowSize { get; set; }
         public Size ManageWindowSize { get; set; }
         // Null until Setup's copy first starts; then the user's choice, which BetterIcon never overrides.
@@ -304,7 +312,7 @@ namespace BetterIcon.Tray
         public string AppIconStyle { get { return appIconStyle; } set { appIconStyle = AppBranding.Styles.Contains(value) ? value : "sage"; } }
         public string AppIconVariant { get { return appIconVariant; } set { appIconVariant = value == "Dark" || value == "Light" ? value : "Auto"; } }
         public int IconSize { get { return iconSize; } set { iconSize = Math.Max(MinimumIconSize, Math.Min(MaximumIconSize, value)); } }
-        public Preferences() { Hotkey = new HotkeySettings(); DefaultShortcuts = new string[0]; ShowAppNames = true; }
+        public Preferences() { Hotkey = new HotkeySettings(); DefaultShortcuts = new string[0]; ShowAppNames = true; ShowDevTag = true; }
     }
 
     public sealed class WorkerClient
@@ -496,6 +504,24 @@ namespace BetterIcon.Tray
         readonly IList<Bitmap> artwork;
         readonly ImageAttributes lighter = new ImageAttributes(), darker = new ImageAttributes();
         ListViewItem hovered, pressed;
+        bool showDevTag = true;
+        Color devTagFill = Color.FromArgb(41, 100, 208), devTagText = Color.White;
+        // Whether developer builds carry the "dev" pill, and the pill's colors. Its ring takes the list's background.
+        public bool ShowDevTag { get { return showDevTag; } set { if (showDevTag == value) return; showDevTag = value; Invalidate(); } }
+        public void SetDevTagColors(Color fill, Color text) { devTagFill = fill; devTagText = text; Invalidate(); }
+        // Where the pill is drawn on a tile at rest, or an empty area when the tile has none.
+        public Rectangle DevTagBounds(ListViewItem item)
+        {
+            AppEntry entry = item == null ? null : item.Tag as AppEntry;
+            if (!showDevTag || entry == null || !entry.DeveloperBuild || item.ListView != this) return Rectangle.Empty;
+            using (Graphics graphics = CreateGraphics()) return DevTag.Bounds(graphics, IconArea(item.Index, 0), IconSize);
+        }
+        Rectangle IconArea(int index, int inset)
+        {
+            Rectangle icon = GetItemRect(index, ItemBoundsPortion.Icon);
+            int size = IconSize - inset * 2;
+            return new Rectangle(icon.Left + (icon.Width - IconSize) / 2 + inset, icon.Top + (icon.Height - IconSize) / 2 + inset, size, size);
+        }
 
         public LauncherGridView(IList<Bitmap> artwork)
         {
@@ -566,16 +592,17 @@ namespace BetterIcon.Tray
         {
             bool down = !InputBlocked && pressed == e.Item;
             bool active = !down && !InputBlocked && (hovered == null ? e.Item.Selected : hovered == e.Item);
-            Rectangle icon = GetItemRect(e.ItemIndex, ItemBoundsPortion.Icon);
             int index = e.Item.ImageIndex;
             if (index >= 0 && index < artwork.Count) {
                 Bitmap image = artwork[index];
                 // Shrink by the same whole number of pixels on every side so the artwork stays centered.
-                int inset = down ? Math.Max(1, (int)Math.Round(IconSize * 0.04)) : 0, size = IconSize - inset * 2;
-                Rectangle destination = new Rectangle(icon.Left + (icon.Width - IconSize) / 2 + inset,
-                    icon.Top + (icon.Height - IconSize) / 2 + inset, size, size);
+                int inset = down ? Math.Max(1, (int)Math.Round(IconSize * 0.04)) : 0;
+                Rectangle destination = IconArea(e.ItemIndex, inset);
                 e.Graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
                 e.Graphics.DrawImage(image, destination, 0, 0, image.Width, image.Height, GraphicsUnit.Pixel, down ? darker : active ? lighter : null);
+                // A developer build's pill stays on its icon's corner, also while the icon is pressed.
+                AppEntry entry = e.Item.Tag as AppEntry;
+                if (showDevTag && entry != null && entry.DeveloperBuild) DevTag.Draw(e.Graphics, destination, IconSize, devTagFill, devTagText, BackColor);
             }
             if (ShowAppNames) {
                 Rectangle label = GetItemRect(e.ItemIndex, ItemBoundsPortion.Label);
@@ -624,6 +651,9 @@ namespace BetterIcon.Tray
         readonly bool startInTray;
         readonly bool automaticPackChecks;
         Catalog catalog;
+        // The developer builds ArtCraft Launcher has installed, and its list's stamp when they were read.
+        AppEntry[] developerBuilds = new AppEntry[0];
+        string developerStamp;
         Preferences preferences = new Preferences();
         GlobalHotkey hotkey;
         bool busy, exiting, notified;
@@ -657,7 +687,7 @@ namespace BetterIcon.Tray
             themes.EnablePreviews(previewStore); fileThemes.EnablePreviews(previewStore, true);
             trayHover = new PackHoverPreview(previewStore, this);
             trayMenu.Closed += delegate { trayHover.Clear(); };
-            trayMenu.Opening += delegate { trayHover.WarmUp(); };
+            trayMenu.Opening += delegate { trayHover.WarmUp(); ShowCurrentDeveloperBuilds(); };
             library = new PackLibrary(Path.Combine(state, "packs"));
             if (fixture != null) fixtureLog = Path.Combine(state, "tray-events.jsonl");
             try { if (File.Exists(preferencesPath)) preferences = new JavaScriptSerializer().Deserialize<Preferences>(File.ReadAllText(preferencesPath)) ?? preferences; } catch (Exception) { }
@@ -682,6 +712,9 @@ namespace BetterIcon.Tray
                 trayAnchor = Cursor.Position;
                 if (e.Button == MouseButtons.Left) ToggleAboveTray(trayAnchor.Value);
             };
+            // The right button opens the tray menu when it comes up. The developer builds are looked at when it goes down,
+            // so a menu that gains or loses items is already at its final size when Windows places it.
+            tray.MouseDown += delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Right) ShowCurrentDeveloperBuilds(); };
             // Focus changes on mouse-down. Wait for mouse-up so a second tray
             // click can hide the still-visible popup instead of reopening it.
             dismissTimer.Interval = 100;
@@ -782,7 +815,7 @@ namespace BetterIcon.Tray
             launcherPage.BackColor = Color.White; launcherPage.Padding = new Padding(18);
             settingsPage.BackColor = BackColor;
             pages.TabPages.AddRange(new[] { launcherPage, settingsPage }); Controls.Add(pages);
-            apps.Dock = DockStyle.Fill; apps.ShowAppNames = preferences.ShowAppNames; apps.SetIconSize(preferences.IconSize);
+            apps.Dock = DockStyle.Fill; apps.ShowAppNames = preferences.ShowAppNames; apps.ShowDevTag = preferences.ShowDevTag; apps.SetIconSize(preferences.IconSize);
             apps.MultiSelect = false; apps.HideSelection = false;
             apps.BorderStyle = BorderStyle.None; apps.BackColor = Color.White; apps.ShowItemToolTips = true; apps.AccessibleName = "Installed ArtCraft apps";
             apps.ItemActivate += delegate { LaunchSelected(); };
@@ -901,7 +934,7 @@ namespace BetterIcon.Tray
         void ShowPopup(Point anchor, bool centered, bool preferLargerPage = false)
         {
             if (!Enabled) { ActivateDialog(); return; }
-            if (!Visible) SetFilter("");
+            if (!Visible) { ShowCurrentDeveloperBuilds(); SetFilter(""); }
             dismissTimer.Stop();
             Rectangle work = Screen.FromPoint(anchor).WorkingArea;
             Size launcher = PreferredPageSize(true), manage = PreferredPageSize(false);
@@ -1037,6 +1070,7 @@ namespace BetterIcon.Tray
                 WorkerReply reply = await worker.Run(new WorkerRequest { Action = online ? "RefreshPackCatalog" : "Catalog", Scope = Scope }, false);
                 if (IsDisposed || Disposing) return false;
                 catalog = reply.Catalog;
+                ReadDeveloperBuilds();
                 if (fixtureLog == null && !IsDisposed) {
                     if (runningTaskbarIcons == null) runningTaskbarIcons = new RunningTaskbarIcons();
                     runningTaskbarIcons.Update(catalog.Apps);
@@ -1260,6 +1294,51 @@ namespace BetterIcon.Tray
         {
             return fixtureSettings != null ? fixtureSettings.StartMenuDirectory ?? new string[0] : LaunchEntries.StartMenuRoots();
         }
+        // Where ArtCraft Launcher keeps its developer builds. A fixture has only the folder it names.
+        string DeveloperRoot()
+        {
+            return fixtureSettings != null ? fixtureSettings.DeveloperBuildsDirectory : DeveloperBuilds.DefaultRoot();
+        }
+        void ReadDeveloperBuilds()
+        {
+            string root = DeveloperRoot();
+            // These are another program's files. Whatever is wrong with them, BetterIcon's own apps and packs still load.
+            try { developerStamp = DeveloperBuilds.Stamp(root); developerBuilds = DeveloperBuilds.Find(root); }
+            catch (Exception error) { Trace.WriteLine("BetterIcon developer builds: " + error.Message); developerBuilds = new AppEntry[0]; }
+        }
+        // ArtCraft Launcher installs, updates and removes developer builds at any time. Before the window or the tray
+        // menu opens, its list is looked at again, and the Launcher and the menu follow what it holds now.
+        void ShowCurrentDeveloperBuilds()
+        {
+            if (busy || catalog == null || IsDisposed || Disposing) return;
+            string stamp;
+            try { stamp = DeveloperBuilds.Stamp(DeveloperRoot()); }
+            catch (Exception error) { Trace.WriteLine("BetterIcon developer builds: " + error.Message); return; }
+            if (stamp == developerStamp) return;
+            ReadDeveloperBuilds();
+            RenderApps(); BuildTrayMenu();
+        }
+        // What the Launcher and the tray's launch menu show: one entry per shortcut the Launcher picks, and the developer builds.
+        AppEntry[] LauncherEntries()
+        {
+            return DeveloperBuilds.Merge(LaunchEntries.Pick(catalog.Apps, LaunchRoots()), developerBuilds);
+        }
+        bool ShowsOwnIcon(AppEntry entry)
+        {
+            // A shortcut someone changed outside BetterIcon shows the icon it has now.
+            return (preferences.DefaultShortcuts ?? new string[0]).Contains(entry.Shortcut, StringComparer.OrdinalIgnoreCase) ||
+                entry.Change == "Custom" || entry.Change == "Replaced" || entry.Change == "Reverted";
+        }
+        void ToggleDevTag()
+        {
+            preferences.ShowDevTag = !preferences.ShowDevTag;
+            apps.ShowDevTag = preferences.ShowDevTag;
+            string result = preferences.ShowDevTag ? "Developer builds show the dev tag." : "Developer builds show no dev tag.";
+            try { WritePreferences(); status.Text = result; }
+            catch (IOException) { status.Text = result + " This could not be saved."; }
+            catch (UnauthorizedAccessException) { status.Text = result + " This could not be saved."; }
+            BuildTrayMenu();
+        }
         void RenderApps()
         {
             if (catalog == null) return;
@@ -1269,7 +1348,17 @@ namespace BetterIcon.Tray
                 ClearAppArtwork();
                 ThemeEntry theme = AppliedTheme();
                 bool defaults = preferences.AppliedTheme == ThemeEntry.DefaultThemeId;
-                foreach (AppEntry entry in LaunchEntries.Pick(catalog.Apps, LaunchRoots())) {
+                AppEntry[] entries = LauncherEntries();
+                foreach (AppEntry entry in entries) {
+                    if (entry.DeveloperBuild) {
+                        // A developer build looks like its stable app: the applied pack's artwork, or its own icon while
+                        // every shortcut of the stable app shows its own.
+                        AppEntry[] stable = entries.Where(app => !app.DeveloperBuild && app.Application == entry.Application).ToArray();
+                        bool own = defaults || String.IsNullOrEmpty(entry.Application) || (stable.Length > 0 && stable.All(ShowsOwnIcon));
+                        AddArtwork(appArtwork, appSources, (own ? null : AppliedArtwork(theme, entry)) ?? entry.Target, 0);
+                        appTiles.Add(new ListViewItem(entry.Name, appArtwork.Count-1) { Tag = entry, ToolTipText = entry.Name + Environment.NewLine + "Developer build " + entry.Version + Environment.NewLine + Tips.DevTile });
+                        continue;
+                    }
                     bool original = defaults || (preferences.DefaultShortcuts ?? new string[0]).Contains(entry.Shortcut, StringComparer.OrdinalIgnoreCase);
                     // A shortcut someone changed outside BetterIcon shows the icon it has now.
                     bool ownIcon = entry.Change == "Custom" || entry.Change == "Replaced" || entry.Change == "Reverted";
@@ -1370,6 +1459,8 @@ namespace BetterIcon.Tray
             ListViewItem item = point.HasValue ? grid.GetItemAt(point.Value.X, point.Value.Y) : grid.SelectedItems.Cast<ListViewItem>().FirstOrDefault();
             if (item == null) return;
             AppEntry target = item.Tag as AppEntry;
+            // A developer build has no shortcut to give an icon to. Its tile follows its stable app's.
+            if (target != null && target.DeveloperBuild) return;
             if (target == null) {
                 string application = item.Tag as string;
                 if (String.IsNullOrEmpty(application)) return;
@@ -1392,8 +1483,14 @@ namespace BetterIcon.Tray
         {
             if (busy) return;
             try {
-                if (!File.Exists(entry.Shortcut)) throw new FileNotFoundException("This shortcut is no longer available. Choose Refresh installed apps in the tray menu.");
-                Process.Start(new ProcessStartInfo(entry.Shortcut) { UseShellExecute = true });
+                if (entry.DeveloperBuild) {
+                    if (!File.Exists(entry.Target)) throw new FileNotFoundException("This developer build is no longer installed. Choose Refresh installed apps in the tray menu.");
+                    using (Process.Start(DeveloperBuilds.StartInfo(entry))) { }
+                }
+                else {
+                    if (!File.Exists(entry.Shortcut)) throw new FileNotFoundException("This shortcut is no longer available. Choose Refresh installed apps in the tray menu.");
+                    Process.Start(new ProcessStartInfo(entry.Shortcut) { UseShellExecute = true });
+                }
                 status.Text = "Opened " + entry.Name + ".";
             }
             catch (Exception error) { Report(error); }
@@ -1405,9 +1502,10 @@ namespace BetterIcon.Tray
             trayMenu.Items.Clear();
             ToolStripMenuItem manager = new ToolStripMenuItem("Open BetterIcon"); manager.Click += delegate { ShowManager(); }; trayMenu.Items.Add(manager);
             ToolStripMenuItem launchMenu = new ToolStripMenuItem("Launch an ArtCraft app");
-            if (catalog != null) foreach (AppEntry entry in LaunchEntries.Pick(catalog.Apps, LaunchRoots())) {
+            if (catalog != null) foreach (AppEntry entry in LauncherEntries()) {
                 AppEntry captured = entry;
                 ToolStripMenuItem item = new ToolStripMenuItem(entry.Name + (entry.Scope == "AllUsers" ? " (shared)" : ""));
+                if (entry.DeveloperBuild) item.ToolTipText = "Open this developer build, version " + entry.Version + ".";
                 item.Click += delegate { Launch(captured); }; launchMenu.DropDownItems.Add(item);
             }
             if (launchMenu.DropDownItems.Count == 0) launchMenu.DropDownItems.Add(new ToolStripMenuItem("No app shortcuts found") { Enabled = false });
@@ -1451,6 +1549,11 @@ namespace BetterIcon.Tray
             ToolStripMenuItem hotkeyItem = new ToolStripMenuItem("Change hotkey...") { Enabled = !busy && hotkey != null, ToolTipText = subtitle.Text };
             hotkeyItem.Click += delegate { ChangeHotkey(); }; trayMenu.Items.Add(hotkeyItem);
             trayMenu.Items.Add(new ToolStripSeparator());
+            // Offered while a developer build is installed: the pill is on until it is turned off here.
+            if (developerBuilds.Length > 0) {
+                ToolStripMenuItem devTag = new ToolStripMenuItem(DevTagItem) { Name = "DevTagItem", Checked = preferences.ShowDevTag, Enabled = !busy };
+                devTag.Click += delegate { ToggleDevTag(); }; trayMenu.Items.Add(devTag);
+            }
             AddLoginItem();
             ToolStripMenuItem quit = new ToolStripMenuItem("Exit BetterIcon") { Enabled = !busy }; quit.Click += delegate { ExitLauncher(); }; trayMenu.Items.Add(quit);
             ExplainMenu(trayMenu);

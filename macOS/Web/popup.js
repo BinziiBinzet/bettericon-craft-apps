@@ -196,9 +196,11 @@ function grid(id, items) {
     b.tabIndex = -1;
     b.dataset.key = item.id;
     b.dataset.craft = item.craft;
-    b.title = (item.hint || item.name) + "\n" + (id === "apps"
-      ? "Click to open. Right-click to choose its icon or restore its default."
-      : "Right-click to choose this app's icon or restore its default.");
+    b.title = (item.hint || item.name) + "\n" + (item.dev
+      ? "Click to open. A developer build shows the applied pack's icon for its app."
+      : id === "apps"
+        ? "Click to open. Right-click to choose its icon or restore its default."
+        : "Right-click to choose this app's icon or restore its default.");
     b.setAttribute("role", "option");
     b.setAttribute("aria-label", item.name);
     b.setAttribute("aria-selected", String(item.id === selected[id]));
@@ -207,6 +209,14 @@ function grid(id, items) {
     img.draggable = false;
     img.src = iconURL(item.image, model.prefs.size);
     b.append(img, make("span", item.name));
+    // A developer build carries a small pill over the lower right corner of its icon (body.noDevTag hides it).
+    if (item.dev) {
+      const pill = make("i", "dev");
+      pill.className = "devTag";
+      pill.setAttribute("aria-hidden", "true");
+      b.classList.add("dev");
+      b.append(pill);
+    }
     const select = () => {
       if (working) return;
       selected[id] = item.id;
@@ -221,7 +231,8 @@ function grid(id, items) {
     b.oncontextmenu = (e) => {
       e.preventDefault();
       select();
-      tileMenu(item, e.clientX, e.clientY);
+      // A developer build has no icon of its own to choose or restore: its tile follows its app's.
+      if (!item.dev) tileMenu(item, e.clientX, e.clientY);
     };
     return b;
   });
@@ -276,6 +287,11 @@ function size(value) {
     show = model.prefs.names;
   el("slider").style.setProperty("--fraction", (100 * (number - 24)) / Math.max(1, model.maxSize - 24) + "%");
   css.setProperty("--size", number + "px");
+  // The developer build pill: about a quarter of a 48-pixel icon's height. It grows with the square root of the icon's
+  // size, so it stays small on a large icon and readable on a small one, as on Windows.
+  const pill = Math.max(11, Math.round(1.9 * Math.sqrt(number)));
+  css.setProperty("--dev-height", pill + "px");
+  css.setProperty("--dev-ring", Math.max(1, Math.round(pill * 0.09)) + "px");
   css.setProperty("--cell", (show ? Math.max(112, number + 24) : number + 24) + "px");
   css.setProperty("--row", number + 16 + (show ? 34 : 0) + "px");
 }
@@ -295,6 +311,8 @@ function update(next) {
   document.documentElement.dataset.dark = String(model.dark);
   applyTheme(model.theme);
   document.body.classList.toggle("iconOnly", !p.names);
+  // The pill on developer builds is on until it is turned off in the app's menu.
+  document.body.classList.toggle("noDevTag", p.devTag === false);
   setPackButtons(model);
   packUpdateCount(model.packUpdateCount);
   fileTiles();
@@ -593,7 +611,7 @@ document.addEventListener("keydown", (e) => {
   let i = items.findIndex((item) => item.id === selected[id]);
   if (e.key === "F10" && e.shiftKey && i >= 0) {
     const r = el(id).children[i].getBoundingClientRect();
-    tileMenu(items[i], r.left, r.top);
+    if (!items[i].dev) tileMenu(items[i], r.left, r.top);
   } else if (e.key.startsWith("Arrow") && items.length) {
     const cols = Math.max(
       1,

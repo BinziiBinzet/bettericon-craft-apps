@@ -1,5 +1,13 @@
 # Windows installer changelog
 
+## 1.31.0 - 2026-11-30
+
+- **Developer builds in the Launcher.** The Launcher and the tray's **Launch an ArtCraft app** menu now show the developer builds (nightly versions) that ArtCraft Launcher installs beside your stable apps, such as PhotoCraft Nightly. BetterIcon starts one with the separate settings ArtCraft Launcher keeps for it. The list follows what ArtCraft Launcher has installed each time the window or the tray menu opens.
+- A developer build shows the applied pack's artwork for its app, with a small **dev** pill at the lower right of its icon. The pill is on by default. To hide it, right-click the tray icon and clear **Show dev tag on developer builds**.
+- macOS and Linux show developer builds the same way, with the same pill, and the same item in the menu bar menu and the tray menu. On Linux, ArtCraft Launcher installs a developer build as a Flatpak or a system package where it can. Such a build's own menu entry gets the pill, and BetterIcon starts it as the launcher does, so it opens with the same settings from either place.
+- macOS: BetterIcon no longer takes a developer build that is open or in the Dock for an app to give an icon to. An icon on it breaks the signature ArtCraft Launcher checks, so the launcher stopped opening that build. An icon an earlier version put on one is taken off when this version starts.
+- The pack list that ships with BetterIcon now includes **Skewd by OmegaDarling**, with app icons and matching document icons. Earlier versions list it after **Refresh available icon packs**.
+
 ## 1.30.1 - 2026-11-29
 
 - Returning to an icon pack you have seen is immediate. BetterIcon keeps the artwork it has decoded, up to 64 MB, rather than reading every file again: on a test PC a 96-icon file type pack came back in about 60 ms instead of 1.9 seconds, and a 20-icon app pack in about 35 ms instead of 0.6 seconds. Choosing a pack also no longer redraws the Launcher or the other preview.

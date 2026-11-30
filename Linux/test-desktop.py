@@ -2860,6 +2860,384 @@ def launcher_route(app, settle):
           ("" if ok else f"; themed {themed}, {status!r}, checks {checks}, exact {exact}"))
 
 
+def developer_builds_check(app, settle):
+    """Developer builds in the Launcher. The folder that stands in for ArtCraft Launcher's is made here, in the private
+    home, with small programs that write down how they were started."""
+    import catalog as catalog_module
+    from catalog import (DevBuild, developer_builds, developer_packages, developer_root, developer_stamp, launch_entries,
+                         with_developer_builds)
+    pop = app.popup
+    root = developer_root()
+    check(root == Path(os.environ["XDG_DATA_HOME"]) / "artcraft-launcher/pre-release/v1" and root.is_relative_to(home) and
+          not root.exists() and developer_builds(root) == [] and developer_stamp(root) == "" and not app.dev_builds,
+          "without ArtCraft Launcher's list there are no developer builds, and the folder looked in is the private home's")
+    photo_v, fig_v = "0.23.1-nightly.20261129.46221376645.1.ge0b1d8ff5fe9", "0.19.0-nightly.20261130.1.1.gd73600f01fb1"
+    probe = ('#!/bin/sh\n{ pwd; printf \'%s\\n\' "${WEBKIT_DISABLE_DMABUF_RENDERER-unset}"; for a in "$@"; do printf \'%s\\n\' "$a"; done; } '
+             '> "$(dirname "$0")/started.$$.tmp"\nmv "$(dirname "$0")/started.$$.tmp" "$(dirname "$0")/started.$$"\n')
+
+    def program(base, key, name=None, mode=0o755):
+        path = base / "apps" / key / (name or key)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(probe)
+        path.chmod(mode)
+        return path
+
+    def record(version, kind, path):
+        return dict(version=version, kind=kind, path=str(path), installed_at=1796046094, files=[str(path)], needs_root=False)
+
+    def listed(records):
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "installed.json").write_text(json.dumps(dict(apps=records)))
+    photo, fig = program(root, "photocraft"), program(root, "figcraft", "figcraft-nightly.AppImage")
+    stencil = program(root, "stencilcraft")
+    badge = root / "apps/photocraft/photocraft-nightly.png"
+    badge.write_bytes(png_square(64, 0x203860ff))
+    for key in ("wordcraft", "pdfcraft", "mailcraft", "anicraft", "cadcraft", "materialcraft"):
+        program(root, key)
+    program(root, "lightcraft", mode=0o644)
+    (root / "apps/deckcraft").mkdir(parents=True)
+    (root / "apps/deckcraft/deckcraft").symlink_to(photo)
+    elsewhere = program(home / "dev-elsewhere", "pdfcraft")
+    # What stands in for /usr/bin, where a system package puts its program, and for the flatpak command.
+    system = home / "dev-system-bin"
+    system.mkdir()
+
+    def tool(name, mode=0o755):
+        path = system / name
+        path.write_text(probe)
+        path.chmod(mode)
+        return path
+
+    def receipt_of(folder):
+        """What the one program started in a folder wrote down, taken away again."""
+        if not wait(lambda: len(list(folder.glob("started.[0-9]*"))) == 1 and not list(folder.glob("*.tmp")), 15):
+            return None
+        found = next(folder.glob("started.[0-9]*"))
+        lines = found.read_text().splitlines()
+        found.unlink()
+        return lines
+    grid, flatpak = tool("gridcraft-nightly"), tool("flatpak")
+    other = home / "dev-other-root"
+    # Another path to the launcher's folder, through a link.
+    alias = home / "dev-alias"
+    alias.symlink_to(root, target_is_directory=True)
+    linked_list = home / "dev-linked-list"
+    good = {"photocraft": record(photo_v, "TarGz", photo), "figcraft": record(fig_v, "AppImage", fig),
+            "stencilcraft": record("0.1.0-nightly", "TarGz", stencil)}
+    refused = {"wordcraft": record("0.19.1", "TarGz", root / "apps/wordcraft/wordcraft"),
+               "gridcraft": dict(record(photo_v, "Deb", grid), files=[], needs_root=True),
+               "vectorcraft": dict(record(photo_v, "Flatpak", "ai.storyteller.vectorcraft.nightly"), files=[]),
+               "pdfcraft": record(photo_v, "TarGz", elsewhere),
+               "mailcraft": record(photo_v, "TarGz", str(root / "apps") + "/../apps/mailcraft/mailcraft"),
+               "anicraft": record("0.3.0-nightly\n", "TarGz", root / "apps/anicraft/anicraft"),
+               "soundcraft": record(photo_v, "TarGz", root / "apps/soundcraft/soundcraft"),
+               "lightcraft": record(photo_v, "TarGz", root / "apps/lightcraft/lightcraft"),
+               "deckcraft": record(photo_v, "TarGz", root / "apps/deckcraft/deckcraft"),
+               "cadcraft": record(photo_v, "TarGz", alias / "apps/cadcraft/cadcraft"),
+               "materialcraft": dict(record(photo_v, "TarGz", root / "apps/materialcraft/materialcraft"), needs_root=True),
+               "texturecraft": dict(version=7, kind=["TarGz"], path=None),
+               "../photocraft": record(photo_v, "TarGz", photo), "PhotoCraft": record(photo_v, "TarGz", photo),
+               "photocraft\n": record(photo_v, "TarGz", photo), "effectcraft": "0.26.0-nightly"}
+    nightly = app.icons.apps / "ai.storyteller.vectorcraft.nightly.desktop"
+    previous = {name: app.catalog.prefs.get(name) for name in ("appliedPack", "appliedArt", "devTag", "restored")}
+    key = None
+    stand_in = patch.object(catalog_module, "SYSTEM_PROGRAMS", system)
+    path_before = os.environ["PATH"]
+    try:
+        listed({**good, **refused})
+        found = developer_builds(root)
+        profile = "--launch-profile nightly-v1 --profile-root {} --".split()
+        check([b.id for b in found] == ["dev:figcraft", "dev:photocraft", "dev:stencilcraft"] and
+              all(isinstance(b, DevBuild) and b.dev for b in found) and
+              [b.program for b in found] == [fig, photo, stencil] and [b.version for b in found] == [fig_v, photo_v, "0.1.0-nightly"],
+              "the developer builds are the nightly versions ArtCraft Launcher unpacked, each the program in its own folder" +
+              f"; found {[(b.id, str(b.program)) for b in found]}")
+        check(len(found) == 3, "a stable version, a package with its own menu entry, a program outside its own folder or "
+              "recorded by a roundabout path or through a link, a link, a missing program, one that cannot be run, a copy "
+              "marked as installed for the whole computer, a record of the wrong shape, an unsafe id and a version that "
+              "ends in a line break are not developer builds")
+        check([(b.name, b.craft) for b in found] == [("FigCraft Nightly", "FigCraft"), ("PhotoCraft Nightly", "PhotoCraft"),
+                                                    ("stencilcraft Nightly", "")] and
+              found[1].badge == badge and found[0].badge is None,
+              "a developer build is named after its app, or after its id when BetterIcon has no artwork for the app, and "
+              "takes the picture beside its program")
+        check(found[1].arguments == [part.format(root / "profiles/photocraft") for part in profile] and
+              found[0].arguments == [part.format(root / "profiles/figcraft") for part in profile] and
+              [b.started for b in found] == [str(fig), str(photo), str(stencil)],
+              "a developer build is started by the name the launcher recorded, with the launcher's own profile for it")
+        # The home folder reached through a link: the launcher records where the program really is.
+        linked = {b.id: b for b in developer_builds(alias)}
+        photo_linked = linked.get("dev:photocraft")
+        check({"dev:figcraft", "dev:photocraft", "dev:stencilcraft"} <= set(linked) and
+              photo_linked.program == alias / "apps/photocraft/photocraft" and photo_linked.started == str(photo) and
+              photo_linked.arguments == [part.format(root / "profiles/photocraft") for part in profile],
+              "when the launcher's folder is reached through a link the same builds are found, each started by where the "
+              f"launcher recorded it, with the profile beside that; found {sorted(linked)}")
+        from types import SimpleNamespace as Tile
+        order = [tile.name for tile in with_developer_builds(
+            [Tile(name="ArtCraft Launcher", craft="ArtCraftLauncher"), Tile(name="AniCraft", craft="AniCraft"),
+             Tile(name="CADCraft", craft="CADCraft")],
+            [Tile(name="CADCraft Nightly", craft="CADCraft"), Tile(name="ArtCraft Launcher Nightly", craft="ArtCraftLauncher"),
+             Tile(name="AniCraft Nightly", craft="AniCraft")])]
+        check(order == ["ArtCraft Launcher", "ArtCraft Launcher Nightly", "AniCraft", "AniCraft Nightly", "CADCraft",
+                        "CADCraft Nightly"],
+              f"a developer build of ArtCraft Launcher stays with it at the head, and the others fall by name; order {order}")
+        # The builds the launcher installed as packages: it starts those by their program, or with flatpak.
+        there = Path(os.path.realpath(root))
+        grid_entry, vector_entry = "ai.storyteller.gridcraft.nightly.desktop", "ai.storyteller.vectorcraft.nightly.desktop"
+        packages = developer_packages(root, programs=system, find=lambda name: str(flatpak))
+        grid_pkg, vector_pkg = packages.get(grid_entry), packages.get(vector_entry)
+        check(sorted(packages) == [grid_entry, vector_entry] and
+              grid_pkg.command == [str(grid)] + [part.format(there / "profiles/gridcraft") for part in profile] and
+              grid_pkg.cwd == system and not grid_pkg.sandboxed and
+              vector_pkg.command == [str(flatpak), "run", "--user", f"--filesystem={there / 'profiles/vectorcraft'}",
+                                     "ai.storyteller.vectorcraft.nightly"] +
+              [part.format(there / "profiles/vectorcraft") for part in profile] and
+              vector_pkg.cwd is None and vector_pkg.sandboxed and vector_pkg.profile == there / "profiles/vectorcraft",
+              "a developer build that is a system package or a Flatpak is one by its menu entry's name, started as ArtCraft "
+              f"Launcher starts it: its program, or flatpak, with the launcher's profile for it; found {sorted(packages)}")
+        tool("wordcraft-nightly")
+        tool("anicraft-nightly", 0o644)
+        tool("soundcraft-nightly")
+        other.mkdir()
+        (other / "installed.json").write_text(json.dumps(dict(apps={
+            "craft-anything": dict(record(photo_v, "Flatpak", "ai.storyteller.craft_anything.nightly"), files=[]),
+            "wordcraft": dict(record(photo_v, "Deb", system / "wordcraft-nightly"), files=[]),
+            "pdfcraft": dict(record(photo_v, "Deb", "/usr/bin/pdfcraft-nightly"), files=[], needs_root=True),
+            "mailcraft": dict(record(photo_v, "Rpm", system / "mailcraft-nightly"), files=[], needs_root=True),
+            "anicraft": dict(record(photo_v, "ArchPkg", system / "anicraft-nightly"), files=[], needs_root=True),
+            "soundcraft": dict(record("0.19.1", "Deb", system / "soundcraft-nightly"), files=[], needs_root=True),
+            "lightcraft": dict(record(photo_v, "Flatpak", "ai.storyteller.photocraft.nightly"), files=[]),
+            "deckcraft": dict(record(photo_v, "Flatpak", "ai.storyteller.deckcraft.nightly"), files=[], needs_root=True),
+            "figcraft": record(fig_v, "AppImage", other / "apps/figcraft/figcraft-nightly.AppImage")})))
+        others = developer_packages(other, programs=system, find=lambda name: str(flatpak))
+        anything = others.get("ai.storyteller.craft_anything.nightly.desktop")
+        check(list(others) == ["ai.storyteller.craft_anything.nightly.desktop"] and anything.id == "craft-anything" and
+              anything.profile == Path(os.path.realpath(other)) / "profiles/craft-anything" and
+              developer_packages(other, programs=system, find=lambda name: None) == {} and
+              developer_packages(home / "dev-none", programs=system) == {},
+              "a Flatpak's ID spells the app's hyphen as an underscore; a package the launcher did not record as its own, "
+              "another program, a missing one, one that cannot be run, a stable version, another app's Flatpak, an unpacked "
+              f"build, and a Flatpak without the flatpak command are not such packages; found {sorted(others)}")
+        linked_list.mkdir()
+        (linked_list / "installed.json").symlink_to(root / "installed.json")
+        with patch.object(catalog_module, "DEV_LIST_LIMIT", 64):
+            oversize = developer_builds(root)
+        check(developer_builds(linked_list) == [] and developer_packages(linked_list, programs=system) == {} and
+              oversize == [] and len(developer_builds(root)) == 3,
+              "a list that is a link to another file, or larger than a list of developer builds can be, means none")
+        stamp = developer_stamp(root)
+        (root / "installed.json").write_text('{"apps":{"photocraft":')
+        damaged = developer_builds(root)
+        (root / "installed.json").write_text("[1,2,3]")
+        check(damaged == [] and developer_builds(root) == [] and stamp and developer_stamp(root) != stamp,
+              "a damaged list, or one that is not the launcher's, means no developer builds, and a changed list has another stamp")
+        listed({**good, **refused})
+        # From here the app looks in the stand-ins for /usr/bin and for the flatpak command.
+        stand_in.start()
+        os.environ["PATH"] = str(system) + os.pathsep + path_before
+        # A nightly package of the system's brings its own menu entry.
+        nightly.write_text("[Desktop Entry]\nType=Application\nName=VectorCraft Nightly\nExec=/usr/bin/touch " +
+                           str(home / "launched-nightly") + "\nIcon=applications-graphics\n")
+        key = app.packs.save("Developer build pack", "Fixture", {"PhotoCraft": png_square(64, 0xc04060ff)})
+        app.catalog.update(appliedPack=key, appliedArt=None, devTag=None, restored=[])
+        settle()
+        pop.hide()
+        pop.open()
+        check(wait(lambda: pop.win.get_visible() and script(pop, "typeof model !== 'undefined' && !!model") and
+                   len(app.dev_builds) == 3, 30) and nightly.name in app.catalog.entries,
+              "opening the window reads the developer builds ArtCraft Launcher has now, and looks again for the menu "
+              "entries of the ones that are packages")
+        app.refresh()
+        entries = launch_entries(list(app.catalog.entries.values()))
+        merged = [e.name for e in with_developer_builds(entries, app.dev_builds)]
+        tiles = script(pop, "JSON.stringify(model.apps.map(a => [a.name, Boolean(a.dev), a.id, a.image, a.hint]))")
+        tiles = json.loads(tiles) if isinstance(tiles, str) else tiles
+        names = [t[0] for t in tiles]
+        flagged = [t[0] for t in tiles if t[1]]
+        check(names == merged and names == sorted(names, key=lambda n: (not n.startswith("ArtCraft Launcher"), n.casefold())) and
+              flagged == ["FigCraft Nightly", "PhotoCraft Nightly", "stencilcraft Nightly", "VectorCraft Nightly"] and
+              app.catalog.entries[nightly.name].dev and app.catalog.entries[nightly.name].craft == "VectorCraft",
+              "the Launcher shows the developer builds among the installed apps by name, and a nightly package's own menu "
+              f"entry is one of them; tiles {names}, marked {flagged}")
+        by_name = {t[0]: t for t in tiles}
+        check(by_name["PhotoCraft Nightly"][3] == by_name["PhotoCraft"][3] and
+              by_name["PhotoCraft Nightly"][4] == "PhotoCraft Nightly\nDeveloper build " + photo_v and
+              by_name["FigCraft Nightly"][3] != by_name["PhotoCraft"][3],
+              "a developer build shows the applied pack's artwork for its app, and its tile names its nightly version")
+        check(script(pop, """(() => {
+            const tiles = [...el('apps').children];
+            const dev = tiles.filter(t => t.classList.contains('dev'));
+            const inside = dev.every(t => { const p = t.querySelector('.devTag').getBoundingClientRect(),
+                i = t.querySelector('img').getBoundingClientRect();
+                return p.width > 0 && p.left >= i.left && p.top >= i.top + i.height / 2 - 1 && p.right <= i.right && p.bottom <= i.bottom &&
+                    p.right > i.left + i.width / 2 && getComputedStyle(t.querySelector('.devTag')).borderTopLeftRadius !== '0px'; });
+            return dev.length === 4 && inside && !document.body.classList.contains('noDevTag') &&
+                tiles.filter(t => !t.classList.contains('dev')).every(t => !t.querySelector('.devTag')) &&
+                dev.every(t => t.querySelector('.devTag').textContent === 'dev'); })()"""),
+              "only a developer build's tile has the pill, in its icon's lower right corner, and it is on until turned off")
+        capture = os.environ.get("BETTERICON_TEST_CAPTURE")
+        if capture:
+            w, h = pop.win.get_size()
+            wait(lambda: False, .5)
+            Gdk.pixbuf_get_from_window(pop.win.get_window(), 0, 0, w, h).savev(str(Path(capture).with_name("developer-builds.png")), "png", [], [])
+        script(pop, """(() => { const t = [...el('apps').children].find(t => t.getAttribute('aria-label') === 'PhotoCraft Nightly');
+            t.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX: 5, clientY: 5})); return true; })()""")
+        check(script(pop, "el('menu').hidden && selected.apps === 'dev:photocraft'"),
+              "a developer build's tile has no icon menu: it has no entry to change")
+        app.menu(app.tray, 3, Gtk.get_current_event_time())
+        item = next((i for i in app.tray_menu.get_children() if i.get_label() == "Show dev tag on developer builds"), None)
+        labels = [i.get_label() for i in app.tray_menu.get_children()]
+        check(isinstance(item, Gtk.CheckMenuItem) and item.get_active() and item.get_tooltip_text() and
+              labels.index(item.get_label()) == len(labels) - 2 and labels[-1] == "Exit BetterIcon",
+              "with a developer build installed the tray menu offers the dev tag, checked, above Exit")
+        item.activate()
+        app.tray_menu.popdown()
+        check(wait(lambda: script(pop, "document.body.classList.contains('noDevTag') && "
+                                       "[...document.querySelectorAll('.devTag')].every(p => getComputedStyle(p).display === 'none')")) and
+              Catalog().prefs.get("devTag") is False and app.status == "Developer builds show no dev tag.",
+              "turning the dev tag off in the tray menu hides the pill and is saved")
+        app.menu(app.tray, 3, Gtk.get_current_event_time())
+        item = next(i for i in app.tray_menu.get_children() if i.get_label() == "Show dev tag on developer builds")
+        unchecked = not item.get_active()
+        item.activate()
+        app.tray_menu.popdown()
+        check(unchecked and wait(lambda: script(pop, "!document.body.classList.contains('noDevTag')")) and
+              Catalog().prefs.get("devTag") is True and app.status == "Developer builds show the dev tag.",
+              "the menu shows the choice, and turning it on again brings the pill back")
+        before = sorted(str(p) for p in root.rglob("*"))
+        script(pop, "send('launch', {id: 'dev:photocraft'}); true")
+        check(wait(lambda: len(list(photo.parent.glob("started.[0-9]*"))) == 1 and
+                   not list(photo.parent.glob("*.tmp")) and not pop.win.get_visible(), 15),
+              "opening a developer build starts its program and hides the window")
+        receipt = next(photo.parent.glob("started.[0-9]*"))
+        lines = receipt.read_text().splitlines()
+        check(lines == [str(photo.parent), desktop._DESKTOP_ENV["WEBKIT_DISABLE_DMABUF_RENDERER"] or "unset", "--launch-profile",
+                        "nightly-v1", "--profile-root", str(root / "profiles/photocraft"), "--"],
+              "the program starts in its own folder with the launcher's profile for it, and without the launcher's own "
+              f"rendering settings; got {lines}")
+        receipt.unlink()
+        check(sorted(str(p) for p in root.rglob("*")) == before and not (home / "launched-nightly").exists(),
+              "BetterIcon writes nothing in the launcher's folder: the app makes its own profile")
+        # A Flatpak has a menu entry, and the launcher starts it its own way: so does its tile.
+        vector_profile = there / "profiles/vectorcraft"
+        pop.open()
+        wait(lambda: pop.win.get_visible())
+        check(set(app.dev_packages) == {grid_entry, vector_entry} and not vector_profile.exists(),
+              "the app knows the developer builds that are packages by their menu entries")
+        script(pop, f"send('launch', {{id: {json.dumps(nightly.name)}}}); true")
+        lines = receipt_of(system)
+        check(lines is not None and lines[2:] == ["run", "--user", f"--filesystem={vector_profile}",
+                                                  "ai.storyteller.vectorcraft.nightly", "--launch-profile", "nightly-v1",
+                                                  "--profile-root", str(vector_profile), "--"] and
+              wait(lambda: not pop.win.get_visible()) and not (home / "launched-nightly").exists(),
+              "opening a developer build that is a Flatpak starts it with flatpak and the launcher's profile for it, not "
+              f"by its menu entry; got {lines}")
+        check(vector_profile.is_dir() and stat.S_IMODE(vector_profile.stat().st_mode) == 0o700 and
+              stat.S_IMODE(vector_profile.parent.stat().st_mode) == 0o700 and
+              sorted(str(p) for p in root.rglob("*")) == sorted(before + [str(root / "profiles"), str(root / "profiles/vectorcraft")]),
+              "for a Flatpak BetterIcon makes the profile's folder as the launcher does, for the account alone, and "
+              "nothing else")
+        # A system package is started by its program, from the program's folder, and makes its own profile.
+        app.launch_dev_package(app.dev_packages[grid_entry], "GridCraft Nightly")
+        lines = receipt_of(system)
+        check(lines == [str(system), desktop._DESKTOP_ENV["WEBKIT_DISABLE_DMABUF_RENDERER"] or "unset", "--launch-profile",
+                        "nightly-v1", "--profile-root", str(there / "profiles/gridcraft"), "--"] and
+              not (there / "profiles/gridcraft").exists(),
+              f"a developer build that is a system package starts by its program with the launcher's profile for it; got {lines}")
+        shutil.rmtree(vector_profile.parent)
+        # The applied pack is taken off: a developer build shows the picture it carries.
+        app.catalog.update(appliedPack=DEFAULT_ID, appliedArt=None)
+        app.render()
+        own = script(pop, "model.apps.find(a => a.id === 'dev:photocraft').image")
+        check(pop.assets.get(own.rsplit("/", 1)[-1]) == badge, "with the original icons a developer build shows its own picture")
+        # The pack is applied again, and every entry of the stable app is given its own icon back.
+        stable = [e.id for e in app.catalog.entries.values() if e.craft == "PhotoCraft" and not e.dev]
+        app.catalog.update(appliedPack=key, appliedArt=None, restored=stable)
+        app.render()
+        kept = script(pop, "model.apps.find(a => a.id === 'dev:photocraft').image")
+        app.catalog.update(restored=[])
+        app.render()
+        themed = script(pop, "model.apps.find(a => a.id === 'dev:photocraft').image")
+        check(bool(stable) and pop.assets.get(kept.rsplit("/", 1)[-1]) == badge and
+              pop.assets.get(themed.rsplit("/", 1)[-1]) != badge,
+              "while the stable app is back at its own icon a developer build shows its own picture too, and the pack's "
+              "artwork again afterwards")
+        app.catalog.update(appliedPack=DEFAULT_ID, appliedArt=None)
+        app.render()
+        # A build whose program is gone since the list was read, and one that stops at once with an error.
+        told = []
+        teller = patch.object(app, "tell", lambda title, details: told.append((title, details)))
+        teller.start()
+        try:
+            fig.unlink()
+            pop.open()
+            wait(lambda: pop.win.get_visible())
+            script(pop, "send('launch', {id: 'dev:figcraft'}); true")
+            check(wait(lambda: len(told) == 1) and told[0][0] == "Couldn't open FigCraft Nightly" and pop.win.get_visible() and
+                  wait(lambda: script(pop, "model.apps.every(a => a.id !== 'dev:figcraft')")) and
+                  [b.id for b in app.dev_builds] == ["dev:photocraft", "dev:stencilcraft"],
+                  "a developer build whose program is gone says so, leaves the Launcher and leaves the window open; "
+                  f"told {told}")
+            failing = tool("failing-nightly")
+            failing.write_text("#!/bin/sh\nexit 3\n")
+            app.start_program([str(failing)], system, "Failing Nightly")
+            check(wait(lambda: len(told) == 2, 15) and told[1][0] == "Failing Nightly did not stay open" and
+                  app.status == "Failing Nightly closed as soon as it started.",
+                  f"a developer build that stops at once with an error is reported, as ArtCraft Launcher reports it; told {told}")
+            app.start_program([str(grid)], system, "GridCraft Nightly")
+            quiet = receipt_of(system) is not None
+            wait(lambda: False, 1.5)
+            check(quiet and len(told) == 2,
+                  "one that stops without an error is not: it may have handed over to a copy that is already open")
+        finally:
+            teller.stop()
+        # ArtCraft Launcher removes one while BetterIcon runs, then the last ones.
+        listed({name: good[name] for name in ("photocraft", "stencilcraft")})
+        pop.open()
+        check(wait(lambda: pop.win.get_visible() and
+                   script(pop, "model.apps.filter(a => a.dev).map(a => a.name).join()") == "PhotoCraft Nightly,stencilcraft Nightly,VectorCraft Nightly", 15),
+              "opening the window shows the developer builds the launcher has now")
+        # The launcher's list no longer has the Flatpak: its menu entry is all that is left to start it by.
+        script(pop, f"send('launch', {{id: {json.dumps(nightly.name)}}}); true")
+        check(not app.dev_packages and wait(lambda: (home / "launched-nightly").exists() and not pop.win.get_visible(), 15) and
+              not list(system.glob("started.*")),
+              "a nightly package the launcher's list does not have is started by its menu entry")
+        listed({})
+        nightly.unlink()
+        app.catalog.discover()
+        app.menu(app.tray, 3, Gtk.get_current_event_time())
+        gone = all(i.get_label() != "Show dev tag on developer builds" for i in app.tray_menu.get_children())
+        app.tray_menu.popdown()
+        check(gone and not app.dev_builds and wait(lambda: script(pop, "model.apps.every(a => !a.dev)")) and
+              Catalog().prefs.get("devTag") is True,
+              "opening the tray menu does too: with no developer build left it no longer offers the dev tag, and the saved "
+              "choice stays")
+    finally:
+        pop.hide()
+        nightly.unlink(missing_ok=True)
+        alias.unlink(missing_ok=True)
+        try:
+            stand_in.stop()
+        except RuntimeError:
+            pass
+        os.environ["PATH"] = path_before
+        shutil.rmtree(root.parents[1], ignore_errors=True)
+        shutil.rmtree(home / "dev-elsewhere", ignore_errors=True)
+        shutil.rmtree(system, ignore_errors=True)
+        shutil.rmtree(other, ignore_errors=True)
+        shutil.rmtree(linked_list, ignore_errors=True)
+        (home / "launched-nightly").unlink(missing_ok=True)
+        app.catalog.update(**previous)
+        if key and key in app.packs.all:
+            app.packs.remove(app.packs.all[key])
+        app.catalog.discover()
+        app.read_dev_builds()
+        app.status = desktop.IDLE
+        app.render()
+        settle()
+
+
 def arrival_status(app, settle):
     """The file type a newly installed app brings, through the app: Apply file icons records the pack, the folder
     watch's check gives the type the pack's icon, and the status line names it and asks for F5 in open Files
@@ -4564,7 +4942,7 @@ def offer_session(scenario):
                         "Download " + megabytes(both), True]
                 seen = js("[el('offerAppsText').textContent, el('offerFilesText').textContent, "
                           "el('offerDownload').textContent, el('offerApps').checked && el('offerFiles').checked]")
-                check(shown and seen == want and apps["count"] == 27 and files["count"] == 17 and apps["known"] and
+                check(shown and seen == want and apps["count"] == 28 and files["count"] == 18 and apps["known"] and
                       files["known"] and prefs().get("offerPacks") is True,
                       "a new installation offers once in its window to download all app icon packs and all file type "
                       "icon packs, each with its count and size" + ("" if seen == want else f"; {seen} for {want}"))
@@ -4589,12 +4967,12 @@ def offer_session(scenario):
                 js("el('launcherTab').click(); true")
                 usable = wait(lambda: js("page === 'launcher' && !el('offerProgress').hidden && !working"), 10)
                 js("el('manageTab').click(); true")
-                check(shown and busy and usable and prefs().get("offerPacks") is False and len(calls) < 17,
+                check(shown and busy and usable and prefs().get("offerPacks") is False and len(calls) < 18,
                       "the chosen packs download one after another through the helper's acquire while the window "
                       "stays usable, with their progress under the tabs and on the status line")
                 ended = wait(lambda: js("!el('offerClose').hidden"), 60)
                 summary = js("el('offerProgressText').textContent")
-                want = ("Downloaded 15 of 17 icon packs. Couldn’t download Getoent / Komplett: GitHub answered with HTTP "
+                want = ("Downloaded 16 of 18 icon packs. Couldn’t download Getoent / Komplett: GitHub answered with HTTP "
                         "404. Couldn’t download CraftApps AIO November - Light / Mike22: its artwork didn’t match the "
                         "published checksum. Choose a pack to try it again.")
                 files = [p.id for p in sorted((p for p in app.packs.all.values() if not p.personal and
@@ -4604,7 +4982,7 @@ def offer_session(scenario):
                 js("el('offerClose').click(); true")
                 closed = wait(lambda: js("el('offer').hidden && el('status').textContent === "
                                          f"{json.dumps(desktop.IDLE)}"), 10)
-                check(ended and summary == want and calls == files and downloaded == 15 and want in statusline and
+                check(ended and summary == want and calls == files and downloaded == 16 and want in statusline and
                       closed and prefs().get("pendingPacks") == [],
                       "a pack that fails is named with its cause and the others still download, and Close takes the "
                       "outcome away" + ("" if summary == want else f"; {summary!r}"))
@@ -4690,7 +5068,7 @@ def offer_checks(packs):
     catalog = hashlib.sha256((payload / "Catalog/packs.tsv").read_bytes().replace(b"\r\n", b"\n")).hexdigest()
     published = [p for key, p in packs.builtin.items() if key != DEFAULT_ID]
     check(sizes.is_file() and f"#catalog\t{catalog}" in sizes.read_text().splitlines() and
-          all(packs.sizes.get(p.id, 0) > 0 for p in published) and len(published) == 41, OFFER_TITLES[0])
+          all(packs.sizes.get(p.id, 0) > 0 for p in published) and len(published) == 43, OFFER_TITLES[0])
     root = home.parent / "offer-homes"
 
     def start(scenario, name, prepare=None):
@@ -4779,14 +5157,14 @@ def core():
     for file in extra:
         file.unlink()
     packs = Packs(payload, cat.data)
-    check(len(packs.builtin) == 42 and not (payload / "Packs").exists() and
+    check(len(packs.builtin) == 44 and not (payload / "Packs").exists() and
           all(p.status == "Download" and not p.icons and not p.app_files for key, p in packs.builtin.items() if key != DEFAULT_ID),
-          "the installer lists 41 packs and carries none of their artwork")
+          "the installer lists 43 packs and carries none of their artwork")
     komplett = [p for key, p in packs.builtin.items() if key.startswith("Craft-Icons-Komplett/")]
     mike = [p for key, p in packs.builtin.items() if key.startswith("Craft-Icons-Mike22/")]
     check(len(komplett) == 5 and all(not p.can_apps and p.can_files and not p.icons for p in komplett) and
           len(mike) == 3 and all(p.can_apps and p.can_files for p in mike) and
-          sum(p.can_files for p in packs.builtin.values()) == 18 and sum(p.can_apps for p in packs.builtin.values()) == 28,
+          sum(p.can_files for p in packs.builtin.values()) == 19 and sum(p.can_apps for p in packs.builtin.values()) == 29,
           "Komplett's five packs and Mike22's three file type sets are file type packs")
     both = "Craft-Icons-Mike22/CraftApps AIO November - Dark"
     # Cardboard's PNG files serve as PNG art in the checks below, so it is fetched as a computer that can't read WebP
@@ -5401,7 +5779,15 @@ def gui():
         grip = js("(()=>{const r=el('resizeGrip').getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()")
         drag_at(pop, *grip, dx, dy)
     click()
-    check(wait(lambda: pop.ready), "first panel click loads the packaged WebKit interface")
+    loaded = wait(lambda: pop.ready)
+    title = "first panel click loads the packaged WebKit interface"
+    if not loaded:
+        # A failure names what the window and the page were doing, and whether more time would have been enough.
+        _, _, spot, _ = app.tray.get_geometry()
+        page = "not made" if pop.web is None else f"loaded to {pop.web.get_estimated_load_progress():.2f}"
+        title += (f"; observed after 7 s: window shown {pop.win.get_visible()}, page {page}, tray icon at "
+                  f"{(spot.x, spot.y, spot.width, spot.height)}, ready after 30 s more {wait(lambda: pop.ready, 30)}")
+    check(loaded, title)
     from gi.repository import WebKit2
     check(pop.web.get_settings().get_hardware_acceleration_policy() == WebKit2.HardwareAccelerationPolicy.NEVER,
           "the popup uses software rendering")
@@ -5415,9 +5801,9 @@ def gui():
     check(js("""(() => {
         const komplett = model.packs.filter(p => p.id.startsWith('Craft-Icons-Komplett/'));
         return komplett.length === 5 && komplett.every(p => !p.canApps && p.canFiles) &&
-            model.packs.filter(p => p.canFiles && !p.default && !p.personal).length === 17 &&
+            model.packs.filter(p => p.canFiles && !p.default && !p.personal).length === 18 &&
             model.packs.find(p => p.default).canFiles;
-    })()"""), "the file type list holds the seventeen file type packs and the original file icons")
+    })()"""), "the file type list holds the eighteen file type packs and the original file icons")
     check(js("""!el('filePreview').hidden && el('filePreview').children.length === 1 &&
         el('fileDetail').textContent === '1 file type / Personal pack' &&
         el('applyFiles').textContent === 'Apply file icons…' && el('applyFiles').classList.contains('primary') &&
@@ -5975,6 +6361,7 @@ def gui():
     late_folder(app, settle)
     launcher_route(app, settle)
     arrival_status(app, settle)
+    developer_builds_check(app, settle)
     superseded_in_app(app, settle)
     app.render()
     app.catalog.update(sizes={"launcher":[326,258],"manage":[836,606]})

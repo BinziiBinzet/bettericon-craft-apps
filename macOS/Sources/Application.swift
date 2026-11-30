@@ -7,6 +7,8 @@ struct Installation {
     let state: URL
     let catalog: AppCatalog
     let fixture: Bool
+    /// Where ArtCraft Launcher keeps its developer builds. A fixture has only its own "Developer Builds" folder.
+    let developerBuilds: URL?
     var notificationName: Notification.Name {
         .init("com.omegadarling.bettericon." + digest(Data(state.standardizedFileURL.path.utf8)))
     }
@@ -22,12 +24,16 @@ struct Installation {
                 }
             }
             state = fixture.appendingPathComponent("State")
-            catalog = AppCatalog(locations: [(user, .personal), (all, .shared)])
+            let builds = fixture.appendingPathComponent("Developer Builds")
+            developerBuilds = builds
+            catalog = AppCatalog(locations: [(user, .personal), (all, .shared)], developerBuilds: builds)
         } else {
             state = try fm.url(
                 for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
             ).appendingPathComponent("BetterIcon")
-            catalog = AppCatalog()
+            let builds = DeveloperBuilds.defaultRoot()
+            developerBuilds = builds
+            catalog = AppCatalog(developerBuilds: builds)
         }
         self.fixture = fixture != nil
     }
@@ -161,6 +167,12 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private var fallback: Pack { packs.first { $0.id == "Craft-Icons-Zach/Cardboard" && $0.status != "Download" } ?? .defaults }
     private var selected: Pack { packs.first { $0.id == prefs.selected && $0.status != "Download" && $0.canApps } ?? fallback }
     private var apps = [AppEntry]() { didSet { originalsLargest = nil } }
+    /// The developer builds ArtCraft Launcher has installed, and its list's stamp when they were read.
+    private(set) var devBuilds = [DevBuild]()
+    private var devStamp: String?
+    private var devIconsTaken = false
+    /// Opens a developer build. The checks replace it, so that no check has macOS open an app.
+    var openDevBuild: (DevBuild, @escaping (Error?) -> Void) -> Void = DeveloperBuilds.start
     private var maxSize = 1024
     /// The largest original app icon, measured once per list of apps rather than on every app pack choice: NSWorkspace
     /// draws each app's icon to tell.
@@ -195,6 +207,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         "Restore original icons…": "Put your apps' original icons back. You see the list before anything changes.",
         "Manage Icons…": "Open the Manage Icons tab.",
         "Change hotkey…": "Change the keyboard shortcut that opens the Launcher.",
+        "Show dev tag on developer builds": "Mark developer builds in the Launcher with a small dev tag on their icons.",
         "Open at Login": "Start BetterIcon in the menu bar when you log in.",
         "Exit BetterIcon": "Quit BetterIcon. Applied icons stay, but they are not put back after app updates until BetterIcon runs again.",
     ]
@@ -508,10 +521,77 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         apply(PopupWindow.anchored(size: prefs.windowSize(for: tab), reserving: prefs.windowSize(for: tab.other),
             at: divider, in: screen.visibleFrame), for: tab)
     }
+    /// What the Launcher and the menu's launch list show: an app, or a developer build.
+    private enum LaunchTile {
+        case app(AppEntry)
+        case build(DevBuild)
+    }
+    /// The apps in their order, one per copy that opens, with each developer build where its name falls among them. A
+    /// build of ArtCraft Launcher stays with it at the head. The others fall among the apps after it.
+    private func launchTiles() -> [LaunchTile] {
+        var tiles = AppCatalog.launchEntries(apps).map { LaunchTile.app($0) }
+        func follows(_ name: String, _ other: String) -> Bool {
+            name.localizedCaseInsensitiveCompare(other) == .orderedDescending
+        }
+        func label(_ tile: LaunchTile) -> (craft: String, name: String) {
+            switch tile {
+            case .app(let app): return (app.craft, app.name)
+            case .build(let build): return (build.craft, build.name)
+            }
+        }
+        for build in devBuilds.sorted(by: { follows($1.name, $0.name) }) {
+            let leads = build.craft == Pack.lead
+            let later = tiles.firstIndex { tile in
+                let other = label(tile)
+                let after = follows(other.name, build.name)
+                return other.craft == Pack.lead ? leads && after : leads || after
+            }
+            tiles.insert(.build(build), at: later ?? tiles.count)
+        }
+        return tiles
+    }
+    private func readDevBuilds() {
+        devStamp = DeveloperBuilds.stamp(install.developerBuilds)
+        devBuilds = DeveloperBuilds.find(install.developerBuilds)
+    }
+    /// ArtCraft Launcher installs, updates and removes developer builds at any time. Before the window or the menu
+    /// opens, its list is looked at again, and the Launcher follows what it holds now.
+    private func showCurrentDevBuilds() {
+        guard DeveloperBuilds.stamp(install.developerBuilds) != devStamp else { return }
+        readDevBuilds()
+        // A build the launcher replaced may carry another icon under the same name.
+        scheme.reset()
+        render()
+    }
+    /// Versions before this one took a developer build that was open or in the Dock for an app, and gave it the applied
+    /// pack's icon. A file added to the app breaks the signature ArtCraft Launcher checks, so the launcher no longer
+    /// opens that build. Where BetterIcon still holds its record of such an icon, the build gets its own icon back.
+    private func takeIconsOffDevBuilds() {
+        let store = icons
+        let held = devBuilds.flatMap { [$0.bundle, $0.opened] }.filter { store.hasRecord($0.standardizedFileURL.path) }
+        // Tried once while BetterIcon runs: where macOS refuses the change, asking again each time would only repeat it.
+        guard !held.isEmpty, !devIconsTaken else { return }
+        devIconsTaken = true
+        DispatchQueue.global(qos: .utility).async {
+            // A catalog that does not know the launcher's folder still takes such an app for an entry, as before.
+            let entries = Set(held.map(\.standardizedFileURL)).compactMap { AppCatalog(locations: []).app(at: $0) }
+            let plan = store.review(apps: entries, pack: .defaults, scope: nil, restore: true)
+            _ = try? store.perform(plan, apps: entries, pack: .defaults, wait: 30)
+        }
+    }
+    /// The pill on developer builds is on until it is turned off.
+    private var devTagShown: Bool { prefs.devTag != false }
+    private func toggleDevTag() {
+        prefs.devTag = !devTagShown
+        status = devTagShown ? "Developer builds show the dev tag." : "Developer builds show no dev tag."
+        savePrefs()
+        render()
+    }
     func show(atCursor: Bool = false, tab: PopupTab = .launcher) {
         guard window != nil else { return }
         // The login item can be changed in System Settings while BetterIcon runs.
         followLoginItem()
+        showCurrentDevBuilds()
         if modal || nativePanel {
             presentWindow(window)
             return
@@ -607,11 +687,27 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             }
             return appliedFile(app.craft).map { scheme.link($0) } ?? original(app)
         }
-        let tiles: [[String: String]] = AppCatalog.launchEntries(apps).map { app in
-            [
-                "id": app.url.path, "name": app.name, "craft": app.craft, "hint": app.name + "\n" + app.url.path,
-                "image": current(app),
-            ]
+        // A developer build looks like its app: the applied pack's artwork for it, or its own icon with the original
+        // icons, while every copy of the stable app keeps its original icon, or when the pack has no art for the app.
+        func developerArt(_ build: DevBuild) -> String {
+            let stable = apps.filter { $0.craft == build.craft }
+            let kept = !stable.isEmpty && stable.allSatisfy { prefs.defaultPaths.contains($0.url.path) }
+            if !appliedDefault, !build.craft.isEmpty, !kept, let art = appliedFile(build.craft) { return scheme.link(art) }
+            return scheme.link(build.bundle, system: true)
+        }
+        let tiles: [[String: Any]] = launchTiles().map { tile in
+            switch tile {
+            case .app(let app):
+                return [
+                    "id": app.url.path, "name": app.name, "craft": app.craft, "hint": app.name + "\n" + app.url.path,
+                    "image": current(app),
+                ]
+            case .build(let build):
+                return [
+                    "id": build.tileID, "name": build.name, "craft": build.craft, "dev": true,
+                    "hint": build.name + "\nDeveloper build " + build.version, "image": developerArt(build),
+                ]
+            }
         }
         var preview: [[String: String]] = []
         if pack.isDefault {
@@ -749,6 +845,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             }
             self.apps = apps
             self.appsSearched = true
+            self.readDevBuilds()
+            self.takeIconsOffDevBuilds()
             self.scheme.reset()
             self.rangeForSelection()
             self.resolveLocations()
@@ -1788,6 +1886,16 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             }
         }
     }
+    /// Open a developer build with the launcher's own settings for it.
+    private func launch(_ build: DevBuild) {
+        guard fm.isExecutableFile(atPath: build.program.path) else {
+            report("This developer build is no longer installed. Refresh installed apps.")
+            return
+        }
+        openDevBuild(build) { error in
+            if let error { self.report(error.localizedDescription) } else { self.window.orderOut(nil) }
+        }
+    }
     private func launch(_ app: AppEntry) {
         guard fm.fileExists(atPath: app.launchURL.path) else {
             report("App moved or removed. Refresh installed apps.")
@@ -2054,7 +2162,13 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             call("tab", ["name": activeTab.rawValue])
         case "hide": if !modal { window.orderOut(nil) }
         case "changeHotkey": openHotkey()
-        case "launch": if let app = apps.first(where: { $0.url.path == data["id"] as? String }) { launch(app) }
+        case "launch":
+            let id = data["id"] as? String
+            if let build = devBuilds.first(where: { $0.tileID == id }) {
+                launch(build)
+            } else if let app = apps.first(where: { $0.url.path == id }) {
+                launch(app)
+            }
         case "select": changeSelection(data["id"] as? String ?? "", group: data["group"] as? String ?? "apps")
         case "refreshPacks": if !modal { refreshPacks(revealManage: false) }
         case "previewPack":
@@ -2164,6 +2278,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             show(tab: activeTab)
             return
         }
+        showCurrentDevBuilds()
         menuBlocks.removeAll()
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -2190,10 +2305,16 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         }
         _ = add("Open BetterIcon", to: menu) { self.show() }
         let launchMenu = sub("Launch an ArtCraft app")
-        for app in AppCatalog.launchEntries(apps) {
-            _ = add(app.name + (app.scope == .shared ? " (shared)" : ""), to: launchMenu) { self.launch(app) }
+        for tile in launchTiles() {
+            switch tile {
+            case .app(let app):
+                _ = add(app.name + (app.scope == .shared ? " (shared)" : ""), to: launchMenu) { self.launch(app) }
+            case .build(let build):
+                add(build.name, to: launchMenu) { self.launch(build) }.toolTip =
+                    "Open this developer build, version \(build.version)."
+            }
         }
-        if apps.isEmpty { _ = add("No ArtCraft apps found", to: launchMenu, enabled: false) {} }
+        if apps.isEmpty && devBuilds.isEmpty { _ = add("No ArtCraft apps found", to: launchMenu, enabled: false) {} }
         _ = add("Refresh available icon packs", to: menu) { self.refreshPacks() }
         let themes = sub("Change icon theme")
         themes.delegate = trayPreview
@@ -2241,6 +2362,11 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         _ = add("Change hotkey…", to: menu, enabled: !working) {
             self.show(tab: .manage)
             self.openHotkey()
+        }
+        // Offered while a developer build is installed: the pill on its Launcher tile, on until it is turned off here.
+        if !devBuilds.isEmpty {
+            add("Show dev tag on developer builds", to: menu, enabled: !working) { self.toggleDevTag() }.state =
+                devTagShown ? .on : .off
         }
         if loginItem != nil {
             // Checked only while macOS really opens BetterIcon at login.

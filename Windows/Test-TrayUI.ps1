@@ -20,6 +20,13 @@ $probe = Join-Path $output 'LaunchProbe.exe'
 [IO.File]::WriteAllText($probeSource, 'class LaunchProbe { static void Main(string[] args) { string receipt = args[0] + "." + System.Guid.NewGuid().ToString("N") + ".launched"; System.IO.File.WriteAllText(receipt + ".tmp", args[1]); System.IO.File.Move(receipt + ".tmp", receipt); } }')
 & $compiler /nologo /target:winexe /warnaserror+ "/out:$probe" $probeSource
 if ($LASTEXITCODE -ne 0) { throw 'Launch probe compilation failed.' }
+# For Test-DevBuilds.cs: a stand-in for a developer build. It writes the folder and the arguments it was started with beside
+# itself, and names itself the way a nightly program does.
+$argumentProbeSource = Join-Path $output 'ArgumentProbe.cs'
+$argumentProbe = Join-Path $output 'ArgumentProbe.exe'
+[IO.File]::WriteAllText($argumentProbeSource, '[assembly: System.Reflection.AssemblyProduct("PhotoCraft Nightly")] class ArgumentProbe { static void Main(string[] args) { string receipt = System.IO.Path.Combine(System.AppDomain.CurrentDomain.BaseDirectory, System.Guid.NewGuid().ToString("N") + ".started"); System.Collections.Generic.List<string> lines = new System.Collections.Generic.List<string> { System.Environment.CurrentDirectory }; lines.AddRange(args); System.IO.File.WriteAllLines(receipt + ".tmp", lines); System.IO.File.Move(receipt + ".tmp", receipt); } }')
+& $compiler /nologo /target:winexe /warnaserror+ "/out:$argumentProbe" $argumentProbeSource
+if ($LASTEXITCODE -ne 0) { throw 'Argument probe compilation failed.' }
 $shell = New-Object -ComObject WScript.Shell
 try {
     $shortcut = $shell.CreateShortcut((Join-Path $output 'PhotoCraft.lnk'))
@@ -82,7 +89,7 @@ try {
 }
 finally { Remove-Module $webpModule }
 $test = Join-Path $output 'TrayTests.exe'
-& $compiler /nologo /target:exe /warnaserror+ "/out:$test" "/win32manifest:$(Join-Path $PSScriptRoot 'BetterIcon.Tray.manifest')" /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll "/reference:$($build.Executable)" (Join-Path $PSScriptRoot 'Test-TrayUI.cs') (Join-Path $PSScriptRoot 'Test-Packs.cs') (Join-Path $PSScriptRoot 'Test-Shortcuts.cs') (Join-Path $PSScriptRoot 'Test-Svg.cs') (Join-Path $PSScriptRoot 'Test-IconRendering.cs') (Join-Path $PSScriptRoot 'Test-Appearance.cs') (Join-Path $PSScriptRoot 'Test-Loading.cs') (Join-Path $PSScriptRoot 'Test-FileTypes.cs') (Join-Path $PSScriptRoot 'Test-WebP.cs')
+& $compiler /nologo /target:exe /warnaserror+ "/out:$test" "/win32manifest:$(Join-Path $PSScriptRoot 'BetterIcon.Tray.manifest')" /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll "/reference:$($build.Executable)" (Join-Path $PSScriptRoot 'Test-TrayUI.cs') (Join-Path $PSScriptRoot 'Test-Packs.cs') (Join-Path $PSScriptRoot 'Test-Shortcuts.cs') (Join-Path $PSScriptRoot 'Test-Svg.cs') (Join-Path $PSScriptRoot 'Test-IconRendering.cs') (Join-Path $PSScriptRoot 'Test-Appearance.cs') (Join-Path $PSScriptRoot 'Test-Loading.cs') (Join-Path $PSScriptRoot 'Test-FileTypes.cs') (Join-Path $PSScriptRoot 'Test-WebP.cs') (Join-Path $PSScriptRoot 'Test-DevBuilds.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Native tray test compilation failed.' }
 & $test $output $PSScriptRoot
 if ($LASTEXITCODE -ne 0) { throw "Native tray tests failed. See $output\results.json" }
