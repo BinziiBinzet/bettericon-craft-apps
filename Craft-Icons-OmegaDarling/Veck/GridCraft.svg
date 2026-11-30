@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img">
+  <title>Column chart</title>
+  <desc>Three raised green columns climb across the cells of an open ledger sheet.</desc>
+  <defs>
+    <linearGradient id="hero" x1="0%" y1="0%" x2="95%" y2="60%">
+      <stop offset="0" stop-color="#85D956"/>
+      <stop offset="0.46" stop-color="#40B66E"/>
+      <stop offset="1" stop-color="#1F9D55"/>
+    </linearGradient>
+    <linearGradient id="body" x1="0%" y1="0%" x2="95%" y2="20%">
+      <stop offset="0" stop-color="#40B66E"/>
+      <stop offset="0.49" stop-color="#1F9D55"/>
+      <stop offset="1" stop-color="#167E55"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0%" y1="0%" x2="95%" y2="20%">
+      <stop offset="0" stop-color="#1F9D55"/>
+      <stop offset="0.59" stop-color="#167E55"/>
+      <stop offset="1" stop-color="#105846"/>
+    </linearGradient>
+    <linearGradient id="tint" x1="0%" y1="0%" x2="95%" y2="60%">
+      <stop offset="0" stop-color="#DCF1AB"/>
+      <stop offset="0.68" stop-color="#85D956"/>
+      <stop offset="1" stop-color="#40B66E"/>
+    </linearGradient>
+    <linearGradient id="ivory" x1="0%" y1="0%" x2="95%" y2="20%">
+      <stop offset="0" stop-color="#FFFEF6"/>
+      <stop offset="1" stop-color="#F4ECD9"/>
+    </linearGradient>
+    <linearGradient id="metal" x1="0%" y1="0%" x2="95%" y2="20%">
+      <stop offset="0" stop-color="#E3E1E6"/>
+      <stop offset="0.52" stop-color="#C8C8D1"/>
+      <stop offset="1" stop-color="#9698AC"/>
+    </linearGradient>
+  
+  <linearGradient id="veck-plate-face" x1="0%" y1="0%" x2="85%" y2="100%">
+    <stop offset="0" stop-color="#ebf4ed"/><stop offset=".48" stop-color="#d0e4d9"/><stop offset="1" stop-color="#a8cbbc"/>
+  </linearGradient>
+  <linearGradient id="veck-plate-edge" x1="0%" y1="0%" x2="65%" y2="100%">
+    <stop offset="0" stop-color="#93ada6"/><stop offset=".58" stop-color="#93ada6"/><stop offset="1" stop-color="#5e8878"/>
+  </linearGradient>
+</defs>
+  <g id="veck-rounded-square">
+    <rect x="4" y="4" width="120" height="120" rx="27" fill="url(#veck-plate-edge)"/>
+    <rect x="4.85" y="4.65" width="118.3" height="116.8" rx="26.15" fill="#f2f9f5"/>
+    <rect x="5.1" y="6" width="117.8" height="115.45" rx="25.85" fill="url(#veck-plate-face)"/>
+  </g>
+  <g id="veck-foreground" transform="translate(9.92 8.95) scale(.845)">
+  <g id="optical-framing" transform="translate(-4.320 -9.360) scale(1.120000)">
+    <g id="ledger">
+      <path d="M14 33Q14 27 21 27H89L111 49V106Q111 113 104 113H21Q14 113 14 106Z" fill="url(#edge)"/>
+      <path d="M11 29Q11 23 18 23H86L108 45V102Q108 109 101 109H18Q11 109 11 102Z" fill="url(#ivory)"/>
+      <path d="M86 23 108 45H92Q86 45 86 39Z" fill="url(#tint)"/>
+      <path d="M21 56H96 M21 70H95 M21 85H95 M21 97H96 M36 51V97 M54 51V97 M73 51V97" fill="none" stroke="url(#metal)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+    <g id="columns">
+      <path d="M29 98V78L33 74H45V94L40 98Z" fill="url(#edge)"/>
+      <rect x="27" y="75" width="14" height="23" rx="2" fill="url(#tint)"/>
+      <path d="M52 96V55L57 51H70V92L65 96Z" fill="url(#edge)"/>
+      <rect x="50" y="53" width="16" height="43" rx="2" fill="url(#hero)"/>
+      <path d="M78 94V26L84 21H101V89L95 94Z" fill="url(#edge)"/>
+      <rect x="76" y="23" width="20" height="71" rx="3" fill="url(#body)"/>
+      <path d="M77 24 84 18H100L95 24Z" fill="url(#hero)"/>
+    </g>
+  </g>
+</g>
+</svg>

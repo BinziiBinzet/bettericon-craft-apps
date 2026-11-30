@@ -1,6 +1,6 @@
 # OmegaDarling icon themes
 
-Skewd and Skewd on Squares each contain 21 app icons, including ArtCraft Launcher and StencilCraft. The nine earlier themes each contain 20 app icons, including the launcher.
+Skewd, Skewd on Squares and Veck each contain 21 app icons, including ArtCraft Launcher and StencilCraft. The nine earlier themes each contain 20 app icons, including the launcher.
 
 | Theme | Example sheet |
 | --- | --- |
@@ -15,8 +15,9 @@ Skewd and Skewd on Squares each contain 21 app icons, including ArtCraft Launche
 | [Pop](Pop/) | [Preview](Pop.png) |
 | [Skewd](Skewd/) | [Preview](Skewd.png) |
 | [Skewd on Squares](Skewd%20on%20Squares/) | [Preview](Skewd%20on%20Squares.png) |
+| [Veck](Veck/) | [Preview](Veck.png) |
 
-Edgework and Foldmark include editable SVG sources and approved full-resolution PNGs. BetterIcon 1.26.3 downloads the 20 recognized app icons in each of those two themes as SVG. The other themes use full-resolution PNGs. CADCraft uses the ant mascot in the nine earlier themes.
+Edgework and Foldmark include editable SVG sources and approved full-resolution PNGs. BetterIcon 1.26.3 downloads the 20 recognized app icons in each of those two themes as SVG. Veck includes editable SVGs and full-resolution PNGs for both apps and documents. The other themes use full-resolution PNGs. CADCraft uses the ant mascot in the nine earlier themes.
 
 - Edgework [SVG sources](Edgework/svg/) and [PNG exports](Edgework/png/)
 - Foldmark [SVG sources](Foldmark/svg/) and [PNG exports](Foldmark/png/)
@@ -31,6 +32,17 @@ Skewd uses each app’s color on a tool associated with its work. DesignCraft us
 | Skewd on Squares | [Preview](Skewd%20on%20Squares.png) · [Download ZIP](Skewd%20on%20Squares/Skewd%20on%20Squares.zip?raw=1) | [Preview](Skewd%20on%20Squares_filetypes/Preview.png) · [Download ZIP](Skewd%20on%20Squares_filetypes/Skewd%20on%20Squares_filetypes.zip?raw=1) |
 
 In BetterIcon 1.30.1, refresh the catalog in **Manage Icons** and select either style from the app or file type picker. You can also import the ZIPs. For each style, BetterIcon recognizes 20 of the app icons and 19 of the document icons. The ZIPs include both StencilCraft PNGs for manual use.
+
+## Veck
+
+Veck uses layered vector gradients to draw tools and objects on rounded tiles. Its 20 document icons carry the same illustrations as their apps. VectorCraft uses dark paper so its pen nib stays visible. Each ZIP contains transparent 1024 px PNGs. The individual SVG, PNG and WebP files are available in the [app folder](Veck/) and [document folder](Veck_filetypes/FileTypes/).
+
+| Pack | Preview | Download |
+| --- | --- | --- |
+| 21 app icons | [App gallery](Veck.png) | [App ZIP](Veck/Veck.zip?raw=1) |
+| 20 catch-all file icons | [File gallery](Veck_filetypes/Preview.png) | [File type ZIP](Veck_filetypes/Veck_filetypes.zip?raw=1) |
+
+Refresh the catalog in **Manage Icons** to find Veck in both pickers. BetterIcon 1.30.1 recognizes 20 apps and 19 document icons. Both ZIPs include the corresponding StencilCraft PNG for manual use.
 
 ## File type icon packs
 

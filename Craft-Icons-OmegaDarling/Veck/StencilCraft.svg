@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
+<title id="title">StencilCraft — Stencil sheet</title>
+<desc id="desc">A tilted sheet of purple stencil plastic with a bridged rosette cutout and a registration hole.</desc>
+<defs><linearGradient id="main" x1="0%" y1="0%" x2="85%" y2="100%"><stop offset="0%" stop-color="#D6A2F5"/><stop offset="30%" stop-color="#AC66CD"/><stop offset="68%" stop-color="#873B9D"/><stop offset="100%" stop-color="#702387"/></linearGradient><linearGradient id="light" x1="0%" y1="0%" x2="85%" y2="100%"><stop offset="0%" stop-color="#F3DCF8"/><stop offset="52%" stop-color="#C990E0"/><stop offset="100%" stop-color="#B56EC8"/></linearGradient><linearGradient id="deep" x1="0%" y1="0%" x2="85%" y2="100%"><stop offset="0%" stop-color="#702387"/><stop offset="62%" stop-color="#55246E"/><stop offset="100%" stop-color="#3F2055"/></linearGradient>
+  <linearGradient id="veck-plate-face" x1="0%" y1="0%" x2="85%" y2="100%">
+    <stop offset="0" stop-color="#f2e9f1"/><stop offset=".48" stop-color="#ddd0e1"/><stop offset="1" stop-color="#c0a7cb"/>
+  </linearGradient>
+  <linearGradient id="veck-plate-edge" x1="0%" y1="0%" x2="65%" y2="100%">
+    <stop offset="0" stop-color="#a690b2"/><stop offset=".58" stop-color="#a690b2"/><stop offset="1" stop-color="#7b5c8a"/>
+  </linearGradient>
+</defs>
+  <g id="veck-rounded-square">
+    <rect x="4" y="4" width="120" height="120" rx="27" fill="url(#veck-plate-edge)"/>
+    <rect x="4.85" y="4.65" width="118.3" height="116.8" rx="26.15" fill="#f6f2f8"/>
+    <rect x="5.1" y="6" width="117.8" height="115.45" rx="25.85" fill="url(#veck-plate-face)"/>
+  </g>
+  <g id="veck-foreground" transform="translate(9.92 8.95) scale(.845)">
+<g transform="matrix(0.995556 0 0 0.995556 0.40889 0.78222)"><g transform="rotate(-9 64 64)" id="cut-stencil"><path d="M25 13 H103 Q111 13 111 21 V107 Q111 114 103 114 H25 Q17 114 17 106 V21 Q17 13 25 13Z M25 23 a3 3 0 1 0 6 0 a3 3 0 1 0 -6 0 M97 103 a3 3 0 1 0 6 0 a3 3 0 1 0 -6 0  M 68 32 C 73 24 83 28 83 37 C 93 35 98 40 95 48 C 93 54 85 58 71 60 L 68 58 Z M 95 67 C 103 72 99 82 90 82 C 92 92 87 97 79 94 C 73 92 69 84 67 70 L 69 67 Z M 60 94 C 55 102 45 98 45 89 C 35 91 30 86 33 78 C 35 72 43 68 57 66 L 60 68 Z M 33 59 C 25 54 29 44 38 44 C 36 34 41 29 49 32 C 55 34 59 42 61 56 L 59 59 Z" fill="url(#main)" fill-rule="evenodd"/><path d="M18 101 Q18 109 26 109 H103 Q108 109 111 104 V107 Q111 114 103 114 H25 Q18 114 17 106Z" fill="url(#deep)" /><path d="M38 18 H98" fill="none" stroke="#F3DCF8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" /><circle cx="64" cy="63" r="3" fill="url(#light)"/></g></g>
+</g>
+</svg>
