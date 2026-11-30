@@ -1,6 +1,6 @@
 # OmegaDarling icon themes
 
-Nine themes with 20 icons each, including ArtCraft Launcher.
+Skewd contains 21 app icons, including ArtCraft Launcher and StencilCraft. The nine earlier themes each contain 20 app icons, including the launcher.
 
 | Theme | Example sheet |
 | --- | --- |
@@ -13,15 +13,22 @@ Nine themes with 20 icons each, including ArtCraft Launcher.
 | [KnivesAndFeathers](KnivesAndFeathers/) | [Preview](5.%20KnivesAndFeathers.png) |
 | [NegativeSpace](NegativeSpace/) | [Preview](7.%20NegativeSpace.png) |
 | [Pop](Pop/) | [Preview](Pop.png) |
+| [Skewd](Skewd/) | [Preview](Skewd.png) |
 
-Edgework and Foldmark include editable SVG sources and approved full-resolution PNGs. BetterIcon 1.26.3 downloads the 20 recognized app icons in each theme as SVG. The other themes use full-resolution PNGs. CADCraft uses the ant mascot in every theme.
+Edgework and Foldmark include editable SVG sources and approved full-resolution PNGs. BetterIcon 1.26.3 downloads the 20 recognized app icons in each of those two themes as SVG. The other themes use full-resolution PNGs. CADCraft uses the ant mascot in the nine earlier themes.
 
 - Edgework [SVG sources](Edgework/svg/) and [PNG exports](Edgework/png/)
 - Foldmark [SVG sources](Foldmark/svg/) and [PNG exports](Foldmark/png/)
 
+## Skewd
+
+Skewd uses each app’s color on a tool associated with its work. The matching file icons put those tools on folded ivory sheets. The file pack has 20 catch-all designs, one per document app. Each design covers eligible unlisted files that open in its app by default and listed formats that lack their own artwork. [Preview the app icons](Skewd.png) · [Preview the file icons](Skewd_filetypes/Preview.png)
+
+In BetterIcon 1.30.1, refresh the catalog in **Manage Icons** and select Skewd from the app or file type picker. You can also import either ZIP. BetterIcon recognizes 20 of the app icons and 19 of the document icons. Both ZIPs include the StencilCraft PNG for manual use. [Download the app icon ZIP](Skewd/Skewd.zip?raw=1) · [Download the file type ZIP](Skewd_filetypes/Skewd_filetypes.zip?raw=1)
+
 ## File type icon packs
 
-Each pack has its own artwork for all 96 file extensions BetterIcon lists across 17 ArtCraft apps. Eight packs use app mascots on folded pages and add symbols to the new variants. Irridiant gives each format its own central symbol.
+The nine packs below each have their own artwork for all 96 file extensions BetterIcon lists across 17 ArtCraft apps. Eight packs use app mascots on folded pages and add symbols to the new variants. Irridiant gives each format its own central symbol.
 
 ![OBJ, GLB, glTF, FBX, USDZ, PNG, JPG, PSB, and FLAC across nine OmegaDarling styles](FileTypePreview.png)
 
@@ -41,4 +48,4 @@ Download one ZIP and import it in BetterIcon’s pack manager. Select the import
 
 Each ZIP includes pack metadata and 96 transparent 1024 × 1024 PNGs in `FileTypes/`. For example, `obj.png`, `glb.png` and `gltf.png` each show their own extension and artwork. Windows Explorer uses one icon for extensions that share a file class. Linux file managers use one icon for extensions that share a MIME type. On macOS, BetterIcon assigns icons by extension to the files and folders you choose.
 
-Artwork by **OmegaDarling**, distributed under the repository's [MIT license](../LICENSE).
+Skewd uses the ArtCraft Team’s A mark with permission for the Launcher icon. The mark retains its [ArtCraft brand terms](https://github.com/storytold/craft-launcher/blob/main/docs/brand/LICENSE-brand.txt). OmegaDarling’s original artwork is distributed under the repository’s [MIT license](../LICENSE).

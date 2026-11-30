@@ -96,7 +96,9 @@ Export personal packs as ZIPs to share them, or submit your artwork in a pull re
 
 ## Community icon packs
 
-The catalog has 41 community packs. The nine OmegaDarling styles each include 20 app icons and a matching pack of 96 file icon designs, one for each listed extension, with hover previews. Most icons also come as a lighter WebP copy, at most 1,024 pixels per side. BetterIcon 1.29.0 and later download one file per icon, the WebP where the computer can read it and the PNG otherwise. With WebP, all the packs together are about 61 MB in place of 551 MB. The published packs have yet to opt in to unlisted file types. [Browse OmegaDarling’s artwork](Craft-Icons-OmegaDarling/)
+**Skewd by OmegaDarling** gives ArtCraft apps the look of physical tools, from a calendar envelope for MailCraft to a weeding hook for StencilCraft. It includes 21 app icons and 20 matching catch-all document icons, one per document app. In BetterIcon 1.30.1, refresh the catalog in **Manage Icons** to find the app and file type packs. Both ZIPs also include StencilCraft artwork for manual use. [Preview Skewd](Craft-Icons-OmegaDarling/Skewd.png) · [App icon ZIP](Craft-Icons-OmegaDarling/Skewd/Skewd.zip?raw=1) · [File type ZIP](Craft-Icons-OmegaDarling/Skewd_filetypes/Skewd_filetypes.zip?raw=1)
+
+OmegaDarling’s nine earlier styles each include 20 app icons and 96 file icon designs, one per listed extension. Most community icons also come as a lighter WebP copy, at most 1,024 pixels per side. BetterIcon 1.29.0 and later download the WebP where the computer can read it and the PNG otherwise. [Browse OmegaDarling’s artwork](Craft-Icons-OmegaDarling/)
 
 Existing `Craft-Icons-Zach` theme IDs remain compatible.
 
