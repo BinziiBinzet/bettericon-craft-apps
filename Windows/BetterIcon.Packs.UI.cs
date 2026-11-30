@@ -210,7 +210,8 @@ namespace BetterIcon.Tray
 
     public sealed partial class LauncherForm
     {
-        // The tray menu's switch for the pill on developer builds.
+        // The tray menu's switches for developer builds: whether the Launcher shows them, and the pill on their tiles.
+        internal const string DevBuildsItem = "Show developer builds in the Launcher";
         internal const string DevTagItem = "Show dev tag on developer builds";
         // What each control and menu item does, shown when the pointer rests on it.
         internal static class Tips
@@ -248,6 +249,7 @@ namespace BetterIcon.Tray
                 { "Restore original icons...", "Put your apps' original icons back. You see the list before anything changes." },
                 { "Manage Icons...", "Open the Manage Icons tab." },
                 { "Change hotkey...", "Change the keyboard shortcut that opens the Launcher." },
+                { DevBuildsItem, "Show the developer builds ArtCraft Launcher installed, in the Launcher and in this menu's launch list." },
                 { DevTagItem, "Mark developer builds in the Launcher with a small dev tag on their icons." },
                 { "Open at login", "Start BetterIcon in the tray when you sign in to Windows." },
                 { "Exit BetterIcon", "Close BetterIcon. Applied icons stay, but they are not put back after app updates until BetterIcon runs again." },

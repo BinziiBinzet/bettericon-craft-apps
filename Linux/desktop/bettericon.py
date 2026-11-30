@@ -678,6 +678,17 @@ class BetterIcon(Gtk.Application):
         """The pill is on until it was turned off."""
         return self.catalog.prefs.get("devTag") is not False
 
+    def dev_builds_shown(self):
+        """Developer builds are in the Launcher until they are hidden."""
+        return self.catalog.prefs.get("devBuilds") is not False
+
+    def toggle_dev_builds(self):
+        shown = not self.dev_builds_shown()
+        self.catalog.update(devBuilds=shown)
+        self.status = ("Developer builds are shown in the Launcher." if shown
+                       else "Developer builds are hidden from the Launcher.")
+        self.render()
+
     def toggle_dev_tag(self):
         shown = not self.dev_tag_shown()
         self.catalog.update(devTag=shown)
@@ -808,7 +819,11 @@ class BetterIcon(Gtk.Application):
             originals.setdefault(entry.craft, own[entry.id])
         # Copies of one entry, such as a menu entry and the same entry on the Desktop, share one tile. The developer
         # builds ArtCraft Launcher unpacked have no entry: each gets a tile where its name falls.
-        for entry in with_developer_builds(launch_entries(list(self.catalog.entries.values())), self.dev_builds):
+        # Hidden in the tray menu, developer builds leave the Launcher: the unpacked ones, and the menu entries of the
+        # ones that are packages.
+        with_dev = self.dev_builds_shown()
+        listed = [entry for entry in launch_entries(list(self.catalog.entries.values())) if with_dev or not entry.dev]
+        for entry in with_developer_builds(listed, self.dev_builds if with_dev else []):
             if not hasattr(entry, "info"):
                 # A developer build looks like its app: the applied pack's artwork for it, or its own picture with the
                 # original icons, and while every entry of the stable app was given its own icon back.
@@ -1056,13 +1071,20 @@ class BetterIcon(Gtk.Application):
         submenu.connect("hide", lambda *_: self.clear_tray_preview())
         menu.connect("hide", lambda *_: self.clear_tray_preview())
         menu.insert(themes, 2)
-        # Offered while a developer build is installed: the pill on its Launcher tile, on until it is turned off here.
+        # Offered while a developer build is installed: whether the Launcher shows developer builds, and the pill on
+        # their tiles. Both are on until they are turned off here. A hidden build has no pill to choose.
         if self.has_dev_builds():
+            shown = Gtk.CheckMenuItem.new_with_label("Show developer builds in the Launcher")
+            shown.set_active(self.dev_builds_shown())
+            shown.set_tooltip_text("Show the developer builds ArtCraft Launcher installed in the Launcher.")
+            shown.connect("activate", lambda _: self.toggle_dev_builds())
+            menu.insert(shown, len(choices))
             tag = Gtk.CheckMenuItem.new_with_label("Show dev tag on developer builds")
             tag.set_active(self.dev_tag_shown())
+            tag.set_sensitive(self.dev_builds_shown())
             tag.set_tooltip_text("Mark developer builds in the Launcher with a small dev tag on their icons.")
             tag.connect("activate", lambda _: self.toggle_dev_tag())
-            menu.insert(tag, len(choices))
+            menu.insert(tag, len(choices) + 1)
         menu.show_all()
         menu.popup(None, None, Gtk.StatusIcon.position_menu, icon, button, timestamp)
 

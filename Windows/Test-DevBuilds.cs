@@ -48,6 +48,10 @@ static class DevBuildTests
         ContextMenuStrip menu = (ContextMenuStrip)Field(form, "trayMenu");
         return menu.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "Launch an ArtCraft app").DropDownItems.OfType<ToolStripMenuItem>().Select(item => item.Text).ToArray();
     }
+    static ToolStripMenuItem BuildsItem(LauncherForm form)
+    {
+        return ((ContextMenuStrip)Field(form, "trayMenu")).Items.OfType<ToolStripMenuItem>().FirstOrDefault(item => item.Name == "DevBuildsItem");
+    }
     static ToolStripMenuItem TagItem(LauncherForm form)
     {
         return ((ContextMenuStrip)Field(form, "trayMenu")).Items.OfType<ToolStripMenuItem>().FirstOrDefault(item => item.Name == "DevTagItem");
@@ -227,6 +231,24 @@ static class DevBuildTests
                         TagItem(form).PerformClick();
                         saved = json.Deserialize<Preferences>(File.ReadAllText(preferencesPath));
                         check(saved.ShowDevTag && TagItem(form).Checked && !((Rectangle)Call(grid, "DevTagBounds", dev)).IsEmpty && status.Text == "Developer builds show the dev tag.", "Turning it on again brings the pill back");
+                        // Developer builds can leave the Launcher and the launch menu altogether.
+                        string[] withBuilds = Names(grid);
+                        ToolStripItemCollection trayItems = ((ContextMenuStrip)Field(form, "trayMenu")).Items;
+                        ToolStripMenuItem buildsItem = BuildsItem(form);
+                        check(buildsItem != null && buildsItem.Checked && buildsItem.Text == "Show developer builds in the Launcher" && !String.IsNullOrEmpty(buildsItem.ToolTipText) &&
+                            new Preferences().ShowDeveloperBuilds && read.ShowDeveloperBuilds && trayItems.IndexOf(buildsItem) + 1 == trayItems.IndexOf(TagItem(form)),
+                            "The tray menu also offers to show developer builds in the Launcher, checked, right above the dev tag, also for preferences saved before it existed");
+                        buildsItem.PerformClick();
+                        saved = json.Deserialize<Preferences>(File.ReadAllText(preferencesPath));
+                        check(Names(grid).SequenceEqual(new[] { "PhotoCraft" }) && LaunchMenu(form).SequenceEqual(new[] { "PhotoCraft" }) && !saved.ShowDeveloperBuilds && saved.ShowDevTag &&
+                            !BuildsItem(form).Checked && !TagItem(form).Enabled && status.Text == "Developer builds are hidden from the Launcher." && ((AppEntry[])Field(form, "developerBuilds")).Length == 4,
+                            "Turning it off takes the developer builds out of the Launcher and the launch menu, is saved, and leaves the dev tag unavailable");
+                        BuildsItem(form).PerformClick();
+                        saved = json.Deserialize<Preferences>(File.ReadAllText(preferencesPath));
+                        check(Names(grid).SequenceEqual(withBuilds) && LaunchMenu(form).SequenceEqual(withBuilds) && saved.ShowDeveloperBuilds && BuildsItem(form).Checked && TagItem(form).Enabled &&
+                            status.Text == "Developer builds are shown in the Launcher.",
+                            "Turning it on again brings the developer builds back where they were");
+                        stable = grid.Items[2]; dev = grid.Items[3]; unknown = grid.Items[4];
                         foreach (ListViewItem selected in grid.SelectedItems.Cast<ListViewItem>().ToArray()) selected.Selected = false;
                         dev.Selected = true;
                         Call(form, "ShowIconMenu", grid, null);
@@ -260,8 +282,8 @@ static class DevBuildTests
                         WriteList(builds);
                         ContextMenuStrip menu = (ContextMenuStrip)Field(form, "trayMenu");
                         Call(menu, "OnOpening", new System.ComponentModel.CancelEventArgs());
-                        check(Names(grid).SequenceEqual(new[] { "PhotoCraft" }) && LaunchMenu(form).SequenceEqual(new[] { "PhotoCraft" }) && TagItem(form) == null,
-                            "Opening the tray menu does too, and with no developer build left the menu no longer offers the dev tag");
+                        check(Names(grid).SequenceEqual(new[] { "PhotoCraft" }) && LaunchMenu(form).SequenceEqual(new[] { "PhotoCraft" }) && TagItem(form) == null && BuildsItem(form) == null,
+                            "Opening the tray menu does too, and with no developer build left the menu no longer offers the two developer build items");
                         Preferences saved = json.Deserialize<Preferences>(File.ReadAllText(preferencesPath));
                         check(saved.ShowDevTag, "The saved choice stays for the next developer build");
                         timer.Stop(); stop.Set();

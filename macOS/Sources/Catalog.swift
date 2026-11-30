@@ -386,6 +386,9 @@ struct Preferences: Codable {
     var fileFolders: [String: String]?
     /// The "dev" pill on developer builds in the Launcher. On until it is turned off in the menu bar menu, so nil is on.
     var devTag: Bool?
+    /// Developer builds in the Launcher and the menu's launch list. Shown until they are hidden in the menu bar menu, so
+    /// nil is shown.
+    var devBuilds: Bool?
     /// The pack a build that carried every pack opened with. A saved choice of it may never have been made by the user.
     static let openingPack = "Craft-Icons-Zach/Cardboard"
     var selected = Preferences.openingPack

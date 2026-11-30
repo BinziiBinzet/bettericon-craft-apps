@@ -301,6 +301,8 @@ namespace BetterIcon.Tray
         public bool ShowAppNames { get; set; }
         // The "dev" pill on developer builds in the Launcher.
         public bool ShowDevTag { get; set; }
+        // Developer builds in the Launcher and the tray's launch menu.
+        public bool ShowDeveloperBuilds { get; set; }
         public Size LauncherWindowSize { get; set; }
         public Size ManageWindowSize { get; set; }
         // Null until Setup's copy first starts; then the user's choice, which BetterIcon never overrides.
@@ -312,7 +314,7 @@ namespace BetterIcon.Tray
         public string AppIconStyle { get { return appIconStyle; } set { appIconStyle = AppBranding.Styles.Contains(value) ? value : "sage"; } }
         public string AppIconVariant { get { return appIconVariant; } set { appIconVariant = value == "Dark" || value == "Light" ? value : "Auto"; } }
         public int IconSize { get { return iconSize; } set { iconSize = Math.Max(MinimumIconSize, Math.Min(MaximumIconSize, value)); } }
-        public Preferences() { Hotkey = new HotkeySettings(); DefaultShortcuts = new string[0]; ShowAppNames = true; ShowDevTag = true; }
+        public Preferences() { Hotkey = new HotkeySettings(); DefaultShortcuts = new string[0]; ShowAppNames = true; ShowDevTag = true; ShowDeveloperBuilds = true; }
     }
 
     public sealed class WorkerClient
@@ -1321,13 +1323,25 @@ namespace BetterIcon.Tray
         // What the Launcher and the tray's launch menu show: one entry per shortcut the Launcher picks, and the developer builds.
         AppEntry[] LauncherEntries()
         {
-            return DeveloperBuilds.Merge(LaunchEntries.Pick(catalog.Apps, LaunchRoots()), developerBuilds);
+            AppEntry[] shortcuts = LaunchEntries.Pick(catalog.Apps, LaunchRoots());
+            // Hidden in the tray menu, the developer builds stay out, and the shortcuts are all the Launcher shows.
+            return preferences.ShowDeveloperBuilds ? DeveloperBuilds.Merge(shortcuts, developerBuilds) : shortcuts;
         }
         bool ShowsOwnIcon(AppEntry entry)
         {
             // A shortcut someone changed outside BetterIcon shows the icon it has now.
             return (preferences.DefaultShortcuts ?? new string[0]).Contains(entry.Shortcut, StringComparer.OrdinalIgnoreCase) ||
                 entry.Change == "Custom" || entry.Change == "Replaced" || entry.Change == "Reverted";
+        }
+        void ToggleDeveloperBuilds()
+        {
+            preferences.ShowDeveloperBuilds = !preferences.ShowDeveloperBuilds;
+            string result = preferences.ShowDeveloperBuilds ? "Developer builds are shown in the Launcher." : "Developer builds are hidden from the Launcher.";
+            RenderApps();
+            try { WritePreferences(); status.Text = result; }
+            catch (IOException) { status.Text = result + " This could not be saved."; }
+            catch (UnauthorizedAccessException) { status.Text = result + " This could not be saved."; }
+            BuildTrayMenu();
         }
         void ToggleDevTag()
         {
@@ -1549,9 +1563,12 @@ namespace BetterIcon.Tray
             ToolStripMenuItem hotkeyItem = new ToolStripMenuItem("Change hotkey...") { Enabled = !busy && hotkey != null, ToolTipText = subtitle.Text };
             hotkeyItem.Click += delegate { ChangeHotkey(); }; trayMenu.Items.Add(hotkeyItem);
             trayMenu.Items.Add(new ToolStripSeparator());
-            // Offered while a developer build is installed: the pill is on until it is turned off here.
+            // Offered while a developer build is installed: whether the Launcher shows developer builds, and the pill on
+            // their tiles. Both are on until they are turned off here. A hidden build has no pill to choose.
             if (developerBuilds.Length > 0) {
-                ToolStripMenuItem devTag = new ToolStripMenuItem(DevTagItem) { Name = "DevTagItem", Checked = preferences.ShowDevTag, Enabled = !busy };
+                ToolStripMenuItem devBuilds = new ToolStripMenuItem(DevBuildsItem) { Name = "DevBuildsItem", Checked = preferences.ShowDeveloperBuilds, Enabled = !busy };
+                devBuilds.Click += delegate { ToggleDeveloperBuilds(); }; trayMenu.Items.Add(devBuilds);
+                ToolStripMenuItem devTag = new ToolStripMenuItem(DevTagItem) { Name = "DevTagItem", Checked = preferences.ShowDevTag, Enabled = !busy && preferences.ShowDeveloperBuilds };
                 devTag.Click += delegate { ToggleDevTag(); }; trayMenu.Items.Add(devTag);
             }
             AddLoginItem();

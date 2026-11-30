@@ -2939,7 +2939,7 @@ def developer_builds_check(app, settle):
                "../photocraft": record(photo_v, "TarGz", photo), "PhotoCraft": record(photo_v, "TarGz", photo),
                "photocraft\n": record(photo_v, "TarGz", photo), "effectcraft": "0.26.0-nightly"}
     nightly = app.icons.apps / "ai.storyteller.vectorcraft.nightly.desktop"
-    previous = {name: app.catalog.prefs.get(name) for name in ("appliedPack", "appliedArt", "devTag", "restored")}
+    previous = {name: app.catalog.prefs.get(name) for name in ("appliedPack", "appliedArt", "devTag", "devBuilds", "restored")}
     key = None
     stand_in = patch.object(catalog_module, "SYSTEM_PROGRAMS", system)
     path_before = os.environ["PATH"]
@@ -3040,7 +3040,7 @@ def developer_builds_check(app, settle):
         nightly.write_text("[Desktop Entry]\nType=Application\nName=VectorCraft Nightly\nExec=/usr/bin/touch " +
                            str(home / "launched-nightly") + "\nIcon=applications-graphics\n")
         key = app.packs.save("Developer build pack", "Fixture", {"PhotoCraft": png_square(64, 0xc04060ff)})
-        app.catalog.update(appliedPack=key, appliedArt=None, devTag=None, restored=[])
+        app.catalog.update(appliedPack=key, appliedArt=None, devTag=None, devBuilds=None, restored=[])
         settle()
         pop.hide()
         pop.open()
@@ -3105,6 +3105,39 @@ def developer_builds_check(app, settle):
         check(unchecked and wait(lambda: script(pop, "!document.body.classList.contains('noDevTag')")) and
               Catalog().prefs.get("devTag") is True and app.status == "Developer builds show the dev tag.",
               "the menu shows the choice, and turning it on again brings the pill back")
+        # Developer builds can leave the Launcher altogether.
+
+        def dev_items():
+            app.menu(app.tray, 3, Gtk.get_current_event_time())
+            found = {i.get_label(): i for i in app.tray_menu.get_children()}
+            return (found.get("Show developer builds in the Launcher"), found.get("Show dev tag on developer builds"),
+                    [i.get_label() for i in app.tray_menu.get_children()])
+        shown_item, tag_item, labels = dev_items()
+        check(isinstance(shown_item, Gtk.CheckMenuItem) and shown_item.get_active() and shown_item.get_tooltip_text() and
+              labels[-3:] == ["Show developer builds in the Launcher", "Show dev tag on developer builds", "Exit BetterIcon"] and
+              tag_item.get_sensitive(),
+              "the tray menu also offers to show developer builds in the Launcher, checked, above the dev tag")
+        shown_item.activate()
+        app.tray_menu.popdown()
+        hidden_names = None
+
+        def all_hidden():
+            nonlocal hidden_names
+            hidden_names = script(pop, "model.apps.map(a => a.name).join('|')")
+            return script(pop, "model.apps.every(a => !a.dev)")
+        check(wait(all_hidden) and hidden_names == "|".join(name for name in names if name not in flagged) and
+              Catalog().prefs.get("devBuilds") is False and app.status == "Developer builds are hidden from the Launcher." and
+              len(app.dev_builds) == 3,
+              "turning it off takes every developer build out of the Launcher, the unpacked ones and the nightly package's "
+              f"menu entry, and is saved; left {hidden_names}")
+        shown_item, tag_item, labels = dev_items()
+        unshown = not shown_item.get_active() and not tag_item.get_sensitive()
+        shown_item.activate()
+        app.tray_menu.popdown()
+        check(unshown and wait(lambda: script(pop, "model.apps.map(a => a.name).join('|')") == "|".join(names)) and
+              Catalog().prefs.get("devBuilds") is True and app.status == "Developer builds are shown in the Launcher.",
+              "while they are hidden the menu shows that and the dev tag cannot be chosen, and turning it on again brings "
+              "the developer builds back where they were")
         before = sorted(str(p) for p in root.rglob("*"))
         script(pop, "send('launch', {id: 'dev:photocraft'}); true")
         check(wait(lambda: len(list(photo.parent.glob("started.[0-9]*"))) == 1 and
@@ -3207,12 +3240,13 @@ def developer_builds_check(app, settle):
         nightly.unlink()
         app.catalog.discover()
         app.menu(app.tray, 3, Gtk.get_current_event_time())
-        gone = all(i.get_label() != "Show dev tag on developer builds" for i in app.tray_menu.get_children())
+        gone = all(i.get_label() not in ("Show dev tag on developer builds", "Show developer builds in the Launcher")
+                   for i in app.tray_menu.get_children())
         app.tray_menu.popdown()
         check(gone and not app.dev_builds and wait(lambda: script(pop, "model.apps.every(a => !a.dev)")) and
               Catalog().prefs.get("devTag") is True,
-              "opening the tray menu does too: with no developer build left it no longer offers the dev tag, and the saved "
-              "choice stays")
+              "opening the tray menu does too: with no developer build left it no longer offers the two developer build "
+              "items, and the saved choice stays")
     finally:
         pop.hide()
         nightly.unlink(missing_ok=True)

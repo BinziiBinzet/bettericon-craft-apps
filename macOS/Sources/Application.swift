@@ -207,6 +207,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         "Restore original icons…": "Put your apps' original icons back. You see the list before anything changes.",
         "Manage Icons…": "Open the Manage Icons tab.",
         "Change hotkey…": "Change the keyboard shortcut that opens the Launcher.",
+        "Show developer builds in the Launcher": "Show the developer builds ArtCraft Launcher installed, in the Launcher and in this menu's launch list.",
         "Show dev tag on developer builds": "Mark developer builds in the Launcher with a small dev tag on their icons.",
         "Open at Login": "Start BetterIcon in the menu bar when you log in.",
         "Exit BetterIcon": "Quit BetterIcon. Applied icons stay, but they are not put back after app updates until BetterIcon runs again.",
@@ -539,7 +540,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             case .build(let build): return (build.craft, build.name)
             }
         }
-        for build in devBuilds.sorted(by: { follows($1.name, $0.name) }) {
+        for build in (devBuildsShown ? devBuilds : []).sorted(by: { follows($1.name, $0.name) }) {
             let leads = build.craft == Pack.lead
             let later = tiles.firstIndex { tile in
                 let other = label(tile)
@@ -581,6 +582,14 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     }
     /// The pill on developer builds is on until it is turned off.
     private var devTagShown: Bool { prefs.devTag != false }
+    /// Developer builds are in the Launcher until they are hidden.
+    private var devBuildsShown: Bool { prefs.devBuilds != false }
+    private func toggleDevBuilds() {
+        prefs.devBuilds = !devBuildsShown
+        status = devBuildsShown ? "Developer builds are shown in the Launcher." : "Developer builds are hidden from the Launcher."
+        savePrefs()
+        render()
+    }
     private func toggleDevTag() {
         prefs.devTag = !devTagShown
         status = devTagShown ? "Developer builds show the dev tag." : "Developer builds show no dev tag."
@@ -2305,7 +2314,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         }
         _ = add("Open BetterIcon", to: menu) { self.show() }
         let launchMenu = sub("Launch an ArtCraft app")
-        for tile in launchTiles() {
+        let launchable = launchTiles()
+        for tile in launchable {
             switch tile {
             case .app(let app):
                 _ = add(app.name + (app.scope == .shared ? " (shared)" : ""), to: launchMenu) { self.launch(app) }
@@ -2314,7 +2324,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                     "Open this developer build, version \(build.version)."
             }
         }
-        if apps.isEmpty && devBuilds.isEmpty { _ = add("No ArtCraft apps found", to: launchMenu, enabled: false) {} }
+        if launchable.isEmpty { _ = add("No ArtCraft apps found", to: launchMenu, enabled: false) {} }
         _ = add("Refresh available icon packs", to: menu) { self.refreshPacks() }
         let themes = sub("Change icon theme")
         themes.delegate = trayPreview
@@ -2363,9 +2373,12 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             self.show(tab: .manage)
             self.openHotkey()
         }
-        // Offered while a developer build is installed: the pill on its Launcher tile, on until it is turned off here.
+        // Offered while a developer build is installed: whether the Launcher shows developer builds, and the pill on
+        // their tiles. Both are on until they are turned off here. A hidden build has no pill to choose.
         if !devBuilds.isEmpty {
-            add("Show dev tag on developer builds", to: menu, enabled: !working) { self.toggleDevTag() }.state =
+            add("Show developer builds in the Launcher", to: menu, enabled: !working) { self.toggleDevBuilds() }.state =
+                devBuildsShown ? .on : .off
+            add("Show dev tag on developer builds", to: menu, enabled: !working && devBuildsShown) { self.toggleDevTag() }.state =
                 devTagShown ? .on : .off
         }
         if loginItem != nil {

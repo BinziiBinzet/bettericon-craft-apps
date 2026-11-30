@@ -3507,6 +3507,34 @@ import WebKit
         try check(
             unchecked && back && storedPrefs(install)?.devTag == true && onStatus == "Developer builds show the dev tag.",
             "the menu shows the choice, and turning it on again brings the pill back")
+        // Developer builds can leave the Launcher and the launch menu altogether.
+        func shownItem() -> NSMenuItem? {
+            var captured: NSMenu?
+            host.statusMenu { menu, _ in captured = menu }
+            return captured?.items.first { $0.title == "Show developer builds in the Launcher" }
+        }
+        let shownFirst = shownItem()
+        try check(
+            shownFirst?.state == .on && shownFirst?.toolTip?.isEmpty == false && menuItems().tag?.isEnabled == true,
+            "the menu also offers to show developer builds in the Launcher, checked")
+        choose(shownFirst)
+        let devGone = await jsUntil(host, "model.apps.every(a => !a.dev)", 10)
+        let hiddenStatus = await statusText(host)
+        menu = menuItems()
+        try check(
+            devGone && storedPrefs(install)?.devBuilds == false && hiddenStatus == "Developer builds are hidden from the Launcher."
+                && menu.launch.map(\.title) == ["PhotoCraft (shared)"] && menu.tag?.isEnabled == false
+                && shownItem()?.state == .off && host.devBuilds.count == 3,
+            "turning it off takes the developer builds out of the Launcher and the launch menu and is saved, and the dev tag cannot be chosen meanwhile")
+        choose(shownItem())
+        let devBack = await jsUntil(host, "model.apps.filter(a => a.dev).length === 3", 10)
+        let shownStatus = await statusText(host)
+        menu = menuItems()
+        try check(
+            devBack && storedPrefs(install)?.devBuilds == true && shownStatus == "Developer builds are shown in the Launcher."
+                && menu.launch.map(\.title) == ["FilmCraft Nightly", "PhotoCraft (shared)", "PhotoCraft Nightly", "StencilCraft Nightly"]
+                && menu.tag?.isEnabled == true,
+            "turning it on again brings the developer builds back where they were")
         func listing() -> [String] {
             (fm.enumerator(atPath: builds.path)?.allObjects as? [String] ?? []).sorted()
         }
