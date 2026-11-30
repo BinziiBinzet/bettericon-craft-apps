@@ -41,15 +41,15 @@
     </linearGradient>
   
   <linearGradient id="veck-plate-face" x1="0%" y1="0%" x2="85%" y2="100%">
-    <stop offset="0" stop-color="#fef5e7"/><stop offset=".48" stop-color="#f2e5cf"/><stop offset="1" stop-color="#e7cea9"/>
+    <stop offset="0" stop-color="#383e44"/><stop offset=".48" stop-color="#2d3133"/><stop offset="1" stop-color="#242625"/>
   </linearGradient>
   <linearGradient id="veck-plate-edge" x1="0%" y1="0%" x2="65%" y2="100%">
-    <stop offset="0" stop-color="#c5af97"/><stop offset=".58" stop-color="#c5af97"/><stop offset="1" stop-color="#aa8b62"/>
+    <stop offset="0" stop-color="#353c44"/><stop offset=".58" stop-color="#353c44"/><stop offset="1" stop-color="#1a1d1d"/>
   </linearGradient>
 </defs>
   <g id="veck-rounded-square">
     <rect x="4" y="4" width="120" height="120" rx="27" fill="url(#veck-plate-edge)"/>
-    <rect x="4.85" y="4.65" width="118.3" height="116.8" rx="26.15" fill="#fefaf1"/>
+    <rect x="4.85" y="4.65" width="118.3" height="116.8" rx="26.15" fill="#57646f"/>
     <rect x="5.1" y="6" width="117.8" height="115.45" rx="25.85" fill="url(#veck-plate-face)"/>
   </g>
   <g id="veck-foreground" transform="translate(9.92 8.95) scale(.845)">

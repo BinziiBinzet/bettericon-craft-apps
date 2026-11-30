@@ -3,15 +3,15 @@
 <desc id="desc">Folded file sheet for WordCraft, using Typewriter from app option 01.</desc>
 <defs><linearGradient id="main" x1="0%" y1="0%" x2="85%" y2="100%"><stop offset="0%" stop-color="#87CCFF"/><stop offset="30%" stop-color="#6494FF"/><stop offset="68%" stop-color="#486CE8"/><stop offset="100%" stop-color="#3B5BDB"/></linearGradient><linearGradient id="light" x1="0%" y1="0%" x2="85%" y2="100%"><stop offset="0%" stop-color="#E6F4FF"/><stop offset="52%" stop-color="#A4C8FF"/><stop offset="100%" stop-color="#7EA0F4"/></linearGradient><linearGradient id="ink" x1="0%" y1="0%" x2="85%" y2="100%"><stop offset="0%" stop-color="#3443A2"/><stop offset="100%" stop-color="#263473"/></linearGradient><linearGradient id="deep" x1="0%" y1="0%" x2="85%" y2="100%"><stop offset="0%" stop-color="#3B5BDB"/><stop offset="62%" stop-color="#3443A2"/><stop offset="100%" stop-color="#263473"/></linearGradient><linearGradient id="paper" x1="0%" y1="0%" x2="85%" y2="100%"><stop offset="0%" stop-color="#FFFEF5"/><stop offset="67%" stop-color="#F9EED9"/><stop offset="100%" stop-color="#E3D1BD"/></linearGradient>
   <linearGradient id="veck-plate-face" x1="0%" y1="0%" x2="85%" y2="100%">
-    <stop offset="0" stop-color="#edeef9"/><stop offset=".48" stop-color="#d5d9ee"/><stop offset="1" stop-color="#b1b7e4"/>
+    <stop offset="0" stop-color="#5a6492"/><stop offset=".48" stop-color="#495681"/><stop offset="1" stop-color="#374270"/>
   </linearGradient>
   <linearGradient id="veck-plate-edge" x1="0%" y1="0%" x2="65%" y2="100%">
-    <stop offset="0" stop-color="#999dc6"/><stop offset=".58" stop-color="#999dc6"/><stop offset="1" stop-color="#6870a8"/>
+    <stop offset="0" stop-color="#3d4875"/><stop offset=".58" stop-color="#3d4875"/><stop offset="1" stop-color="#292e56"/>
   </linearGradient>
 <linearGradient id="vf-jacket" x1="0" y1="0" x2=".82" y2="1"><stop offset="0" stop-color="#98a9ed"/><stop offset="0.39" stop-color="#3B5BDB"/><stop offset="1" stop-color="#303d8c"/></linearGradient><linearGradient id="vf-hinge" x1="0" y1="0" x2=".82" y2="1"><stop offset="0" stop-color="#636aae"/><stop offset="1" stop-color="#d5d3e1"/></linearGradient><linearGradient id="vf-turn" x1="0" y1="0" x2=".85" y2=".95"><stop offset="0" stop-color="#f1eddf"/><stop offset="0.46" stop-color="#ced2ec"/><stop offset="1" stop-color="#7281cd"/></linearGradient><linearGradient id="vf-paper" x1="0" y1="0" x2=".82" y2="1"><stop offset="0" stop-color="#fffdf6"/><stop offset="0.5" stop-color="#edeaec"/><stop offset="1" stop-color="#c2c4de"/></linearGradient></defs>
   <g id="veck-rounded-square">
     <rect x="4" y="4" width="120" height="120" rx="27" fill="url(#veck-plate-edge)"/>
-    <rect x="4.85" y="4.65" width="118.3" height="116.8" rx="26.15" fill="#f3f5fd"/>
+    <rect x="4.85" y="4.65" width="118.3" height="116.8" rx="26.15" fill="#8590bc"/>
     <rect x="5.1" y="6" width="117.8" height="115.45" rx="25.85" fill="url(#veck-plate-face)"/>
   </g>
   <g id="veck-document" aria-label="Folded file sheet">

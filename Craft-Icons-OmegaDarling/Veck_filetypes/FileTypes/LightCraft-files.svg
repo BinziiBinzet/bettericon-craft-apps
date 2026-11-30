@@ -41,15 +41,15 @@
     </linearGradient>
   
   <linearGradient id="veck-plate-face" x1="0%" y1="0%" x2="85%" y2="100%">
-    <stop offset="0" stop-color="#fef5e7"/><stop offset=".48" stop-color="#f2e5cf"/><stop offset="1" stop-color="#e7cea9"/>
+    <stop offset="0" stop-color="#957044"/><stop offset=".48" stop-color="#7b5933"/><stop offset="1" stop-color="#62452a"/>
   </linearGradient>
   <linearGradient id="veck-plate-edge" x1="0%" y1="0%" x2="65%" y2="100%">
-    <stop offset="0" stop-color="#c5af97"/><stop offset=".58" stop-color="#c5af97"/><stop offset="1" stop-color="#aa8b62"/>
+    <stop offset="0" stop-color="#6b4a2d"/><stop offset=".58" stop-color="#6b4a2d"/><stop offset="1" stop-color="#483423"/>
   </linearGradient>
 <linearGradient id="vf-jacket" x1="0" y1="0" x2=".82" y2="1"><stop offset="0" stop-color="#f5cf88"/><stop offset="0.39" stop-color="#F2A516"/><stop offset="1" stop-color="#8d6327"/></linearGradient><linearGradient id="vf-hinge" x1="0" y1="0" x2=".82" y2="1"><stop offset="0" stop-color="#b68c56"/><stop offset="1" stop-color="#efddc5"/></linearGradient><linearGradient id="vf-turn" x1="0" y1="0" x2=".85" y2=".95"><stop offset="0" stop-color="#fef2d1"/><stop offset="0.46" stop-color="#f7e3c1"/><stop offset="1" stop-color="#d3a864"/></linearGradient><linearGradient id="vf-paper" x1="0" y1="0" x2=".82" y2="1"><stop offset="0" stop-color="#fffdf6"/><stop offset="0.5" stop-color="#f6eee2"/><stop offset="1" stop-color="#e0d0be"/></linearGradient></defs>
   <g id="veck-rounded-square">
     <rect x="4" y="4" width="120" height="120" rx="27" fill="url(#veck-plate-edge)"/>
-    <rect x="4.85" y="4.65" width="118.3" height="116.8" rx="26.15" fill="#fefaf1"/>
+    <rect x="4.85" y="4.65" width="118.3" height="116.8" rx="26.15" fill="#b99665"/>
     <rect x="5.1" y="6" width="117.8" height="115.45" rx="25.85" fill="url(#veck-plate-face)"/>
   </g>
   <g id="veck-document" aria-label="Folded file sheet">
