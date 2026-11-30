@@ -44,19 +44,19 @@
       <circle cx="63" cy="53" r="43"/>
     </clipPath>
     <linearGradient id="veck-plate-face" x1="0%" y1="0%" x2="85%" y2="100%">
-      <stop offset="0" stop-color="#427985"/>
-      <stop offset=".48" stop-color="#306574"/>
-      <stop offset="1" stop-color="#24505f"/>
+      <stop offset="0" stop-color="#72868a"/>
+      <stop offset=".48" stop-color="#637f84"/>
+      <stop offset="1" stop-color="#567278"/>
     </linearGradient>
     <linearGradient id="veck-plate-edge" x1="0%" y1="0%" x2="65%" y2="100%">
-      <stop offset="0" stop-color="#275463"/>
-      <stop offset=".58" stop-color="#275463"/>
-      <stop offset="1" stop-color="#1a3946"/>
+      <stop offset="0" stop-color="#5a757b"/>
+      <stop offset=".58" stop-color="#566f74"/>
+      <stop offset="1" stop-color="#486367"/>
     </linearGradient>
   <linearGradient id="vf-jacket" x1="0" y1="0" x2=".82" y2="1"><stop offset="0" stop-color="#85c1cd"/><stop offset="0.39" stop-color="#178A9C"/><stop offset="1" stop-color="#1d556b"/></linearGradient><linearGradient id="vf-hinge" x1="0" y1="0" x2=".82" y2="1"><stop offset="0" stop-color="#538092"/><stop offset="1" stop-color="#d0d9d8"/></linearGradient><linearGradient id="vf-turn" x1="0" y1="0" x2=".85" y2=".95"><stop offset="0" stop-color="#eff0da"/><stop offset="0.46" stop-color="#c6ddde"/><stop offset="1" stop-color="#5f9aac"/></linearGradient><linearGradient id="vf-paper" x1="0" y1="0" x2=".82" y2="1"><stop offset="0" stop-color="#fffdf6"/><stop offset="0.5" stop-color="#ebede9"/><stop offset="1" stop-color="#bcccd3"/></linearGradient></defs>
   <g id="veck-rounded-square">
     <rect x="4" y="4" width="120" height="120" rx="27" fill="url(#veck-plate-edge)"/>
-    <rect x="4.85" y="4.65" width="118.3" height="116.8" rx="26.15" fill="#639ca2"/>
+    <rect x="4.85" y="4.65" width="118.3" height="116.8" rx="26.15" fill="#899da2"/>
     <rect x="5.1" y="6" width="117.8" height="115.45" rx="25.85" fill="url(#veck-plate-face)"/>
   </g>
   <g id="veck-document" aria-label="Folded file sheet">
