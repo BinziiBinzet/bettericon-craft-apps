@@ -29,7 +29,7 @@ namespace BetterIcon.Tray
             MinimizeBox = MaximizeBox = false; ShowInTaskbar = false;
             ClientSize = new Size(620, 250); MinimumSize = new Size(620, 250);
             AutoSize = true; AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            string app = application == "ArtCraftLauncher" ? "ArtCraft Launcher" : application;
+            string app = AppNames.Display(application);
             string action = restoring ? "restore" : "apply";
             TableLayoutPanel layout = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1, RowCount = 4, Padding = new Padding(20) };
             for (int row = 0; row < 4; row++) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -80,16 +80,9 @@ namespace BetterIcon.Tray
             if (String.IsNullOrEmpty(name)) return null;
             string folded = Fold(name);
             if (Excluded.IsMatch(folded)) return null;
-            foreach (string app in PackLibrary.Applications) {
-                string pattern = app == "CraftAnything" ? "craft[ _-]*anything" : app == "ArtCraftLauncher" ? "artcraft[ _-]*launcher" : Regex.Escape(app.ToLowerInvariant());
-                if (Regex.IsMatch(folded, "^" + pattern + @"(?:[ _.-].*)?\z", RegexOptions.CultureInvariant)) return app;
-            }
-            return null;
+            return ArtCraftApps.Match(folded);
         }
-        public static string Display(string application)
-        {
-            return application == "ArtCraftLauncher" ? "ArtCraft Launcher" : application == "CraftAnything" ? "Craft Anything" : application;
-        }
+        public static string Display(string application) { return ArtCraftApps.Display(application); }
         // "A", "A and B", "A, B and C", or for four or more "A, B and N more".
         public static string Join(IList<string> names)
         {

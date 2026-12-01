@@ -26,7 +26,8 @@ gi.require_version("GdkX11", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, GdkX11, Gio, GLib, Gtk
 
-from catalog import (CRAFT, DEFAULT_ID, DEFAULT_KEY, LEAD, OPENING_PACK, PROJECT, VERSION, Catalog, DesktopIcons,
+from catalog import (CRAFT, DEFAULT_ID, DEFAULT_KEY, EXTRA_APPS, LEAD, OPENING_PACK, PROJECT, VERSION, Catalog,
+                     DesktopIcons, artcraft_apps, use_apps,
                      developer_builds, developer_list, developer_packages, developer_root, developer_stamp,
                      launch_entries, load_json, log, reason, with_developer_builds)
 from project_icons import ProjectIcons, ReviewChanged
@@ -221,6 +222,8 @@ class BetterIcon(Gtk.Application):
         self.hold()
         GLib.set_application_name("BetterIcon for ArtCraft")
         self.catalog = Catalog()
+        # Before anything reads the apps: the further apps of ArtCraft Launcher's catalog, which the helper is told too.
+        use_apps(artcraft_apps())
         # Asked before this start saves anything: no earlier BetterIcon left preferences, data or an installation.
         new = self.catalog.new_installation()
         self.packs = Packs(RES, self.catalog.data)
@@ -1529,6 +1532,11 @@ class BetterIcon(Gtk.Application):
             self.quit()
 
     def refresh(self):
+        # ArtCraft may have added an app. The pack list reads it as soon as its art is in a pack.
+        before = list(EXTRA_APPS)
+        use_apps(artcraft_apps())
+        if EXTRA_APPS != before:
+            self.packs.reload()
         self.catalog.discover()
         self.read_dev_builds()
         self.render()

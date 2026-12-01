@@ -83,7 +83,7 @@ static class DevBuildTests
         // A space in the path, as "ArtCraft Launcher" has.
         string builds = Path.Combine(root, "dev builds", "v1");
         string photo = Install(builds, "photocraft", argumentProbe), film = Install(builds, "filmcraft", launchProbe);
-        string anything = Install(builds, "craft-anything", launchProbe), stencil = Install(builds, "stencilcraft", launchProbe);
+        string anything = Install(builds, "craft-anything", launchProbe), spindle = Install(builds, "spindlecraft", launchProbe);
         Install(builds, "wordcraft", launchProbe); Install(builds, "gridcraft", launchProbe); Install(builds, "pdfcraft", launchProbe);
         foreach (string id in new[] { "anicraft", "figcraft", "mailcraft", "deckcraft", "effectcraft" }) Install(builds, id, launchProbe);
         // Another program with the same name, in a folder laid out like the launcher's.
@@ -91,7 +91,7 @@ static class DevBuildTests
         const string Nightly = "0.3.0-nightly.20261129.1.1.ge75761a5bb24";
         string[] good = {
             Record("photocraft", Photo, "PortableZip", @"\\?\" + photo), Record("filmcraft", Film, "PortableZip", film),
-            Record("craft-anything", "0.6.1-nightly.20261130.2.1.gb68c6e4253ba", "PortableZip", anything), Record("stencilcraft", "0.1.0-nightly", "PortableZip", @"\\?\" + stencil) };
+            Record("craft-anything", "0.6.1-nightly.20261130.2.1.gb68c6e4253ba", "PortableZip", anything), Record("spindlecraft", "0.1.0-nightly", "PortableZip", @"\\?\" + spindle) };
         string[] refused = {
             Record("wordcraft", "0.19.1", "PortableZip", Program(builds, "wordcraft")),
             Record("gridcraft", "0.19.1-nightly.20261129.1.1.g01c94182f5dd", "Msi", Program(builds, "gridcraft")),
@@ -109,18 +109,18 @@ static class DevBuildTests
             "Without ArtCraft Launcher's list of developer builds there are none");
         WriteList(builds, good.Concat(refused).ToArray());
         AppEntry[] found = DeveloperBuilds.Find(builds);
-        check(found.Select(build => Path.GetFileName(build.Target)).SequenceEqual(new[] { "craft-anything.exe", "filmcraft.exe", "photocraft.exe", "stencilcraft.exe" }) &&
+        check(found.Select(build => Path.GetFileName(build.Target)).SequenceEqual(new[] { "craft-anything.exe", "filmcraft.exe", "photocraft.exe", "spindlecraft.exe" }) &&
             found.All(build => build.DeveloperBuild && String.IsNullOrEmpty(build.Shortcut) && build.OriginalIconPath == build.Target),
             "The developer builds are the nightly versions ArtCraft Launcher unpacked, each the program in its own folder");
         check(found.Length == 4 && !found.Any(build => build.Target.IndexOf("wordcraft", StringComparison.OrdinalIgnoreCase) >= 0 || build.Target == launchProbe),
             "A stable version, another kind of package, a program outside its own folder, a missing program and an unsafe id are not developer builds");
         check(found.Length == 4 && !found.Any(build => new[] { "anicraft", "figcraft", "mailcraft", "deckcraft", "effectcraft" }.Contains(Path.GetFileNameWithoutExtension(build.Target))),
             "Neither is an id or a version that ends in a line break, a program recorded on a network share, by a roundabout path, or as another file of the same name, or a copy the launcher marked as installed for the whole computer");
-        AppEntry photoBuild = found[2], filmBuild = found[1], anythingBuild = found[0], stencilBuild = found[3];
+        AppEntry photoBuild = found[2], filmBuild = found[1], anythingBuild = found[0], spindleBuild = found[3];
         check(photoBuild.Name == "PhotoCraft Nightly" && photoBuild.Application == "PhotoCraft" && photoBuild.Version == Photo,
             "A developer build takes the name its program gives itself, and its app and version from the launcher's list");
         check(filmBuild.Name == "FilmCraft Nightly" && filmBuild.Application == "FilmCraft" && anythingBuild.Name == "Craft Anything Nightly" && anythingBuild.Application == "CraftAnything" &&
-            stencilBuild.Name == "stencilcraft Nightly" && stencilBuild.Application == "",
+            spindleBuild.Name == "spindlecraft Nightly" && spindleBuild.Application == "",
             "A program with no name of its own is named after its app, and an app BetterIcon has no artwork for after its id");
         check(photoBuild.Arguments == "--launch-profile nightly-v1 --profile-root \"\\\\?\\" + Path.Combine(builds, "profiles", "photocraft") + "\" --" &&
             filmBuild.Arguments == "--launch-profile nightly-v1 --profile-root \"" + Path.Combine(builds, "profiles", "filmcraft") + "\" --",
@@ -152,8 +152,8 @@ static class DevBuildTests
         AppEntry launcher = shortcut("ArtCraftLauncher", "ArtCraft Launcher", @"C:\Fixture\artcraft-launcher.exe"), filmApp = shortcut("FilmCraft", "FilmCraft", @"C:\Fixture\filmcraft.exe");
         AppEntry photoApp = shortcut("PhotoCraft", "PhotoCraft", @"C:\Fixture\photocraft.exe"), photoFill = shortcut("PhotoCraft", "PhotoCraft with OpenFill", @"C:\Fixture\pythonw.exe");
         AppEntry word = shortcut("WordCraft", "WordCraft", @"C:\Fixture\wordcraft.exe"), own = shortcut("PhotoCraft", "PhotoCraft nightly, my own", "\"" + photo.ToUpperInvariant() + "\"");
-        AppEntry[] merged = DeveloperBuilds.Merge(new[] { launcher, filmApp, photoApp, photoFill, word }, new[] { stencilBuild, photoBuild, filmBuild, anythingBuild });
-        check(merged.SequenceEqual(new[] { launcher, anythingBuild, filmApp, filmBuild, photoApp, photoBuild, photoFill, stencilBuild, word }),
+        AppEntry[] merged = DeveloperBuilds.Merge(new[] { launcher, filmApp, photoApp, photoFill, word }, new[] { spindleBuild, photoBuild, filmBuild, anythingBuild });
+        check(merged.SequenceEqual(new[] { launcher, anythingBuild, filmApp, filmBuild, photoApp, photoBuild, photoFill, spindleBuild, word }),
             "Developer builds join the Launcher's entries by name, after ArtCraft Launcher, and the shortcuts keep their order");
         AppEntry launcherBuild = new AppEntry { Application = "ArtCraftLauncher", Name = "ArtCraft Launcher Nightly", Target = @"C:\Fixture\artcraft-launcher-nightly.exe", Scope = "CurrentUser", DeveloperBuild = true };
         check(DeveloperBuilds.Merge(new[] { launcher, filmApp, word }, new[] { filmBuild, launcherBuild }).SequenceEqual(new[] { launcher, launcherBuild, filmApp, filmBuild, word }),
@@ -197,12 +197,12 @@ static class DevBuildTests
                     Label status = (Label)Field(form, "status");
                     if (phase == 0) {
                         phase = 1; form.ShowManager();
-                        check(Names(grid).SequenceEqual(new[] { "Craft Anything Nightly", "FilmCraft Nightly", "PhotoCraft", "PhotoCraft Nightly", "stencilcraft Nightly" }),
+                        check(Names(grid).SequenceEqual(new[] { "Craft Anything Nightly", "FilmCraft Nightly", "PhotoCraft", "PhotoCraft Nightly", "spindlecraft Nightly" }),
                             "The Launcher shows the developer builds among the installed apps, each by its name");
                         ListViewItem stable = grid.Items[2], dev = grid.Items[3], unknown = grid.Items[4];
                         check(((AppEntry)dev.Tag).DeveloperBuild && !((AppEntry)stable.Tag).DeveloperBuild && dev.ToolTipText.Contains("Developer build " + Photo) && dev.ToolTipText.StartsWith("PhotoCraft Nightly", StringComparison.Ordinal),
                             "A developer build's tile names its nightly version");
-                        check(Source(form, dev) == Source(form, stable) && Source(form, stable) != launchProbe && Source(form, dev) != photo && Source(form, unknown) == stencil,
+                        check(Source(form, dev) == Source(form, stable) && Source(form, stable) != launchProbe && Source(form, dev) != photo && Source(form, unknown) == spindle,
                             "A developer build shows the applied pack's artwork for its app, and its own icon when the pack has none for it");
                         Preferences read = (Preferences)Field(form, "preferences");
                         check(read.ShowDevTag && new Preferences().ShowDevTag && (bool)grid.GetType().GetProperty("ShowDevTag").GetValue(grid, null), "The dev tag is on until it is turned off, also for preferences saved before it existed");

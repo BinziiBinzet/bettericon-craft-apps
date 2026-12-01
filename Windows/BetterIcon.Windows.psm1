@@ -16,9 +16,39 @@ $script:ProjectExtensions = @((Get-Content -LiteralPath (Join-Path $PSScriptRoot
 . (Join-Path $PSScriptRoot 'BetterIcon.Catalog.ps1')
 . (Join-Path $PSScriptRoot 'BetterIcon.OnDemand.ps1')
 $script:RepositoryRoot = Split-Path -Parent $PSScriptRoot
-$script:Applications = @('PhotoCraft','VectorCraft','FilmCraft','LightCraft','PdfCraft',
+# The apps BetterIcon gives icons to, by the names lists show: the apps of ArtCraft Launcher's catalog, ArtCraft Launcher
+# itself, and FontCraft, which is no ArtCraft app but which BetterIcon also knows. Further apps come from BETTERICON_APPS,
+# one name per line, which the tray sets from ArtCraft Launcher's own catalog. An app's key is its name without spaces.
+$script:BuiltinApplications = @('PhotoCraft','VectorCraft','FilmCraft','LightCraft','PdfCraft',
     'EffectCraft','AniCraft','DesignCraft','FigCraft','TextureCraft','MaterialCraft',
-    'SoundCraft','WordCraft','DeckCraft','CADCraft','GridCraft','CraftAnything','SolidCraft','MailCraft','ArtCraftLauncher')
+    'SoundCraft','WordCraft','DeckCraft','CADCraft','GridCraft','Craft Anything','SolidCraft','MailCraft','ArtCraft Launcher',
+    'StencilCraft','FontCraft')
+
+function Use-BetterIconApplications([string]$Further) {
+    # The built-in apps, then each further name. A name of the wrong form (up to four words of ASCII letters and digits,
+    # the first starting with a letter), one without "Craft", one with an excluded word and one that is already an app,
+    # ignoring case and spaces, is left out, as is any name past the 64th. The tray and the pack helper check the same.
+    $names = [Collections.Generic.List[string]]::new()
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($name in $script:BuiltinApplications) { $names.Add($name); $null = $seen.Add($name.Replace(' ', '')) }
+    $more = 0
+    foreach ($name in @(([string]$Further).Replace([string][char]13, '').Split([char]10))) {
+        if ($more -ge 64 -or $name.Length -gt 40 -or $name -cnotmatch '^[A-Za-z][A-Za-z0-9]*(?: [A-Za-z0-9]+){0,3}\z' -or
+            !$name.Contains('Craft') -or ($name.ToLowerInvariant() -cmatch '(^|[^0-9a-z])(uninstall|uninstaller|remove|setup|help|documentation)([^0-9a-z]|\z)') -or
+            !$seen.Add($name.Replace(' ', ''))) { continue }
+        $names.Add($name); $more++
+    }
+    $script:ApplicationNames = [ordered]@{}
+    foreach ($name in $names) { $script:ApplicationNames[$name.Replace(' ', '')] = $name }
+    $script:Applications = [string[]]@($script:ApplicationNames.Keys)
+    # Each app's name as artists and shortcuts write it, folded: its words with any spaces, underscores or hyphens between
+    # them, as in ArtCraft_Launcher. The longest key comes first, so that the first name to match is the longest.
+    $script:ApplicationSpellings = [ordered]@{}
+    foreach ($app in @($script:Applications | Sort-Object -Property @{ Expression = { $_.Length }; Descending = $true }, @{ Expression = { $_ } })) {
+        $script:ApplicationSpellings[$app] = (@(foreach ($word in $script:ApplicationNames[$app].Split(' ')) { [regex]::Escape($word.ToLowerInvariant()) })) -join '[ _-]*'
+    }
+}
+Use-BetterIconApplications $env:BETTERICON_APPS
 
 function Get-BetterIconVersion { $script:Version }
 function Get-BetterIconRepository { $script:RepositoryRoot }
@@ -137,15 +167,22 @@ function Get-AppName([string]$Name, [switch]$Icon) {
     if (!$Name) { return }
     $folded = Get-FoldedName $Name
     if ($folded -cmatch '(^|[^0-9a-z])(uninstall|uninstaller|remove|setup|help|documentation)([^0-9a-z]|\z)') { return }
-    foreach ($app in $script:Applications) {
-        $pattern = if ($app -ceq 'CraftAnything') { 'craft[ _-]*anything' } elseif ($app -ceq 'ArtCraftLauncher') { 'artcraft[ _-]*launcher' } else { [regex]::Escape($app.ToLowerInvariant()) }
-        if ($folded -cmatch ('^' + $pattern + '(?:[ _.-].*)?\z')) { return $app }
+    # When two apps' names match, as a name of one word would within a longer one, the longer name wins: the longest come
+    # first.
+    foreach ($app in $script:ApplicationSpellings.GetEnumerator()) {
+        if ($folded -cmatch ('^' + $app.Value + '(?:[ _.-].*)?\z')) { return $app.Key }
     }
+}
+
+function Get-AppSpelling([string]$Application) {
+    # The pattern of an app's name as artists and shortcuts write it, folded (Use-BetterIconApplications).
+    $canonical = Get-CanonicalApplication $Application
+    if ($canonical) { $script:ApplicationSpellings[$canonical] }
 }
 
 function Get-CanonicalApplication([string]$Name) {
     # The app's own spelling of a name given in any case, or nothing for a name that is no ArtCraft app.
-    if ($Name) { $script:Applications | Where-Object { $_ -ieq $Name } | Select-Object -First 1 }
+    if ($Name) { foreach ($app in $script:Applications) { if ($app -ieq $Name) { return $app } } }
 }
 
 function Get-TaskbarDirectory {
@@ -1011,8 +1048,9 @@ function Test-InstallerIconPath([string]$IconPath) {
 }
 
 function Get-AppDisplayName([string]$Application) {
-    if ($Application -eq 'ArtCraftLauncher') { return 'ArtCraft Launcher' }
-    if ($Application -eq 'CraftAnything') { return 'Craft Anything' }
+    # How lists name an app, such as ArtCraft Launcher and Craft Anything with their space.
+    $canonical = Get-CanonicalApplication $Application
+    if ($canonical) { return $script:ApplicationNames[$canonical] }
     $Application
 }
 
@@ -1891,9 +1929,7 @@ function Get-EntryApplication($Entry) {
 function Restore-BetterIcon {
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium')]
     param([ValidateSet('CurrentUser','AllUsers')][string]$Scope = 'CurrentUser', [string]$StateDirectory, [string]$ExpectedStateHash,
-        [ValidateNotNullOrEmpty()][ValidateSet('PhotoCraft','VectorCraft','FilmCraft','LightCraft','PdfCraft',
-            'EffectCraft','AniCraft','DesignCraft','FigCraft','TextureCraft','MaterialCraft',
-            'SoundCraft','WordCraft','DeckCraft','CADCraft','GridCraft','CraftAnything','SolidCraft','MailCraft','ArtCraftLauncher')][string]$Application)
+        [ValidateNotNullOrEmpty()][ValidateScript({ [bool](Get-CanonicalApplication $_) })][string]$Application)
     Initialize-BetterIcon
     # The parameter accepts any case. Records keep each app's own spelling.
     if ($Application) { $Application = Get-CanonicalApplication $Application }

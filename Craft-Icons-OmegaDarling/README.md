@@ -17,7 +17,7 @@ Each theme contains 21 app icons, including ArtCraft Launcher and StencilCraft. 
 | [Skewd on Squares](Skewd%20on%20Squares/) | [Preview](Skewd%20on%20Squares.png) | [Download](Skewd%20on%20Squares/Skewd%20on%20Squares.zip?raw=1) |
 | [Veck](Veck/) | [Preview](Veck.png) | [Download](Veck/Veck.zip?raw=1) |
 
-BetterIcon 1.30.1 imports the 20 apps it recognizes from each ZIP. For manual use, extract `StencilCraft.png` from the ZIP. Refresh the catalog in **Manage Icons** to see the glasswing in the animal packs’ hover previews.
+BetterIcon versions after 1.31.0 apply all 21 app icons, StencilCraft included. Earlier versions import the 20 apps they recognize from each ZIP; for manual use, extract `StencilCraft.png` from the ZIP. Refresh the catalog in **Manage Icons** to see the glasswing in the animal packs’ hover previews.
 
 Edgework and Foldmark include editable SVG sources and full-resolution PNGs. Veck includes editable SVGs and full-resolution PNGs for both apps and documents. Editable glasswing artwork is also available for Ink, Negative Space, and Pop. CADCraft uses the ant mascot in all nine animal themes.
 
@@ -33,7 +33,7 @@ Skewd uses each app’s color on a tool associated with its work. DesignCraft us
 | Skewd | [Preview](Skewd.png) · [Download ZIP](Skewd/Skewd.zip?raw=1) | [Preview](Skewd_filetypes/Preview.png) · [Download ZIP](Skewd_filetypes/Skewd_filetypes.zip?raw=1) |
 | Skewd on Squares | [Preview](Skewd%20on%20Squares.png) · [Download ZIP](Skewd%20on%20Squares/Skewd%20on%20Squares.zip?raw=1) | [Preview](Skewd%20on%20Squares_filetypes/Preview.png) · [Download ZIP](Skewd%20on%20Squares_filetypes/Skewd%20on%20Squares_filetypes.zip?raw=1) |
 
-In BetterIcon 1.30.1, refresh the catalog in **Manage Icons** and select either style from the app or file type picker. You can also import the ZIPs. For each style, BetterIcon recognizes 20 of the app icons and 19 of the document icons. The ZIPs include both StencilCraft PNGs for manual use.
+In BetterIcon 1.30.1, refresh the catalog in **Manage Icons** and select either style from the app or file type picker. You can also import the ZIPs. For each style, BetterIcon versions after 1.31.0 recognize all 21 app icons and 20 document icons. Earlier versions recognize 20 and 19; the ZIPs include both StencilCraft PNGs for manual use.
 
 ## Veck
 
@@ -44,7 +44,7 @@ Veck uses layered vector gradients to draw tools and objects on rounded tiles. T
 | 21 app icons | [App gallery](Veck.png) | [App ZIP](Veck/Veck.zip?raw=1) |
 | 20 catch-all file icons | [File gallery](Veck_filetypes/Preview.png) | [File type ZIP](Veck_filetypes/Veck_filetypes.zip?raw=1) |
 
-Refresh the catalog in **Manage Icons** to find Veck in both pickers. BetterIcon 1.30.1 recognizes 20 apps and 19 document icons. Both ZIPs include the corresponding StencilCraft PNG for manual use.
+Refresh the catalog in **Manage Icons** to find Veck in both pickers. BetterIcon versions after 1.31.0 recognize all 21 apps and 20 document icons. Earlier versions recognize 20 and 19; both ZIPs include the corresponding StencilCraft PNG for manual use.
 
 ## File type icon packs
 

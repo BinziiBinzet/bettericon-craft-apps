@@ -206,6 +206,9 @@ namespace BetterIcon.Tray
         public string[] ShortcutDirectory { get; set; }
         public string StateDirectory { get; set; }
         public PlanItem[] ExpectedPlan { get; set; }
+        // The further apps of ArtCraft Launcher's catalog (ArtCraftApps.Further), set for every request. The worker gives
+        // icons to them too.
+        public string[] Apps { get; set; }
         public string ExpectedStateHash { get; set; }
         public string PackDirectory { get; set; }
         public PackUpdateCheck PreviousPackCheck { get; set; }
@@ -263,6 +266,8 @@ namespace BetterIcon.Tray
         public string[] StartMenuDirectory { get; set; }
         // The folder that stands in for ArtCraft Launcher's developer builds. Without it, a fixture has none.
         public string DeveloperBuildsDirectory { get; set; }
+        // ArtCraft Launcher's catalog of apps for a fixture, or none: a fixture never reads this account's.
+        public string ArtCraftCatalog { get; set; }
         public string StateDirectory { get; set; }
         public bool KeepOpenForAutomation { get; set; }
         public bool AutomaticPackChecks { get; set; }
@@ -341,6 +346,7 @@ namespace BetterIcon.Tray
                 string input = Path.Combine(folder, "request.json"), output = Path.Combine(folder, "response.json");
                 try {
                     JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 16777216 };
+                    request.Apps = ArtCraftApps.Further;
                     File.WriteAllText(input, json.Serialize(request), new UTF8Encoding(false));
                     ProcessStartInfo start = new ProcessStartInfo {
                         FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe"),
@@ -679,6 +685,8 @@ namespace BetterIcon.Tray
             apps = new LauncherGridView(appArtwork);
             worker = new WorkerClient(source, fixture); startInTray = hidden; showEvent = show; stopEvent = stop; installStopEvent = installStop;
             fixtureSettings = fixture; sourceDirectory = source;
+            // Before anything lists the apps: the further apps of ArtCraft Launcher's catalog.
+            ArtCraftApps.Use(ArtCraftApps.CatalogNames(ArtCraftCatalogPath()));
             automaticPackChecks = fixture == null || fixture.AutomaticPackChecks;
             string state = fixture == null ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BetterIcon-Craft Apps") : fixture.StateDirectory;
             // WebP support, where Windows has no WebP decoder, is installed under the state folder, which updates keep.
@@ -1060,9 +1068,16 @@ namespace BetterIcon.Tray
             refreshPacksButton.Invalidate();
         }
         // True when the packs and apps were read.
+        // Where ArtCraft Launcher keeps its catalog of apps. A fixture has only the one it names.
+        string ArtCraftCatalogPath()
+        {
+            return fixtureSettings != null ? fixtureSettings.ArtCraftCatalog : ArtCraftApps.DefaultCatalog();
+        }
         async Task<bool> ReadCatalog(bool online)
         {
             if (busy) return false;
+            // ArtCraft may have added an app. The workers this read starts are told of it.
+            ArtCraftApps.Use(ArtCraftApps.CatalogNames(ArtCraftCatalogPath()));
             if (online && !Enabled) { ActivateDialog(); return false; }
             var previous = new HashSet<string>(bundledThemes.Select(t => t.Id), StringComparer.OrdinalIgnoreCase);
             // A WebP decoder Windows lacked until now, such as the Store's WebP Image Extensions, is looked for again.

@@ -59,7 +59,7 @@ type view struct {
 	// app is that type's real default opener. Only art in a FileTypes folder whose published name is <App><sep>files.<ext>
 	// opts in: the app's name as identify reads it, exactly one ASCII space, underscore, dot or hyphen, then "files", with
 	// letters in any case, as in PhotoCraft-files.png, "ArtCraft Launcher_files.webp" or texturecraft.FILES.svg.
-	// allFilesNames has the exact pattern. Art named for a format, such as FileTypes/PhotoCraft-PSD.png, and a Komplett
+	// craftApp.files has the exact pattern. Art named for a format, such as FileTypes/PhotoCraft-PSD.png, and a Komplett
 	// pack's app icons stay with the app's listed formats, although AppFileIcons lists them too. When an app's art comes
 	// in several files, such as a WebP and a PNG, every one must be named so. A pack that is not downloaded yet tells what
 	// its published files will give.
@@ -88,47 +88,89 @@ var hex64 = regexp.MustCompile("^[0-9a-f]{64}$")
 var previewName = regexp.MustCompile("^[A-Za-z0-9-]+[.]webp$")
 var badPart = regexp.MustCompile("[<>:\"/\\\\|?*\\x00-\\x1f]|[. ]$")
 var excluded = regexp.MustCompile("(?i)(^|[\\W_])(uninstall|uninstaller|remove|setup|help|documentation)([\\W_]|$)")
-var craftNames = strings.Fields("AniCraft ArtCraftLauncher CADCraft CraftAnything DeckCraft DesignCraft EffectCraft FigCraft FilmCraft GridCraft LightCraft MailCraft MaterialCraft PdfCraft PhotoCraft SolidCraft SoundCraft TextureCraft VectorCraft WordCraft")
+// builtinApps are the apps BetterIcon gives icons to, by the names lists show: the apps of ArtCraft Launcher's catalog,
+// ArtCraft Launcher itself, and FontCraft, which is no ArtCraft app but which BetterIcon also knows.
+var builtinApps = []string{"AniCraft", "ArtCraft Launcher", "CADCraft", "Craft Anything", "DeckCraft", "DesignCraft",
+	"EffectCraft", "FigCraft", "FilmCraft", "FontCraft", "GridCraft", "LightCraft", "MailCraft", "MaterialCraft",
+	"PdfCraft", "PhotoCraft", "SolidCraft", "SoundCraft", "StencilCraft", "TextureCraft", "VectorCraft", "WordCraft"}
 
-// craftSpelling is the pattern of an app's name as artists write it. ArtCraft Launcher and Craft Anything may be split by
-// spaces, underscores or hyphens.
-func craftSpelling(name string) string {
-	return strings.ReplaceAll(strings.ReplaceAll(name, "ArtCraftLauncher", "ArtCraft[[:space:]_-]*Launcher"), "CraftAnything", "Craft[[:space:]_-]*Anything")
+// appName is the form a further app's name must have: up to four words of ASCII letters and digits, the first starting
+// with a letter, with "Craft" in it, as ArtCraft names its apps. Anything else, from another program's file, is left out.
+var appName = regexp.MustCompile("^[A-Za-z][A-Za-z0-9]*(?: [A-Za-z0-9]+){0,3}$")
+
+// moreApps is the most further apps the helper takes.
+const moreApps = 64
+
+// craftApp is an app BetterIcon gives icons to. Its Key is its name without spaces, as packs, records and preferences
+// name it. An artist may split a name of several words, as in ArtCraft_Launcher, so art matches the words with any
+// spaces, underscores or hyphens between them.
+type craftApp struct {
+	Key, Name string
+	// spelling is the pattern of the name's words, with any spaces, underscores or hyphens between them.
+	spelling string
+	// art matches the stem of a file of the app's art: the name, then nothing or a separator and more, in any case.
+	art *regexp.Regexp
+	// files matches the published name, without its extension, of FileTypes art that draws every file type the app
+	// opens, listed or not: ^<App>[ _.-]files$, ignoring case. So exactly one ASCII space, underscore, dot or hyphen
+	// comes before the label "files". A format label, as in PhotoCraft-PSD, does not match, nor does a second
+	// separator, as in "PhotoCraft - files". Windows reads the catalog's source names itself and must match the same
+	// names. The space is a literal ASCII space: \s would also match the Unicode spaces the helper refuses.
+	files *regexp.Regexp
 }
 
-var craftPatterns = func() []*regexp.Regexp {
-	var patterns []*regexp.Regexp
-	for _, name := range craftNames {
-		patterns = append(patterns, regexp.MustCompile("(?i)^"+craftSpelling(name)+"(?:[[:space:]_.-].*)?$"))
-	}
-	return patterns
-}()
+var apps []craftApp
+var appsByKey map[string]craftApp
 
-// allFilesNames has each app's pattern for the published name, without its extension, of FileTypes art that draws every
-// file type the app opens, listed or not. Ignoring case, and in any regular expression syntax, it is ^<App>[ _.-]files$.
-// <App> is the app's name as craftName reads it: the name itself, or ArtCraft[ _-]*Launcher and Craft[ _-]*Anything for
-// the two names artists may split. So exactly one ASCII space, underscore, dot or hyphen comes before the label "files".
-// A format label, as in PhotoCraft-PSD, does not match, nor does a second separator, as in "PhotoCraft - files". Windows
-// reads the catalog's source names itself and must match the same names.
-var allFilesNames = func() map[string]*regexp.Regexp {
-	patterns := map[string]*regexp.Regexp{}
-	for _, name := range craftNames {
-		patterns[name] = regexp.MustCompile("(?i)^" + craftSpelling(name) + "[ _.-]files$")
+func init() { useApps(os.Getenv("BETTERICON_APPS")) }
+
+// useApps sets the apps: the built-in ones, then each further name in extra, one per line, as the host found them in
+// ArtCraft Launcher's catalog. A name of the wrong form, one without "Craft", one with an excluded word and one that
+// is already an app, ignoring case and spaces, is left out.
+func useApps(extra string) {
+	names := slices.Clone(builtinApps)
+	seen := map[string]bool{}
+	for _, name := range builtinApps {
+		seen[strings.ToLower(strings.ReplaceAll(name, " ", ""))] = true
 	}
-	return patterns
-}()
+	for _, name := range strings.Split(strings.ReplaceAll(extra, "\r", ""), "\n") {
+		key := strings.ToLower(strings.ReplaceAll(name, " ", ""))
+		if len(names) >= len(builtinApps)+moreApps || len(name) > 40 || !appName.MatchString(name) ||
+			!strings.Contains(name, "Craft") || excluded.MatchString(name) || seen[key] {
+			continue
+		}
+		seen[key] = true
+		names = append(names, name)
+	}
+	apps, appsByKey = nil, map[string]craftApp{}
+	for _, name := range names {
+		words := strings.Fields(name)
+		quoted := make([]string, len(words))
+		for i, word := range words {
+			quoted[i] = regexp.QuoteMeta(word)
+		}
+		spelling := strings.Join(quoted, "[[:space:]_-]*")
+		app := craftApp{Key: strings.Join(words, ""), Name: name, spelling: spelling,
+			art:   regexp.MustCompile("(?i)^" + spelling + "(?:[[:space:]_.-].*)?$"),
+			files: regexp.MustCompile("(?i)^" + spelling + "[ _.-]files$")}
+		apps = append(apps, app)
+		appsByKey[app.Key] = app
+	}
+}
 
 func checksum(b []byte) string { v := sha256.Sum256(b); return hex.EncodeToString(v[:]) }
+// craftName is the key of the app a file's stem names, or "". When the names of two apps match, as a name of one word
+// would within a longer one, the longer name wins.
 func craftName(stem string) string {
 	if excluded.MatchString(stem) {
 		return ""
 	}
-	for i, re := range craftPatterns {
-		if re.MatchString(stem) {
-			return craftNames[i]
+	best := ""
+	for _, app := range apps {
+		if len(app.Key) > len(best) && app.art.MatchString(stem) {
+			best = app.Key
 		}
 	}
-	return ""
+	return best
 }
 func (l *library) identify(source string) (pack, asset, bool) {
 	parts := strings.Split(source, "/")
@@ -192,12 +234,12 @@ func (l *library) identify(source string) (pack, asset, bool) {
 // appLevel reports whether list puts a file in AppFileIcons: an app's art in FileTypes, or an app icon of a Komplett pack.
 func (a asset) appLevel(documents bool) bool { return a.AppFiles || (documents && !a.Document) }
 
-// allFiles reports whether this file opts its app in: art for the app in FileTypes, published under the name
-// allFilesNames gives, such as PhotoCraft-files.png.
+// allFiles reports whether this file opts its app in: art for the app in FileTypes, published under the name its
+// files pattern gives, such as PhotoCraft-files.png.
 func (a asset) allFiles() bool {
 	name := path.Base(a.Source)
-	re, ok := allFilesNames[a.Key]
-	return a.AppFiles && ok && re.MatchString(strings.TrimSuffix(name, path.Ext(name)))
+	app, ok := appsByKey[a.Key]
+	return a.AppFiles && ok && app.files.MatchString(strings.TrimSuffix(name, path.Ext(name)))
 }
 
 // unlistedFileIconApps lists, sorted, the apps whose app-level file art opts in (see allFiles) in every file, whatever

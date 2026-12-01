@@ -22,6 +22,11 @@ namespace BetterIcon.Tray
         // An app's art for file types outside BetterIcon's list, kept at import from FileTypes/<App>-files art, by app:
         // "<App>-files.<ext>" in the revision's FileTypes folder. Earlier versions ignore it, and a pack they stored has none.
         public Dictionary<string, string> UnlistedFileIcons { get; set; }
+        // Icons and UnlistedFileIcons for the apps BetterIcon 1.31.0 and earlier do not know, such as StencilCraft and
+        // the further apps of ArtCraft Launcher's catalog. Those versions refuse a library that names such an app in the
+        // fields they read, so the art is kept here, where they do not look.
+        public Dictionary<string, string> MoreIcons { get; set; }
+        public Dictionary<string, string> MoreUnlistedFileIcons { get; set; }
     }
     public sealed class SharedPackMetadata
     {
@@ -36,15 +41,153 @@ namespace BetterIcon.Tray
         public List<StoredPack> Packs { get; set; }
         // Older versions can still read the app packs when this library also contains file-only packs.
         public List<StoredPack> FileOnlyPacks { get; set; }
+        // Packs with art only for apps that BetterIcon 1.31.0 and earlier do not know. Those versions do not read this list.
+        public List<StoredPack> MorePacks { get; set; }
         public List<string> HiddenBundled { get; set; }
-        public PackLibraryState() { Schema = 1; Packs = new List<StoredPack>(); FileOnlyPacks = new List<StoredPack>(); HiddenBundled = new List<string>(); }
-        public IEnumerable<StoredPack> AllPacks() { return Packs.Concat(FileOnlyPacks); }
+        public PackLibraryState() { Schema = 1; Packs = new List<StoredPack>(); FileOnlyPacks = new List<StoredPack>(); MorePacks = new List<StoredPack>(); HiddenBundled = new List<string>(); }
+        public IEnumerable<StoredPack> AllPacks() { return Packs.Concat(FileOnlyPacks).Concat(MorePacks ?? new List<StoredPack>()); }
+    }
+    // The apps BetterIcon gives icons to: the apps of ArtCraft Launcher's catalog, ArtCraft Launcher itself, and FontCraft,
+    // which is no ArtCraft app but which BetterIcon also knows. Use adds the further apps ArtCraft Launcher's own catalog
+    // names. An app's key is its name without spaces, as packs, records and preferences name it. The tray tells its
+    // workers the further apps (BETTERICON_APPS, one name per line), as the Mac and Linux apps tell the pack helper.
+    public static class ArtCraftApps
+    {
+        // The apps BetterIcon 1.31.0 and earlier know.
+        public static readonly string[] Legacy = { "PhotoCraft", "VectorCraft", "FilmCraft", "LightCraft", "PdfCraft", "EffectCraft", "AniCraft", "DesignCraft", "FigCraft", "TextureCraft", "MaterialCraft", "SoundCraft", "WordCraft", "DeckCraft", "CADCraft", "GridCraft", "CraftAnything", "SolidCraft", "MailCraft", "ArtCraftLauncher" };
+        static readonly string[] Builtin = { "PhotoCraft", "VectorCraft", "FilmCraft", "LightCraft", "PdfCraft", "EffectCraft", "AniCraft", "DesignCraft", "FigCraft", "TextureCraft", "MaterialCraft", "SoundCraft", "WordCraft", "DeckCraft", "CADCraft", "GridCraft", "Craft Anything", "SolidCraft", "MailCraft", "ArtCraft Launcher", "StencilCraft", "FontCraft" };
+        public const int MoreApps = 64;
+        public const string Variable = "BETTERICON_APPS";
+        // The form a further app's name must have: up to four words of ASCII letters and digits, the first starting with
+        // a letter, with "Craft" in it, as ArtCraft names its apps. The pack helper checks the same.
+        static readonly Regex Form = new Regex(@"^[A-Za-z][A-Za-z0-9]*(?: [A-Za-z0-9]+){0,3}\z", RegexOptions.CultureInvariant);
+        static readonly Regex Excluded = new Regex(@"(^|[^0-9a-z])(uninstall|uninstaller|remove|setup|help|documentation)([^0-9a-z]|\z)", RegexOptions.CultureInvariant);
+        sealed class App
+        {
+            public string Key, Name;
+            // A name, folded as AppNames.Fold folds, of the app or of its art: the name's words with any spaces, underscores
+            // or hyphens between them, as in ArtCraft_Launcher, then nothing or a separator and more.
+            public Regex Art;
+            // The stem of FileTypes art that draws every file type the app opens, listed or not: the name, exactly one ASCII
+            // space, underscore, dot or hyphen, then "files". It is the shared helper's rule (craftApp.files in
+            // Shared/packstore/catalog.go). Never \s: in .NET it also takes Unicode spaces, which the helper refuses.
+            public Regex Files;
+        }
+        static readonly object gate = new object();
+        static App[] apps = Make(Builtin);
+        static string[] keys = apps.Select(app => app.Key).ToArray(), further = new string[0];
+        static string Key(string name) { return name.Replace(" ", ""); }
+        static App[] Make(IEnumerable<string> list)
+        {
+            return list.Select(name => {
+                string spelling = String.Join("[ _-]*", name.Split(' ').Select(word => Regex.Escape(word.ToLowerInvariant())));
+                return new App { Key = Key(name), Name = name, Art = new Regex("^" + spelling + @"(?:[ _.-].*)?\z", RegexOptions.CultureInvariant),
+                    Files = new Regex("^" + spelling + @"[ _.-]files\z", RegexOptions.CultureInvariant) };
+            }).ToArray();
+        }
+        static App[] Current() { lock (gate) return apps; }
+        public static string[] Keys { get { lock (gate) return keys; } }
+        public static string[] Further { get { lock (gate) return further; } }
+        // How lists name an app, such as ArtCraft Launcher and Craft Anything with their space.
+        public static string Display(string key)
+        {
+            App app = Current().FirstOrDefault(a => a.Key == key);
+            return app == null ? key : app.Name;
+        }
+        // The key of the app a name names, folded as AppNames.Fold folds, or null. When two apps' names match, as a name of
+        // one word would within a longer one, the longer name wins.
+        public static string Match(string folded)
+        {
+            App best = null;
+            foreach (App app in Current()) if ((best == null || app.Key.Length > best.Key.Length) && app.Art.IsMatch(folded)) best = app;
+            return best == null ? null : best.Key;
+        }
+        // Whether a FileTypes stem, folded, names an app's art for all of its files, such as PhotoCraft-files.
+        public static bool AllFiles(string folded, string key)
+        {
+            App app = Current().FirstOrDefault(a => a.Key == key);
+            return app != null && app.Files.IsMatch(folded);
+        }
+        // Sets the apps: the built-in ones, then each further name, as ArtCraft Launcher's catalog names them. A name of
+        // the wrong form, one without "Craft", one with an excluded word and one that is already an app, ignoring case and
+        // spaces, is left out, as is any name past the 64th. Returns whether the apps changed. Each worker the tray starts
+        // from then on is told the further apps in its request (WorkerRequest.Apps), since an elevated one does not inherit
+        // this process's environment; the environment tells any other process it starts.
+        public static bool Use(IEnumerable<string> extra)
+        {
+            HashSet<string> seen = new HashSet<string>(Builtin.Select(Key), StringComparer.OrdinalIgnoreCase);
+            List<string> chosen = new List<string>();
+            foreach (string name in extra ?? new string[0]) {
+                if (chosen.Count >= MoreApps || name == null || name.Length > 40 || !Form.IsMatch(name) || name.IndexOf("Craft", StringComparison.Ordinal) < 0 ||
+                    Excluded.IsMatch(AppNames.Fold(name)) || !seen.Add(Key(name))) continue;
+                chosen.Add(name);
+            }
+            lock (gate) {
+                if (chosen.SequenceEqual(further)) return false;
+                further = chosen.ToArray(); apps = Make(Builtin.Concat(further)); keys = apps.Select(app => app.Key).ToArray();
+            }
+            Environment.SetEnvironmentVariable(Variable, String.Join("\n", chosen));
+            return true;
+        }
+        // Where ArtCraft Launcher keeps its signed catalog of ArtCraft's apps, as JSON that holds the catalog's TOML text.
+        public static string DefaultCatalog()
+        {
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            return String.IsNullOrEmpty(local) ? null : Path.Combine(local, "ArtCraft Launcher", "launcher-catalog.json");
+        }
+        const long LargestCatalog = 8L * 1024 * 1024;
+        // The name of each app in the catalog's TOML, in its order: the name key of each [[apps]] table, a plain string.
+        // Keys of the app's own tables, such as [apps.releases.stable], are not the app's.
+        public static List<string> CatalogAppNames(string text)
+        {
+            List<string> found = new List<string>();
+            string current = null; bool inside = false; int count = 0;
+            foreach (string raw in (text ?? "").Split('\n')) {
+                if (++count > 200000) break;
+                string line = raw.Trim();
+                if (line.StartsWith("[", StringComparison.Ordinal)) {
+                    if (current != null) found.Add(current);
+                    current = null; inside = line == "[[apps]]";
+                    continue;
+                }
+                if (!inside || current != null) continue;
+                Match match = Regex.Match(line, @"^name\s*=\s*""([^""\\]*)""\s*(?:#.*)?\z", RegexOptions.CultureInvariant);
+                if (match.Success) current = match.Groups[1].Value;
+            }
+            if (current != null) found.Add(current);
+            return found;
+        }
+        // The names of the apps in ArtCraft Launcher's catalog, or none when there is none. It is another program's file:
+        // a link or a file larger than a catalog can be gives no names, and whatever goes wrong with it gives none. Use
+        // checks each name.
+        public static List<string> CatalogNames(string path)
+        {
+            try {
+                if (String.IsNullOrEmpty(path)) return new List<string>();
+                FileInfo file = new FileInfo(path);
+                if (!file.Exists || (file.Attributes & FileAttributes.ReparsePoint) != 0 || file.Length > LargestCatalog) return new List<string>();
+                byte[] data;
+                using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
+                    if (stream.Length > LargestCatalog) return new List<string>();
+                    data = new byte[stream.Length]; int read = 0;
+                    while (read < data.Length) { int n = stream.Read(data, read, data.Length - read); if (n <= 0) break; read += n; }
+                    if (read != data.Length) return new List<string>();
+                }
+                var document = new JavaScriptSerializer { MaxJsonLength = (int)LargestCatalog * 2 }.DeserializeObject(new UTF8Encoding(false, true).GetString(data)) as Dictionary<string, object>;
+                object catalog;
+                return document != null && document.TryGetValue("catalog", out catalog) && catalog is string ? CatalogAppNames((string)catalog) : new List<string>();
+            }
+            catch (Exception error) {
+                System.Diagnostics.Trace.WriteLine("BetterIcon could not read ArtCraft Launcher's catalog: " + error.Message);
+                return new List<string>();
+            }
+        }
     }
     // Personal artwork never enters the repository or a distributable build.
     // Revisions are immutable: a preview can still apply the exact files it showed.
     public sealed class PackLibrary
     {
-        public static readonly string[] Applications = { "PhotoCraft", "VectorCraft", "FilmCraft", "LightCraft", "PdfCraft", "EffectCraft", "AniCraft", "DesignCraft", "FigCraft", "TextureCraft", "MaterialCraft", "SoundCraft", "WordCraft", "DeckCraft", "CADCraft", "GridCraft", "CraftAnything", "SolidCraft", "MailCraft", "ArtCraftLauncher" };
+        public static string[] Applications { get { return ArtCraftApps.Keys; } }
         const int MaxImageBytes = 16 * 1024 * 1024;
         const long MaxPackBytes = 128L * 1024 * 1024;
         const int MaxMetadataBytes = 16 * 1024;
@@ -68,14 +211,22 @@ namespace BetterIcon.Tray
             if (!File.Exists(Manifest)) return new PackLibraryState();
             if (new FileInfo(Manifest).Length > 2 * 1024 * 1024) throw new IOException("The icon library is too large to read.");
             PackLibraryState state = new JavaScriptSerializer().Deserialize<PackLibraryState>(File.ReadAllText(Manifest, Encoding.UTF8));
+            if (state != null && state.MorePacks == null) state.MorePacks = new List<StoredPack>();
             if (state == null || state.Schema != 1 || state.Packs == null || state.FileOnlyPacks == null || state.HiddenBundled == null) throw new IOException("Unrecognized icon library. Its contents have been preserved.");
             HashSet<string> ids = new HashSet<string>();
             foreach (StoredPack pack in state.AllPacks()) {
-                if (!GuidName(pack.Id) || !GuidName(pack.Revision) || !ids.Add(pack.Id) || String.IsNullOrWhiteSpace(pack.Name) || pack.Icons == null || (pack.Icons.Count == 0 && (pack.FileIcons == null || pack.FileIcons.Count == 0)))
+                if (!GuidName(pack.Id) || !GuidName(pack.Revision) || !ids.Add(pack.Id) || String.IsNullOrWhiteSpace(pack.Name) || pack.Icons == null || (pack.Icons.Count == 0 && (pack.FileIcons == null || pack.FileIcons.Count == 0) && (pack.MoreIcons == null || pack.MoreIcons.Count == 0)))
                     throw new IOException("Invalid icon pack record. Its contents have been preserved.");
                 foreach (var icon in pack.Icons) if (!Applications.Contains(icon.Key) || (icon.Value != icon.Key + ".png" && icon.Value != icon.Key + ".ico" && icon.Value != icon.Key + ".svg")) throw new IOException("Invalid icon filename in the library.");
                 if (pack.FileIcons != null) foreach (var icon in pack.FileIcons)
                     if (!ProjectFormat.IsKey(icon.Key) || !new[] { ".png", ".ico", ".svg" }.Any(ext => icon.Value == icon.Key.Substring(1) + ext))
+                        throw new IOException("Invalid project file icon in the library.");
+                // Art for an app that is no app any more, as when ArtCraft Launcher's catalog stopped naming it, is skipped.
+                if (pack.MoreIcons != null) foreach (var icon in pack.MoreIcons)
+                    if (icon.Key == null || icon.Key.Length > 40 || !Regex.IsMatch(icon.Key, @"^[A-Za-z][A-Za-z0-9]*\z") || !new[] { ".png", ".ico", ".svg" }.Any(ext => icon.Value == icon.Key + ext))
+                        throw new IOException("Invalid icon filename in the library.");
+                if (pack.MoreUnlistedFileIcons != null) foreach (var icon in pack.MoreUnlistedFileIcons)
+                    if (icon.Key == null || icon.Key.Length > 40 || !Regex.IsMatch(icon.Key, @"^[A-Za-z][A-Za-z0-9]*\z") || !new[] { ".png", ".ico", ".svg" }.Any(ext => icon.Value == icon.Key + UnlistedStem + ext))
                         throw new IOException("Invalid project file icon in the library.");
                 if (pack.UnlistedFileIcons != null) foreach (var icon in pack.UnlistedFileIcons)
                     if (!Applications.Contains(icon.Key) || !new[] { ".png", ".ico", ".svg" }.Any(ext => icon.Value == icon.Key + UnlistedStem + ext))
@@ -89,15 +240,13 @@ namespace BetterIcon.Tray
         static string UnlistedApp(string key) { return key != null && key.StartsWith(SharedFileArt, StringComparison.Ordinal) && Applications.Contains(key.Substring(SharedFileArt.Length)) ? key.Substring(SharedFileArt.Length) : null; }
         // Whether FileTypes art for an app opts in to file types outside BetterIcon's list: the stem of its file name is the
         // app's name, then exactly one ASCII space, underscore, dot or hyphen, then "files". Letters match in any case, as the
-        // shared helper's allFilesNames and the catalog's Test-UnlistedFileArtName match them (Go's case folding, which also
-        // takes the Kelvin sign for k and the long s for s). ArtCraft Launcher and Craft Anything may be split by spaces,
-        // underscores or hyphens. A Unicode space, a format label (PhotoCraft-PSD) or more text (PhotoCraft-files-v2) never
-        // counts.
+        // shared helper's craftApp.files and the catalog's Test-UnlistedFileArtName match them (Go's case folding, which also
+        // takes the Kelvin sign for k and the long s for s). A name of several words, such as ArtCraft Launcher, may be split
+        // by spaces, underscores or hyphens. A Unicode space, a format label (PhotoCraft-PSD) or more text
+        // (PhotoCraft-files-v2) never counts.
         public static bool UnlistedFileArtName(string stem, string application)
         {
-            if (String.IsNullOrEmpty(stem) || !Applications.Contains(application)) return false;
-            string spelling = application == "ArtCraftLauncher" ? "artcraft[ _-]*launcher" : application == "CraftAnything" ? "craft[ _-]*anything" : Regex.Escape(application.ToLowerInvariant());
-            return Regex.IsMatch(AppNames.Fold(stem), "^" + spelling + @"[ _.-]files\z", RegexOptions.CultureInvariant);
+            return !String.IsNullOrEmpty(stem) && ArtCraftApps.AllFiles(AppNames.Fold(stem), application);
         }
         FileStream Lock()
         {
@@ -117,10 +266,12 @@ namespace BetterIcon.Tray
         ThemeEntry Theme(StoredPack pack)
         {
             string directory = Path.Combine(Root, pack.Id, pack.Revision);
-            ThemeIcon[] icons = pack.Icons.Select(p => new ThemeIcon { Application = p.Key, Path = Path.Combine(directory, p.Value) }).ToArray();
+            ThemeIcon[] icons = pack.Icons.Concat((pack.MoreIcons ?? new Dictionary<string, string>()).Where(p => Applications.Contains(p.Key)))
+                .Select(p => new ThemeIcon { Application = p.Key, Path = Path.Combine(directory, p.Value) }).ToArray();
             foreach (ThemeIcon icon in icons) { RegularPath(icon.Path); if (!File.Exists(icon.Path)) throw new IOException("Artwork is missing from " + pack.Name + "."); }
             var documents = (pack.FileIcons ?? new Dictionary<string, string>()).ToDictionary(p => p.Key, p => Path.Combine(directory, "FileTypes", p.Value));
-            var unlisted = (pack.UnlistedFileIcons ?? new Dictionary<string, string>()).ToDictionary(p => p.Key, p => Path.Combine(directory, "FileTypes", p.Value));
+            var unlisted = (pack.UnlistedFileIcons ?? new Dictionary<string, string>()).Concat((pack.MoreUnlistedFileIcons ?? new Dictionary<string, string>()).Where(p => Applications.Contains(p.Key)))
+                .ToDictionary(p => p.Key, p => Path.Combine(directory, "FileTypes", p.Value));
             foreach (string path in documents.Values.Concat(unlisted.Values)) { RegularPath(path); if (!File.Exists(path)) throw new IOException("File artwork is missing from " + pack.Name + "."); }
             return new ThemeEntry { Id = "User/" + pack.Id + "/" + pack.Revision, LibraryId = pack.Id, Managed = true, Name = pack.Name, Author = pack.Author, Pack = "Personal", IconCount = icons.Length, Icons = icons, FileIcons = documents,
                 UnlistedFileIcons = unlisted };
@@ -195,14 +346,27 @@ namespace BetterIcon.Tray
                     string file = (unlisted != null ? unlisted + UnlistedStem : project ? image.Key.Substring(1) : image.Key) + extensions[image.Key];
                     Directory.CreateDirectory(directory);
                     File.WriteAllBytes(Path.Combine(directory, file), image.Value);
-                    if (unlisted != null) {
+                    // Art for an app that BetterIcon 1.31.0 does not know goes where that version does not look.
+                    bool legacy = ArtCraftApps.Legacy.Contains(unlisted ?? image.Key);
+                    if (unlisted != null && legacy) {
                         if (pack.UnlistedFileIcons == null) pack.UnlistedFileIcons = new Dictionary<string, string>();
                         pack.UnlistedFileIcons.Add(unlisted, file);
                     }
-                    else (project ? pack.FileIcons : pack.Icons).Add(image.Key, file);
+                    else if (unlisted != null) {
+                        if (pack.MoreUnlistedFileIcons == null) pack.MoreUnlistedFileIcons = new Dictionary<string, string>();
+                        pack.MoreUnlistedFileIcons.Add(unlisted, file);
+                    }
+                    else if (project) pack.FileIcons.Add(image.Key, file);
+                    else if (legacy) pack.Icons.Add(image.Key, file);
+                    else {
+                        if (pack.MoreIcons == null) pack.MoreIcons = new Dictionary<string, string>();
+                        pack.MoreIcons.Add(image.Key, file);
+                    }
                 }
-                if (old != null) { state.Packs.Remove(old); state.FileOnlyPacks.Remove(old); }
-                (pack.Icons.Count == 0 ? state.FileOnlyPacks : state.Packs).Add(pack);
+                if (old != null) { state.Packs.Remove(old); state.FileOnlyPacks.Remove(old); state.MorePacks.Remove(old); }
+                // Each list is one that the versions that read it can read: a pack with art only for apps 1.31.0 does not
+                // know stays out of the two lists it reads.
+                (pack.Icons.Count > 0 ? state.Packs : pack.FileIcons.Count > 0 ? state.FileOnlyPacks : state.MorePacks).Add(pack);
                 Write(state); return Theme(pack);
             }
         }

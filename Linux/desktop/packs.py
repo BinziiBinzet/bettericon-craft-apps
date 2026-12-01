@@ -15,7 +15,8 @@ from xml.etree import ElementTree
 from gi.repository import GdkPixbuf, GLib
 
 import webp
-from catalog import CRAFT, DEFAULT_ID, LEAD, atomic, canonical, digest, load_json, save_json
+from catalog import (APP_NAMES, CRAFT, DEFAULT_ID, EXTRA_APPS, LEAD, atomic, canonical, digest, load_json, save_json,
+                     spelling)
 
 FORMATS = (".png", ".svg", ".ico", ".icns", ".jpg", ".jpeg", ".webp")
 # The order a personal import tries one item's files in: WebP before a PNG of the same icon, then as before.
@@ -23,8 +24,6 @@ ORDER = (".webp", ".png", ".svg", ".ico", ".icns", ".jpg", ".jpeg")
 LIMIT = 16 * 1024 * 1024
 # Marks imported artwork for all of one app's file types until it is stored per format.
 SHARED = "*"
-# The two app names artists may split, as the catalog helper reads them.
-SPLIT = {"ArtCraftLauncher": "ArtCraft Launcher", "CraftAnything": "Craft Anything"}
 
 
 @dataclass
@@ -80,7 +79,7 @@ def format_label(fmt):
 
 def app_name(craft):
     """An app's name as the status line writes it."""
-    return SPLIT.get(craft, craft)
+    return APP_NAMES.get(craft, craft)
 
 
 def left_out_text(items):
@@ -96,10 +95,10 @@ def left_out_text(items):
 def all_files(stem, craft):
     """Whether a FileTypes file name without its extension opts its app's art in to the file types outside the list:
     <App>, exactly one ASCII space, underscore, dot or hyphen, then "files", in any case, as the catalog helper tests it
-    (allFilesNames in Shared/packstore/catalog.go). The app's name is spelled as the catalog reads it, with
-    ArtCraft[ _-]*Launcher and Craft[ _-]*Anything for the two names artists may split. Only ASCII letters fold, plus
-    the long s and the Kelvin sign, which Go's case folding also takes for s and k; no Unicode space counts."""
-    spelled = {"ArtCraftLauncher": "ArtCraft[ _-]*Launcher", "CraftAnything": "Craft[ _-]*Anything"}.get(craft, craft)
+    (craftApp.files in Shared/packstore/catalog.go). The app's name is spelled as the catalog reads it: its words with
+    any spaces, underscores or hyphens between them, as in ArtCraft_Launcher. Only ASCII letters fold, plus the long s
+    and the Kelvin sign, which Go's case folding also takes for s and k; no Unicode space counts."""
+    spelled = spelling(craft, "[ _-]*")
     folded = stem.translate({0x17F: "s", 0x212A: "k"})
     return re.fullmatch(spelled + "[ _.-]files", folded, re.IGNORECASE | re.ASCII) is not None
 
@@ -200,7 +199,8 @@ class Packs:
         one twin per icon, the WebP where it can and the PNG where it can't, and a pack downloaded counts as such."""
         if readable is None:
             readable = webp.available()
-        env = dict(os.environ, BETTERICON_WEBP_READABLE="1" if readable else "0")
+        # The helper also gives icons to the further apps ArtCraft Launcher's catalog names.
+        env = dict(os.environ, BETTERICON_WEBP_READABLE="1" if readable else "0", BETTERICON_APPS="\n".join(EXTRA_APPS))
         proc = subprocess.run([self.helper, self.resources, self.cache, action, *args],
                               capture_output=True, text=True, encoding="utf8", env=env)
         if proc.returncode:

@@ -104,8 +104,11 @@ function Test-Elevated {
     ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 try {
-    $module = Import-Module (Join-Path $PSScriptRoot 'BetterIcon.Windows.psm1') -Force -PassThru
     $request = Get-Content -LiteralPath $RequestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    # The further apps of ArtCraft Launcher's catalog, which the module reads as it loads. An elevated worker does not
+    # inherit the tray's environment, so the request names them. The module checks each name.
+    if ($request.PSObject.Properties['Apps']) { $env:BETTERICON_APPS = @(foreach ($app in @($request.Apps)) { if ($app -is [string]) { $app } }) -join "`n" }
+    $module = Import-Module (Join-Path $PSScriptRoot 'BetterIcon.Windows.psm1') -Force -PassThru
     # The tray's fixture mode names a file that stands for a running installer and a file of installer
     # sessions. Nothing inherited from the environment takes their place.
     $env:BETTERICON_INSTALLER_BUSY_FILE = $null; $env:BETTERICON_INSTALLER_LOG_FILE = $null

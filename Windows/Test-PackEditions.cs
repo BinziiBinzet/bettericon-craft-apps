@@ -191,13 +191,13 @@ static partial class PackEditionTests
                 }
                 var packs = combo.Items.OfType<ThemeEntry>().Where(t => !t.IsDefault).ToArray();
                 // The saved choice is an earlier name of Modern Flat. The download edition fetches that one pack again.
-                Check(packs.Length == 30 && packs.Sum(t => t.IconCount) == 442 && packs.All(t => t.NeedsDownload == (lean && t.Id != flat)), "First launch lists all 30 app packs and 442 icons with the correct availability");
+                Check(packs.Length == 30 && packs.Sum(t => t.IconCount) == 454 && packs.All(t => t.NeedsDownload == (lean && t.Id != flat)), "First launch lists all 30 app packs and 454 icons with the correct availability");
                 ThemeEntry[] incomplete = packs.Where(t => !t.NeedsDownload && t.Icons.Length != t.IconCount).ToArray();
                 Check(incomplete.Length == 0, "Every pack already on this computer holds an icon for each app it lists" + (incomplete.Length == 0 ? "" : ": " + String.Join(", ", incomplete.Select(t => t.Id + " " + t.Icons.Length + "/" + t.IconCount))));
                 var filePacks = fileCombo.Items.OfType<ThemeEntry>().ToArray();
-                // Komplett's five and Mike22's three packs (14 file icons each), OmegaDarling's nine packs with 96 each, and 19 each
+                // Komplett's five and Mike22's three packs (14 file icons each), OmegaDarling's nine packs with 96 each, and 20 each
                 // for Skewd, Skewd on Squares and Veck.
-                Check(fileCombo.SelectedIndex == 0 && filePacks.Length == 20 && filePacks.Sum(t => t.FileIconCount) == 1033 && filePacks.All(t => t.HasFileIcons && t.NeedsDownload == lean) && !packs.Any(t => t.Pack == "Craft-Icons-Komplett")
+                Check(fileCombo.SelectedIndex == 0 && filePacks.Length == 20 && filePacks.Sum(t => t.FileIconCount) == 1036 && filePacks.All(t => t.HasFileIcons && t.NeedsDownload == lean) && !packs.Any(t => t.Pack == "Craft-Icons-Komplett")
                     && filePacks.All(t => t.ToString().EndsWith(lean ? " (Download)" : " (Included)")),
                     "First launch lists the twenty file type packs separately, starting from the original file icons" +
                     (filePacks.Length == 20 ? "" : ": " + filePacks.Length + " packs, " + filePacks.Sum(t => t.FileIconCount) + " file icons"));

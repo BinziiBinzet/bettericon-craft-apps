@@ -136,6 +136,8 @@ struct PublishedPacks {
         process.arguments = [resources.path, state.path] + args
         var environment = ProcessInfo.processInfo.environment
         environment["BETTERICON_WEBP_READABLE"] = readsWebP ? "1" : "0"
+        // The helper also gives icons to the further apps ArtCraft Launcher's catalog names.
+        environment["BETTERICON_APPS"] = Craft.furtherNames.joined(separator: "\n")
         process.environment = environment
         process.standardOutput = output
         process.standardError = errors

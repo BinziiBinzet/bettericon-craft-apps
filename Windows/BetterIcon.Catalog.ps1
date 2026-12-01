@@ -23,7 +23,7 @@ function Test-UnlistedFileArtName([string]$Stem, [string]$App) {
     # s for s and nothing else beyond ASCII. Never \s: in .NET it also takes Unicode spaces, which the helper refuses. The
     # personal-pack import has the same test (PackLibrary.UnlistedFileArtName).
     if (!$Stem -or $App -cnotin $script:Applications) { return $false }
-    $spelling = if ($App -ceq 'ArtCraftLauncher') { 'artcraft[ _-]*launcher' } elseif ($App -ceq 'CraftAnything') { 'craft[ _-]*anything' } else { [regex]::Escape($App.ToLowerInvariant()) }
+    $spelling = Get-AppSpelling $App
     [regex]::IsMatch((Get-FoldedName $Stem), '^' + $spelling + '[ _.-]files\z', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
 }
 

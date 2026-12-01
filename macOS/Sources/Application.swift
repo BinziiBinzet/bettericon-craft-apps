@@ -9,6 +9,8 @@ struct Installation {
     let fixture: Bool
     /// Where ArtCraft Launcher keeps its developer builds. A fixture has only its own "Developer Builds" folder.
     let developerBuilds: URL?
+    /// Where ArtCraft Launcher keeps its catalog of apps. A fixture has only its own, in its "ArtCraft Launcher" folder.
+    let artcraftCatalog: URL?
     var notificationName: Notification.Name {
         .init("com.omegadarling.bettericon." + digest(Data(state.standardizedFileURL.path.utf8)))
     }
@@ -26,6 +28,7 @@ struct Installation {
             state = fixture.appendingPathComponent("State")
             let builds = fixture.appendingPathComponent("Developer Builds")
             developerBuilds = builds
+            artcraftCatalog = fixture.appendingPathComponent("ArtCraft Launcher/launcher-catalog.json")
             catalog = AppCatalog(locations: [(user, .personal), (all, .shared)], developerBuilds: builds)
         } else {
             state = try fm.url(
@@ -33,6 +36,7 @@ struct Installation {
             ).appendingPathComponent("BetterIcon")
             let builds = DeveloperBuilds.defaultRoot()
             developerBuilds = builds
+            artcraftCatalog = ArtCraftCatalog.defaultURL()
             catalog = AppCatalog(developerBuilds: builds)
         }
         self.fixture = fixture != nil
@@ -261,6 +265,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             || (startedBefore ?? fm.fileExists(atPath: install.state.appendingPathComponent("launcher.lock").path))
         prefs = try saved(Preferences.self, at: preferencesFile, fallback: Preferences())
         openAtLogin = Choices.load(install.state)?.openAtLogin
+        // Before anything reads the apps: the further apps of ArtCraft Launcher's catalog, which the helper is told too.
+        Craft.use(ArtCraftCatalog.names(install.artcraftCatalog))
         library = try PackLibrary(install.state.appendingPathComponent("Packs"))
         icons = AppIcons(install.state.appendingPathComponent("App Icons"))
         keeper = IconKeeper(icons: icons, catalog: install.catalog)
@@ -835,6 +841,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         return true
     }
     private func refresh() {
+        // ArtCraft may have added an app. The pack list reads it as soon as its art is in a pack.
+        if Craft.use(ArtCraftCatalog.names(install.artcraftCatalog)), let rows = try? published.list() { builtins = rows }
         let folders = prefs.folders
         let discover = discoverApps
         background("Finding installed apps…", work: { discover(folders) }) {

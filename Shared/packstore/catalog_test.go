@@ -1347,7 +1347,7 @@ func TestSeedCatalog(t *testing.T) {
 	}
 }
 
-// Only FileTypes art published as <App><sep>files.<ext>, as allFilesNames reads it, may draw file types outside
+// Only FileTypes art published as <App><sep>files.<ext>, as craftApp.files reads it, may draw file types outside
 // ProjectFileTypes.json. A pack answers the same before and after it is downloaded, and an older download answers for the
 // files AppFileIcons lists.
 func TestUnlistedFileIconApps(t *testing.T) {
@@ -1590,7 +1590,7 @@ func unlistedByRule(t *testing.T, l *library, catalog string) (map[string][]stri
 			continue
 		}
 		if spellings[a.Key] == nil {
-			spellings[a.Key] = regexp.MustCompile("(?i)^" + craftSpelling(a.Key))
+			spellings[a.Key] = regexp.MustCompile("(?i)^" + appsByKey[a.Key].spelling)
 		}
 		stem := strings.TrimSuffix(path.Base(source), path.Ext(source))
 		label := strings.TrimPrefix(stem, spellings[a.Key].FindString(stem))
@@ -1764,5 +1764,62 @@ func TestSeedUnlistedFileIconAppsOptIn(t *testing.T) {
 		t.Errorf("%s: %s's renamed art does not opt in: %q", renamed, renamedApp, want[renamed])
 	default:
 		t.Logf("%s: %s's renamed art opts in", renamed, renamedApp)
+	}
+}
+
+// The apps are the built-in ones, StencilCraft and FontCraft among them, and the further ones the host names, one per
+// line. A further name must have the form of an ArtCraft app's name; art for one is read as art for any app.
+func TestApps(t *testing.T) {
+	defer useApps("")
+	l := &library{}
+	mixed := "Craft-Icons-OmegaDarling/Pop"
+	for source, key := range map[string]string{
+		mixed + "/StencilCraft.png": "StencilCraft", mixed + "/fontcraft-v2.webp": "FontCraft",
+		mixed + "/ArtCraft_Launcher.png": "ArtCraftLauncher", mixed + "/Craft-Anything.svg": "CraftAnything",
+	} {
+		if _, a, ok := l.identify(source); !ok || a.Key != key {
+			t.Fatalf("%s: %+v %v", source, a, ok)
+		}
+	}
+	files := "Craft-Icons-OmegaDarling/Veck_filetypes/FileTypes/StencilCraft-files.png"
+	if _, a, ok := l.identify(files); !ok || !a.AppFiles || a.Key != "StencilCraft" || !a.allFiles() {
+		t.Fatalf("StencilCraft's art for its files: %+v %v", a, ok)
+	}
+	if _, _, ok := l.identify(mixed + "/InkCraft.png"); ok {
+		t.Fatal("an app no one named has art")
+	}
+	useApps("InkCraft\r\nPaper Craft\nNotes\nUninstall Craft\nphotocraft\nStencil Craft\n../InkCraft\nArtCraft\n" +
+		strings.Repeat("A", 40) + "Craft\nTiny Craft Paint Box Craft\n")
+	got := map[string]string{}
+	for _, app := range apps[len(builtinApps):] {
+		got[app.Key] = app.Name
+	}
+	want := map[string]string{"InkCraft": "InkCraft", "PaperCraft": "Paper Craft", "ArtCraft": "ArtCraft"}
+	if len(apps) != len(builtinApps)+len(want) || !maps.Equal(got, want) {
+		t.Fatalf("further apps: %v", got)
+	}
+	for source, key := range map[string]string{
+		mixed + "/InkCraft.png": "InkCraft", mixed + "/paper_craft.webp": "PaperCraft", mixed + "/Paper-Craft Dark.png": "PaperCraft",
+		mixed + "/ArtCraft.png": "ArtCraft", mixed + "/ArtCraft Launcher.png": "ArtCraftLauncher",
+	} {
+		if _, a, ok := l.identify(source); !ok || a.Key != key {
+			t.Fatalf("%s: %+v %v", source, a, ok)
+		}
+	}
+	if _, a, ok := l.identify("Craft-Icons-OmegaDarling/Veck_filetypes/FileTypes/Paper Craft_files.png"); !ok || !a.allFiles() || a.Key != "PaperCraft" {
+		t.Fatalf("a further app's art for its files: %+v %v", a, ok)
+	}
+	for _, ignored := range []string{mixed + "/Notes.png", mixed + "/Uninstall Craft.png"} {
+		if _, _, ok := l.identify(ignored); ok {
+			t.Fatalf("accepted %s", ignored)
+		}
+	}
+	var names []string
+	for i := 0; i < moreApps+10; i++ {
+		names = append(names, "Craft"+strconv.Itoa(i))
+	}
+	useApps(strings.Repeat("ManyCraft\n", 3) + strings.Join(names, "\n"))
+	if len(apps) != len(builtinApps)+moreApps {
+		t.Fatalf("%d apps", len(apps))
 	}
 }

@@ -22,7 +22,23 @@ import webp
 
 VERSION = Path(__file__).with_name("VERSION").read_text().strip()
 PROJECT = "https://github.com/BinziiBinzet/bettericon-craft-apps"
-CRAFT = "AniCraft ArtCraftLauncher CADCraft CraftAnything DeckCraft DesignCraft EffectCraft FigCraft FilmCraft GridCraft LightCraft MailCraft MaterialCraft PdfCraft PhotoCraft SolidCraft SoundCraft TextureCraft VectorCraft WordCraft".split()
+# The apps BetterIcon gives icons to, by the names lists show: the apps of ArtCraft Launcher's catalog, ArtCraft
+# Launcher itself, and FontCraft, which is no ArtCraft app but which BetterIcon also knows. use_apps adds the further
+# apps ArtCraft Launcher's own catalog names. An app's key is its name without spaces, as packs, records and
+# preferences name it.
+BUILTIN = ("AniCraft", "ArtCraft Launcher", "CADCraft", "Craft Anything", "DeckCraft", "DesignCraft", "EffectCraft",
+           "FigCraft", "FilmCraft", "FontCraft", "GridCraft", "LightCraft", "MailCraft", "MaterialCraft", "PdfCraft",
+           "PhotoCraft", "SolidCraft", "SoundCraft", "StencilCraft", "TextureCraft", "VectorCraft", "WordCraft")
+# The keys of the apps, and each key's name. use_apps changes them in place, so every module that imported them sees it.
+CRAFT = []
+APP_NAMES = {}
+# The further apps' names, for the catalog helper (BETTERICON_APPS).
+EXTRA_APPS = []
+# The form a further app's name must have: up to four words of ASCII letters and digits, the first starting with a
+# letter, with "Craft" in it, as ArtCraft names its apps. The catalog helper checks the same.
+APP_NAME = re.compile(r"[A-Za-z][A-Za-z0-9]*(?: [A-Za-z0-9]+){0,3}")
+EXCLUDED = re.compile(r"(?:^|[\W_])(?:uninstall|uninstaller|remove|setup|help|documentation)(?:[\W_]|$)", re.I)
+MORE_APPS = 64
 # The app whose icon leads every grid of app icons.
 LEAD = "ArtCraftLauncher"
 DEFAULT_ID = "ArtCraft/Default"
@@ -195,12 +211,93 @@ def defaults(kinds, home=None):
     return found if isinstance(found, dict) else None
 
 
+def use_apps(extra=()):
+    """Sets the apps: the built-in ones, then each further name, as ArtCraft Launcher's catalog names them. A name of the
+    wrong form, one without "Craft", one with an excluded word and one that is already an app, ignoring case and
+    spaces, is left out, as is any name past the 64th."""
+    names = list(BUILTIN)
+    seen = {name.replace(" ", "").lower() for name in names}
+    for name in extra:
+        if (len(names) >= len(BUILTIN) + MORE_APPS or not isinstance(name, str) or len(name) > 40 or
+                not APP_NAME.fullmatch(name) or "Craft" not in name or EXCLUDED.search(name) or
+                name.replace(" ", "").lower() in seen):
+            continue
+        seen.add(name.replace(" ", "").lower())
+        names.append(name)
+    CRAFT[:] = [name.replace(" ", "") for name in names]
+    APP_NAMES.clear()
+    APP_NAMES.update({name.replace(" ", ""): name for name in names})
+    EXTRA_APPS[:] = names[len(BUILTIN):]
+
+
+use_apps()
+
+
+def spelling(craft, between=r"[\s_-]*"):
+    """The pattern of an app's name as artists and menu entries write it: its words, with any spaces, underscores or
+    hyphens between them, as in ArtCraft_Launcher."""
+    return between.join(map(re.escape, APP_NAMES.get(craft, craft).split()))
+
+
 def canonical(name):
-    for craft in CRAFT:
-        pattern = {"CraftAnything": r"Craft[\s_-]*Anything", "ArtCraftLauncher": r"ArtCraft[\s_-]*Launcher"}.get(craft, craft)
-        if re.fullmatch(pattern + r"(?:[\s_.-].*)?", name, re.I):
-            return craft
-    return None
+    """The key of the app a name names, or None. When two apps' names match, as a name of one word would within a
+    longer one, the longer name wins."""
+    best = None
+    for craft in list(CRAFT):
+        if (best is None or len(craft) > len(best)) and re.fullmatch(spelling(craft) + r"(?:[\s_.-].*)?", name, re.I):
+            best = craft
+    return best
+
+
+# ArtCraft Launcher keeps its signed catalog of ArtCraft's apps in its cache folder, as JSON that holds the catalog's
+# TOML text. BetterIcon reads only the apps' names from it. A file larger than this is not the launcher's.
+ARTCRAFT_LIMIT = 8 * 1024 * 1024
+
+
+def artcraft_catalog():
+    """Where ArtCraft Launcher keeps its catalog of apps."""
+    return Path(GLib.get_user_cache_dir()) / "artcraft-launcher" / "launcher-catalog.json"
+
+
+def catalog_app_names(text):
+    """The name of each app in the catalog's TOML, in its order: the name key of each [[apps]] table, a plain string.
+    Keys of the app's own tables, such as [apps.releases.stable], are not the app's."""
+    names, current, inside = [], None, False
+    for line in text.splitlines()[:200000]:
+        line = line.strip()
+        if line.startswith("["):
+            if current:
+                names.append(current)
+            current, inside = None, line == "[[apps]]"
+            continue
+        match = re.fullmatch(r'name\s*=\s*"([^"\\]*)"\s*(?:#.*)?', line) if inside else None
+        if match and current is None:
+            current = match.group(1)
+    if current:
+        names.append(current)
+    return names
+
+
+def artcraft_apps(path=None):
+    """The names of the apps in ArtCraft Launcher's catalog, or [] when there is none. It is another program's file: it
+    is opened without following a link or waiting on a pipe, and read no further than its limit, and whatever goes
+    wrong with it gives no names. use_apps checks each name."""
+    try:
+        fd = os.open(path or artcraft_catalog(), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as file:
+            status = os.fstat(file.fileno())
+            if not stat.S_ISREG(status.st_mode) or status.st_size > ARTCRAFT_LIMIT:
+                return []
+            data = file.read(ARTCRAFT_LIMIT + 1)
+        if len(data) > ARTCRAFT_LIMIT:
+            return []
+        text = json.loads(data.decode("utf-8")).get("catalog")
+        return catalog_app_names(text) if isinstance(text, str) else []
+    except FileNotFoundError:
+        return []
+    except Exception as exc:  # noqa: BLE001 - another program's file never stops BetterIcon's own apps from showing
+        log("ArtCraft Launcher's catalog:", reason(exc))
+        return []
 
 
 def tab_size(prefs, tab):
@@ -373,7 +470,6 @@ DEV_VERSION = re.compile(r"\d+\.\d+\.\d+-nightly(?:[.+][0-9A-Za-z.+-]*)?")
 DEV_LIST_LIMIT = 8 * 1024 * 1024
 # ArtCraft has some twenty apps. Records past this many are not looked at.
 DEV_RECORD_LIMIT = 256
-DEV_NAMES = {"ArtCraftLauncher": "ArtCraft Launcher", "CraftAnything": "Craft Anything"}
 # Where a system package of a developer build puts its program.
 SYSTEM_PROGRAMS = Path("/usr/bin")
 
@@ -468,7 +564,7 @@ def _developer_build(root, key, record):
     badge = folder / (key + "-nightly.png")
     # The launcher names the profile beside the program it recorded, spelled the same way.
     profile = recorded[:-len(place)] + "/profiles/" + key
-    return DevBuild("dev:" + key, (DEV_NAMES.get(craft, craft) or key) + " Nightly", craft, program,
+    return DevBuild("dev:" + key, (APP_NAMES.get(craft, craft) or key) + " Nightly", craft, program,
                     ["--launch-profile", "nightly-v1", "--profile-root", profile, "--"], version,
                     badge if badge.is_file() and not badge.is_symlink() else None, recorded)
 
