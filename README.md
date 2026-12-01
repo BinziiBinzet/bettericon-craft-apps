@@ -32,7 +32,7 @@ On Windows and Linux, listed common formats such as PDF generally qualify when a
 
 ### Preview packs before downloading
 
-Hover over a name in either picker to see up to three sample icons. **Download**, **Downloaded**, and **Update available** show the status of each pack. Select a pack to download or update its artwork. Click the refresh button beside the pickers to check for catalog changes. The installer includes the catalog and its hover previews. **Remove app pack** and **Remove file pack** ask whether to clear a downloaded pack’s files, keeping it in the list to download again, or to remove the pack from the list.
+Hover over a published app pack to see its full icon set. The file type picker shows sample file icons. **Download**, **Downloaded**, and **Update available** show the status of each pack. Select a pack to download or update its artwork. Click the refresh button beside the pickers to check for catalog changes. The installer includes the catalog and its hover previews. **Remove app pack** and **Remove file pack** ask whether to clear a downloaded pack’s files, keeping it in the list to download again, or to remove the pack from the list.
 
 ### Launch apps with one click
 
