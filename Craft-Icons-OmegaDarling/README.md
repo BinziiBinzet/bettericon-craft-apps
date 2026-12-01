@@ -37,7 +37,7 @@ In BetterIcon 1.30.1, refresh the catalog in **Manage Icons** and select either 
 
 ## Veck
 
-Veck uses layered vector gradients to draw tools and objects on rounded tiles. The app tiles use lighter or deeper tints to bring out each illustration. The document tiles make the folded pages easier to see. Its 20 document icons carry the same illustrations as their apps. VectorCraft uses dark paper so its pen nib stays visible. Each ZIP contains transparent 1024 px PNGs. The individual SVG, PNG and WebP files are available in the [app folder](Veck/) and [document folder](Veck_filetypes/FileTypes/).
+Veck uses layered vector gradients to draw tools and objects on rounded tiles. The app tiles use a consistent medium-tone finish, with individual tints that bring out each illustration. The 20 catch-all document icons use the same palette and illustrations as their apps, with tile values adjusted to define the folded pages. VectorCraft uses dark paper so its pen nib stays visible. Each ZIP contains transparent 1024 px PNGs. The individual SVG, PNG and WebP files are available in the [app folder](Veck/) and [document folder](Veck_filetypes/FileTypes/).
 
 | Pack | Preview | Download |
 | --- | --- | --- |
