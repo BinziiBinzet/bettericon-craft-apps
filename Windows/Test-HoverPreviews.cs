@@ -55,16 +55,24 @@ static partial class PackEditionTests
             var popup = Field<Form>(hover, "popup");
             var art = Field<Bitmap>(popup, "art");
             Check(art != null, "The preview retains its decoded artwork while the native dropdown is open");
-            shown = String.Join(",", Enumerable.Range(0, 51).Select(i => art.GetPixel(i * 4, 32).ToArgb().ToString("x8")));
-            Check(art.Size == new Size(204, 64) && popup.AccessibleName == target.DisplayName + " preview" &&
+            string previews = Path.Combine(source, "..", "PackPreviews");
+            var entry = File.ReadLines(Path.Combine(previews, "catalog.tsv")).Select(l => l.Split('\t')).Single(f => f[0] == (key ?? target.Id));
+            string largeIndex = Path.Combine(previews, "LargeApps", "catalog.tsv");
+            var large = key == null && target.OffersAppIcons && File.Exists(largeIndex)
+                ? File.ReadLines(largeIndex).Select(l => l.Split('\t')).SingleOrDefault(f => f[0] == target.Id && f[4] == entry[2])
+                : null;
+            Size expected = large != null ? new Size(240, 240) : new Size(entry[4].Split(',').Length * 70 - 6, 64);
+            shown = String.Join(",", Enumerable.Range(0, (art.Width + 3) / 4).Select(i => art.GetPixel(i * 4, art.Height / 2).ToArgb().ToString("x8")));
+            Check(art.Size == expected && popup.AccessibleName == target.DisplayName + " preview" &&
                   combo.DroppedDown && !popup.ContainsFocus, "The correct preview appears beside the open dropdown without taking focus");
+            Check(Screen.FromRectangle(popup.Bounds).WorkingArea.Contains(popup.Bounds), "The hover preview fits within the display's working area");
             using (var shot = new Bitmap(popup.Width, popup.Height)) {
                 popup.DrawToBitmap(shot, new Rectangle(Point.Empty, shot.Size));
                 shot.Save(Path.Combine(state, "hover-window.png"));
             }
-            var entry = File.ReadLines(Path.Combine(source, "..", "PackPreviews", "catalog.tsv")).Select(l => l.Split('\t')).Single(f => f[0] == (key ?? target.Id));
+            if (large != null) { entry = large; previews = Path.Combine(previews, "LargeApps"); }
             var cache = Path.Combine(state, "pack-previews", entry[2] + ".webp");
-            Check(File.Exists(Path.Combine(source, "..", "PackPreviews", entry[1])) && !File.Exists(cache), "A rollover reads the strip that ships with the app and downloads nothing");
+            Check(File.Exists(Path.Combine(previews, entry[1])) && !File.Exists(cache), "A rollover reads the image that ships with the app and downloads nothing");
             if (scroll) {
                 int top = SendMessage(pointer.List, 0x018E, IntPtr.Zero, IntPtr.Zero).ToInt32();
                 SendMessage(pointer.List, 0x0197, (IntPtr)(top > 1 ? top - 1 : top + 1), IntPtr.Zero);

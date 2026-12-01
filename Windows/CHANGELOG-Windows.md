@@ -1,8 +1,9 @@
 # Windows installer changelog
 
-## Unreleased
+## 1.33.0 - Unreleased
 
 - **Apply icons everywhere in one step.** Apply icons and Restore app defaults now offer **Everywhere**, the choice Enter takes. Your own shortcuts change first, and then Windows asks once for administrator access for the shortcuts everyone on the PC shares. ArtCraft's installers put their shortcuts in the shared Start menu, so **Current user** alone changed few of them. Each choice now says how many shortcuts BetterIcon found there. If you decline Windows' request, your own shortcuts stay changed and the results list the shared ones as not changed. Where no shared shortcut would change, Windows is not asked.
+- **Square pack previews.** Published app pack rollovers show the full icon set in a 240 × 240 square in Manage Icons and the tray menu.
 - **Withdrawn packs can be removed.** A pack you downloaded that is no longer in the pack list, such as Veck, is now labelled **No longer offered**, and **Remove app pack** or **Remove file pack** deletes its files and takes it off the list. Before, both choices in the dialog failed with "This pack is not in the installed catalog", so the pack could not be removed.
 - **Ctrl+wheel in Manage Icons.** Hold **Ctrl** and turn the mouse wheel anywhere in Manage Icons to change the icon size, as over the Launcher.
 - **No doubled icons while the size changes.** Changing the icon size with Ctrl+wheel or the slider showed each Launcher icon twice until the size settled. Each step now shows the icons once, at the new size.
