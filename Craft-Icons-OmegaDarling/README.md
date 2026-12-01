@@ -25,14 +25,16 @@ Edgework and Foldmark include editable SVG sources and full-resolution PNGs. Edi
 
 ## Skewd and Skewd on Squares
 
-Skewd uses each app’s color on a tool associated with its work. DesignCraft uses a green printer’s chase holding a picture block and metal type. The matching file icons put those tools on folded ivory sheets. Skewd on Squares mounts the tools on satin ceramic tiles tinted to the app colors. The document icons use deeper shades of those colors so the ivory paper and folded corner stand out. Both styles have 20 catch-all file designs, one per document app. Each design covers eligible unlisted files that open in its app by default and listed formats that lack their own artwork.
+Skewd uses each app’s color on a tool associated with its work. DesignCraft uses a green printer’s chase holding a picture block and metal type. Skewd on Squares sets the selected tools on small satin ceramic tiles so they extend past the edges.
 
-| Style | App icons | File icons |
+| App pack | Preview | Download |
 | --- | --- | --- |
-| Skewd | [Preview](Skewd.png) · [Download ZIP](Skewd/Skewd.zip?raw=1) | [Preview](Skewd_filetypes/Preview.png) · [Download ZIP](Skewd_filetypes/Skewd_filetypes.zip?raw=1) |
-| Skewd on Squares | [Preview](Skewd%20on%20Squares.png) · [Download ZIP](Skewd%20on%20Squares/Skewd%20on%20Squares.zip?raw=1) | [Preview](Skewd%20on%20Squares_filetypes/Preview.png) · [Download ZIP](Skewd%20on%20Squares_filetypes/Skewd%20on%20Squares_filetypes.zip?raw=1) |
+| Skewd | [Gallery](Skewd.png) | [App ZIP](Skewd/Skewd.zip?raw=1) |
+| Skewd on Squares | [Gallery](Skewd%20on%20Squares.png) | [App ZIP](Skewd%20on%20Squares/Skewd%20on%20Squares.zip?raw=1) |
 
-In BetterIcon 1.30.1, refresh the catalog in **Manage Icons** and select either style from the app or file type picker. You can also import the ZIPs. For each style, BetterIcon 1.32.0 and later recognize all 21 app icons and 20 document icons. Earlier versions recognize 20 and 19; the ZIPs include both StencilCraft PNGs for manual use.
+Pair either app pack with Skewd in the file type picker. The 20 catch-all designs put the tools on folded ivory sheets and cover eligible unlisted files that open in the app by default and listed formats without dedicated artwork. [Preview the file icons](Skewd_filetypes/Preview.png) · [Skewd file type ZIP](Skewd_filetypes/Skewd_filetypes.zip?raw=1)
+
+Refresh the catalog in **Manage Icons** to find the app and file packs. BetterIcon 1.32.0 and later recognize all 21 app icons and 20 document icons. Earlier versions recognize 20 and 19. The ZIPs include StencilCraft for manual use in those versions.
 
 ## File type icon packs
 
