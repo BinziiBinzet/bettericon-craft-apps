@@ -42,6 +42,7 @@ function Get-TrayTheme($Pack) {
     [pscustomobject]@{ Id = $Pack.Id; Name = $Pack.Name; Pack = $Pack.Pack; Author = $Pack.Author; IconCount = $iconCount; FileIconCount = $fileCount;
         NeedsDownload = ($Pack.Status -eq 'Download'); Downloaded = ($Pack.PSObject.Properties['Downloaded'] -and $Pack.Downloaded);
         UpdateAvailable = ($Pack.PSObject.Properties['UpdateAvailable'] -and $Pack.UpdateAvailable);
+        Withdrawn = [bool]($Pack.PSObject.Properties['Withdrawn'] -and $Pack.Withdrawn);
         PublishedFileIconCount = $(if ($Pack.PSObject.Properties['PublishedFileIconCount']) { [int]$Pack.PublishedFileIconCount } else { 0 });
         Icons = $icons; FileIcons = $files; AppFileIcons = $appFiles; UnlistedFileIconApps = [string[]]@($unlisted); LeftOut = $leftOut }
 }

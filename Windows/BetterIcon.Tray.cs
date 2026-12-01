@@ -106,6 +106,9 @@ namespace BetterIcon.Tray
         public bool NeedsDownload { get; set; }
         public bool Downloaded { get; set; }
         public bool UpdateAvailable { get; set; }
+        // Downloaded to this PC, and no longer in the pack list: it stays listed until Remove pack clears its copy, and it
+        // cannot be downloaded again.
+        public bool Withdrawn { get; set; }
         public bool HasDownload { get { return NeedsDownload || UpdateAvailable; } }
         public string LibraryId { get; set; }
         public ThemeIcon[] Icons { get; set; }
@@ -139,7 +142,7 @@ namespace BetterIcon.Tray
         }
         public override string ToString()
         {
-            return IsDefault || Managed ? DisplayName : DisplayName + " (" + (UpdateAvailable ? "Update available" : NeedsDownload ? "Download" : Downloaded ? "Downloaded" : "Included") + ")";
+            return IsDefault || Managed ? DisplayName : DisplayName + " (" + (UpdateAvailable ? "Update available" : NeedsDownload ? "Download" : Withdrawn ? "No longer offered" : Downloaded ? "Downloaded" : "Included") + ")";
         }
     }
     public sealed class Catalog

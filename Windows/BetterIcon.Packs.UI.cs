@@ -968,6 +968,13 @@ namespace BetterIcon.Tray
                     HidePack(selected, "Pack removed from the list. Its files stay while it is applied.");
                 return;
             }
+            if (selected.Withdrawn) {
+                // The pack list no longer names it: clearing its copy takes it off the list, and it cannot come back.
+                string note = selected.DisplayName + " is no longer in the pack list. Remove it and delete its downloaded files? It can't be downloaded again. Icons you applied stay as they are."
+                    + (both ? " It leaves both the app and the file type list." : "");
+                if (AppAppearance.Message(this, "Remove icon pack", note, appearancePalette, true)) await ClearDownloadedPack(selected);
+                return;
+            }
             string question = "What should go for " + selected + "?\r\n\r\n"
                 + "Clear local copy deletes its downloaded files. The pack stays in the list and downloads again when you choose it. "
                 + "Remove from list deletes them too and takes the pack off the list until you choose Restore built-in packs. Icons you applied stay as they are."
@@ -1008,8 +1015,11 @@ namespace BetterIcon.Tray
             string chosen = SelectedTheme == null || SelectedTheme.Id == pack.Id ? ThemeEntry.DefaultThemeId : SelectedTheme.Id;
             ReloadPacks(chosen, preferences.FileTheme);
             SavePreferences();
+            // A pack the pack list no longer names is gone from the list with its copy.
+            bool gone = catalog != null && catalog.Themes != null && !catalog.Themes.Any(theme => theme.Id == pack.Id);
             status.Text = left > 0
                 ? "Some of " + name + "'s files are open in another program, so part of its local copy stays. Close them and clear the pack again."
+                : gone ? "Removed " + name + " and deleted its local copy. It is no longer in the pack list."
                 : "Cleared the local copy of " + name + ". It downloads again when you choose it.";
             return true;
         }

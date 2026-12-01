@@ -269,8 +269,16 @@ function Clear-BetterIconDownloadedPack {
         if ($replacement) { $Theme = $replacement }
     }
     $pack = $catalog[$Theme]
-    if (!$pack) { throw 'This pack is not in the installed catalog.' }
     $state = Get-PackState
+    if (!$pack) {
+        # A pack downloaded here that the pack list no longer names (Withdrawn) is still listed, and its copy is cleared like
+        # any other; the pack then leaves the list. Only a folder under this state's downloads counts as such a copy, never
+        # artwork beside the app.
+        $local = $script:AvailableCatalog[$Theme]
+        $downloads = (Get-FullPath (Join-Path $state 'downloads')).TrimEnd('\') + '\'
+        if ($local -and $local.Downloaded -and (Get-FullPath $local.Path).StartsWith($downloads, [StringComparison]::OrdinalIgnoreCase)) { $pack = $local }
+    }
+    if (!$pack) { throw 'This pack is not in the installed catalog.' }
     $receipts = Join-Path $state 'pack-catalog/installed'
     $left = 0
     $copies = @(if ([IO.Directory]::Exists($pack.Path)) { $pack.Path }) + @(Get-PackCopies $pack $state)
@@ -379,6 +387,10 @@ function Get-DownloadCatalog {
             if (!$local.UpdateAvailable) { $local.UnlistedFileIconApps = $target.UnlistedFileIconApps }
         }
         else { $available[$target.Id]=$target }
+    }
+    # A pack downloaded here that the pack list no longer names stays listed, marked, until Remove pack clears its copy.
+    foreach ($pack in @($available.Values)) {
+        Add-Member -InputObject $pack -NotePropertyName Withdrawn -NotePropertyValue ([bool]($pack.Downloaded -and !$latest.Contains($pack.Id))) -Force
     }
     $script:AvailableCatalog=$available; $script:DownloadCatalog=$latest
     return $latest
