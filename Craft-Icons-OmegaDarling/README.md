@@ -1,6 +1,6 @@
 # OmegaDarling icon themes
 
-Each theme contains 21 app icons, including ArtCraft Launcher and StencilCraft. The nine animal themes use a glasswing butterfly for StencilCraft. Each wing frames openings like a stencil.
+Each theme contains 22 app icons, including ArtCraft Launcher, StencilCraft and FontCraft. The nine animal themes use a glasswing butterfly for StencilCraft and the original platypus for FontCraft. In the Skewd packs, FontCraft is a pair of brass **Aa** letterforms on a typographic rail.
 
 | Theme | Example sheet | App icon ZIP |
 | --- | --- | --- |
@@ -17,7 +17,7 @@ Each theme contains 21 app icons, including ArtCraft Launcher and StencilCraft. 
 | [Skewd on Circles](Skewd%20on%20Circles/) | [Preview](Skewd%20on%20Circles.png) | [Download](Skewd%20on%20Circles/Skewd%20on%20Circles.zip?raw=1) |
 | [Skewd on Squares](Skewd%20on%20Squares/) | [Preview](Skewd%20on%20Squares.png) | [Download](Skewd%20on%20Squares/Skewd%20on%20Squares.zip?raw=1) |
 
-BetterIcon 1.32.0 and later apply all 21 app icons, StencilCraft included. Earlier versions import the 20 apps they recognize from each ZIP; for manual use, extract `StencilCraft.png` from the ZIP. Refresh the catalog in **Manage Icons** to see the glasswing in the animal packs’ hover previews.
+BetterIcon 1.32.0 and later apply all 22 app icons. Earlier versions import the 20 apps they recognize from each ZIP. Extract `FontCraft.png` and `StencilCraft.png` from the ZIP for manual use with earlier versions. Refresh the catalog in **Manage Icons** to see the glasswing in the animal packs’ hover previews.
 
 Edgework and Foldmark include editable SVG sources and full-resolution PNGs. Editable glasswing artwork is also available for Ink, Negative Space, and Pop. CADCraft uses the ant mascot in all nine animal themes.
 
@@ -36,7 +36,7 @@ Skewd uses each app’s color on a tool associated with its work. DesignCraft us
 
 Pair any of these app packs with Skewd in the file type picker. The 20 catch-all designs put the tools on folded ivory sheets and cover eligible unlisted files that open in the app by default and listed formats without dedicated artwork. [Preview the file icons](Skewd_filetypes/Preview.png) · [Skewd file type ZIP](Skewd_filetypes/Skewd_filetypes.zip?raw=1)
 
-Refresh the catalog in **Manage Icons** to find the app and file packs. BetterIcon 1.32.0 and later recognize all 21 app icons and 20 document icons. Earlier versions recognize 20 and 19. The ZIPs include StencilCraft for manual use in those versions.
+Refresh the catalog in **Manage Icons** to find the app and file packs. BetterIcon 1.32.0 and later recognize all 22 app icons and 20 document icons. Earlier versions recognize 20 and 19. The ZIPs include the FontCraft and StencilCraft app icons and StencilCraft file type icon for manual use.
 
 ## File type icon packs
 
