@@ -1043,8 +1043,23 @@ import WebKit
         try check(true, "pack selection, keyboard search, and full-resolution preview")
         _ = try await js("el('names').click();true")
         try await until("model.prefs.names===false&&document.body.classList.contains('iconOnly')")
-        _ = try await js("el('names').click();el('exact').focus();el('exact').value='112';el('exact').blur();true")
+        // A new icon size builds the grids again. Every tile keeps the picture it showed until the artwork at the new
+        // size is ready: the icons used to vanish for a moment. Each change to a grid is looked at as it happens.
+        let tiles = "[...document.querySelectorAll('#apps img, #preview img')]"
+        _ = try await js(
+            """
+            window.blankTiles = 0;
+            window.tileWatch = new MutationObserver(() => {
+              for (const i of \(tiles)) if (!i.complete || !i.naturalWidth) window.blankTiles++;
+            });
+            for (const id of ['apps', 'preview']) window.tileWatch.observe(el(id), { childList: true, subtree: true });
+            el('names').click();el('exact').focus();el('exact').value='112';el('exact').blur();true
+            """)
         try await until("model.prefs.size===112&&model.prefs.names===true")
+        try await until(
+            "\(tiles).length > 0 && \(tiles).every(i => i.complete && i.naturalWidth > 0 && i.getAttribute('src').endsWith('?size=' + Math.min(4096, Math.round(112 * window.devicePixelRatio))))")
+        let blank = try await js("window.tileWatch.disconnect(); window.blankTiles")
+        try check(blank as? Int == 0, "a new icon size keeps every tile's picture on screen until its artwork at that size is ready")
         _ = try await js("if(model.prefs.theme==='System')el('appearance').click();true")
         try await until("model.prefs.theme==='Dark'")
         let darkStylesMatch = try await js(footerStyle)

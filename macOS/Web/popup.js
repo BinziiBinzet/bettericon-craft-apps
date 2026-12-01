@@ -54,6 +54,45 @@ function reset(pageName) {
 function iconURL(base, size) {
   return base + "?size=" + Math.min(4096, Math.round(size * window.devicePixelRatio));
 }
+// The picture of a tile. A grid is built again whenever the app sends its state, as after a new icon size, and a new
+// picture shows nothing until its artwork has loaded. So a tile whose artwork is the same file takes the picture it
+// showed before (kept, by artwork). The artwork at the new size loads apart from the page and takes that picture's
+// place once it is ready to paint.
+function picture(kept, base) {
+  const url = iconURL(base, model.prefs.size),
+    old = (kept.get(base) || []).shift(),
+    img = old && old.complete && old.naturalWidth ? old : make("img");
+  img.alt = "";
+  img.draggable = false;
+  img.dataset.base = base;
+  if (img !== old) img.src = url;
+  else if (img.getAttribute("src") === url) delete img.dataset.next;
+  else if (img.dataset.next !== url) {
+    img.dataset.next = url;
+    const next = make("img"),
+      show = () => {
+        // A later size, or a grid without this tile, leaves the kept picture to them.
+        if (img.dataset.next === url && img.isConnected) img.replaceWith(next);
+      };
+    next.alt = "";
+    next.draggable = false;
+    next.dataset.base = base;
+    next.src = url;
+    // Artwork that fails to load is shown as it is, as a tile's first picture is.
+    (next.decode ? next.decode() : new Promise((done, failed) => ((next.onload = done), (next.onerror = failed)))).then(show, show);
+  }
+  return img;
+}
+// The pictures a grid shows now, by artwork, in the order of their tiles. Two tiles can show the same artwork.
+function pictures(area) {
+  const kept = new Map();
+  for (const img of area.querySelectorAll("img")) {
+    if (!img.dataset.base) continue;
+    if (!kept.has(img.dataset.base)) kept.set(img.dataset.base, []);
+    kept.get(img.dataset.base).push(img);
+  }
+  return kept;
+}
 function packActions(group = "apps") {
   const files = group === "files",
     p = files ? model.filePack : model.pack;
@@ -184,7 +223,8 @@ el("apps").onpointerleave = () => {
 for (const released of ["pointerup", "pointercancel", "blur"]) window.addEventListener(released, () => pressApp(null));
 function grid(id, items) {
   const area = el(id),
-    previous = area.scrollTop;
+    previous = area.scrollTop,
+    kept = pictures(area);
   if (id === "apps") {
     highlightHoveredApp(null);
     pressApp(null);
@@ -204,10 +244,7 @@ function grid(id, items) {
     b.setAttribute("role", "option");
     b.setAttribute("aria-label", item.name);
     b.setAttribute("aria-selected", String(item.id === selected[id]));
-    const img = make("img");
-    img.alt = "";
-    img.draggable = false;
-    img.src = iconURL(item.image, model.prefs.size);
+    const img = picture(kept, item.image);
     b.append(img, make("span", item.name));
     // A developer build carries a small pill over the lower right corner of its icon (body.noDevTag hides it).
     if (item.dev) {
@@ -244,16 +281,14 @@ function filtered() {
 }
 // The file type pack's artwork, beside the app pack's. It is a preview only.
 function fileTiles() {
-  const area = el("filePreview");
+  const area = el("filePreview"),
+    kept = pictures(area);
   const tiles = (model.filePreview || []).map((file) => {
     const tile = make("div");
     tile.className = "tile";
     tile.setAttribute("role", "listitem");
     tile.title = file.hint || file.name;
-    const img = make("img");
-    img.alt = "";
-    img.draggable = false;
-    img.src = iconURL(file.image, model.prefs.size);
+    const img = picture(kept, file.image);
     tile.append(img, make("span", file.name));
     return tile;
   });
