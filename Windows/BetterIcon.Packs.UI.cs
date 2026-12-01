@@ -398,6 +398,8 @@ namespace BetterIcon.Tray
             bool dragging = iconSizeSlider.Capture && Control.MouseButtons != MouseButtons.None;
             if (dragging && !iconSizeDragged) iconSizeBeforeDrag = previous;
             if (!ResizeAllIcons(previous, dragging)) return;
+            // Show the new size now. A turning wheel or a dragged thumb keeps sending messages, and a paint waits behind them.
+            apps.Update(); packPreview.Update(); filePreview.Update();
             iconSizeDragged = dragging;
             if (!dragging) SaveIconSize();
         }

@@ -584,6 +584,8 @@ namespace BetterIcon.Tray
             base.OnMouseDown(e);
         }
         protected override void OnMouseUp(MouseEventArgs e) { SetPressed(null); base.OnMouseUp(e); }
+        // True while the list paints or prints itself.
+        bool painting;
         protected override void WndProc(ref Message message)
         {
             // The native list handles a left press in its own loop. It returns once the button
@@ -591,6 +593,14 @@ namespace BetterIcon.Tray
             if (message.Msg == 0x0201 || message.Msg == 0x0203) {
                 try { base.WndProc(ref message); }
                 finally { SetPressed(null); }
+                return;
+            }
+            // WM_PAINT, WM_PRINT and WM_PRINTCLIENT.
+            if (message.Msg == 0x000F || message.Msg == 0x0317 || message.Msg == 0x0318) {
+                bool outer = painting;
+                painting = true;
+                try { base.WndProc(ref message); }
+                finally { painting = outer; }
                 return;
             }
             base.WndProc(ref message);
@@ -614,6 +624,11 @@ namespace BetterIcon.Tray
         protected override void OnKeyDown(KeyEventArgs e) { ClearHover(); base.OnKeyDown(e); }
         protected override void OnDrawItem(DrawListViewItemEventArgs e)
         {
+            // The native list also asks for its items when its images or its spacing change: straight to the window, with
+            // nothing erased, even while its redraw is off. Artwork drawn then lands on top of what the window shows, so a
+            // changing icon size showed every icon twice until the next paint. Items are drawn in a paint only, and one
+            // asked for outside a paint waits for the paint that follows.
+            if (!painting) { Invalidate(e.Bounds); return; }
             bool down = !InputBlocked && pressed == e.Item;
             bool active = !down && !InputBlocked && (hovered == null ? e.Item.Selected : hovered == e.Item);
             int index = e.Item.ImageIndex;
