@@ -2,7 +2,7 @@
 
 ## 1.32.0 - 2026-11-30
 
-- **StencilCraft and FontCraft get icons.** BetterIcon now gives icons to StencilCraft, and to FontCraft where you installed it yourself, like the other apps. Eleven of OmegaDarling's packs draw StencilCraft, among them the glasswing butterfly of the nine animal styles, and Skewd and Skewd on Squares also have its file icon art. Folder and ZIP imports and the pack editor take StencilCraft and FontCraft artwork too.
+- **StencilCraft and FontCraft get icons.** BetterIcon now gives icons to StencilCraft, and to FontCraft where you installed it yourself, like the other apps. Eleven of OmegaDarling's packs draw StencilCraft, among them the glasswing butterfly of the nine animal styles, and Skewd also has its file icon art. Folder and ZIP imports and the pack editor take StencilCraft and FontCraft artwork too.
 - **Apps ArtCraft adds later.** BetterIcon also reads the list of apps in ArtCraft Launcher's catalog, so an app ArtCraft adds gets icons from any pack with art named for it, such as `Paper Ink Craft.png`, without waiting for a BetterIcon update. A published pack's art for such an app arrives with **Refresh available icon packs**.
 - **Veck leaves the pack list for now.** OmegaDarling's two Veck packs are no longer offered, in the list that comes with BetterIcon or in a refreshed one. A Veck pack you already downloaded stays in the picker.
 - Personal packs keep their art for StencilCraft, FontCraft and the apps ArtCraft adds where BetterIcon 1.31.0 and earlier do not look, so those versions still open your library and leave that art out. A change to personal packs made in one of those versions drops that art from the library.
