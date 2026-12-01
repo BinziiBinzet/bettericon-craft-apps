@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 64 64">
+  <title>CADCraft — Drafting squares and pencil</title>
+  <defs>
+    <linearGradient id="enamel" x1="0" y1="0" x2=".32" y2="1">
+      <stop stop-color="#75e2fb"/><stop offset=".46" stop-color="#15a4ce"/><stop offset="1" stop-color="#08779d"/>
+    </linearGradient>
+    <linearGradient id="side" x1="0" y1="0" x2="1" y2=".6">
+      <stop stop-color="#08779d"/><stop offset="1" stop-color="#07425e"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2=".35" y2="1">
+      <stop stop-color="#d4f9ff"/><stop offset=".5" stop-color="#75e2fb"/><stop offset="1" stop-color="#15a4ce"/>
+    </linearGradient>
+
+    <linearGradient id="rear" x2=".5" y2="1"><stop stop-color="#c8f9ff"/><stop offset="1" stop-color="#65c9e4"/></linearGradient>
+    <linearGradient id="pencil" x2="0" y2="1"><stop stop-color="#8ce8f3"/><stop offset=".4" stop-color="#39869a"/><stop offset="1" stop-color="#173845"/></linearGradient>
+    <linearGradient id="ferrule" x2="0" y2="1"><stop stop-color="#fcffff"/><stop offset="1" stop-color="#839ba2"/></linearGradient>
+  </defs>
+
+  <g id="rear-square">
+    <path fill="url(#rear)" fill-rule="evenodd" stroke="#2b9aba" stroke-width="1.4" stroke-linejoin="round"
+      d="M56.5 7.6 45.2 59 10.8 45.5ZM47 22 25.9 42.7 40.3 48.4Z"/>
+    <path d="m55 10-9.9 42.5" fill="none" stroke="#c1f5ff" stroke-width="1.35" stroke-linecap="round"/>
+  </g>
+  <g id="front-square">
+    <path fill="url(#side)" fill-rule="evenodd" stroke="#064363" stroke-width="1.25" stroke-linejoin="round"
+      d="M7 9 59 56.5v2H7Q4.9 58.5 4.9 56V9.7ZM16 29v18h20.6Z"/>
+    <path fill="url(#enamel)" fill-rule="evenodd" stroke="#075d7d" stroke-width="1.2" stroke-linejoin="round"
+      d="M5 6.2 57 54.5v1.5H5Zm11 20.9v18.8h20.5Z"/>
+    <path d="M7.1 11v41.7h44.4M17 46.8h21.1" fill="none" stroke="#8beafb" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M11 49.6v3.3m5 0v-1.9m5 1.9v-3.3m5 3.3v-1.9m5 1.9v-3.3m5 3.3v-1.9m5 1.9v-3.3" fill="none" stroke="#ccfaff" stroke-width="1" opacity=".67"/>
+  </g>
+  <g id="pencil" transform="translate(27.5 14) rotate(44)">
+    <path d="M0-3h36v6H0a3 3 0 0 1 0-6Z" fill="url(#pencil)" stroke="#1a4053" stroke-width="1.2"/>
+    <path d="m35.4-3 9.4 3-9.4 3Z" fill="#d6be92" stroke="#3e494a" stroke-width=".9" stroke-linejoin="round"/>
+    <path d="m40.7-1.3 4.4 1.3-4.4 1.35Z" fill="#223340"/>
+    <path d="M1.4-1.9H34" stroke="#d9f8ff" stroke-width=".95" stroke-linecap="round" opacity=".9"/>
+    <path d="M2.2-3v6h3.4v-6" fill="url(#ferrule)"/>
+  </g>
+</svg>

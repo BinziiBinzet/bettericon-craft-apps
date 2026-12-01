@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 64 64">
+  <title>PhotoCraft — Retouch brush</title>
+  <defs>
+    <linearGradient id="enamel" x1="0" y1="0" x2=".32" y2="1">
+      <stop stop-color="#8dceff"/><stop offset=".46" stop-color="#388af0"/><stop offset="1" stop-color="#2055a8"/>
+    </linearGradient>
+    <linearGradient id="side" x1="0" y1="0" x2="1" y2=".6">
+      <stop stop-color="#2055a8"/><stop offset="1" stop-color="#13386e"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2=".35" y2="1">
+      <stop stop-color="#caedff"/><stop offset=".5" stop-color="#8dceff"/><stop offset="1" stop-color="#388af0"/>
+    </linearGradient>
+
+    <linearGradient id="paper" x2=".25" y2="1"><stop stop-color="#fffae9"/><stop offset="1" stop-color="#cfdcdd"/></linearGradient>
+    <linearGradient id="sky" x2=".25" y2="1"><stop stop-color="#4e9cee"/><stop offset="1" stop-color="#b7e5f1"/></linearGradient>
+    <linearGradient id="steel"><stop stop-color="#72859c"/><stop offset=".35" stop-color="#f5f8ee"/><stop offset="1" stop-color="#8195a7"/></linearGradient>
+    <linearGradient id="bristle" x2=".1" y2="1"><stop stop-color="#f5e4b7"/><stop offset="1" stop-color="#ac8254"/></linearGradient>
+  </defs>
+
+  <g id="print" transform="translate(2.5 .7) scale(.935) rotate(-12 27 33.5)">
+    <rect x="4.9" y="15.9" width="47.55" height="39.3" rx="3.2" fill="#9eacb1" stroke="#586671" stroke-width="1.2"/>
+    <rect x="4" y="13.8" width="46.5" height="39.6" rx="3.15" fill="url(#paper)" stroke="#6d8296" stroke-width="1.2"/>
+    <rect x="7.6" y="17.55" width="39.35" height="29.2" rx="1.8" fill="url(#sky)" stroke="#6688ae" stroke-width=".9"/>
+    <path d="m8 35.55 10.3-9.6 7.1 6.15 7.7-9.25L47 35.3v9.9q0 1.45-1.5 1.45H9.4q-1.5 0-1.5-1.45Z" fill="#244c72"/>
+    <path d="m13.8 30.4 4.5-4.45 4.3 3.73-4.3-1.05Zm15.3-2.85 4-4.7 5.35 4.8-5.25-1.62Z" fill="#e0f1ff"/>
+    <path d="M8.1 40.65q11.4-5.9 19.1-2l19.55-2.8v9.8q0 1-1.35 1H9.3q-1.25 0-1.25-1.4Z" fill="#79ac42"/>
+    <path d="M8.1 42.8q11.7-2.4 20.3-1.95l18.35-2.25v2.6l-18.6 1.95L18 46.65H9.4q-1.3 0-1.3-1.4Z" fill="#71c7e2"/>
+    <circle cx="14.6" cy="23.1" r="2.8" fill="#fff1bb"/>
+  </g>
+  <g id="brush" transform="translate(2.5 .7) scale(.935) translate(31.7 40.7) rotate(35)" stroke-linejoin="round">
+    <path d="M-4-10c-.7-7.7-2.6-16.5-2-26.8.2-3.5 2.4-5.95 5.9-5.9 3.7 0 5.8 2.6 6.1 6.1.5 9.8-1.3 19-2.1 26.6Z" fill="url(#enamel)" stroke="#1d58a6" stroke-width="1.35"/>
+    <path d="M-2.7-36.8c-.43 7.3.45 13.3 1.25 19.4" fill="none" stroke="#beebff" stroke-width="1.65" stroke-linecap="round" opacity=".72"/>
+    <path d="M-4.2-13.15h8.5l.6 9.3h-9.7Z" fill="url(#steel)" stroke="#647d9c" stroke-width="1.2"/>
+    <path d="M-4.6-4.6h9.2l-.3 6.4Q2.65 7.4-5.4 8.8l-.3-5.3Z" fill="url(#bristle)" stroke="#825d37" stroke-width="1.2"/>
+    <path d="M-3.1.4-3.7 5.6m4.1-5.3L-.15 4.4" stroke="#fdf1bf" stroke-width="1" stroke-linecap="round"/>
+  </g>
+</svg>

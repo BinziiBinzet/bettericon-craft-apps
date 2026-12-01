@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 64 64">
+  <title>ArtCraft Launcher — Anodized blue</title>
+  <defs>
+    <linearGradient id="enamel" x1="0" y1="0" x2=".32" y2="1">
+      <stop stop-color="#94c4ff"/><stop offset=".46" stop-color="#4e7bfb"/><stop offset="1" stop-color="#3158c8"/>
+    </linearGradient>
+    <linearGradient id="side" x1="0" y1="0" x2="1" y2=".6">
+      <stop stop-color="#3158c8"/><stop offset="1" stop-color="#192b72"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2=".35" y2="1">
+      <stop stop-color="#e4efff"/><stop offset=".5" stop-color="#94c4ff"/><stop offset="1" stop-color="#4e7bfb"/>
+    </linearGradient>
+
+    <path id="official-mark" fill-rule="evenodd" d="M104.28,49.49L81.55,0h-31.23l-3.17,4.76L14.75,53.63,0,75.85l21.55,21.55,63.79-36.94,16.99,37.04,14.01-21.74-12.06-26.27ZM32.89,65.66l32.42-48.87,10.91,23.77-43.32,25.09Z"/>
+    <linearGradient id="face" x1="0" y1=".38" x2="1" y2=".75"><stop stop-color="#4e7bfb"/><stop offset=".32" stop-color="#93c6ff"/><stop offset=".52" stop-color="#5486f5"/><stop offset="1" stop-color="#3159c5"/></linearGradient>
+  </defs>
+
+  <g id="anodized-mark" stroke-linejoin="round">
+    <use href="#official-mark" transform="translate(4.9 10.2) scale(.467)" fill="url(#side)" stroke="#16275d" stroke-width="2.7"/>
+    <use href="#official-mark" transform="translate(3.85 8.5) scale(.467)" fill="url(#face)" stroke="#294e9c" stroke-width="2.1"/>
+    <path transform="translate(3.85 8.5) scale(.467)" d="M2.9 75.1 51.2 1.6h29M34.7 64l30.6-46.1M24.4 93.4 85.1 58.1"
+      fill="none" stroke="#d5eaff" stroke-width="1.9" stroke-linecap="round" opacity=".84"/>
+    <path transform="translate(3.85 8.5) scale(.467)" d="m65.5 18.7 11.8 25m8.9 17.8 16.4 34" fill="none" stroke="#204389" stroke-width="2.4" opacity=".67"/>
+    <path transform="translate(3.85 8.5) scale(.467)" d="m10 72.4 24.4-33.5m-16 42 16.7-10" fill="none" stroke="#b9dcff" stroke-width="1.3" stroke-linecap="round" opacity=".35"/>
+  </g>
+</svg>
