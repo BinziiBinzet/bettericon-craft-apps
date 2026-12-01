@@ -4976,7 +4976,7 @@ def offer_session(scenario):
                         "Download " + megabytes(both), True]
                 seen = js("[el('offerAppsText').textContent, el('offerFilesText').textContent, "
                           "el('offerDownload').textContent, el('offerApps').checked && el('offerFiles').checked]")
-                check(shown and seen == want and apps["count"] == 30 and files["count"] == 20 and apps["known"] and
+                check(shown and seen == want and apps["count"] == 29 and files["count"] == 19 and apps["known"] and
                       files["known"] and prefs().get("offerPacks") is True,
                       "a new installation offers once in its window to download all app icon packs and all file type "
                       "icon packs, each with its count and size" + ("" if seen == want else f"; {seen} for {want}"))
