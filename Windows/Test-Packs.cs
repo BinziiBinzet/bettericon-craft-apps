@@ -18,7 +18,7 @@ static class PackTests
         PackLibrary library = new PackLibrary(Path.Combine(state, "packs"));
         ThemeEntry[] omega = catalog.Themes.Where(t => t.Pack == "Craft-Icons-Zach").ToArray();
         check(omega.Length == 22 && omega.All(t => t.Author == "OmegaDarling" && t.ToString().Contains("OmegaDarling") && t.Id.StartsWith("Craft-Icons-Zach/")), "OmegaDarling credits are public while existing pack IDs stay stable");
-        check(catalog.Themes.Length == 45 && catalog.Themes.Sum(t => t.IconCount) == 454 && !catalog.Themes.Any(t => t.Name == "OilSlick"), "Twelve OmegaDarling app packs are present in the 45-theme catalog with 454 app icons");
+        check(catalog.Themes.Length == 45 && catalog.Themes.Sum(t => t.IconCount) == 466 && !catalog.Themes.Any(t => t.Name == "OilSlick"), "Twelve OmegaDarling app packs are present in the 45-theme catalog with 466 app icons");
         ThemeEntry[] komplett = catalog.Themes.Where(t => t.Pack == "Craft-Icons-Komplett").ToArray(), mike = catalog.Themes.Where(t => t.Pack == "Craft-Icons-Mike22").ToArray();
         check(komplett.Length == 5 && komplett.All(t => t.IconCount == 0 && t.Icons.Length == 0 && t.FileIconCount == 14 && t.AppFileIcons.Count == 14 && t.AppFileIcons.Values.All(File.Exists)),
             "Komplett's document artwork is file type artwork for the apps it draws");
