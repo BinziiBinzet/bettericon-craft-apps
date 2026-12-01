@@ -1,5 +1,9 @@
 # Windows installer changelog
 
+## 1.33.0 - Windows review
+
+- Published app pack rollovers render at 384 × 144 pixels, with room for the full icon set. The larger preview appears in Manage Icons and the tray menu.
+
 ## 1.32.0 - 2026-11-30
 
 - **StencilCraft and FontCraft get icons.** BetterIcon now gives icons to StencilCraft, and to FontCraft where you installed it yourself, like the other apps. Eleven of OmegaDarling's packs draw StencilCraft, among them the glasswing butterfly of the nine animal styles, and Skewd also has its file icon art. Folder and ZIP imports and the pack editor take StencilCraft and FontCraft artwork too.

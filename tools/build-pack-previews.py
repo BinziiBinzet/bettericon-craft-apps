@@ -1,7 +1,7 @@
 """Build the hover artwork from the checked-in ArtCraft icon inventory.
 
-A published app pack gets a contact sheet of all its apps. The preview still fits the shipped
-picker's strip dimensions. Artwork in a pack's FileTypes folder gets its own sample strip,
+A published app pack gets a contact sheet of all its apps in compact and large sizes. The compact
+image fits the original picker frame. Artwork in a pack's FileTypes folder gets its own sample strip,
 listed as <pack>/FileTypes. Komplett's legacy file packs keep their original file preview keys.
 
 An icon may come in several formats. Its tile shows the first usable one in the order WebP,
@@ -25,6 +25,7 @@ import hashlib
 import re
 import sys
 from collections import defaultdict
+from functools import cache
 from io import BytesIO
 from pathlib import Path
 
@@ -38,6 +39,9 @@ GAP = 6
 APP_SHEET_VERSION = 1
 APP_GRID_COLUMN_GAP = 4
 APP_GRID_ROW_GAP = 2
+LARGE_SHEET_VERSION = 1
+LARGE_APP_SIZE = (384, 144)
+LARGE_APP_MAX_BYTES = 256 * 1024
 FILE_ONLY_AUTHOR = "Komplett"
 # The formats of one icon, best first.
 ORDER = (".webp", ".png", ".svg", ".ico")
@@ -119,60 +123,69 @@ def preview_name(label):
     return name + ".webp"
 
 
-def save_preview(image, label):
+def save_preview(image, label, directory, byte_limit=65536):
     name = preview_name(label)
     # The shipped Windows decoder can drop alpha from lossy WebP previews.
     encoded = BytesIO()
     image.save(encoded, format="WEBP", lossless=True, method=6)
     data = encoded.getvalue()
-    if len(data) > 65536:
-        raise ValueError(f"Preview is larger than the picker's 64 KiB limit: {name}")
-    (OUTPUT / name).write_bytes(data)
+    if len(data) > byte_limit:
+        raise ValueError(f"Preview exceeds its byte limit: {name}")
+    (directory / name).write_bytes(data)
     return name, hashlib.sha256(data).hexdigest(), str(len(data))
 
 
-def strip(art, names, pack):
+def load_artwork(art, pack):
+    @cache
+    def load(key):
+        with artwork(art[key], key, pack) as source:
+            return source.convert("RGBA")
+    return load
+
+
+def strip(load, names):
     """Draw up to three samples side by side."""
     image = Image.new("RGBA", (len(names) * (CELL + GAP) - GAP, CELL))
     for index, key in enumerate(names):
-        with artwork(art[key], key, pack) as source:
-            tile = ImageOps.contain(source.convert("RGBA"), (CELL, CELL), Image.Resampling.LANCZOS)
-            image.alpha_composite(tile, (index * (CELL + GAP) + (CELL - tile.width) // 2, (CELL - tile.height) // 2))
+        tile = ImageOps.contain(load(key), (CELL, CELL), Image.Resampling.LANCZOS)
+        image.alpha_composite(tile, (index * (CELL + GAP) + (CELL - tile.width) // 2, (CELL - tile.height) // 2))
     return image
 
 
-def app_sheet(art, names, pack):
+def app_sheet(load, names, pack, large=False):
     """Place each app once at the largest common tile size that fits."""
-    if len(names) <= 3:
-        return strip(art, names, pack)
+    if not large and len(names) <= 3:
+        return strip(load, names)
 
-    width = 3 * (CELL + GAP) - GAP
+    width, height = LARGE_APP_SIZE if large else (3 * (CELL + GAP) - GAP, CELL)
+    margin = 4 if large else 0
+    column_gap = 6 if large else APP_GRID_COLUMN_GAP
+    row_gap = 6 if large else APP_GRID_ROW_GAP
     layouts = []
     for rows in range(1, len(names) + 1):
         columns = (len(names) + rows - 1) // rows
-        tile_width = (width - (columns - 1) * APP_GRID_COLUMN_GAP) // columns
-        tile_height = (CELL - (rows - 1) * APP_GRID_ROW_GAP) // rows
+        tile_width = (width - 2 * margin - (columns - 1) * column_gap) // columns
+        tile_height = (height - 2 * margin - (rows - 1) * row_gap) // rows
         layouts.append((min(tile_width, tile_height), rows))
     size, rows = max(layouts, key=lambda layout: layout[0])
     if size < 1:
         raise ValueError(f"Too many apps for a single preview: {pack}")
-    image = Image.new("RGBA", (width, CELL))
+    image = Image.new("RGBA", (width, height))
     per_row, extra = divmod(len(names), rows)
-    y = (CELL - rows * size - (rows - 1) * APP_GRID_ROW_GAP) // 2
+    y = (height - rows * size - (rows - 1) * row_gap) // 2
     start = 0
     for row in range(rows):
         count = per_row + (row < extra)
-        x = (width - count * size - (count - 1) * APP_GRID_COLUMN_GAP) // 2
+        x = (width - count * size - (count - 1) * column_gap) // 2
         for key in names[start:start + count]:
-            with artwork(art[key], key, pack) as source:
-                rgba = source.convert("RGBA")
+            rgba = load(key)
             bounds = rgba.getbbox()
             if not bounds:
                 raise ValueError(f"Empty artwork for {key} in {pack}")
             tile = ImageOps.contain(rgba.crop(bounds), (size, size), Image.Resampling.LANCZOS)
             image.alpha_composite(tile, (x + (size - tile.width) // 2, y + (size - tile.height) // 2))
-            x += size + APP_GRID_COLUMN_GAP
-        y += size + APP_GRID_ROW_GAP
+            x += size + column_gap
+        y += size + row_gap
         start += count
     return image
 
@@ -188,6 +201,24 @@ def app_backing(image):
     ImageDraw.Draw(panel).rounded_rectangle((0, 0, image.width - 1, image.height - 1), radius=5, fill="#394454")
     panel.alpha_composite(image)
     return panel
+
+
+def read_index(index):
+    if not index.is_file():
+        return {}
+    with index.open(encoding="utf-8", newline="") as stream:
+        return {row[0]: tuple(row) for row in csv.reader(stream, delimiter="\t")}
+
+
+def write_index(index, rows):
+    with index.open("w", encoding="utf-8", newline="") as stream:
+        csv.writer(stream, delimiter="\t", lineterminator="\n").writerows(rows)
+
+
+def check_preview_file(directory, row):
+    data = (directory / row[1]).read_bytes()
+    if hashlib.sha256(data).hexdigest() != row[2] or str(len(data)) != row[3]:
+        raise ValueError(f"Preview differs from the index: {row[1]}")
 
 
 def main(redraw=()):
@@ -231,12 +262,12 @@ def main(redraw=()):
 
     OUTPUT.mkdir(exist_ok=True)
     index = OUTPUT / "catalog.tsv"
-    published = {}
-    if index.is_file():
-        with index.open(encoding="utf-8", newline="") as stream:
-            published = {row[0]: tuple(row) for row in csv.reader(stream, delimiter="\t")}
+    published = read_index(index)
+    large_dir = OUTPUT / "LargeApps"
+    large_index = large_dir / "catalog.tsv"
+    published_large = read_index(large_index)
 
-    def entry(key, art, names, label, pack, full=False):
+    def entry(key, load, names, label, pack, full=False):
         # The released readers use the last column to calculate the frame width.
         frame_names = ",".join(names[:3])
         if full:
@@ -245,14 +276,25 @@ def main(redraw=()):
         row = published.get(key)
         if (row and row[4] == frame_names and (not full or row[1] == preview_name(label))
                 and not any(key.startswith(prefix) for prefix in redraw)):
-            data = (OUTPUT / row[1]).read_bytes()
-            if hashlib.sha256(data).hexdigest() != row[2] or str(len(data)) != row[3]:
-                raise ValueError(f"Preview differs from the index: {row[1]}")
+            check_preview_file(OUTPUT, row)
             return row
-        image = app_backing(app_sheet(art, names, pack)) if full else strip(art, names, pack)
-        return (key, *save_preview(image, label), frame_names)
+        image = app_backing(app_sheet(load, names, pack)) if full else strip(load, names)
+        return (key, *save_preview(image, label, OUTPUT), frame_names)
+
+    def large_entry(compact, load, names, label, pack):
+        key, _, compact_hash, _, _ = compact
+        label = f"{label}-large-{LARGE_SHEET_VERSION}-{compact_hash[:12]}"
+        row = published_large.get(key)
+        if (row and row[1] == preview_name(label) and row[4] == compact_hash
+                and not any(key.startswith(prefix) for prefix in redraw)):
+            check_preview_file(large_dir, row)
+            return row
+        large_dir.mkdir(exist_ok=True)
+        image = app_backing(app_sheet(load, names, pack, large=True))
+        return (key, *save_preview(image, label, large_dir, LARGE_APP_MAX_BYTES), compact_hash)
 
     catalog = []
+    large_catalog = []
     for author, theme in sorted(set(packs) | set(files)):
         label = f"{author}-{theme}".replace(" ", "-")
         group = "Zach" if author == "OmegaDarling" else author
@@ -273,13 +315,20 @@ def main(redraw=()):
             full = author != FILE_ONLY_AUTHOR
             if not full:
                 apps = apps[:3]
-            catalog.append(entry(f"Craft-Icons-{group}/{theme}", icons, apps, label, f"{author}/{theme}", full=full))
+            pack = f"{author}/{theme}"
+            load = load_artwork(icons, pack)
+            compact = entry(f"Craft-Icons-{group}/{theme}", load, apps, label, pack, full=full)
+            catalog.append(compact)
+            if full:
+                large_catalog.append(large_entry(compact, load, apps, label, pack))
         drawn = files.get((author, theme))
         if drawn:
             kinds = sorted(drawn, key=str.casefold)[:3]
-            catalog.append(entry(f"Craft-Icons-{group}/{theme}/FileTypes", drawn, kinds, label + "-FileTypes", f"{author}/{theme}"))
-    with index.open("w", encoding="utf-8", newline="") as stream:
-        csv.writer(stream, delimiter="\t", lineterminator="\n").writerows(catalog)
+            pack = f"{author}/{theme}"
+            catalog.append(entry(f"Craft-Icons-{group}/{theme}/FileTypes", load_artwork(drawn, pack), kinds, label + "-FileTypes", pack))
+    write_index(index, catalog)
+    if large_catalog or large_index.is_file():
+        write_index(large_index, large_catalog)
 
 
 if __name__ == "__main__":

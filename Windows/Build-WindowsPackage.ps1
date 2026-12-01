@@ -39,17 +39,21 @@ try {
             $fileCount++
         }
         $previewDir = Join-Path $repository 'PackPreviews'
-        $previewCatalog = Join-Path $previewDir 'catalog.tsv'
-        $previewFiles = @('catalog.tsv')
-        foreach ($row in [IO.File]::ReadAllLines($previewCatalog)) {
-            $parts = $row.Split([char]9)
-            if ($parts.Count -ne 5 -or $parts[1] -cnotmatch '^[A-Za-z0-9-]+\.webp$' -or
-                (Get-FileHash -LiteralPath (Join-Path $previewDir $parts[1])).Hash -ine $parts[2]) { throw 'Invalid hover preview artwork.' }
-            $previewFiles += $parts[1]
-        }
-        foreach ($file in $previewFiles) {
-            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,(Join-Path $previewDir $file),('PackPreviews/'+$file))
-            $fileCount++
+        $previewCount = 0
+        foreach ($prefix in @('', 'LargeApps/')) {
+            $previewCatalog = Join-Path $previewDir ($prefix + 'catalog.tsv')
+            $previewFiles = @($prefix + 'catalog.tsv')
+            foreach ($row in [IO.File]::ReadAllLines($previewCatalog)) {
+                $parts = $row.Split([char]9)
+                if ($parts.Count -ne 5 -or $parts[1] -cnotmatch '^[A-Za-z0-9-]+\.webp$' -or
+                    (Get-FileHash -LiteralPath (Join-Path $previewDir ($prefix + $parts[1]))).Hash -ine $parts[2]) { throw 'Invalid hover preview artwork.' }
+                $previewFiles += $prefix + $parts[1]
+                $previewCount++
+            }
+            foreach ($file in $previewFiles) {
+                [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,(Join-Path $previewDir $file),('PackPreviews/'+$file))
+                $fileCount++
+            }
         }
         foreach ($relative in @('README.md','LICENSE')) {
             $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $repository $relative), $relative, [IO.Compression.CompressionLevel]::Optimal)
@@ -104,6 +108,6 @@ try {
     [IO.File]::Move($temporary, $destination)
     $hash = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant()
     [IO.File]::WriteAllText($destination + '.sha256', "$hash  $name" + [Environment]::NewLine)
-    [pscustomobject]@{ Package = $destination; Files = $fileCount; HoverStrips = $previewFiles.Count - 1; AppIconImages = $appIconCount; SHA256 = $hash; ExecutableSHA256 = $build.SHA256 }
+    [pscustomobject]@{ Package = $destination; Files = $fileCount; HoverStrips = $previewCount; AppIconImages = $appIconCount; SHA256 = $hash; ExecutableSHA256 = $build.SHA256 }
 }
 finally { if (Test-Path -LiteralPath $temporary) { [IO.File]::Delete($temporary) } }

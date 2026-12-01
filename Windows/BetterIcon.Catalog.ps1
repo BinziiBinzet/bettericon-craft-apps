@@ -267,19 +267,37 @@ function Update-PackPreviewIndex([string]$Api,[string]$Folder) {
     $ref = (Get-PublishedPackText ($Api + '/ref/heads/artwork/pack-hover-previews-v1') | ConvertFrom-Json).object
     if ($ref.type -ne 'commit' -or $ref.sha -cnotmatch '^[a-f0-9]{40}$') { throw 'Invalid preview revision.' }
     $path = Join-Path $Folder 'previews.tsv'
-    if ([IO.File]::Exists($path) -and [IO.File]::ReadAllLines($path)[0] -ceq $ref.sha) { return }
     if ($ref.sha -ceq ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'PreviewArtworkRevision.txt'))).Trim()) { return }
-    $url = 'https://raw.githubusercontent.com/BinziiBinzet/bettericon-craft-apps/' + $ref.sha + '/PackPreviews/catalog.tsv'
-    $lines = @((Get-PublishedPackText $url).TrimEnd([char]10,[char]13) -split '\r?\n')
+    $root = 'https://raw.githubusercontent.com/BinziiBinzet/bettericon-craft-apps/' + $ref.sha + '/PackPreviews/'
+    if (!([IO.File]::Exists($path) -and [IO.File]::ReadAllLines($path)[0] -ceq $ref.sha)) {
+        $lines = @(Read-PublishedPreviewIndex ($root + 'catalog.tsv') $false)
+        Write-PackSnapshot $path ([string[]](@($ref.sha) + $lines))
+    }
+    $large = Join-Path $Folder 'large-app-previews.tsv'
+    if ([IO.File]::Exists($large) -and [IO.File]::ReadAllLines($large)[0] -ceq $ref.sha) { return }
+    try {
+        $lines = @(Read-PublishedPreviewIndex ($root + 'LargeApps/catalog.tsv') $true)
+        Write-PackSnapshot $large ([string[]](@($ref.sha) + $lines))
+    } catch { Write-Verbose $_.Exception.Message }
+}
+
+function Read-PublishedPreviewIndex([string]$Url,[bool]$LargeApps) {
+    $lines = @((Get-PublishedPackText $Url).TrimEnd([char]10,[char]13) -split '\r?\n')
     if (!$lines.Count -or $lines.Count -gt 10000) { throw 'Invalid preview catalog.' }
+    $limit = if ($LargeApps) { 256KB } else { 64KB }
     $ids = @{}
     foreach ($line in $lines) {
-        $f=$line.Split([char]9)
+        $f = $line.Split([char]9)
         if ($f.Count -ne 5 -or $f[0] -notlike 'Craft-Icons-*/*' -or $ids.ContainsKey($f[0]) -or $f[1] -cnotmatch '^[A-Za-z0-9-]+\.webp$' -or
-            $f[2] -cnotmatch '^[a-f0-9]{64}$' -or $f[3] -notmatch '^\d{1,5}$' -or [int]$f[3] -lt 1 -or [int]$f[3] -gt 65536 -or !$f[4] -or $f[4].Split(',').Length -gt 3) { throw 'Invalid preview catalog entry.' }
-        $ids[$f[0]]=$true
+            $f[2] -cnotmatch '^[a-f0-9]{64}$' -or $f[3] -notmatch '^\d{1,6}$' -or [int]$f[3] -lt 1 -or [int]$f[3] -gt $limit) {
+            throw 'Invalid preview catalog entry.'
+        }
+        if ($LargeApps) {
+            if ($f[4] -cnotmatch '^[a-f0-9]{64}$') { throw 'Invalid compact preview checksum.' }
+        } elseif (!$f[4] -or $f[4].Split(',').Length -gt 3) { throw 'Invalid preview catalog entry.' }
+        $ids[$f[0]] = $true
     }
-    Write-PackSnapshot $path ([string[]](@($ref.sha) + $lines))
+    $lines
 }
 
 function Update-BetterIconPackCatalog {
