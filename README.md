@@ -4,13 +4,13 @@ Launch your installed ArtCraft apps from the Windows or Linux system tray or the
 
 **[Download BetterIcon for Windows, macOS, or Linux](https://github.com/BinziiBinzet/bettericon-craft-apps/releases/latest)**
 
-The features below are from **BetterIcon 1.32.0**, and the screenshots from 1.30.0. To make your own icons, read the [Community Guide (PDF)](docs/community/making-icons-for-artcraft.pdf) and try the [Daybreak starter pack](docs/community/daybreak-starter-pack.zip?raw=true).
+The features below are from **BetterIcon 1.33.0**, and the screenshots from 1.30.0. To make your own icons, read the [Community Guide (PDF)](docs/community/making-icons-for-artcraft.pdf) and try the [Daybreak starter pack](docs/community/daybreak-starter-pack.zip?raw=true).
 
 ## BetterIcon in action
 
 ### Pick separate app and file type icons
 
-Open **Manage Icons** and choose an **App icon pack** and a **File type icon pack**. The two previews sit side by side. Choose **Apply icons…** or **Apply file icons…** to review and apply the artwork. Use **Restore app defaults…** and **Restore file icons…** to undo either change independently. Rest the pointer on any button, list, or menu item to see what it does.
+Open **Manage Icons** and choose an **App icon pack** and a **File type icon pack**. The two previews sit side by side. Choose **Apply icons…** or **Apply file icons…** to review and apply the artwork. Use **Restore app defaults…** and **Restore file icons…** to undo either change independently. On Windows, **Everywhere** applies or restores your own shortcuts and the ones every account shares in one step, with one request for administrator access. Rest the pointer on any button, list, or menu item to see what it does.
 
 <img src="docs/screenshots/1.30.0/manage-icons-windows.png" width="900" alt="BetterIcon on Windows showing OmegaDarling’s colorful Irridiant app icons next to Komplett’s translucent document icons.">
 
@@ -32,11 +32,11 @@ On Windows and Linux, listed common formats such as PDF generally qualify when a
 
 ### Preview packs before downloading
 
-Hover over a published app pack to see its full icon set. The file type picker shows sample file icons. **Download**, **Downloaded**, and **Update available** show the status of each pack. Select a pack to download or update its artwork. Click the refresh button beside the pickers to check for catalog changes. The installer includes the catalog and its hover previews. **Remove app pack** and **Remove file pack** ask whether to clear a downloaded pack’s files, keeping it in the list to download again, or to remove the pack from the list.
+Hover over a published app pack to see its full icon set in a 240 × 240 preview, in Manage Icons and in the tray or menu bar menu. The file type picker shows sample file icons. **Download**, **Downloaded**, and **Update available** show the status of each pack. Select a pack to download or update its artwork. Click the refresh button beside the pickers to check for catalog changes. The installer includes the catalog and its hover previews. **Remove app pack** and **Remove file pack** ask whether to clear a downloaded pack’s files, keeping it in the list to download again, or to remove the pack from the list. On Windows, a downloaded pack that has left the pack list is marked **No longer offered** and can be removed.
 
 ### Launch apps with one click
 
-Open **Launcher** from the tray or menu bar, or use the configurable keyboard shortcut. Click an app to open it, or type part of its name and press **Enter** or **Return**. Each app appears once, even when its installer adds a copy of its shortcut to the desktop. Developer builds (nightly versions) that ArtCraft Launcher installs appear beside your stable apps with a small **dev** tag and start with the settings ArtCraft Launcher keeps for them. The tray or menu bar menu can hide the tag or keep developer builds out of Launcher. The icon brightens when you hover over it or select it with the keyboard. Launcher shows the last applied app pack, with ArtCraft Launcher first when installed. The two tabs remember their window sizes separately. You can also change icon size, show or hide app names, and choose BetterIcon’s own icon and light or dark appearance.
+Open **Launcher** from the tray or menu bar, or use the configurable keyboard shortcut. Click an app to open it, or type part of its name and press **Enter** or **Return**. Each app appears once, even when its installer adds a copy of its shortcut to the desktop. Developer builds (nightly versions) that ArtCraft Launcher installs appear beside your stable apps with a small **dev** tag and start with the settings ArtCraft Launcher keeps for them. The tray or menu bar menu can hide the tag or keep developer builds out of Launcher. The icon brightens when you hover over it or select it with the keyboard. Launcher shows the last applied app pack, with ArtCraft Launcher first when installed. The two tabs remember their window sizes separately. You can also change icon size, show or hide app names, and choose BetterIcon’s own icon and light or dark appearance. Hold **Ctrl** (Control or Command on a Mac) and turn the wheel over the Launcher or anywhere in Manage Icons to change the icon size.
 
 <img src="docs/screenshots/1.30.0/launcher-macos.png" width="600" alt="BetterIcon’s macOS Launcher in light appearance showing 19 installed apps with OmegaDarling’s Cardboard artwork.">
 

@@ -1,6 +1,6 @@
 # Windows installer changelog
 
-## 1.33.0 - Unreleased
+## 1.33.0 - 2026-12-01
 
 - **Apply icons everywhere in one step.** Apply icons and Restore app defaults now offer **Everywhere**, the choice Enter takes. Your own shortcuts change first, and then Windows asks once for administrator access for the shortcuts everyone on the PC shares. ArtCraft's installers put their shortcuts in the shared Start menu, so **Current user** alone changed few of them. Each choice now says how many shortcuts BetterIcon found there. If you decline Windows' request, your own shortcuts stay changed and the results list the shared ones as not changed. Where no shared shortcut would change, Windows is not asked.
 - **Square pack previews.** Published app pack rollovers show the full icon set in a 240 × 240 square in Manage Icons and the tray menu.
