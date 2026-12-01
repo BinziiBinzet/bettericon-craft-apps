@@ -57,7 +57,7 @@ static partial class PackEditionTests
             Check(art != null, "The preview retains its decoded artwork while the native dropdown is open");
             shown = String.Join(",", Enumerable.Range(0, 51).Select(i => art.GetPixel(i * 4, 32).ToArgb().ToString("x8")));
             Check(art.Size == new Size(204, 64) && popup.AccessibleName == target.DisplayName + " preview" &&
-                  combo.DroppedDown && !popup.ContainsFocus, "The correct three-icon preview appears beside the open dropdown without taking focus");
+                  combo.DroppedDown && !popup.ContainsFocus, "The correct preview appears beside the open dropdown without taking focus");
             using (var shot = new Bitmap(popup.Width, popup.Height)) {
                 popup.DrawToBitmap(shot, new Rectangle(Point.Empty, shot.Size));
                 shot.Save(Path.Combine(state, "hover-window.png"));

@@ -1,4 +1,4 @@
-"""Checks for build-pack-previews.py: the order of formats, WebP fallbacks, and the strip index.
+"""Check coverage, the order of formats, WebP fallbacks and the preview index.
 
 Each check builds a checkout of its own in a temporary folder, with a Windows/PackCatalog.tsv
 and an empty PackPreviews folder. Run it with the export environment's Python:
@@ -92,6 +92,12 @@ class PackPreviewTests(unittest.TestCase):
         with (self.previews / "catalog.tsv").open(encoding="utf-8", newline="") as stream:
             return list(csv.reader(stream, delimiter="\t"))
 
+    def opaque_colours(self, key):
+        name = next(row[1] for row in self.index() if row[0] == key)
+        with Image.open(self.previews / name) as preview:
+            colours = preview.convert("RGBA").getcolors(preview.width * preview.height)
+        return {pixel for _, pixel in colours if pixel[3] == 255}
+
     def assertCentre(self, key, colour, tile=0):
         """A tile of a strip, the first unless another is named, shows this colour at its centre."""
         name = next(row[1] for row in self.index() if row[0] == key)
@@ -128,12 +134,43 @@ class PackPreviewTests(unittest.TestCase):
         (self.previews / "featured-apps.tsv").write_text("Artist\tSolid\tStencilCraft\n", encoding="utf-8")
         self.assertEqual(self.build(), "")
         self.assertEqual(self.index()[0][4], "ArtCraftLauncher,AniCraft,StencilCraft")
-        self.assertCentre(PACK, BLUE, tile=2)
+        self.assertEqual(self.opaque_colours(PACK), {RED, GREEN, BLUE})
 
         # When the app is added to the inventory, use its normal preferred artwork.
         self.add(f"{PACK}/StencilCraft.webp", red_webp())
         self.assertEqual(self.build(PACK), "")
-        self.assertCentre(PACK, RED, tile=2)
+        self.assertEqual(self.opaque_colours(PACK), {RED, GREEN})
+
+    def test_contact_sheet_covers_the_full_roster_and_refreshes_when_it_grows(self):
+        colours = [(4 * index, 50 + 5 * index, 210 - 3 * index, 255) for index in range(22)]
+        for index, colour in enumerate(colours[:-1]):
+            self.add(f"{PACK}/App{index:02}.png", solid(colour, "PNG"))
+        file_pack = "Craft-Icons-Komplett/File samples"
+        for index, colour in enumerate(colours[:4]):
+            self.add(f"{file_pack}/App{index:02}.png", solid(colour, "PNG"))
+        self.add(f"{PACK}/FileTypes/pcraft.png", solid(BLUE, "PNG"))
+        self.build()
+        before = {row[0]: row[1:] for row in self.index()}
+        self.assertEqual(self.opaque_colours(PACK), set(colours[:-1]))
+        self.assertEqual(self.opaque_colours(file_pack), set(colours[:3]))
+
+        self.add(f"{PACK}/App21.png", solid(colours[-1], "PNG"))
+        self.build()
+        after = {row[0]: row[1:] for row in self.index()}
+        self.assertEqual(after[PACK][-1], before[PACK][-1])
+        self.assertNotEqual(after[PACK][0], before[PACK][0])
+        self.assertEqual(self.opaque_colours(PACK), set(colours))
+        with Image.open(self.previews / after[PACK][0]) as preview:
+            self.assertEqual(preview.size, (204, 64))
+        self.assertEqual(after[file_pack], before[file_pack])
+        self.assertEqual(after[PACK + "/FileTypes"], before[PACK + "/FileTypes"])
+
+    def test_pale_app_sets_have_a_dark_preview_backing(self):
+        pale = (221, 226, 239, 255)
+        for index in range(4):
+            self.add(f"{PACK}/App{index:02}.png", solid(pale, "PNG"))
+        self.build()
+        self.assertEqual(self.opaque_colours(PACK), {pale, (57, 68, 84, 255)})
 
     def test_animated_webp_falls_back_to_png(self):
         # The PNG is green, a colour neither frame of A15 has, so the tile shows that the PNG was drawn.
