@@ -5250,7 +5250,7 @@ def core():
     mike = [p for key, p in packs.builtin.items() if key.startswith("Craft-Icons-Mike22/")]
     check(len(komplett) == 5 and all(not p.can_apps and p.can_files and not p.icons for p in komplett) and
           len(mike) == 3 and all(p.can_apps and p.can_files for p in mike) and
-          sum(p.can_files for p in packs.builtin.values()) == 21 and sum(p.can_apps for p in packs.builtin.values()) == 31,
+          sum(p.can_files for p in packs.builtin.values()) == 20 and sum(p.can_apps for p in packs.builtin.values()) == 30,
           "Komplett's five packs and Mike22's three file type sets are file type packs")
     both = "Craft-Icons-Mike22/CraftApps AIO November - Dark"
     # Cardboard's PNG files serve as PNG art in the checks below, so it is fetched as a computer that can't read WebP
@@ -5887,9 +5887,9 @@ def gui():
     check(js("""(() => {
         const komplett = model.packs.filter(p => p.id.startsWith('Craft-Icons-Komplett/'));
         return komplett.length === 5 && komplett.every(p => !p.canApps && p.canFiles) &&
-            model.packs.filter(p => p.canFiles && !p.default && !p.personal).length === 20 &&
+            model.packs.filter(p => p.canFiles && !p.default && !p.personal).length === 19 &&
             model.packs.find(p => p.default).canFiles;
-    })()"""), "the file type list holds the twenty file type packs and the original file icons")
+    })()"""), "the file type list holds the nineteen file type packs and the original file icons")
     check(js("""!el('filePreview').hidden && el('filePreview').children.length === 1 &&
         el('fileDetail').textContent === '1 file type / Personal pack' &&
         el('applyFiles').textContent === 'Apply file icons…' && el('applyFiles').classList.contains('primary') &&
