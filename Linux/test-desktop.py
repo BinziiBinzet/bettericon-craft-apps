@@ -2889,7 +2889,7 @@ def developer_builds_check(app, settle):
         root.mkdir(parents=True, exist_ok=True)
         (root / "installed.json").write_text(json.dumps(dict(apps=records)))
     photo, fig = program(root, "photocraft"), program(root, "figcraft", "figcraft-nightly.AppImage")
-    stencil = program(root, "stencilcraft")
+    stencil = program(root, "spindlecraft")
     badge = root / "apps/photocraft/photocraft-nightly.png"
     badge.write_bytes(png_square(64, 0x203860ff))
     for key in ("wordcraft", "pdfcraft", "mailcraft", "anicraft", "cadcraft", "materialcraft"):
@@ -2923,7 +2923,7 @@ def developer_builds_check(app, settle):
     alias.symlink_to(root, target_is_directory=True)
     linked_list = home / "dev-linked-list"
     good = {"photocraft": record(photo_v, "TarGz", photo), "figcraft": record(fig_v, "AppImage", fig),
-            "stencilcraft": record("0.1.0-nightly", "TarGz", stencil)}
+            "spindlecraft": record("0.1.0-nightly", "TarGz", stencil)}
     refused = {"wordcraft": record("0.19.1", "TarGz", root / "apps/wordcraft/wordcraft"),
                "gridcraft": dict(record(photo_v, "Deb", grid), files=[], needs_root=True),
                "vectorcraft": dict(record(photo_v, "Flatpak", "ai.storyteller.vectorcraft.nightly"), files=[]),
@@ -2947,7 +2947,7 @@ def developer_builds_check(app, settle):
         listed({**good, **refused})
         found = developer_builds(root)
         profile = "--launch-profile nightly-v1 --profile-root {} --".split()
-        check([b.id for b in found] == ["dev:figcraft", "dev:photocraft", "dev:stencilcraft"] and
+        check([b.id for b in found] == ["dev:figcraft", "dev:photocraft", "dev:spindlecraft"] and
               all(isinstance(b, DevBuild) and b.dev for b in found) and
               [b.program for b in found] == [fig, photo, stencil] and [b.version for b in found] == [fig_v, photo_v, "0.1.0-nightly"],
               "the developer builds are the nightly versions ArtCraft Launcher unpacked, each the program in its own folder" +
@@ -2957,7 +2957,7 @@ def developer_builds_check(app, settle):
               "marked as installed for the whole computer, a record of the wrong shape, an unsafe id and a version that "
               "ends in a line break are not developer builds")
         check([(b.name, b.craft) for b in found] == [("FigCraft Nightly", "FigCraft"), ("PhotoCraft Nightly", "PhotoCraft"),
-                                                    ("stencilcraft Nightly", "")] and
+                                                    ("spindlecraft Nightly", "")] and
               found[1].badge == badge and found[0].badge is None,
               "a developer build is named after its app, or after its id when BetterIcon has no artwork for the app, and "
               "takes the picture beside its program")
@@ -2968,7 +2968,7 @@ def developer_builds_check(app, settle):
         # The home folder reached through a link: the launcher records where the program really is.
         linked = {b.id: b for b in developer_builds(alias)}
         photo_linked = linked.get("dev:photocraft")
-        check({"dev:figcraft", "dev:photocraft", "dev:stencilcraft"} <= set(linked) and
+        check({"dev:figcraft", "dev:photocraft", "dev:spindlecraft"} <= set(linked) and
               photo_linked.program == alias / "apps/photocraft/photocraft" and photo_linked.started == str(photo) and
               photo_linked.arguments == [part.format(root / "profiles/photocraft") for part in profile],
               "when the launcher's folder is reached through a link the same builds are found, each started by where the "
@@ -3056,7 +3056,7 @@ def developer_builds_check(app, settle):
         names = [t[0] for t in tiles]
         flagged = [t[0] for t in tiles if t[1]]
         check(names == merged and names == sorted(names, key=lambda n: (not n.startswith("ArtCraft Launcher"), n.casefold())) and
-              flagged == ["FigCraft Nightly", "PhotoCraft Nightly", "stencilcraft Nightly", "VectorCraft Nightly"] and
+              flagged == ["FigCraft Nightly", "PhotoCraft Nightly", "spindlecraft Nightly", "VectorCraft Nightly"] and
               app.catalog.entries[nightly.name].dev and app.catalog.entries[nightly.name].craft == "VectorCraft",
               "the Launcher shows the developer builds among the installed apps by name, and a nightly package's own menu "
               f"entry is one of them; tiles {names}, marked {flagged}")
@@ -3209,7 +3209,7 @@ def developer_builds_check(app, settle):
             script(pop, "send('launch', {id: 'dev:figcraft'}); true")
             check(wait(lambda: len(told) == 1) and told[0][0] == "Couldn't open FigCraft Nightly" and pop.win.get_visible() and
                   wait(lambda: script(pop, "model.apps.every(a => a.id !== 'dev:figcraft')")) and
-                  [b.id for b in app.dev_builds] == ["dev:photocraft", "dev:stencilcraft"],
+                  [b.id for b in app.dev_builds] == ["dev:photocraft", "dev:spindlecraft"],
                   "a developer build whose program is gone says so, leaves the Launcher and leaves the window open; "
                   f"told {told}")
             failing = tool("failing-nightly")
@@ -3226,10 +3226,10 @@ def developer_builds_check(app, settle):
         finally:
             teller.stop()
         # ArtCraft Launcher removes one while BetterIcon runs, then the last ones.
-        listed({name: good[name] for name in ("photocraft", "stencilcraft")})
+        listed({name: good[name] for name in ("photocraft", "spindlecraft")})
         pop.open()
         check(wait(lambda: pop.win.get_visible() and
-                   script(pop, "model.apps.filter(a => a.dev).map(a => a.name).join()") == "PhotoCraft Nightly,stencilcraft Nightly,VectorCraft Nightly", 15),
+                   script(pop, "model.apps.filter(a => a.dev).map(a => a.name).join()") == "PhotoCraft Nightly,spindlecraft Nightly,VectorCraft Nightly", 15),
               "opening the window shows the developer builds the launcher has now")
         # The launcher's list no longer has the Flatpak: its menu entry is all that is left to start it by.
         script(pop, f"send('launch', {{id: {json.dumps(nightly.name)}}}); true")
@@ -5190,6 +5190,58 @@ def core():
           "ArtCraft Launcher leads the app grid and the other apps follow by name")
     for file in extra:
         file.unlink()
+    # StencilCraft and FontCraft are apps, and so is a further app that ArtCraft Launcher's catalog names.
+    import catalog as catalog_module
+    import packs as packs_module
+    launcher = catalog_module.artcraft_catalog()
+    check(launcher == Path(os.environ["XDG_CACHE_HOME"]) / "artcraft-launcher/launcher-catalog.json" and
+          catalog_module.artcraft_apps() == [] and not catalog_module.EXTRA_APPS and
+          {"StencilCraft", "FontCraft"} <= set(catalog_module.CRAFT) and catalog_module.canonical("fontcraft Beta") == "FontCraft",
+          "StencilCraft and FontCraft are apps without ArtCraft Launcher, whose catalog is looked for in the private home's cache")
+    toml = ("[launcher]\nid = \"artcraft-launcher\"\nname = \"ArtCraft Launcher\"\n"
+            "[[apps]]\nid = \"photocraft\"\nname = \"PhotoCraft\"\n[apps.releases.stable]\nname = \"Not an app\"\n"
+            "[[apps]]\nid = \"paperinkcraft\"\nname = \"Paper Ink Craft\" # a further app\n[apps.details]\nname = \"Details\"\n"
+            "[[apps]]\nid = \"notes\"\nname = \"Notes\"\n[[apps]]\nid = \"escaped\"\nname = \"Odd\\\\Craft\"\n")
+    launcher.parent.mkdir(parents=True, exist_ok=True)
+    launcher.write_text(json.dumps({"catalog": toml, "signature": "-"}))
+    names = catalog_module.artcraft_apps()
+    catalog_module.use_apps(names)
+    entries = {name: photo.parent / (name.replace(" ", "") + "-any.desktop") for name in ("StencilCraft", "FontCraft", "Paper Ink Craft")}
+    for name, file in entries.items():
+        file.write_text("[Desktop Entry]\nType=Application\nName=" + name + "\nExec=/usr/bin/true\nIcon=applications-graphics\n")
+    found = Catalog()
+    found.discover()
+    crafts = sorted(e.craft for e in found.entries.values())
+    told = {}
+    real_run = packs_module.subprocess.run
+
+    def run(command, **kwargs):
+        told.update(kwargs.get("env") or {})
+        return real_run(command, **kwargs)
+    with patch.object(packs_module.subprocess, "run", run):
+        packs_module.Packs(payload, cat.data)
+    check(names == ["PhotoCraft", "Paper Ink Craft", "Notes"] and catalog_module.EXTRA_APPS == ["Paper Ink Craft"] and
+          catalog_module.APP_NAMES.get("PaperInkCraft") == "Paper Ink Craft" and
+          catalog_module.canonical("paper_ink-craft Dark") == "PaperInkCraft" and
+          crafts == ["FilmCraft", "FontCraft", "PaperInkCraft", "PhotoCraft", "StencilCraft"] and
+          told.get("BETTERICON_APPS") == "Paper Ink Craft",
+          "a further app in ArtCraft Launcher's catalog is an app found by its menu entry, and the catalog helper is told of "
+          f"it; names {names}, apps {crafts}")
+    launcher.unlink()
+    os.mkfifo(launcher)
+    piped = catalog_module.artcraft_apps()
+    launcher.unlink()
+    target = launcher.with_name("elsewhere.json")
+    target.write_text(json.dumps({"catalog": toml}))
+    launcher.symlink_to(target)
+    linked = catalog_module.artcraft_apps()
+    launcher.unlink()
+    target.unlink()
+    for file in entries.values():
+        file.unlink()
+    catalog_module.use_apps()
+    check(piped == [] and linked == [] and not catalog_module.EXTRA_APPS and "PaperInkCraft" not in catalog_module.CRAFT,
+          "a catalog that is a pipe or a link to another file gives no apps, and BetterIcon does not wait on it")
     packs = Packs(payload, cat.data)
     check(len(packs.builtin) == 48 and not (payload / "Packs").exists() and
           all(p.status == "Download" and not p.icons and not p.app_files for key, p in packs.builtin.items() if key != DEFAULT_ID),
@@ -6070,10 +6122,10 @@ def gui():
     check(wait(lambda: js("model.prefs.color==='sage' && model.prefs.variant==='auto' && model.prefs.theme==='System'")) and
           Catalog().prefs["theme"] == "System", "Match app theme and the theme button return to the system appearance")
     js("el('new').click();true")
-    check(wait(lambda: js("el('editor').open && el('assignments').children.length===116")) and js("""
+    check(wait(lambda: js("el('editor').open && el('assignments').children.length===118")) and js("""
         [...el('assignments').children].some(r => r.firstChild.textContent === '.psb (PhotoCraft)') &&
             [...el('assignments').children].filter(r => r.firstChild.textContent.includes('(')).length === 96"""),
-          "the pack editor lists 20 apps and 96 file formats with their apps")
+          "the pack editor lists 22 apps and 96 file formats with their apps")
     js("el('editor').close();true")
     check(wait(lambda: not pop.modal and js("!el('editor').open")), "closing the editor returns to Manage Icons")
     js("el('packs').click();el('packOptions').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));true")

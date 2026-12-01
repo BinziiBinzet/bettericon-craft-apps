@@ -147,7 +147,7 @@ namespace BetterIcon.Tray
             catch (Exception error) { if (!Expected(error)) throw; }
             name = name == null ? "" : name.Trim();
             if (name.Length > 0 && name.Length <= 80 && !name.Any(Char.IsControl)) return name;
-            return (application == "ArtCraftLauncher" ? "ArtCraft Launcher" : application == "CraftAnything" ? "Craft Anything" : application.Length > 0 ? application : id) + " Nightly";
+            return (application.Length > 0 ? AppNames.Display(application) : id) + " Nightly";
         }
         static string Program(string target)
         {

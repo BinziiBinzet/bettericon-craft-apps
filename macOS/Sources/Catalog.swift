@@ -20,47 +20,144 @@ func save<T: Encodable>(_ value: T, at url: URL) throws {
 }
 
 enum Craft {
-    static let names = [
-        "AniCraft", "ArtCraftLauncher", "CADCraft", "CraftAnything", "DeckCraft", "DesignCraft",
-        "EffectCraft", "FigCraft", "FilmCraft", "GridCraft", "LightCraft", "MailCraft", "MaterialCraft",
-        "PdfCraft", "PhotoCraft", "SolidCraft", "SoundCraft", "TextureCraft", "VectorCraft", "WordCraft",
+    /// The apps BetterIcon gives icons to, by the names lists show: the apps of ArtCraft Launcher's catalog, ArtCraft
+    /// Launcher itself, and FontCraft, which is no ArtCraft app but which BetterIcon also knows. `use` adds the further apps
+    /// ArtCraft Launcher's own catalog names. An app's key is its name without spaces, as packs, records and preferences
+    /// name it.
+    static let builtin = [
+        "AniCraft", "ArtCraft Launcher", "CADCraft", "Craft Anything", "DeckCraft", "DesignCraft", "EffectCraft",
+        "FigCraft", "FilmCraft", "FontCraft", "GridCraft", "LightCraft", "MailCraft", "MaterialCraft", "PdfCraft",
+        "PhotoCraft", "SolidCraft", "SoundCraft", "StencilCraft", "TextureCraft", "VectorCraft", "WordCraft",
     ]
-    static let matches: [(String, NSRegularExpression)] = names.map { name in
-        let pattern =
-            ["CraftAnything": "Craft[\\s_-]*Anything", "ArtCraftLauncher": "ArtCraft[\\s_-]*Launcher"][name]
-            ?? name
-        return (
-            name, try! NSRegularExpression(pattern: "^" + pattern + "(?:[\\s_.-].*)?$", options: .caseInsensitive)
-        )
+    /// The most further apps BetterIcon takes.
+    static let moreApps = 64
+    private struct App {
+        let key: String, name: String
+        /// A file of the app's art or an app named for it: the name's words with any spaces, underscores or hyphens
+        /// between them, then nothing or a separator and more, in any case.
+        let art: NSRegularExpression
+        /// The name, without its extension, of FileTypes art that draws every file type the app opens, listed or not:
+        /// ignoring case, ^<App>[ _.-]files$. It is the pack helper's rule (craftApp.files in Shared/packstore/catalog.go).
+        /// The space is a literal ASCII space: \s would also match the Unicode spaces the helper refuses.
+        let files: NSRegularExpression
     }
+    private static let lock = NSLock()
+    private static var apps = make(builtin)
+    private static var further: [String] = []
+    private static func make(_ names: [String]) -> [App] {
+        names.map { name in
+            let words = name.split(separator: " ").map { NSRegularExpression.escapedPattern(for: String($0)) }
+            return App(
+                key: name.replacingOccurrences(of: " ", with: ""), name: name,
+                art: try! NSRegularExpression(
+                    pattern: "^" + words.joined(separator: "[\\s_-]*") + "(?:[\\s_.-].*)?$", options: .caseInsensitive),
+                files: try! NSRegularExpression(
+                    pattern: "^" + words.joined(separator: "[ _-]*") + "[ _.-]files$", options: .caseInsensitive))
+        }
+    }
+    private static var current: [App] {
+        lock.lock()
+        defer { lock.unlock() }
+        return apps
+    }
+    /// The apps' keys, built-in ones first.
+    static var names: [String] { current.map(\.key) }
+    /// The names of the further apps, for the pack helper (BETTERICON_APPS).
+    static var furtherNames: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return further
+    }
+    private static let excluded = #"(?:^|[\W_])(uninstall|uninstaller|remove|setup|help|documentation)(?:[\W_]|$)"#
+    /// Sets the apps: the built-in ones, then each further name, as ArtCraft Launcher's catalog names them. A name of the
+    /// wrong form, one without "Craft", one with an excluded word and one that is already an app, ignoring case and
+    /// spaces, is left out, as is any name past the 64th. The form is up to four words of ASCII letters and digits, the
+    /// first starting with a letter, as ArtCraft names its apps; the pack helper checks the same. Returns whether the
+    /// apps changed.
+    @discardableResult static func use(_ names: [String]) -> Bool {
+        var seen = Set(builtin.map { $0.replacingOccurrences(of: " ", with: "").lowercased() })
+        var chosen: [String] = []
+        for name in names where chosen.count < moreApps && name.utf8.count <= 40 && name.contains("Craft") {
+            let key = name.replacingOccurrences(of: " ", with: "").lowercased()
+            guard name.range(of: #"^[A-Za-z][A-Za-z0-9]*(?: [A-Za-z0-9]+){0,3}$"#, options: .regularExpression) != nil,
+                name.range(of: excluded, options: [.regularExpression, .caseInsensitive]) == nil, seen.insert(key).inserted
+            else { continue }
+            chosen.append(name)
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        guard chosen != further else { return false }
+        further = chosen
+        apps = make(builtin + chosen)
+        return true
+    }
+    /// The key of the app a name names, or nil. When two apps' names match, as a name of one word would within a longer
+    /// one, the longer name wins.
     static func canonical(_ name: String) -> String? {
-        if name.range(
-            of: #"(?:^|[\W_])(uninstall|uninstaller|remove|setup|help|documentation)(?:[\W_]|$)"#,
-            options: [.regularExpression, .caseInsensitive]) != nil
-        {
+        if name.range(of: excluded, options: [.regularExpression, .caseInsensitive]) != nil {
             return nil
         }
         let range = NSRange(name.startIndex..., in: name)
-        return matches.first { $0.1.firstMatch(in: name, range: range) != nil }?.0
-    }
-    /// Each app's pattern for the name, without its extension, of FileTypes art that draws every file type the app opens,
-    /// listed or not: ignoring case, ^<App>[ _.-]files$, with ArtCraft[ _-]*Launcher and Craft[ _-]*Anything for the two
-    /// names artists may split. It is the pack helper's rule (allFilesNames in Shared/packstore/catalog.go). The space is a
-    /// literal ASCII space: \s would also match the Unicode spaces the helper refuses.
-    static let allFiles: [(String, NSRegularExpression)] = names.map { name in
-        let pattern = ["CraftAnything": "Craft[ _-]*Anything", "ArtCraftLauncher": "ArtCraft[ _-]*Launcher"][name] ?? name
-        return (name, try! NSRegularExpression(pattern: "^" + pattern + "[ _.-]files$", options: .caseInsensitive))
+        return current.filter { $0.art.firstMatch(in: name, range: range) != nil }.max { $0.key.count < $1.key.count }?.key
     }
     /// The app whose art for all of its files a FileTypes file name (without its extension) names explicitly, such as
     /// PhotoCraft-files, or nil. Only such art also draws the file types outside BetterIcon's list: art named for a
     /// format, such as PhotoCraft-PSD, stays with the app's listed formats.
     static func allFilesApp(_ stem: String) -> String? {
         let range = NSRange(stem.startIndex..., in: stem)
-        return allFiles.first { $0.1.firstMatch(in: stem, range: range) != nil }?.0
+        return current.filter { $0.files.firstMatch(in: stem, range: range) != nil }.max { $0.key.count < $1.key.count }?.key
     }
-    /// How lists name an app: ArtCraft Launcher and Craft Anything with their space, the others by their key.
+    /// How lists name an app, such as ArtCraft Launcher and Craft Anything with their space.
     static func displayName(_ craft: String) -> String {
-        ["ArtCraftLauncher": "ArtCraft Launcher", "CraftAnything": "Craft Anything"][craft] ?? craft
+        current.first { $0.key == craft }?.name ?? craft
+    }
+}
+
+/// ArtCraft Launcher keeps its signed catalog of ArtCraft's apps in its cache folder, as JSON that holds the catalog's
+/// TOML text. BetterIcon reads only the apps' names from it.
+enum ArtCraftCatalog {
+    static let largest = 8 * 1024 * 1024
+    static func defaultURL() -> URL? {
+        fm.urls(for: .cachesDirectory, in: .userDomainMask).first?.appendingPathComponent("ArtCraft Launcher/launcher-catalog.json")
+    }
+    /// The name of each app in the catalog's TOML, in its order: the name key of each [[apps]] table, a plain string.
+    /// Keys of the app's own tables, such as [apps.releases.stable], are not the app's.
+    static func appNames(_ text: String) -> [String] {
+        var names: [String] = [], current: String?, inside = false
+        for raw in text.split(separator: "\n", omittingEmptySubsequences: false).prefix(200_000) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("[") {
+                if let current { names.append(current) }
+                current = nil
+                inside = line == "[[apps]]"
+                continue
+            }
+            guard inside, current == nil,
+                let match = line.range(of: #"^name\s*=\s*"[^"\\]*"\s*(?:#.*)?$"#, options: .regularExpression)
+            else { continue }
+            let found = line[match]
+            if let open = found.firstIndex(of: "\""), let close = found[found.index(after: open)...].firstIndex(of: "\"") {
+                current = String(found[found.index(after: open)..<close])
+            }
+        }
+        if let current { names.append(current) }
+        return names
+    }
+    /// The names of the apps in ArtCraft Launcher's catalog, or none when there is none. It is another program's file: it
+    /// is opened without following a link or waiting on a pipe, and read no further than its limit, and whatever goes
+    /// wrong with it gives no names. Craft.use checks each name.
+    static func names(_ url: URL?) -> [String] {
+        guard let url else { return [] }
+        let descriptor = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else { return [] }
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        var status = stat()
+        guard fstat(descriptor, &status) == 0, (status.st_mode & S_IFMT) == S_IFREG, Int(status.st_size) <= largest,
+            let data = try? file.read(upToCount: largest + 1), data.count <= largest,
+            let document = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+            let text = document["catalog"] as? String
+        else { return [] }
+        return appNames(text)
     }
 }
 

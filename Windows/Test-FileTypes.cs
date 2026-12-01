@@ -116,7 +116,7 @@ static class FileTypeTests
                         check(started.Id == "Craft-Icons-Zach/HyGel" && saved().AppliedTheme == started.Id, "An upgraded installation keeps showing the pack it had chosen");
                         int[] before = Pixels(appArtwork[0]); {
                             themes.SelectedItem = appPacks.First(pack => pack.Id == "Craft-Icons-Zach/Pop"); LoadingTests.Wait(form);
-                            check(saved().Theme == "Craft-Icons-Zach/Pop" && saved().AppliedTheme == started.Id && Pixels(appArtwork[0]).SequenceEqual(before) && preview.Items.Count == 20,
+                            check(saved().Theme == "Craft-Icons-Zach/Pop" && saved().AppliedTheme == started.Id && Pixels(appArtwork[0]).SequenceEqual(before) && preview.Items.Count == 21,
                                 "Choosing an app pack previews it and leaves the Launcher on the applied pack");
                             ThemeEntry documents = filePacks.First(pack => pack.Id == "Craft-Icons-Komplett/Standard");
                             fileThemes.SelectedItem = documents;

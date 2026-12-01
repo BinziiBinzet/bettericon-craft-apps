@@ -140,6 +140,12 @@ try {
     $badApps = Run-Worker 'Reapply' -Extra @{ SkipApps = @('NotAnApp') }
     Assert (-not $badSkip.Success -and $badSkip.Error -ceq 'Invalid skip list.' -and -not $badApps.Success -and $badApps.Error -ceq 'Unknown ArtCraft app.' -and
         (Get-FileHash -LiteralPath $photoPath).Hash -ceq $linkHash -and (Get-FileHash -LiteralPath $manifest).Hash -ceq $manifestHash) 'The bridge rejects a malformed skip list'
+    # An elevated worker inherits none of the tray's environment, so each request names the further apps of ArtCraft
+    # Launcher's catalog. The worker knows those, and no others.
+    $furtherApps = Run-Worker 'ReapplyPreview' -Extra @{ SkipApps = @('PaperInkCraft'); Apps = @('Paper Ink Craft') }
+    $noFurther = Run-Worker 'ReapplyPreview' -Extra @{ SkipApps = @('PaperInkCraft') }
+    Assert ($furtherApps.Success -and -not $noFurther.Success -and $noFurther.Error -ceq 'Unknown ArtCraft app.' -and
+        (Get-FileHash -LiteralPath $photoPath).Hash -ceq $linkHash -and (Get-FileHash -LiteralPath $manifest).Hash -ceq $manifestHash) 'A worker knows the further apps its request names, and no others'
     # A shortcut MailCraft's own install adds after the last Apply, while that install runs, as the installer's log records it.
     $mailExe = Join-Path $root 'apps\MailCraft\mailcraft.exe'
     $null = [IO.Directory]::CreateDirectory((Split-Path $mailExe)); [IO.File]::Copy((Join-Path $env:WINDIR 'System32\notepad.exe'), $mailExe)

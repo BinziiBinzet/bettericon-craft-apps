@@ -935,7 +935,7 @@ import WebKit
             model.apps.every(a => a.name === 'PhotoCraft' ? !model.preview.some(p => p.image === a.image)
                 : a.image === model.preview.find(p => p.craft === a.craft).image)
             """
-        let untouched = try await js("model.preview.length === 20 && " + browsing)
+        let untouched = try await js("model.preview.length === 21 && " + browsing)
         try check(untouched as? Bool == true, "the Launcher does not show a pack that was only selected")
         let leading = try await js("model.preview.slice(0, 3).map(p => p.craft).join()") as? String
         try check(leading == "ArtCraftLauncher,AniCraft,CADCraft", "ArtCraft Launcher leads a pack's icons when the pack draws it")
@@ -1038,7 +1038,7 @@ import WebKit
             "document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));el('manageTab').click();el('packs').value='Craft-Icons-Zach/Cardboard';el('packs').dispatchEvent(new Event('change'));true"
         )
         try await until(
-            "model.pack.id==='Craft-Icons-Zach/Cardboard'&&!working&&el('preview').children.length===20")
+            "model.pack.id==='Craft-Icons-Zach/Cardboard'&&!working&&el('preview').children.length===21")
         try await until("[...el('preview').querySelectorAll('img')].every(i=>i.complete&&i.naturalWidth>0)")
         try check(true, "pack selection, keyboard search, and full-resolution preview")
         _ = try await js("el('names').click();true")
@@ -1147,12 +1147,12 @@ import WebKit
                 && ["#7f726d #42312c", "not colored"].contains(chrome?["scroll"] ?? ""),
             "the loading bars take Clay Dark's colors too, the button gray with an accent chunk that moves, or fades with Reduce Motion on, and the scroll bars take them where this WebKit can color them")
         _ = try await js("el('new').click();true")
-        try await until("el('editor').open&&el('assignments').children.length===116")
+        try await until("el('editor').open&&el('assignments').children.length===118")
         let fileRows = try await js("""
             [...el('assignments').children].some(r => r.firstChild.textContent === '.psb (PhotoCraft)') &&
                 [...el('assignments').children].filter(r => r.firstChild.textContent.includes('(')).length === 96
             """)
-        try check(fileRows as? Bool == true, "the pack editor lists 20 apps and 96 file formats with their apps")
+        try check(fileRows as? Bool == true, "the pack editor lists 22 apps and 96 file formats with their apps")
         _ = try await js("el('editor').close();true")
         try await until("!el('editor').open")
         try check(true, "personal editor lists all canonical ArtCraft apps")
@@ -3249,6 +3249,64 @@ import WebKit
     }
     /// Developer builds in the Launcher. The folder that stands in for ArtCraft Launcher's is the fixture's own, with
     /// small programs that write down how they were started.
+    /// StencilCraft and FontCraft are apps, and so is a further app that ArtCraft Launcher's catalog names.
+    static func artcraftAppChecks(root: URL) throws {
+        defer { Craft.use([]) }
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let cache = fm.urls(for: .cachesDirectory, in: .userDomainMask).first?.path ?? ""
+        try check(
+            ArtCraftCatalog.defaultURL()?.path == cache + "/ArtCraft Launcher/launcher-catalog.json"
+                && Craft.names.contains("StencilCraft") && Craft.names.contains("FontCraft") && Craft.furtherNames.isEmpty
+                && Craft.canonical("fontcraft Beta") == "FontCraft" && Craft.canonical("StencilCraft") == "StencilCraft"
+                && Craft.allFilesApp("StencilCraft-files") == "StencilCraft",
+            "StencilCraft and FontCraft are apps without ArtCraft Launcher, whose catalog is looked for in the account's caches")
+        let toml = """
+            [launcher]
+            id = "artcraft-launcher"
+            name = "ArtCraft Launcher"
+            [[apps]]
+            id = "photocraft"
+            name = "PhotoCraft"
+            [apps.releases.stable]
+            name = "Not an app"
+            [[apps]]
+            id = "paperinkcraft"
+            name = "Paper Ink Craft" # a further app
+            [apps.details]
+            name = "Details"
+            [[apps]]
+            id = "notes"
+            name = "Notes"
+            [[apps]]
+            id = "escaped"
+            name = "Odd\\\\Craft"
+
+            """
+        let file = root.appendingPathComponent("launcher-catalog.json")
+        try JSONSerialization.data(withJSONObject: ["catalog": toml, "signature": "-"]).write(to: file)
+        let names = ArtCraftCatalog.names(file)
+        let changed = Craft.use(names), again = Craft.use(names)
+        try check(
+            names == ["PhotoCraft", "Paper Ink Craft", "Notes"] && changed && !again && Craft.furtherNames == ["Paper Ink Craft"]
+                && Craft.names.last == "PaperInkCraft" && Craft.displayName("PaperInkCraft") == "Paper Ink Craft"
+                && Craft.canonical("paper_ink-craft Dark") == "PaperInkCraft" && Craft.allFilesApp("Paper Ink Craft_files") == "PaperInkCraft"
+                && Craft.canonical("Uninstall Paper Ink Craft") == nil,
+            "a further app in ArtCraft Launcher's catalog is an app, named as the catalog names it; names \(names)")
+        Craft.use(["ArtCraft", "Notes", "photocraft", "Stencil Craft", String(repeating: "A", count: 40) + "Craft"])
+        try check(
+            Craft.furtherNames == ["ArtCraft"] && Craft.canonical("ArtCraft Launcher") == "ArtCraftLauncher"
+                && Craft.canonical("ArtCraft") == "ArtCraft",
+            "a name of the wrong form, without Craft or already an app is left out, and the longer of two matching names wins")
+        Craft.use((0..<(Craft.moreApps + 10)).map { "Craft\($0)" })
+        try check(Craft.furtherNames.count == Craft.moreApps, "no more than \(Craft.moreApps) further apps are taken")
+        let piped = root.appendingPathComponent("piped.json"), linked = root.appendingPathComponent("linked.json")
+        guard mkfifo(piped.path, 0o600) == 0 else { throw Problem("the ArtCraft app checks could not make a pipe") }
+        try fm.createSymbolicLink(at: linked, withDestinationURL: file)
+        try check(
+            ArtCraftCatalog.names(piped).isEmpty && ArtCraftCatalog.names(linked).isEmpty
+                && ArtCraftCatalog.names(root.appendingPathComponent("missing.json")).isEmpty && ArtCraftCatalog.names(nil).isEmpty,
+            "a catalog that is a pipe, a link to another file or missing gives no apps, and BetterIcon does not wait on it")
+    }
     @MainActor static func developerBuildChecks(resources: URL, root given: URL) async throws {
         // The launcher records where a folder really is, so the checks name their own folder that way too.
         try fm.createDirectory(at: given, withIntermediateDirectories: true)
@@ -3296,7 +3354,7 @@ import WebKit
             try JSONSerialization.data(withJSONObject: ["apps": records]).write(to: builds.appendingPathComponent("installed.json"))
         }
         let photo = try nightly(builds, "photocraft", "PhotoCraft"), film = try nightly(builds, "filmcraft", "FilmCraft")
-        let stencil = try nightly(builds, "stencilcraft", "StencilCraft")
+        let stencil = try nightly(builds, "spindlecraft", "SpindleCraft")
         // Another path to the launcher's folder, through a link, and one that leads into the folder from outside.
         let alias = root.appendingPathComponent("builds-alias")
         try fm.createSymbolicLink(at: alias, withDestinationURL: builds)
@@ -3317,7 +3375,7 @@ import WebKit
         try fm.createSymbolicLink(at: linked, withDestinationURL: photo.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent())
         let good: [String: Any] = [
             "photocraft": record(photoVersion, "PortableZip", photo.path), "filmcraft": record(filmVersion, "PortableZip", film.path),
-            "stencilcraft": record("0.1.0-nightly", "PortableZip", stencil.path),
+            "spindlecraft": record("0.1.0-nightly", "PortableZip", stencil.path),
         ]
         let refused: [String: Any] = [
             "wordcraft": record(photoVersion, "PortableZip", wrongID.path), "gridcraft": record(photoVersion, "PortableZip", wrongProgram.path),
@@ -3335,15 +3393,15 @@ import WebKit
         try list(good.merging(refused) { first, _ in first })
         let found = DeveloperBuilds.find(builds)
         try check(
-            found.map(\.id) == ["filmcraft", "photocraft", "stencilcraft"] && found.map(\.program.path) == [film.path, photo.path, stencil.path]
+            found.map(\.id) == ["filmcraft", "photocraft", "spindlecraft"] && found.map(\.program.path) == [film.path, photo.path, stencil.path]
                 && found.map(\.version) == [filmVersion, photoVersion, "0.1.0-nightly"],
             "the developer builds are the nightly versions ArtCraft Launcher unpacked, each the app in its own folder; found \(found.map(\.id))")
         try check(
             found.count == 3,
             "an app with another bundle ID or another program, a stable version, another kind of package, an app recorded by a roundabout path, through a link or as another file, a link, a missing app, a copy marked as installed for the whole computer, an unsafe id and a version that ends in a line break are not developer builds")
         try check(
-            found.map(\.name) == ["FilmCraft Nightly", "PhotoCraft Nightly", "StencilCraft Nightly"]
-                && found.map(\.craft) == ["FilmCraft", "PhotoCraft", ""] && found.map(\.tileID) == ["dev:filmcraft", "dev:photocraft", "dev:stencilcraft"],
+            found.map(\.name) == ["FilmCraft Nightly", "PhotoCraft Nightly", "SpindleCraft Nightly"]
+                && found.map(\.craft) == ["FilmCraft", "PhotoCraft", ""] && found.map(\.tileID) == ["dev:filmcraft", "dev:photocraft", "dev:spindlecraft"],
             "a developer build takes its app's own name, and its app from the launcher's id")
         let profile = ["--launch-profile", "nightly-v1", "--profile-root"]
         try check(
@@ -3452,15 +3510,15 @@ import WebKit
         _ = await jsUntil(host, "model.apps.filter(a => a.dev).length === 3", 15)
         var rows = await tiles()
         try check(
-            names(rows) == ["FilmCraft Nightly", "PhotoCraft", "PhotoCraft Nightly", "StencilCraft Nightly"]
-                && names(rows, dev: true) == ["FilmCraft Nightly", "PhotoCraft Nightly", "StencilCraft Nightly"] && host.devBuilds.count == 3,
+            names(rows) == ["FilmCraft Nightly", "PhotoCraft", "PhotoCraft Nightly", "SpindleCraft Nightly"]
+                && names(rows, dev: true) == ["FilmCraft Nightly", "PhotoCraft Nightly", "SpindleCraft Nightly"] && host.devBuilds.count == 3,
             "the Launcher shows the developer builds among the installed apps, each by its name; tiles \(names(rows))")
         func row(_ name: String) -> [String: Any] { rows.first { $0["name"] as? String == name } ?? [:] }
-        let stencilArt = host.scheme.source(of: row("StencilCraft Nightly")["image"] as? String ?? "")
+        let stencilArt = host.scheme.source(of: row("SpindleCraft Nightly")["image"] as? String ?? "")
         try check(
             row("PhotoCraft Nightly")["image"] as? String == artLink(teal) && row("PhotoCraft")["image"] as? String == artLink(teal)
                 && row("FilmCraft Nightly")["image"] as? String == artLink(teal)
-                && stencilArt?.app == true && stencilArt?.url.lastPathComponent == "StencilCraft Nightly.app"
+                && stencilArt?.app == true && stencilArt?.url.lastPathComponent == "SpindleCraft Nightly.app"
                 && row("PhotoCraft Nightly")["hint"] as? String == "PhotoCraft Nightly\nDeveloper build " + photoVersion,
             "a developer build shows the applied pack's artwork for its app, its own icon when the pack has none for it, and its tile names its nightly version")
         let pills = await js(host, """
@@ -3488,7 +3546,7 @@ import WebKit
         func choose(_ item: NSMenuItem?) { if let item, let action = item.action { NSApp.sendAction(action, to: item.target, from: item) } }
         var menu = menuItems()
         try check(
-            menu.launch.map(\.title) == ["FilmCraft Nightly", "PhotoCraft (shared)", "PhotoCraft Nightly", "StencilCraft Nightly"]
+            menu.launch.map(\.title) == ["FilmCraft Nightly", "PhotoCraft (shared)", "PhotoCraft Nightly", "SpindleCraft Nightly"]
                 && menu.tag?.state == .on && menu.tag?.toolTip?.isEmpty == false
                 && menu.launch[2].toolTip == "Open this developer build, version \(photoVersion).",
             "the menu bar's launch menu lists the developer builds as the Launcher does, and the menu offers the dev tag, checked")
@@ -3532,7 +3590,7 @@ import WebKit
         menu = menuItems()
         try check(
             devBack && storedPrefs(install)?.devBuilds == true && shownStatus == "Developer builds are shown in the Launcher."
-                && menu.launch.map(\.title) == ["FilmCraft Nightly", "PhotoCraft (shared)", "PhotoCraft Nightly", "StencilCraft Nightly"]
+                && menu.launch.map(\.title) == ["FilmCraft Nightly", "PhotoCraft (shared)", "PhotoCraft Nightly", "SpindleCraft Nightly"]
                 && menu.tag?.isEnabled == true,
             "turning it on again brings the developer builds back where they were")
         func listing() -> [String] {
@@ -3563,7 +3621,7 @@ import WebKit
         rows = await tiles()
         let ownArt = host.scheme.source(of: row("PhotoCraft Nightly")["image"] as? String ?? "")
         try check(
-            names(rows, dev: true) == ["PhotoCraft Nightly", "StencilCraft Nightly"] && ownArt?.app == true
+            names(rows, dev: true) == ["PhotoCraft Nightly", "SpindleCraft Nightly"] && ownArt?.app == true
                 && ownArt?.url.lastPathComponent == "PhotoCraft Nightly.app",
             "opening the window shows the developer builds the launcher has now, each with its own icon while the original icons are in the Launcher")
         try list([:])
@@ -5780,6 +5838,7 @@ import WebKit
         try await part("superseded downloads") { try supersededChecks(resources: resources, root: out.appendingPathComponent("superseded")) }
         try await part("leftover downloads") { try await leftoverChecks(resources: resources, root: out.appendingPathComponent("leftover")) }
         try await part("launcher artwork") { try await gridChecks(resources: resources, root: out.appendingPathComponent("grid")) }
+        try await part("ArtCraft apps") { try artcraftAppChecks(root: out.appendingPathComponent("artcraft-apps")) }
         try await part("developer builds") {
             try await developerBuildChecks(resources: resources, root: out.appendingPathComponent("dev-builds"))
         }

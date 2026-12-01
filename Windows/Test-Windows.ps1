@@ -129,6 +129,26 @@ try {
     [Runtime.InteropServices.Marshal]::FinalReleaseComObject($brokenLink) | Out-Null
     [Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) | Out-Null
     Assert (@(Get-BetterIconApplication -ShortcutDirectory (Split-Path $broken -Parent)).Count -eq 0) 'Tray inventory excludes broken app shortcuts'
+    # StencilCraft and FontCraft are apps. The further apps come from BETTERICON_APPS, which the module reads as it loads,
+    # so a separate PowerShell loads it with the variable set.
+    $appProbe = Join-Path $testRoot 'app-names.ps1'
+    [IO.File]::WriteAllText($appProbe, @'
+param([string]$Module)
+$m = Import-Module $Module -Force -PassThru
+& $m { [pscustomobject]@{ Stencil = "$(Get-AppName 'StencilCraft')"; Font = "$(Get-AppName 'fontcraft Beta')"; Paper = "$(Get-AppName 'paper_ink-craft Dark')"
+    Display = Get-AppDisplayName 'paperinkcraft'; Files = Test-UnlistedFileArtName 'Paper Ink Craft_files' 'PaperInkCraft'; Launcher = "$(Get-AppName 'ArtCraft_Launcher')"
+    Art = "$(Get-AppName 'ArtCraft Beta')"; Uninstall = "$(Get-AppName 'Uninstall Paper Ink Craft')"; Apps = @($script:Applications) } } | ConvertTo-Json -Compress
+'@, [Text.UTF8Encoding]::new($false))
+    $windowsPowerShell = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $moduleFile = Join-Path $PSScriptRoot 'BetterIcon.Windows.psm1'
+    $env:BETTERICON_APPS = "Paper Ink Craft`nArtCraft`nNotes`nphotocraft`nStencil Craft`nUninstall Craft`n" + ('A' * 40) + 'Craft'
+    try { $further = & $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $appProbe -Module $moduleFile | ConvertFrom-Json }
+    finally { Remove-Item Env:BETTERICON_APPS -ErrorAction SilentlyContinue }
+    $builtin = & $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $appProbe -Module $moduleFile | ConvertFrom-Json
+    $builtinApps = 'PhotoCraft,VectorCraft,FilmCraft,LightCraft,PdfCraft,EffectCraft,AniCraft,DesignCraft,FigCraft,TextureCraft,MaterialCraft,SoundCraft,WordCraft,DeckCraft,CADCraft,GridCraft,CraftAnything,SolidCraft,MailCraft,ArtCraftLauncher,StencilCraft,FontCraft'
+    Assert ($builtin.Stencil -ceq 'StencilCraft' -and $builtin.Font -ceq 'FontCraft' -and $builtin.Paper -ceq '' -and (@($builtin.Apps) -join ',') -ceq $builtinApps -and
+        $further.Paper -ceq 'PaperInkCraft' -and $further.Display -ceq 'Paper Ink Craft' -and $further.Files -eq $true -and $further.Launcher -ceq 'ArtCraftLauncher' -and
+        $further.Art -ceq 'ArtCraft' -and $further.Uninstall -ceq '' -and (@($further.Apps) -join ',') -ceq ($builtinApps + ',PaperInkCraft,ArtCraft')) 'StencilCraft and FontCraft are apps, and so are the further apps BETTERICON_APPS names, checked as the tray checks them'
     foreach ($path in $paths) { $originals[$path] = Digest $path; $launch[$path] = [BetterIcon.Windows.ShellLink]::Read($path).LaunchFingerprint }
 
     $rejected = $false

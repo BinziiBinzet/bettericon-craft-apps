@@ -18,12 +18,12 @@ static class PackTests
         PackLibrary library = new PackLibrary(Path.Combine(state, "packs"));
         ThemeEntry[] omega = catalog.Themes.Where(t => t.Pack == "Craft-Icons-Zach").ToArray();
         check(omega.Length == 24 && omega.All(t => t.Author == "OmegaDarling" && t.ToString().Contains("OmegaDarling") && t.Id.StartsWith("Craft-Icons-Zach/")), "OmegaDarling credits are public while existing pack IDs stay stable");
-        check(catalog.Themes.Length == 47 && catalog.Themes.Sum(t => t.IconCount) == 442 && !catalog.Themes.Any(t => t.Name == "OilSlick"), "Twelve OmegaDarling app packs are present in the 47-theme catalog with 442 app icons");
+        check(catalog.Themes.Length == 47 && catalog.Themes.Sum(t => t.IconCount) == 454 && !catalog.Themes.Any(t => t.Name == "OilSlick"), "Twelve OmegaDarling app packs are present in the 47-theme catalog with 454 app icons");
         ThemeEntry[] komplett = catalog.Themes.Where(t => t.Pack == "Craft-Icons-Komplett").ToArray(), mike = catalog.Themes.Where(t => t.Pack == "Craft-Icons-Mike22").ToArray();
         check(komplett.Length == 5 && komplett.All(t => t.IconCount == 0 && t.Icons.Length == 0 && t.FileIconCount == 14 && t.AppFileIcons.Count == 14 && t.AppFileIcons.Values.All(File.Exists)),
             "Komplett's document artwork is file type artwork for the apps it draws");
         check(mike.Length == 3 && mike.All(t => t.IconCount == 15 && t.AppFileIcons.Count == 14 && t.AppFileIcons.ContainsKey("PhotoCraft") && t.AppFileIcons.Values.All(File.Exists))
-            && catalog.Themes.Count(t => t.HasFileIcons) == 20 && catalog.Themes.Sum(t => t.FileIconCount) == 1033,
+            && catalog.Themes.Count(t => t.HasFileIcons) == 20 && catalog.Themes.Sum(t => t.FileIconCount) == 1036,
             "A pack can carry app icons and file type artwork together");
         FileArtwork documents = ProjectFormat.Artwork(komplett[0]);
         check(documents.Tiles().Count == 14 && documents.Expanded().ContainsKey(".pdf") && documents.Expanded().ContainsKey(".docx") && documents.Expanded().ContainsKey(".pcraft") && !documents.Formats.Any(),
@@ -113,8 +113,107 @@ static class PackTests
         string launcherImport = Path.Combine(state, "Launcher import"); Directory.CreateDirectory(launcherImport); File.Copy(png, Path.Combine(launcherImport, "ArtCraft Launcher.png"));
         check(library.Import(launcherImport).Icons.Single().Application == "ArtCraftLauncher", "Launcher artwork imports with its spaced official app name");
         WebP(state, png, check);
+        ArtCraftAppChecks(root, source, state, png, catalog, check);
         ZipLimits(state, check);
         SvgTests.Run(root, source, check);
+    }
+    // BetterIcon 1.31.0's library records. That version reads them strictly: an app it does not know in Icons or
+    // UnlistedFileIcons, or a pack with neither app icons nor file icons, makes the whole library unreadable to it.
+    sealed class OldPack
+    {
+        public string Id { get; set; }
+        public string Revision { get; set; }
+        public string Name { get; set; }
+        public Dictionary<string, string> Icons { get; set; }
+        public Dictionary<string, string> FileIcons { get; set; }
+        public Dictionary<string, string> UnlistedFileIcons { get; set; }
+    }
+    sealed class OldLibrary
+    {
+        public int Schema { get; set; }
+        public List<OldPack> Packs { get; set; }
+        public List<OldPack> FileOnlyPacks { get; set; }
+        public List<string> HiddenBundled { get; set; }
+    }
+    // StencilCraft and FontCraft are apps, and so is a further app that ArtCraft Launcher's catalog names. A personal pack
+    // keeps the art of apps 1.31.0 does not know where that version does not look, so that version still reads the library.
+    static void ArtCraftAppChecks(string root, string source, string state, string png, Catalog catalog, Action<bool, string> check)
+    {
+        try {
+            check(PackLibrary.Applications.Length == 22 && PackLibrary.Applications.Contains("StencilCraft") && PackLibrary.Applications.Contains("FontCraft") && ArtCraftApps.Further.Length == 0
+                && AppNames.Match("fontcraft Beta") == "FontCraft" && AppNames.Match("StencilCraft") == "StencilCraft" && AppNames.Match("ArtCraft_Launcher") == "ArtCraftLauncher"
+                && PackLibrary.UnlistedFileArtName("StencilCraft-files", "StencilCraft") && !PackLibrary.UnlistedFileArtName("StencilCraft-files-v2", "StencilCraft")
+                && ArtCraftApps.DefaultCatalog() == Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ArtCraft Launcher", "launcher-catalog.json"),
+                "StencilCraft and FontCraft are apps without ArtCraft Launcher, whose catalog is looked for in the account's local app data");
+            ThemeEntry[] stencil = catalog.Themes.Where(t => t.Icons.Any(icon => icon.Application == "StencilCraft")).ToArray();
+            check(stencil.Length == 12 && stencil.All(t => t.Pack == "Craft-Icons-Zach") && catalog.Themes.Count(t => t.AppFileIcons != null && t.AppFileIcons.ContainsKey("StencilCraft")) == 3,
+                "Twelve OmegaDarling packs give StencilCraft its icon, and three give it file type art");
+            string toml = "[launcher]\nid = \"artcraft-launcher\"\nname = \"ArtCraft Launcher\"\n"
+                + "[[apps]]\nid = \"photocraft\"\nname = \"PhotoCraft\"\n[apps.releases.stable]\nname = \"Not an app\"\n"
+                + "[[apps]]\nid = \"paperinkcraft\"\nname = \"Paper Ink Craft\" # a further app\n[apps.details]\nname = \"Details\"\n"
+                + "[[apps]]\nid = \"notes\"\nname = \"Notes\"\n[[apps]]\nid = \"escaped\"\nname = \"Odd\\\\Craft\"\n";
+            string folder = Path.Combine(state, "ArtCraft Launcher"); Directory.CreateDirectory(folder);
+            string file = Path.Combine(folder, "launcher-catalog.json");
+            File.WriteAllText(file, new JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "catalog", toml }, { "signature", "-" } }), new UTF8Encoding(false));
+            List<string> names = ArtCraftApps.CatalogNames(file);
+            bool changed = ArtCraftApps.Use(names), again = ArtCraftApps.Use(names);
+            check(names.SequenceEqual(new[] { "PhotoCraft", "Paper Ink Craft", "Notes" }) && changed && !again && ArtCraftApps.Further.SequenceEqual(new[] { "Paper Ink Craft" })
+                && PackLibrary.Applications.Last() == "PaperInkCraft" && AppNames.Display("PaperInkCraft") == "Paper Ink Craft" && AppNames.Match("paper_ink-craft Dark") == "PaperInkCraft"
+                && PackLibrary.UnlistedFileArtName("Paper Ink Craft_files", "PaperInkCraft") && AppNames.Match("Uninstall Paper Ink Craft") == null
+                && Environment.GetEnvironmentVariable(ArtCraftApps.Variable) == "Paper Ink Craft",
+                "A further app in ArtCraft Launcher's catalog is an app, named as the catalog names it; names " + String.Join(", ", names));
+            ArtCraftApps.Use(new[] { "ArtCraft", "Notes", "photocraft", "Stencil Craft", "Uninstall Craft", new string('A', 40) + "Craft", "Ink  Craft", "Ink Craft " });
+            check(ArtCraftApps.Further.SequenceEqual(new[] { "ArtCraft" }) && AppNames.Match("ArtCraft Launcher") == "ArtCraftLauncher" && AppNames.Match("ArtCraft Beta") == "ArtCraft",
+                "A name of the wrong form, without Craft or already an app is left out, and the longer of two matching names wins");
+            ArtCraftApps.Use(Enumerable.Range(0, ArtCraftApps.MoreApps + 10).Select(n => "Craft" + n));
+            check(ArtCraftApps.Further.Length == ArtCraftApps.MoreApps, "No more than " + ArtCraftApps.MoreApps + " further apps are taken");
+            string large = Path.Combine(folder, "large.json");
+            using (FileStream stream = File.Create(large)) stream.SetLength(8L * 1024 * 1024 + 1);
+            string damaged = Path.Combine(folder, "damaged.json"); File.WriteAllText(damaged, "{\"catalog\": ");
+            // A symbolic link needs Developer Mode or the right to make one. Without them that case is left out.
+            string linked = Path.Combine(folder, "linked.json");
+            using (System.Diagnostics.Process link = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", "/d /c mklink \"" + linked + "\" \"" + file + "\" >nul 2>nul") { UseShellExecute = false, CreateNoWindow = true }))
+                link.WaitForExit();
+            bool isLink = File.Exists(linked) && (File.GetAttributes(linked) & FileAttributes.ReparsePoint) != 0;
+            if (!isLink) Console.WriteLine("  This account cannot make a symbolic link, so the catalog checks leave that case out.");
+            check(ArtCraftApps.CatalogNames(large).Count == 0 && ArtCraftApps.CatalogNames(damaged).Count == 0 && ArtCraftApps.CatalogNames(Path.Combine(folder, "missing.json")).Count == 0
+                && ArtCraftApps.CatalogNames(folder).Count == 0 && ArtCraftApps.CatalogNames(null).Count == 0 && (!isLink || ArtCraftApps.CatalogNames(linked).Count == 0),
+                "A catalog that is too large, damaged, missing, a folder or a link gives no apps");
+            ArtCraftApps.Use(names);
+            string appState = Path.Combine(state, "artcraft-apps");
+            PackLibrary library = new PackLibrary(Path.Combine(appState, "packs"));
+            ThemeEntry both = library.Save("Stencil mix", new Dictionary<string, string> { { "PhotoCraft", png }, { "StencilCraft", png }, { PackLibrary.UnlistedKey("PhotoCraft"), png }, { PackLibrary.UnlistedKey("StencilCraft"), png } }, null);
+            ThemeEntry paper = library.Save("Paper only", new Dictionary<string, string> { { "PaperInkCraft", png } }, null);
+            string text = File.ReadAllText(Path.Combine(library.Root, "library.json"), Encoding.UTF8);
+            OldLibrary old = new JavaScriptSerializer().Deserialize<OldLibrary>(text);
+            bool oldReads = old.Schema == 1 && old.Packs != null && old.FileOnlyPacks != null && old.HiddenBundled != null
+                && old.Packs.Concat(old.FileOnlyPacks).All(p => p.Icons != null && (p.Icons.Count > 0 || (p.FileIcons != null && p.FileIcons.Count > 0))
+                    && p.Icons.Keys.All(key => ArtCraftApps.Legacy.Contains(key)) && (p.UnlistedFileIcons == null || p.UnlistedFileIcons.Keys.All(key => ArtCraftApps.Legacy.Contains(key))));
+            check(oldReads && old.Packs.Count == 1 && old.Packs[0].Name == "Stencil mix" && old.Packs[0].Icons.Keys.SequenceEqual(new[] { "PhotoCraft" }) && old.FileOnlyPacks.Count == 0
+                && both.Icons.Select(icon => icon.Application).OrderBy(a => a, StringComparer.Ordinal).SequenceEqual(new[] { "PhotoCraft", "StencilCraft" })
+                && ProjectFormat.Artwork(both).Unlisted.Keys.OrderBy(a => a, StringComparer.Ordinal).SequenceEqual(new[] { "PhotoCraft", "StencilCraft" })
+                && paper.Icons.Single().Application == "PaperInkCraft" && text.Contains("\"MorePacks\":[{"),
+                "A personal pack keeps the art of apps BetterIcon 1.31.0 does not know where that version does not look, so it still reads the library");
+            // The tray tells its worker the further apps, and the worker finds their shortcuts and gives them their icons.
+            string links = Path.Combine(appState, "links"); Directory.CreateDirectory(links);
+            File.Copy(Path.Combine(root, "PhotoCraft.lnk"), Path.Combine(links, "Paper Ink Craft.lnk"));
+            File.Copy(Path.Combine(root, "PhotoCraft.lnk"), Path.Combine(links, "StencilCraft.lnk"));
+            WorkerClient worker = new WorkerClient(source, new FixtureConfig { ShortcutDirectory = new[] { links }, StateDirectory = appState });
+            WorkerReply found = worker.Run(new WorkerRequest { Action = "Catalog" }, false).GetAwaiter().GetResult();
+            WorkerReply planned = worker.Run(new WorkerRequest { Action = "Preview", Scope = "CurrentUser", Theme = paper.Id }, false).GetAwaiter().GetResult();
+            string[] apps = found.Catalog == null ? new string[0] : found.Catalog.Apps.Select(app => app.Application).OrderBy(a => a, StringComparer.Ordinal).ToArray();
+            check(apps.SequenceEqual(new[] { "PaperInkCraft", "StencilCraft" }) && planned.Plan != null
+                && planned.Plan.Count(item => item.Application == "PaperInkCraft" && item.Status == "Ready" && item.Icon == paper.Icons[0].Path) == 1,
+                "The worker finds the shortcuts of StencilCraft and of a further app the tray tells it of, and plans a pack's icon for it; apps " + String.Join(", ", apps));
+            ArtCraftApps.Use(new string[0]);
+            WorkerReply unknown = worker.Run(new WorkerRequest { Action = "Catalog" }, false).GetAwaiter().GetResult();
+            ThemeEntry[] reopened = new PackLibrary(library.Root).VisibleThemes(new ThemeEntry[0]);
+            check(unknown.Catalog != null && unknown.Catalog.Apps.Select(app => app.Application).SequenceEqual(new[] { "StencilCraft" })
+                && reopened.Length == 2 && reopened.Single(t => t.Name == "Stencil mix").Icons.Length == 2 && reopened.Single(t => t.Name == "Paper only").Icons.Length == 0
+                && String.IsNullOrEmpty(Environment.GetEnvironmentVariable(ArtCraftApps.Variable)),
+                "When the catalog no longer names an app, the worker leaves its shortcuts alone and the library keeps its art unused");
+        }
+        finally { ArtCraftApps.Use(new string[0]); }
     }
     // A ZIP import holds only the artwork it keeps, and counts the bytes its entries really inflate to, whatever sizes
     // they claim: .NET Framework does not hold an entry to its claimed size.
