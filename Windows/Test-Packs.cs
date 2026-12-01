@@ -17,13 +17,13 @@ static class PackTests
         string state = Path.Combine(root, "pack-tests-state"); Directory.CreateDirectory(state);
         PackLibrary library = new PackLibrary(Path.Combine(state, "packs"));
         ThemeEntry[] omega = catalog.Themes.Where(t => t.Pack == "Craft-Icons-Zach").ToArray();
-        check(omega.Length == 24 && omega.All(t => t.Author == "OmegaDarling" && t.ToString().Contains("OmegaDarling") && t.Id.StartsWith("Craft-Icons-Zach/")), "OmegaDarling credits are public while existing pack IDs stay stable");
-        check(catalog.Themes.Length == 47 && catalog.Themes.Sum(t => t.IconCount) == 454 && !catalog.Themes.Any(t => t.Name == "OilSlick"), "Twelve OmegaDarling app packs are present in the 47-theme catalog with 454 app icons");
+        check(omega.Length == 21 && omega.All(t => t.Author == "OmegaDarling" && t.ToString().Contains("OmegaDarling") && t.Id.StartsWith("Craft-Icons-Zach/")), "OmegaDarling credits are public while existing pack IDs stay stable");
+        check(catalog.Themes.Length == 44 && catalog.Themes.Sum(t => t.IconCount) == 433 && !catalog.Themes.Any(t => t.Name == "OilSlick"), "Eleven OmegaDarling app packs are present in the 44-theme catalog with 433 app icons");
         ThemeEntry[] komplett = catalog.Themes.Where(t => t.Pack == "Craft-Icons-Komplett").ToArray(), mike = catalog.Themes.Where(t => t.Pack == "Craft-Icons-Mike22").ToArray();
         check(komplett.Length == 5 && komplett.All(t => t.IconCount == 0 && t.Icons.Length == 0 && t.FileIconCount == 14 && t.AppFileIcons.Count == 14 && t.AppFileIcons.Values.All(File.Exists)),
             "Komplett's document artwork is file type artwork for the apps it draws");
         check(mike.Length == 3 && mike.All(t => t.IconCount == 15 && t.AppFileIcons.Count == 14 && t.AppFileIcons.ContainsKey("PhotoCraft") && t.AppFileIcons.Values.All(File.Exists))
-            && catalog.Themes.Count(t => t.HasFileIcons) == 20 && catalog.Themes.Sum(t => t.FileIconCount) == 1036,
+            && catalog.Themes.Count(t => t.HasFileIcons) == 18 && catalog.Themes.Sum(t => t.FileIconCount) == 996,
             "A pack can carry app icons and file type artwork together");
         FileArtwork documents = ProjectFormat.Artwork(komplett[0]);
         check(documents.Tiles().Count == 14 && documents.Expanded().ContainsKey(".pdf") && documents.Expanded().ContainsKey(".docx") && documents.Expanded().ContainsKey(".pcraft") && !documents.Formats.Any(),
@@ -146,8 +146,8 @@ static class PackTests
                 && ArtCraftApps.DefaultCatalog() == Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ArtCraft Launcher", "launcher-catalog.json"),
                 "StencilCraft and FontCraft are apps without ArtCraft Launcher, whose catalog is looked for in the account's local app data");
             ThemeEntry[] stencil = catalog.Themes.Where(t => t.Icons.Any(icon => icon.Application == "StencilCraft")).ToArray();
-            check(stencil.Length == 12 && stencil.All(t => t.Pack == "Craft-Icons-Zach") && catalog.Themes.Count(t => t.AppFileIcons != null && t.AppFileIcons.ContainsKey("StencilCraft")) == 3,
-                "Twelve OmegaDarling packs give StencilCraft its icon, and three give it file type art");
+            check(stencil.Length == 11 && stencil.All(t => t.Pack == "Craft-Icons-Zach") && catalog.Themes.Count(t => t.AppFileIcons != null && t.AppFileIcons.ContainsKey("StencilCraft")) == 1,
+                "Eleven OmegaDarling packs give StencilCraft its icon, and one gives it file type art");
             string toml = "[launcher]\nid = \"artcraft-launcher\"\nname = \"ArtCraft Launcher\"\n"
                 + "[[apps]]\nid = \"photocraft\"\nname = \"PhotoCraft\"\n[apps.releases.stable]\nname = \"Not an app\"\n"
                 + "[[apps]]\nid = \"paperinkcraft\"\nname = \"Paper Ink Craft\" # a further app\n[apps.details]\nname = \"Details\"\n"
