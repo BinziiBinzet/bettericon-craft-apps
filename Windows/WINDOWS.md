@@ -76,7 +76,7 @@ Under **Manage Icons**, choose an **App icon pack** for the launcher and shortcu
 
 In either picker or the tray's **Change icon theme** menu, **Download** means the pack is available to fetch, and **Downloaded** means it is cached on this computer. Packs are listed by author, then by name. ArtCraft Launcher leads the Launcher and each pack's icons.
 
-Rest the pointer on a pack to see a small preview beside its row. The preview shows the full set of a published app pack, starting with ArtCraft Launcher when available. In the file type list the strip shows the pack's file icons. The strips come with the installer. A pack added to the list later fetches its strip once and keeps it for offline browsing. Personal packs use their local artwork. Clicking the row or pressing Enter still selects the full pack.
+Rest the pointer on a pack to see a preview beside its row. Published app packs show their full set in a 240 × 240 square preview, with ArtCraft Launcher first when available. The file type list shows samples of the pack's file icons. The installer carries both previews. A pack added later fetches its preview once and keeps it for offline browsing. Personal packs use their local artwork. Click the row or press Enter to select a pack.
 
 Choosing a file type icon pack shows its artwork beside the app preview. Choose **Apply file icons...** to review which file types will change. **Restore file icons...** restores their previous icons. Both actions keep the program that opens each file.
 

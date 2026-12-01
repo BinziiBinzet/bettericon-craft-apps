@@ -18,9 +18,18 @@ namespace BetterIcon.Tray
 {
     sealed class PackPreviewStore
     {
-        const int Cell = 64, Gap = 6, MaxBytes = 64 * 1024;
-        sealed class Entry { public string File, Hash, Revision; public int Length, Count; public bool Online; }
-        readonly string source, directory, cache, refreshedIndex;
+        const int Cell = 64, Gap = 6, MaxBytes = 64 * 1024, LargeMaxBytes = 256 * 1024;
+        const string LargeAppFolder = "LargeApps", LargeAppSuffix = "/LargeApps";
+        static readonly Size LargeAppSize = new Size(240, 240);
+        sealed class Entry
+        {
+            public string File, Hash, Revision, CompactHash;
+            public int Length;
+            public Size Size;
+            public bool Online;
+            public string RelativePath { get { return CompactHash == null ? File : LargeAppFolder + "/" + File; } }
+        }
+        readonly string source, directory, cache, refreshedIndex, refreshedLargeIndex;
         volatile Lazy<Dictionary<string, Entry>> catalog;
         readonly Action<Uri, string, int, CancellationToken> fetch;
 
@@ -30,6 +39,7 @@ namespace BetterIcon.Tray
             directory = Path.GetFullPath(Path.Combine(windows, "..", "PackPreviews"));
             cache = Path.Combine(state, "pack-previews");
             refreshedIndex = Path.Combine(state, "pack-catalog", "previews.tsv");
+            refreshedLargeIndex = Path.Combine(state, "pack-catalog", "large-app-previews.tsv");
             Refresh();
             fetch = download ?? Download;
         }
@@ -38,31 +48,46 @@ namespace BetterIcon.Tray
         {
             var result = new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
             var seed = File.ReadAllText(Path.Combine(source, "PreviewArtworkRevision.txt")).Trim();
-            AddEntries(result, File.ReadAllLines(Path.Combine(directory, "catalog.tsv")), seed, false);
-            if (File.Exists(refreshedIndex)) {
-                try {
-                    var lines = File.ReadAllLines(refreshedIndex);
-                    if (lines.Length > 1) {
-                        var merged = new Dictionary<string, Entry>(result, StringComparer.OrdinalIgnoreCase);
-                        AddEntries(merged, lines.Skip(1), lines[0], true);
-                        return merged;
-                    }
-                } catch (IOException) {} catch (InvalidDataException) {}
-            }
-            return result;
+            AddEntries(result, File.ReadAllLines(Path.Combine(directory, "catalog.tsv")), seed, false, false);
+            result = IncludeIndex(result, Path.Combine(directory, LargeAppFolder, "catalog.tsv"), seed, true);
+            result = IncludeIndex(result, refreshedIndex, null, false);
+            return IncludeIndex(result, refreshedLargeIndex, null, true);
         }
-        static void AddEntries(Dictionary<string, Entry> result, IEnumerable<string> lines, string revision, bool online)
+        static Dictionary<string, Entry> IncludeIndex(Dictionary<string, Entry> current, string path, string seed, bool large)
+        {
+            if (!File.Exists(path)) return current;
+            try {
+                string[] lines = File.ReadAllLines(path);
+                bool online = seed == null;
+                if (online && lines.Length < 2) return current;
+                var merged = new Dictionary<string, Entry>(current, StringComparer.OrdinalIgnoreCase);
+                AddEntries(merged, online ? lines.Skip(1) : lines, online ? lines[0] : seed, online, large);
+                return merged;
+            } catch (IOException) { return current; }
+              catch (InvalidDataException) { return current; }
+        }
+        static void AddEntries(Dictionary<string, Entry> result, IEnumerable<string> lines, string revision, bool online, bool large)
         {
             if (!Regex.IsMatch(revision, @"\A[0-9a-f]{40}\z")) throw new InvalidDataException("Invalid preview revision.");
             foreach (string line in lines) {
                 string[] f = line.Split('\t');
                 int length;
                 if (f.Length != 5 || !Regex.IsMatch(f[1], @"\A[A-Za-z0-9-]+\.webp\z") ||
-                    !Regex.IsMatch(f[2], @"\A[0-9a-f]{64}\z") || !Int32.TryParse(f[3], out length) || length <= 0 || length > MaxBytes)
+                    !Regex.IsMatch(f[2], @"\A[0-9a-f]{64}\z") || !Int32.TryParse(f[3], out length) || length <= 0 ||
+                    length > (large ? LargeMaxBytes : MaxBytes))
                     throw new InvalidDataException("Invalid hover preview catalog.");
-                int count = f[4].Split(',').Length;
-                if (count > 3 || f[4].Length == 0) throw new InvalidDataException("Invalid preview icon count.");
-                result[f[0]] = new Entry { File = f[1], Hash = f[2], Length = length, Count = count, Revision = revision, Online = online };
+                var entry = new Entry { File = f[1], Hash = f[2], Length = length, Revision = revision, Online = online };
+                if (large) {
+                    if (!Regex.IsMatch(f[4], @"\A[0-9a-f]{64}\z")) throw new InvalidDataException("Invalid compact preview checksum.");
+                    entry.CompactHash = f[4];
+                    entry.Size = LargeAppSize;
+                    result[f[0] + LargeAppSuffix] = entry;
+                } else {
+                    int count = f[4].Split(',').Length;
+                    if (count > 3 || f[4].Length == 0) throw new InvalidDataException("Invalid preview icon count.");
+                    entry.Size = new Size(count * (Cell + Gap) - Gap, Cell);
+                    result[f[0]] = entry;
+                }
             }
         }
         static byte[] Verified(string path, Entry entry)
@@ -97,22 +122,37 @@ namespace BetterIcon.Tray
         public Bitmap Decoded(ThemeEntry theme, bool fileList)
         {
             if (theme == null || theme.IsDefault || theme.Managed) return null;
-            try { Entry entry; return Listed(theme, fileList, out entry) ? Remembered(entry.Hash) : null; }
+            try {
+                Entry compact, large;
+                return Listed(theme, fileList, out compact, out large) ? Remembered((large ?? compact).Hash) : null;
+            }
             catch (Exception) { return null; }
         }
         // The artwork in a pack's FileTypes folder has a strip of its own. A pack of file artwork alone has one strip.
-        bool Listed(ThemeEntry theme, bool fileList, out Entry entry)
+        bool Listed(ThemeEntry theme, bool fileList, out Entry compact, out Entry large)
         {
-            return fileList
-                ? catalog.Value.TryGetValue(theme.Id + "/FileTypes", out entry) || (theme.IconCount == 0 && catalog.Value.TryGetValue(theme.Id, out entry))
-                : catalog.Value.TryGetValue(theme.Id, out entry);
+            var entries = catalog.Value;
+            compact = large = null;
+            if (fileList)
+                return entries.TryGetValue(theme.Id + "/FileTypes", out compact) || (theme.IconCount == 0 && entries.TryGetValue(theme.Id, out compact));
+            if (!entries.TryGetValue(theme.Id, out compact)) return false;
+            Entry candidate;
+            // A compact checksum ties both sizes to the same artwork even across refresh revisions.
+            if (entries.TryGetValue(theme.Id + LargeAppSuffix, out candidate) && candidate.CompactHash == compact.Hash)
+                large = candidate;
+            return true;
         }
         // A strip that was shown, kept by its SHA-256: browsing back over its row needs no file read or decode. Strips read
         // for rows the pointer only passed over are not kept.
         public void Keep(ThemeEntry theme, bool fileList, Bitmap shown)
         {
             if (theme == null || theme.IsDefault || theme.Managed || shown == null) return;
-            try { Entry entry; if (Listed(theme, fileList, out entry)) Remember(entry.Hash, shown); }
+            try {
+                Entry compact, large;
+                if (!Listed(theme, fileList, out compact, out large)) return;
+                Entry entry = large != null && large.Size == shown.Size ? large : compact;
+                if (entry.Size == shown.Size) Remember(entry.Hash, shown);
+            }
             catch (Exception error) { Trace.WriteLine("BetterIcon hover preview: " + error.Message); }
         }
         const int KeptStrips = 48;
@@ -140,10 +180,10 @@ namespace BetterIcon.Tray
             ThreadPool.QueueUserWorkItem(delegate {
                 try {
                     Entry entry = catalog.Value.Values.FirstOrDefault(item => !item.Online);
-                    byte[] bytes = entry == null ? null : Verified(Path.Combine(directory, entry.File), entry);
+                    byte[] bytes = entry == null ? null : Verified(Path.Combine(directory, entry.RelativePath), entry);
                     if (bytes == null) return;
                     SvgArtwork.RegisterEmbeddedAssemblies();
-                    using (DecodeWebP(bytes, entry.Count * (Cell + Gap) - Gap)) { }
+                    using (DecodeWebP(bytes, entry.Size)) { }
                 }
                 catch (Exception error) { Trace.WriteLine("BetterIcon preview warm-up: " + error.Message); }
             });
@@ -153,17 +193,31 @@ namespace BetterIcon.Tray
             token.ThrowIfCancellationRequested();
             if (theme == null || theme.IsDefault) return null;
             if (theme.Managed) return LocalPreview(theme, token, fileList);
-            Entry entry;
-            if (!Listed(theme, fileList, out entry)) return theme.NeedsDownload ? null : LocalPreview(theme, token, fileList);
+            Entry compact, large;
+            if (!Listed(theme, fileList, out compact, out large)) return theme.NeedsDownload ? null : LocalPreview(theme, token, fileList);
+            if (large != null) {
+                try {
+                    Bitmap image = ReadEntry(large, token, fetchAllowed);
+                    if (image != null || !fetchAllowed) return image;
+                } catch (OperationCanceledException) { throw; }
+                  catch (Exception error) {
+                    Trace.WriteLine("BetterIcon large app preview: " + error.Message);
+                    if (!fetchAllowed) return null;
+                }
+            }
+            return ReadEntry(compact, token, fetchAllowed);
+        }
+        Bitmap ReadEntry(Entry entry, CancellationToken token, bool fetchAllowed)
+        {
             Bitmap strip = Remembered(entry.Hash);
             if (strip != null) return strip;
-            string bundled = Path.Combine(directory, entry.File), cached = Path.Combine(cache, entry.Hash + ".webp");
+            string bundled = Path.Combine(directory, entry.RelativePath), cached = Path.Combine(cache, entry.Hash + ".webp");
             byte[] bytes = Verified(bundled, entry) ?? Verified(cached, entry);
             if (bytes == null) {
                 if (!fetchAllowed) return null;
                 if (!entry.Online && !File.Exists(Path.Combine(source, "OnDemand.tsv"))) return null;
                 const string raw = "https://raw.githubusercontent.com/BinziiBinzet/bettericon-craft-apps/";
-                string relative = "/PackPreviews/" + entry.File;
+                string relative = "/PackPreviews/" + entry.RelativePath;
                 var uri = new Uri(raw + entry.Revision + relative);
                 PackLibrary.RegularPath(cache); Directory.CreateDirectory(cache);
                 string part = Path.Combine(cache, Guid.NewGuid().ToString("N") + ".part");
@@ -186,7 +240,7 @@ namespace BetterIcon.Tray
             }
             token.ThrowIfCancellationRequested();
             SvgArtwork.RegisterEmbeddedAssemblies();
-            return DecodeWebP(bytes, entry.Count * (Cell + Gap) - Gap);
+            return DecodeWebP(bytes, entry.Size);
         }
         static void Download(Uri uri, string destination, int length, CancellationToken token)
         {
@@ -234,12 +288,12 @@ namespace BetterIcon.Tray
         }
         // The embedded assembly resolver is registered before the JIT enters this method.
         [MethodImpl(MethodImplOptions.NoInlining)]
-        static Bitmap DecodeWebP(byte[] bytes, int width)
+        static Bitmap DecodeWebP(byte[] bytes, Size size)
         {
             using (var input = new MemoryStream(bytes, false))
             using (var decoded = new SixLabors.ImageSharp.Formats.Webp.WebpDecoder().Decode(SixLabors.ImageSharp.Configuration.Default, input, CancellationToken.None))
             using (var png = new MemoryStream()) {
-                if (decoded.Width != width || decoded.Height != Cell || decoded.Frames.Count != 1) throw new InvalidDataException("Unexpected preview dimensions.");
+                if (decoded.Width != size.Width || decoded.Height != size.Height || decoded.Frames.Count != 1) throw new InvalidDataException("Unexpected preview dimensions.");
                 decoded.Save(png, new SixLabors.ImageSharp.Formats.Png.PngEncoder());
                 png.Position = 0;
                 using (var image = new Bitmap(png)) return new Bitmap(image);
@@ -372,6 +426,8 @@ namespace BetterIcon.Tray
                 float scale;
                 using (var g = owner.CreateGraphics()) scale = g.DpiX / 96f;
                 int pad = Math.Max(4, (int)Math.Round(6 * scale));
+                Rectangle work = Screen.FromRectangle(anchor).WorkingArea;
+                scale = Math.Min(scale, Math.Min((work.Width - 2f * pad) / art.Width, (work.Height - 2f * pad) / art.Height));
                 content = new Rectangle(pad, pad, (int)Math.Round(art.Width * scale), (int)Math.Round(art.Height * scale));
                 ClientSize = new Size(content.Right + pad, content.Bottom + pad);
                 // Form.Show enters WinForms activation handling and dismisses an open

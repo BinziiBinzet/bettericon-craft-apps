@@ -164,6 +164,15 @@ class PackPreviewTests(unittest.TestCase):
             self.assertEqual(preview.size, (204, 64))
         self.assertEqual(after[file_pack], before[file_pack])
         self.assertEqual(after[PACK + "/FileTypes"], before[PACK + "/FileTypes"])
+        large_dir = self.previews / "LargeApps"
+        with (large_dir / "catalog.tsv").open(encoding="utf-8", newline="") as stream:
+            large, = list(csv.reader(stream, delimiter="\t"))
+        self.assertEqual(large[0], PACK)
+        self.assertEqual(large[4], after[PACK][1])
+        with Image.open(large_dir / large[1]) as preview:
+            self.assertEqual(preview.size, (240, 240))
+            pixels = preview.convert("RGBA").getcolors(preview.width * preview.height)
+        self.assertEqual({pixel for _, pixel in pixels if pixel[3] == 255}, set(colours))
 
     def test_pale_app_sets_have_a_dark_preview_backing(self):
         pale = (221, 226, 239, 255)
