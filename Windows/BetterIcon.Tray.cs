@@ -172,6 +172,8 @@ namespace BetterIcon.Tray
         public string Reason { get; set; }
         public string OriginalHash { get; set; }
         public string Change { get; set; }
+        // In a preview of both scopes: CurrentUser or AllUsers. Otherwise empty, and the request's scope is meant.
+        public string Scope { get; set; }
     }
     public sealed class ResultItem
     {
@@ -219,6 +221,10 @@ namespace BetterIcon.Tray
         // Fixture mode only: files that stand for a running installer and for the installer's log.
         public string InstallerBusyFile { get; set; }
         public string InstallerLogFile { get; set; }
+        // Fixture mode only: the folders that stand for the shared Desktop and Start menu and for the shared records, in a
+        // preview of both scopes.
+        public string[] SharedShortcutDirectory { get; set; }
+        public string SharedStateDirectory { get; set; }
     }
     // What Setup's optional downloads page offers from the pack lists: packs not on this computer yet, and their sizes.
     public sealed class SetupStatus
@@ -250,6 +256,8 @@ namespace BetterIcon.Tray
         public PlanItem[] Plan { get; set; }
         public ResultItem[] Results { get; set; }
         public string StateHash { get; set; }
+        // After a restore preview of both scopes: the shared records' hash, as StateHash is the user's own.
+        public string SharedStateHash { get; set; }
         public PackUpdateCheck PackCheck { get; set; }
         public AppEntry[] Apps { get; set; }
         // After RemoveSupersededPacks: how many copies of downloaded packs, left by earlier updates, were removed.
@@ -269,6 +277,10 @@ namespace BetterIcon.Tray
         // ArtCraft Launcher's catalog of apps for a fixture, or none: a fixture never reads this account's.
         public string ArtCraftCatalog { get; set; }
         public string StateDirectory { get; set; }
+        // The folders that stand in for the shared Desktop and Start menu, and the folder for their records. Without both,
+        // a fixture has no shared shortcuts: Everywhere then covers the fixture's own shortcuts only.
+        public string[] SharedShortcutDirectory { get; set; }
+        public string SharedStateDirectory { get; set; }
         public bool KeepOpenForAutomation { get; set; }
         public bool AutomaticPackChecks { get; set; }
         // Background checks after app updates run in fixture mode only when this is set.
@@ -337,6 +349,7 @@ namespace BetterIcon.Tray
         {
             if (fixture != null) {
                 request.ShortcutDirectory = fixture.ShortcutDirectory; request.StateDirectory = fixture.StateDirectory;
+                request.SharedShortcutDirectory = fixture.SharedShortcutDirectory; request.SharedStateDirectory = fixture.SharedStateDirectory;
                 request.InstallerBusyFile = fixture.InstallerBusyFile; request.InstallerLogFile = fixture.InstallerLogFile;
             }
             request.PackDirectory = Path.Combine(fixture == null ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BetterIcon-Craft Apps") : fixture.StateDirectory, "packs");
@@ -1504,7 +1517,7 @@ namespace BetterIcon.Tray
             chooseAppIcon.Enabled = PackLibrary.Applications.Contains(target.Application);
             chooseAppIcon.ToolTipText = "Choose an SVG, PNG or ICO for " + target.Application + ". Built-in packs are saved as a personal copy.";
             restoreIconDefault.Enabled = catalog.Apps.Any(app => app.Application == target.Application && app.CanRestoreDefault);
-            restoreIconDefault.ToolTipText = restoreIconDefault.Enabled ? "Restore only " + target.Application + ". Choose current user or all users before reviewing the shortcuts." : "No BetterIcon backup or existing default to restore for this app.";
+            restoreIconDefault.ToolTipText = restoreIconDefault.Enabled ? "Restore only " + target.Application + ". Choose everywhere, current user or all users before reviewing the shortcuts." : "No BetterIcon backup or existing default to restore for this app.";
             Point anchor = point ?? new Point(item.Bounds.Left + item.Bounds.Width / 2, item.Bounds.Bottom);
             iconMenu.Show(grid, anchor);
         }
@@ -1638,26 +1651,84 @@ namespace BetterIcon.Tray
             try {
                 await WaitForReconcile();
                 WorkerReply preview = await worker.Run(new WorkerRequest { Action = "Preview", Theme = theme, Scope = scope }, false);
+                // Everywhere previews both scopes in one list, each row with its scope. Each scope is then written on its own.
+                PlanItem[] own = preview.Plan.Where(p => scope == "CurrentUser" || (scope == "Both" && p.Scope != "AllUsers")).ToArray();
+                PlanItem[] shared = preview.Plan.Where(p => scope == "AllUsers" || (scope == "Both" && p.Scope == "AllUsers")).ToArray();
                 // A shortcut someone changed outside BetterIcon is listed as Changed and left as it is.
-                int count = preview.Plan.Count(p => p.Status == "Ready" && !ChangedOutside(p.Change));
-                string note = "Apply " + selected + " to " + count + " shortcut(s) in " + (scope == "AllUsers" ? "the shared Desktop and Start menu" : "your Desktop and Start menu, including matching taskbar pins") + (fixtureLog != null ? " (test shortcuts only)" : "") + ". Original shortcuts are backed up.\r\n" +
-                    (scope == "AllUsers" ? "Windows will request administrator access. " : "") + "Missing or ambiguous artwork is skipped.";
-                if (!Review("Review icon changes", note, preview.Plan.Select(p => new[] { p.Status == "Ready" && ChangedOutside(p.Change) ? "Changed" : p.Status, p.Shortcut, p.Reason }), count > 0, "Apply theme")) { status.Text = "Cancelled. No icons changed."; return; }
+                Func<PlanItem, bool> ready = p => p.Status == "Ready" && !ChangedOutside(p.Change);
+                Func<PlanItem, string> listed = p => p.Status == "Ready" && ChangedOutside(p.Change) ? "Changed" : p.Status;
+                int ownCount = own.Count(ready), sharedCount = shared.Count(ready), count = ownCount + sharedCount;
+                string test = fixtureLog != null ? " (test shortcuts only)" : "";
+                Func<int, string> some = number => number == 0 ? "none" : number.ToString();
+                string where = scope == "AllUsers" ? "in the shared Desktop and Start menu" + test
+                    : scope == "CurrentUser" ? "in your Desktop and Start menu, including matching taskbar pins" + test
+                    : "everywhere" + test + ": " + some(ownCount) + " in your Desktop and Start menu, including matching taskbar pins, and " + some(sharedCount) + " in the shared Desktop and Start menu";
+                string note = "Apply " + selected + " to " + count + " shortcut(s) " + where + ". Original shortcuts are backed up.\r\n" +
+                    (scope == "AllUsers" ? "Windows will request administrator access. " : sharedCount > 0 ? "Windows will request administrator access for the shared shortcuts. " : "") + "Missing or ambiguous artwork is skipped.";
+                if (!Review("Review icon changes", note, preview.Plan.Select(p => new[] { listed(p), p.Shortcut, p.Reason }), count > 0, "Apply theme")) { status.Text = "Cancelled. No icons changed."; return; }
                 status.Text = "Applying theme...";
-                bool elevated = scope == "AllUsers" && !IsAdministrator();
-                WorkerReply result = await worker.Run(new WorkerRequest { Action = "Apply", Theme = theme, Scope = scope, ExpectedPlan = preview.Plan }, elevated);
-                // The Launcher adopts a pack once Windows has accepted it for at least one shortcut.
-                if (result.Results.Any(r => r.Status == "Applied" || r.Status == "Unchanged")) RememberAppliedTheme(selected);
-                ForgetReapplyItems(scope, result.Results, "Applied", "Unchanged");
-                RememberOwnWrites(result.Results, false);
-                if (scope == "AllUsers") SharedScopeChanged();
-                RememberRestoredShortcuts(result.Results, false); refresh = true;
-                if (!elevated) fresh = result.Apps;
-                ShowResults(result.Results, "Theme applied");
+                var results = new List<ResultItem>();
+                string summary = null;
+                Action<string, ResultItem[]> written = (half, rows) => {
+                    // The Launcher adopts a pack once Windows has accepted it for at least one shortcut.
+                    if (rows.Any(r => r.Status == "Applied" || r.Status == "Unchanged")) RememberAppliedTheme(selected);
+                    ForgetReapplyItems(half, rows, "Applied", "Unchanged");
+                    RememberOwnWrites(rows, false);
+                    RememberRestoredShortcuts(rows, false);
+                    results.AddRange(rows); refresh = true;
+                };
+                // The user's own shortcuts first: they need no administrator, and stay changed if Windows' request is declined.
+                // A scope with nothing ready is not written: its rows go to the results as the preview listed them.
+                if (scope == "CurrentUser" || ownCount > 0) {
+                    WorkerReply result = await worker.Run(new WorkerRequest { Action = "Apply", Theme = theme, Scope = "CurrentUser", ExpectedPlan = own }, false);
+                    written("CurrentUser", result.Results); fresh = result.Apps;
+                }
+                else results.AddRange(own.Select(p => new ResultItem { Shortcut = p.Shortcut, Status = listed(p), Message = p.Reason }));
+                if (scope == "AllUsers" || sharedCount > 0) {
+                    bool elevated = fixtureSettings == null && !IsAdministrator();
+                    try {
+                        WorkerReply result = await RunShared(new WorkerRequest { Action = "Apply", Theme = theme, Scope = "AllUsers", ExpectedPlan = shared },
+                            () => shared.Select(p => new ResultItem { Shortcut = p.Shortcut, Status = ready(p) ? "Applied" : listed(p), Message = ready(p) ? "" : p.Reason, Scope = "AllUsers" }).ToArray());
+                        written("AllUsers", result.Results); SharedScopeChanged();
+                        // An elevated worker may run under another account: the catalog is read again.
+                        fresh = elevated ? null : result.Apps ?? fresh;
+                    }
+                    catch (Exception error) {
+                        // With the user's own shortcuts already changed, a declined or failed request is one line of the results.
+                        if (scope != "Both" || ownCount == 0) throw;
+                        summary = SharedFailure(error, "Only your own shortcuts changed.");
+                        results.AddRange(shared.Select(p => new ResultItem { Shortcut = p.Shortcut, Status = ready(p) ? "Not changed" : listed(p), Message = ready(p) ? SharedReason(error) : p.Reason }));
+                    }
+                }
+                else results.AddRange(shared.Select(p => new ResultItem { Shortcut = p.Shortcut, Status = listed(p), Message = p.Reason }));
+                ShowResults(results.ToArray(), "Theme applied", summary);
             }
             catch (Exception error) { Report(error); }
             finally { SetBusy(false, null); }
             if (refresh) await RefreshAfterChange(fresh);
+        }
+        // The shared half of an Apply or a Restore: elevated unless BetterIcon itself runs as an administrator. Fixture mode
+        // never starts an elevated helper and never writes shared shortcuts: the probe stands in for Windows' answer, "Allow"
+        // reporting the rows as done and anything else ("Cancel" is the default) as a declined request.
+        async Task<WorkerReply> RunShared(WorkerRequest request, Func<ResultItem[]> allowed)
+        {
+            if (fixtureSettings != null) {
+                TraceFixture("Elevation requested");
+                if (fixtureSettings.ElevationProbe != "Allow") throw new System.ComponentModel.Win32Exception(1223);
+                return new WorkerReply { Success = true, Results = allowed() };
+            }
+            return await worker.Run(request, !IsAdministrator());
+        }
+        static bool Declined(Exception error)
+        {
+            System.ComponentModel.Win32Exception native = error as System.ComponentModel.Win32Exception;
+            return native != null && native.NativeErrorCode == 1223;
+        }
+        static string SharedReason(Exception error) { return Declined(error) ? "Administrator request cancelled." : error.Message; }
+        // What Everywhere says when only the user's own half went through.
+        static string SharedFailure(Exception error, string done)
+        {
+            return Declined(error) ? "Administrator request cancelled. " + done : "The shared shortcuts were not changed: " + error.Message + " " + done;
         }
         // Keep successful per-shortcut defaults visible in the launcher across restarts.
         // A later successful pack application replaces only the affected overrides.
@@ -1703,7 +1774,7 @@ namespace BetterIcon.Tray
                 if (preview.Results.Length == 0) {
                     // A pin can have its own backup even if the Start shortcut is already at the default.
                     if (application != null && catalog != null) {
-                        AppEntry[] matches = catalog.Apps.Where(app => app.Application == application && app.Scope == scope).ToArray();
+                        AppEntry[] matches = catalog.Apps.Where(app => app.Application == application && (scope == "Both" || app.Scope == scope)).ToArray();
                         if (!matches.Any(app => app.RestoreAvailable) && matches.Any(app => app.UsingDefaultIcon)) {
                             RememberRestoredShortcuts(matches.Where(app => app.UsingDefaultIcon).Select(app => new ResultItem { Shortcut = app.Shortcut, Status = "Restored" }).ToArray(), true);
                             RenderSelection();
@@ -1716,27 +1787,55 @@ namespace BetterIcon.Tray
                     status.Text = "No BetterIcon changes to restore" + (application == null ? "" : " for " + application) + " in these locations.";
                     return;
                 }
-                string note = "Restore " + (application == null ? "all original ArtCraft shortcuts" : "only " + application + " shortcuts") + " in " + (scope == "AllUsers" ? "shared locations (administrator access required)." : "your locations.") + (fixtureLog != null ? " Test shortcuts only." : "") + "\r\nLater user edits and app updates are preserved. Backups and icon files remain available for recovery.";
+                // Everywhere previews both scopes in one list, each row with its scope. Each scope is then restored on its own.
+                ResultItem[] own = preview.Results.Where(r => scope == "CurrentUser" || (scope == "Both" && r.Scope != "AllUsers")).ToArray();
+                ResultItem[] shared = preview.Results.Where(r => scope == "AllUsers" || (scope == "Both" && r.Scope == "AllUsers")).ToArray();
+                string where = scope == "AllUsers" ? "shared locations (administrator access required)." : scope == "CurrentUser" ? "your locations."
+                    : "your locations and the shared locations" + (shared.Length > 0 ? " (administrator access required for the shared ones)." : ".");
+                string note = "Restore " + (application == null ? "all original ArtCraft shortcuts" : "only " + application + " shortcuts") + " in " + where + (fixtureLog != null ? " Test shortcuts only." : "") + "\r\nLater user edits and app updates are preserved. Backups and icon files remain available for recovery.";
                 if (!Review("Review restoration", note, preview.Results.Select(r => new[] { r.Status, r.Shortcut, r.Message }), true, "Restore original icons")) { status.Text = "Cancelled. No icons changed."; return; }
                 status.Text = "Restoring original icons...";
-                bool elevated = scope == "AllUsers" && !IsAdministrator();
-                WorkerReply result = await worker.Run(new WorkerRequest { Action = "Restore", Scope = scope, Application = application, ExpectedStateHash = preview.StateHash }, elevated);
-                if (application == null && result.Results.Any(r => r.Status == "Restored")) RememberAppliedTheme(null);
-                ForgetReapplyItems(scope, result.Results, "Restored");
-                RememberOwnWrites(result.Results, false);
-                if (scope == "AllUsers") SharedScopeChanged();
-                RememberRestoredShortcuts(result.Results, true); refresh = true;
-                if (!elevated) fresh = result.Apps;
-                ShowResults(result.Results, "Original icons restored");
+                var results = new List<ResultItem>();
+                string summary = null;
+                Action<string, ResultItem[]> written = (half, rows) => {
+                    if (application == null && rows.Any(r => r.Status == "Restored")) RememberAppliedTheme(null);
+                    ForgetReapplyItems(half, rows, "Restored");
+                    RememberOwnWrites(rows, false);
+                    RememberRestoredShortcuts(rows, true);
+                    results.AddRange(rows); refresh = true;
+                };
+                // The user's own shortcuts first: they need no administrator, and stay restored if Windows' request is declined.
+                if (scope == "CurrentUser" || own.Length > 0) {
+                    WorkerReply result = await worker.Run(new WorkerRequest { Action = "Restore", Scope = "CurrentUser", Application = application, ExpectedStateHash = preview.StateHash }, false);
+                    written("CurrentUser", result.Results); fresh = result.Apps;
+                }
+                if (scope == "AllUsers" || shared.Length > 0) {
+                    bool elevated = fixtureSettings == null && !IsAdministrator();
+                    try {
+                        WorkerReply result = await RunShared(new WorkerRequest { Action = "Restore", Scope = "AllUsers", Application = application, ExpectedStateHash = scope == "Both" ? preview.SharedStateHash : preview.StateHash },
+                            () => shared.Select(r => new ResultItem { Shortcut = r.Shortcut, Status = "Restored", Message = "", Scope = "AllUsers" }).ToArray());
+                        written("AllUsers", result.Results); SharedScopeChanged();
+                        // An elevated worker may run under another account: the catalog is read again.
+                        fresh = elevated ? null : result.Apps ?? fresh;
+                    }
+                    catch (Exception error) {
+                        // With the user's own shortcuts already restored, a declined or failed request is one line of the results.
+                        if (scope != "Both" || own.Length == 0) throw;
+                        summary = SharedFailure(error, "Only your own shortcuts were restored.");
+                        results.AddRange(shared.Select(r => new ResultItem { Shortcut = r.Shortcut, Status = "Not changed", Message = SharedReason(error) }));
+                    }
+                }
+                ShowResults(results.ToArray(), "Original icons restored", summary);
             }
             catch (Exception error) { Report(error); }
             finally { SetBusy(false, null); }
             if (refresh) await RefreshAfterChange(fresh);
         }
-        void ShowResults(ResultItem[] results, string success)
+        // summary: what the status line and the results say instead of the count, when one scope of two did not go through.
+        void ShowResults(ResultItem[] results, string success, string summary = null)
         {
             int failed = results.Count(r => r.Status != "Applied" && r.Status != "Unchanged" && r.Status != "Restored");
-            status.Text = failed == 0 ? success + ". " + results.Length + " shortcut(s)." : "Finished with " + failed + " skipped or failed shortcut(s).";
+            status.Text = summary ?? (failed == 0 ? success + ". " + results.Length + " shortcut(s)." : "Finished with " + failed + " skipped or failed shortcut(s).");
             Review("Operation results", status.Text, results.Select(r => new[] { r.Status, r.Shortcut, r.Message }), true, "Done");
         }
         void Report(Exception error)

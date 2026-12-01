@@ -21,42 +21,53 @@ namespace BetterIcon.Tray
     public sealed class ShortcutScopeDialog : Form
     {
         public string SelectedScope { get; private set; }
-        public ShortcutScopeDialog(bool restoring, string application)
+        // own and shared: how many ArtCraft shortcuts BetterIcon lists in the user's own and in the shared Desktop and Start
+        // menu, or -1 where it has no list yet. ArtCraft's installers put theirs in the shared ones, so Everywhere, which
+        // covers both, is the choice Enter takes.
+        public ShortcutScopeDialog(bool restoring, string application, int own = -1, int shared = -1)
         {
             Text = restoring ? "Restore icon locations" : "Apply icon locations";
             Name = "ShortcutScopeDialog"; Font = new Font("Segoe UI", 10F);
             StartPosition = FormStartPosition.CenterParent; FormBorderStyle = FormBorderStyle.FixedDialog;
             MinimizeBox = MaximizeBox = false; ShowInTaskbar = false;
-            ClientSize = new Size(620, 250); MinimumSize = new Size(620, 250);
+            ClientSize = new Size(620, 340); MinimumSize = new Size(620, 340);
             AutoSize = true; AutoSizeMode = AutoSizeMode.GrowAndShrink;
             string app = AppNames.Display(application);
             string action = restoring ? "restore" : "apply";
-            TableLayoutPanel layout = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1, RowCount = 4, Padding = new Padding(20) };
-            for (int row = 0; row < 4; row++) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            bool counted = own >= 0 && shared >= 0;
+            TableLayoutPanel layout = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1, RowCount = 5, Padding = new Padding(20) };
+            for (int row = 0; row < 5; row++) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             Label question = new Label { Text = "Where would you like to " + action + (String.IsNullOrEmpty(app) ? " icons?" : " " + app + " icons?"), AutoSize = true, Dock = DockStyle.Top, Margin = new Padding(0, 0, 0, 16) };
             layout.Controls.Add(question, 0, 0);
+            Button both = Choice("Everywhere", "Your own shortcuts and the shared ones", "Both", counted ? own + shared : -1);
+            both.Dock = DockStyle.Top; both.Margin = new Padding(0, 0, 0, 16); both.Tag = "PrimaryAction";
+            layout.Controls.Add(both, 0, 1);
             TableLayoutPanel choices = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
             choices.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50)); choices.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-            Button current = Choice("Current user", "Desktop, Start menu and taskbar pins", "CurrentUser");
-            Button all = Choice("All users", "Shared Desktop and Start menu", "AllUsers");
+            Button current = Choice("Current user", "Desktop, Start menu and taskbar pins", "CurrentUser", counted ? own : -1);
+            Button all = Choice("All users", "Shared Desktop and Start menu", "AllUsers", counted ? shared : -1);
             current.Margin = new Padding(0, 0, 8, 0); all.Margin = new Padding(8, 0, 0, 0);
-            choices.Controls.Add(current, 0, 0); choices.Controls.Add(all, 1, 0); layout.Controls.Add(choices, 0, 1);
-            Label admin = new Label { Name = "AdministratorNotice", Text = "All users requires administrator privileges.", AutoSize = true, Dock = DockStyle.Top, Margin = new Padding(0, 14, 0, 16) };
-            layout.Controls.Add(admin, 0, 2);
+            choices.Controls.Add(current, 0, 0); choices.Controls.Add(all, 1, 0); layout.Controls.Add(choices, 0, 2);
+            Label admin = new Label { Name = "AdministratorNotice", Text = "Changing shared shortcuts requires administrator privileges.", AutoSize = true, Dock = DockStyle.Top, Margin = new Padding(0, 14, 0, 16) };
+            layout.Controls.Add(admin, 0, 3);
             FlowLayoutPanel buttons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, FlowDirection = FlowDirection.RightToLeft, Margin = Padding.Empty };
             Button cancel = new Button { Text = "Cancel", Name = "CancelScope", DialogResult = DialogResult.Cancel, AutoSize = true, MinimumSize = new Size(100, 34), Margin = Padding.Empty };
-            buttons.Controls.Add(cancel); layout.Controls.Add(buttons, 0, 3); Controls.Add(layout);
+            buttons.Controls.Add(cancel); layout.Controls.Add(buttons, 0, 4); Controls.Add(layout);
             ToolTip tips = new ToolTip(); Disposed += delegate { tips.Dispose(); };
+            tips.SetToolTip(both, "Your own shortcuts and the ones everyone on this PC shares. Windows asks for administrator access when a shared shortcut changes. You see the list next.");
             tips.SetToolTip(current, "Only your own shortcuts: your Desktop, Start menu and taskbar pins. You see the list next.");
             tips.SetToolTip(all, "The shortcuts everyone on this PC shares. Windows asks for administrator access. You see the list next.");
             tips.SetToolTip(cancel, "Close without changing any icons.");
-            CancelButton = cancel; AcceptButton = current;
+            CancelButton = cancel; AcceptButton = both;
         }
-        Button Choice(string title, string detail, string scope)
+        // "No shortcuts found", "1 shortcut found" or "14 shortcuts found".
+        public static string Found(int count) { return (count == 0 ? "No shortcuts" : count == 1 ? "1 shortcut" : count + " shortcuts") + " found"; }
+        Button Choice(string title, string detail, string scope, int count)
         {
-            Button button = new Button { Text = title + "\r\n" + detail, Name = scope + "Choice", AccessibleName = title,
-                AutoSize = true, Dock = DockStyle.Fill, MinimumSize = new Size(0, 78), Padding = new Padding(10), DialogResult = DialogResult.OK };
+            Button button = new Button { Text = title + "\r\n" + detail + (count < 0 ? "" : "\r\n" + Found(count)), Name = scope + "Choice", AccessibleName = title,
+                AutoSize = true, Dock = DockStyle.Fill, MinimumSize = new Size(0, count < 0 ? 78 : 98), Padding = new Padding(10), DialogResult = DialogResult.OK };
             if (scope == "AllUsers") button.AccessibleDescription = "Shared shortcuts for everyone on this computer. Requires administrator privileges.";
+            if (scope == "Both") button.AccessibleDescription = "Your own shortcuts and the shared shortcuts for everyone on this computer. Shared shortcuts require administrator privileges.";
             button.Click += delegate { SelectedScope = scope; };
             return button;
         }
@@ -367,7 +378,13 @@ namespace BetterIcon.Tray
             iconMenu.Close();
             bool wasEnabled = trayMenu.Enabled; trayMenu.Enabled = false;
             try {
-                using (ShortcutScopeDialog dialog = new ShortcutScopeDialog(restoring, application)) {
+                // The shortcuts Manage Icons lists, by where they are. Taskbar pins come on top of the user's own.
+                int own = -1, shared = -1;
+                if (catalog != null && catalog.Apps != null) {
+                    AppEntry[] listed = catalog.Apps.Where(entry => !entry.DeveloperBuild && !String.IsNullOrEmpty(entry.Shortcut) && (application == null || entry.Application == application)).ToArray();
+                    shared = listed.Count(entry => entry.Scope == "AllUsers"); own = listed.Length - shared;
+                }
+                using (ShortcutScopeDialog dialog = new ShortcutScopeDialog(restoring, application, own, shared)) {
                     dialog.Icon = Icon; ApplyDialogAppearance(dialog);
                     return dialog.ShowDialog(this) == DialogResult.OK ? dialog.SelectedScope : null;
                 }

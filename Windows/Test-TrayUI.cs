@@ -1588,6 +1588,7 @@ static class TrayTests
             CheckContextRestore(root, args[1], json);
             DevBuildTests.Run(root, args[1], json, Check);
             ShortcutScopeTests.Run(root, args[1], json, Check);
+            ShortcutScopeTests.Everywhere(root, args[1], json, Check);
             CheckButtonRows();
             FileTypeTests.Run(root, args[1], json, Check);
             ReapplyTests.Run(root, args[1], json, Check);

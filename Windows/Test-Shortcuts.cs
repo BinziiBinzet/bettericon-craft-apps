@@ -36,7 +36,13 @@ static class ShortcutScopeTests
         }
         if (!selected) throw new Exception("The shortcut-location dialog did not open.");
     }
-    static void Operation(LauncherForm form, string action, string scope, bool confirm, Action<ShortcutScopeDialog> inspect, Action<Form> review)
+    // The rows of a review or results list: status, shortcut, details.
+    static string[][] Rows(Form dialog)
+    {
+        return Children(dialog).OfType<ListView>().Single().Items.Cast<ListViewItem>().Select(item => item.SubItems.Cast<ListViewItem.ListViewSubItem>().Select(cell => cell.Text).ToArray()).ToArray();
+    }
+    static string Labels(Form dialog) { return String.Join(" ", Children(dialog).OfType<Label>().Select(label => label.Text)); }
+    static void Operation(LauncherForm form, string action, string scope, bool confirm, Action<ShortcutScopeDialog> inspect, Action<Form> review, Action<Form> results = null)
     {
         Exception failure = null; int prompts = 0;
         DateTime deadline = DateTime.UtcNow.AddSeconds(45);
@@ -56,7 +62,7 @@ static class ShortcutScopeTests
                         if (review != null) review(dialog);
                         dialog.DialogResult = confirm ? DialogResult.OK : DialogResult.Cancel;
                     }
-                    else if (dialog.Text == "Operation results") dialog.DialogResult = DialogResult.OK;
+                    else if (dialog.Text == "Operation results") { if (results != null) results(dialog); dialog.DialogResult = DialogResult.OK; }
                     else throw new Exception("Unexpected dialog: " + dialog.Text + " " + String.Join(" ", Children(dialog).OfType<Label>().Select(label => label.Text)));
                 }
                 catch (Exception error) { failure = error; if (dialog != null) dialog.DialogResult = DialogResult.Cancel; }
@@ -107,6 +113,10 @@ static class ShortcutScopeTests
                         Button all = dialog.Controls.Find("AllUsersChoice", true).OfType<Button>().Single();
                         check(dialog.SelectedScope == null && dialog.CancelButton != null && notice.Text.Contains("requires administrator privileges") && all.AccessibleDescription.Contains("administrator privileges"),
                             "The " + (inspected == 1 ? "Apply" : "Restore") + " prompt starts unchosen and clearly explains administrator privileges for all users");
+                        Button both = dialog.Controls.Find("BothChoice", true).OfType<Button>().Single(), current = dialog.Controls.Find("CurrentUserChoice", true).OfType<Button>().Single();
+                        check(dialog.AcceptButton == both && both.Text.StartsWith("Everywhere") && both.AccessibleDescription.Contains("administrator privileges") &&
+                            both.Text.EndsWith("2 shortcuts found") && current.Text.EndsWith("2 shortcuts found") && all.Text.EndsWith("No shortcuts found"),
+                            "The " + (inspected == 1 ? "Apply" : "Restore") + " prompt offers Everywhere as the choice Enter takes, and each choice says how many shortcuts it found");
                         string problem = (string)typeof(TrayTests).GetMethod("SettingsLayoutProblem", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, new object[] { dialog });
                         check(problem == null, "The location prompt fits its native controls at the shipping display DPI" + (problem == null ? "" : ": " + problem));
                         check(!((ContextMenuStrip)field("trayMenu")).Enabled && !IsWindowEnabled(form.Handle), "The location prompt owns input while its native parent and tray commands are unavailable");
@@ -159,6 +169,21 @@ static class ShortcutScopeTests
                     Preferences afterRestore = json.Deserialize<Preferences>(File.ReadAllText(preferencesPath));
                     check(afterRestore.AppliedTheme == ThemeEntry.DefaultThemeId && afterRestore.AppliedArtwork == null, "Restoring every default returns the Launcher to the original icons");
                     check(!((bool)field("busy")) && ((ContextMenuStrip)field("trayMenu")).Enabled && IsWindowEnabled(form.Handle), "Completed and canceled scope operations restore normal launcher and tray input");
+                    // Everywhere, in a fixture that names no shared folders: the user's own shortcuts, and no administrator request.
+                    int everywhereReviews = 0;
+                    Operation(form, "ApplyTheme", "Both", true, null, dialog => {
+                        string text = Labels(dialog);
+                        everywhereReviews++; check(text.Contains("2 shortcut(s) everywhere") && text.Contains("2 in your Desktop and Start menu") && text.Contains("none in the shared Desktop and Start menu") && !text.Contains("administrator access"),
+                            "Everywhere reviews both locations and names no administrator request when no shared shortcut would change");
+                    });
+                    check(everywhereReviews == 1 && !File.ReadAllBytes(photo).SequenceEqual(originalPhoto) && !File.ReadAllBytes(film).SequenceEqual(originalFilm) && ReapplyTests.ExactEvents(state, "Elevation requested") == 0,
+                        "Everywhere applies to the user's own shortcuts without an administrator request where there are no shared ones");
+                    Operation(form, "RestoreIcons", "Both", true, null, dialog => {
+                        string text = Labels(dialog);
+                        check(text.Contains("your locations and the shared locations.") && !text.Contains("administrator access required"), "Everywhere restoration names no administrator request when no shared shortcut has a backup");
+                    });
+                    check(File.ReadAllBytes(photo).SequenceEqual(originalPhoto) && File.ReadAllBytes(film).SequenceEqual(originalFilm) && ReapplyTests.ExactEvents(state, "Elevation requested") == 0,
+                        "Everywhere restoration returns the user's own shortcuts byte-for-byte without an administrator request");
                     ComboBox themes = (ComboBox)field("themes"); themes.SelectedIndex = 0; LoadingTests.Wait(form);
                     byte[] defaultBefore = File.ReadAllBytes(preferencesPath);
                     SelectScope(() => ((Button)field("apply")).PerformClick(), null);
@@ -171,6 +196,69 @@ static class ShortcutScopeTests
         }
     }
     static string EncodingText(byte[] bytes) { return System.Text.Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF'); }
+    // Everywhere with shared shortcuts. Disposable folders stand in for the shared Desktop and Start menu, and the fixture's
+    // elevation probe for Windows' answer: nothing here is elevated or reaches a real shared shortcut.
+    public static void Everywhere(string root, string source, JavaScriptSerializer json, Action<bool, string> check)
+    {
+        string links = Path.Combine(root, "everywhere-links"), shared = Path.Combine(root, "everywhere-shared"), state = Path.Combine(root, "everywhere-state"), sharedState = Path.Combine(root, "everywhere-shared-state");
+        foreach (string folder in new[] { links, shared, state, sharedState }) Directory.CreateDirectory(folder);
+        string photo = Path.Combine(links, "PhotoCraft.lnk"), film = Path.Combine(links, "FilmCraft.lnk"), word = Path.Combine(shared, "WordCraft.lnk");
+        foreach (string link in new[] { photo, film, word }) File.Copy(Path.Combine(root, "PhotoCraft.lnk"), link);
+        byte[] originalPhoto = File.ReadAllBytes(photo), originalFilm = File.ReadAllBytes(film), originalWord = File.ReadAllBytes(word);
+        File.WriteAllText(Path.Combine(state, "tray-preferences.json"), json.Serialize(new Preferences { Theme = "Craft-Icons-Zach/Satin", IconSize = 48, Hotkey = new HotkeySettings { Enabled = false } }));
+        // The dialog's own counts, apart from any window.
+        using (ShortcutScopeDialog counted = new ShortcutScopeDialog(false, null, 2, 14))
+        using (ShortcutScopeDialog uncounted = new ShortcutScopeDialog(true, "PhotoCraft")) {
+            Func<ShortcutScopeDialog, string, string> text = (dialog, name) => dialog.Controls.Find(name + "Choice", true).OfType<Button>().Single().Text;
+            check(text(counted, "Both").EndsWith("16 shortcuts found") && text(counted, "CurrentUser").EndsWith("2 shortcuts found") && text(counted, "AllUsers").EndsWith("14 shortcuts found") &&
+                ShortcutScopeDialog.Found(1) == "1 shortcut found" && ShortcutScopeDialog.Found(0) == "No shortcuts found", "Each location choice says how many shortcuts BetterIcon found there");
+            check(!text(uncounted, "Both").Contains("found") && !text(uncounted, "CurrentUser").Contains("found") && !text(uncounted, "AllUsers").Contains("found") &&
+                uncounted.AcceptButton == uncounted.Controls.Find("BothChoice", true).Single(), "Without a list of shortcuts the choices show no counts, and Everywhere is still the choice Enter takes");
+        }
+        FixtureConfig fixture = new FixtureConfig { ShortcutDirectory = new[] { links }, StateDirectory = state, SharedShortcutDirectory = new[] { shared }, SharedStateDirectory = sharedState, KeepOpenForAutomation = true };
+        ReapplyTests.WithForm(source, fixture, form => {
+            Func<int> asked = () => ReapplyTests.ExactEvents(state, "Elevation requested");
+            string[][] rows = null; string summary = null;
+            Action<Form> results = dialog => { rows = Rows(dialog); summary = Labels(dialog); };
+            // Windows declines: the user's own shortcuts change, the shared one keeps its icon, and the results say so.
+            int reviews = 0;
+            Operation(form, "ApplyTheme", "Both", true, null, dialog => {
+                string text = Labels(dialog);
+                reviews++; check(text.Contains("3 shortcut(s) everywhere") && text.Contains("2 in your Desktop and Start menu") && text.Contains("1 in the shared Desktop and Start menu") &&
+                    text.Contains("administrator access for the shared shortcuts") && Rows(dialog).Any(row => row[1] == word && row[0] == "Ready"),
+                    "Everywhere reviews the user's own and the shared shortcuts in one list and names the administrator request");
+            }, results);
+            check(reviews == 1 && !File.ReadAllBytes(photo).SequenceEqual(originalPhoto) && !File.ReadAllBytes(film).SequenceEqual(originalFilm) && File.ReadAllBytes(word).SequenceEqual(originalWord) && asked() == 1,
+                "Everywhere changes the user's own shortcuts first and asks for administrator access once for the shared ones");
+            check(summary != null && summary.Contains("Administrator request cancelled. Only your own shortcuts changed.") && rows.Count(row => row[0] == "Applied") == 2 &&
+                rows.Any(row => row[1] == word && row[0] == "Not changed" && row[2] == "Administrator request cancelled."),
+                "A declined administrator request leaves the shared shortcuts as they were and says so in the results");
+            // Windows allows: every shortcut is reported done. The stand-in writes nothing to the shared one.
+            fixture.ElevationProbe = "Allow";
+            Operation(form, "ApplyTheme", "Both", true, null, null, results);
+            check(summary.Contains("Theme applied. 3 shortcut(s).") && rows.Any(row => row[1] == word && row[0] == "Applied") && asked() == 2,
+                "With administrator access granted, Everywhere reports the user's own and the shared shortcuts together");
+            // Shared records for Restore: a user-scope Apply into the stand-in folders, marked as the shared scope's.
+            ReapplyTests.Apply(source, new FixtureConfig { ShortcutDirectory = new[] { shared }, StateDirectory = sharedState });
+            string manifest = Path.Combine(sharedState, "manifest.json");
+            var record = json.Deserialize<Dictionary<string, object>>(EncodingText(File.ReadAllBytes(manifest)));
+            record["Scope"] = "AllUsers"; File.WriteAllText(manifest, json.Serialize(record));
+            byte[] themedWord = File.ReadAllBytes(word);
+            fixture.ElevationProbe = "Cancel";
+            Operation(form, "RestoreIcons", "Both", true, null, dialog => {
+                check(Labels(dialog).Contains("your locations and the shared locations (administrator access required for the shared ones).") && Rows(dialog).Any(row => row[1] == word) && Rows(dialog).Any(row => row[1] == photo),
+                    "Everywhere restoration reviews the user's own and the shared backups in one list");
+            }, results);
+            check(File.ReadAllBytes(photo).SequenceEqual(originalPhoto) && File.ReadAllBytes(film).SequenceEqual(originalFilm) && File.ReadAllBytes(word).SequenceEqual(themedWord) && asked() == 3 &&
+                summary.Contains("Administrator request cancelled. Only your own shortcuts were restored.") && rows.Any(row => row[1] == word && row[0] == "Not changed"),
+                "A declined administrator request restores the user's own shortcuts and leaves the shared ones themed");
+            // Only shared backups are left: the administrator request alone.
+            fixture.ElevationProbe = "Allow";
+            Operation(form, "RestoreIcons", "Both", true, null, null, results);
+            check(summary.Contains("Original icons restored. 1 shortcut(s).") && rows.Length == 1 && rows[0][1] == word && rows[0][0] == "Restored" && asked() == 4,
+                "With only shared backups left, Everywhere restores through the administrator request alone");
+        });
+    }
 }
 
 // Checks after app updates in the running tray: disposable shortcuts, a fake installer, and no real elevation.
