@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 64 64">
+  <title>FilmCraft — Movie reel</title>
+  <defs>
+    <linearGradient id="enamel" x1="0" y1="0" x2=".32" y2="1">
+      <stop stop-color="#c7a0ff"/><stop offset=".46" stop-color="#9055e8"/><stop offset="1" stop-color="#5925a5"/>
+    </linearGradient>
+    <linearGradient id="side" x1="0" y1="0" x2="1" y2=".6">
+      <stop stop-color="#5925a5"/><stop offset="1" stop-color="#321365"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2=".35" y2="1">
+      <stop stop-color="#ead9ff"/><stop offset=".5" stop-color="#c7a0ff"/><stop offset="1" stop-color="#9055e8"/>
+    </linearGradient>
+
+    <path id="opening" d="M-5.2-15.7q5.2-3.2 10.4 0c1.9 1 .7 3.4-.1 4.8L3-7.4q-3 2.1-6 0l-2.1-3.5c-.8-1.4-2-3.8-.1-4.8Z"/>
+    <linearGradient id="cavity" x2=".32" y2="1"><stop stop-color="#2f164e"/><stop offset="1" stop-color="#4a2868"/></linearGradient>
+  </defs>
+
+  <g id="reel">
+    <circle cx="31.3" cy="29.7" r="23.3" fill="url(#side)" stroke="#361567" stroke-width="1.45"/>
+    <path d="M39.5 8.7c9.6 3 16.1 11.9 16.1 21.7" fill="none" stroke="#d0afff" stroke-width="1.5" stroke-linecap="round" opacity=".8"/>
+    <circle cx="28.2" cy="30.4" r="23.1" fill="url(#rim)" stroke="#6332a9" stroke-width="1.35"/>
+    <circle cx="28.2" cy="30.4" r="20.6" fill="url(#enamel)" stroke="#7b44be" stroke-width=".95"/>
+    <g transform="translate(28.2 30.4)" fill="url(#cavity)" stroke="#613796" stroke-width="1.1" stroke-linejoin="round">
+      <use href="#opening"/>
+      <use href="#opening" transform="rotate(72)"/>
+      <use href="#opening" transform="rotate(144)"/>
+      <use href="#opening" transform="rotate(216)"/>
+      <use href="#opening" transform="rotate(288)"/>
+    </g>
+    <circle cx="28.2" cy="30.4" r="4.25" fill="#572587" stroke="#bc97f8" stroke-width="1.4"/>
+    <circle cx="28.2" cy="30.4" r="2.3" fill="#e8d4fa"/>
+    <path d="M9.9 19.9a21.2 21.2 0 0 1 13.2-10" stroke="#eee0ff" stroke-width="1.6" fill="none" stroke-linecap="round" opacity=".85"/>
+  </g>
+  <g id="film-tail">
+    <path d="M38 43.9c5.4-3.8 11.8-3.2 17.4-6.2l4.5 9.2c-6.1 4.2-11.6 4.4-13.8 6.4l-5.4 6.2-7.9-4.1c-1.1-3.2.9-8.7 5.2-11.5Z" fill="url(#enamel)" stroke="#4e2387" stroke-width="1.45" stroke-linejoin="round"/>
+    <path d="M37.7 46.8c5.4-3.8 12.5-3.2 17.9-6.5l2 4.6c-4 2.9-10.6 3.2-15.5 6.8l-4.3 4.6-3.6-1.7Z" fill="#3e2076"/>
+    <path d="m39.7 48.1 4.4-1.6 1.5 4.1-4.4 2.3Zm8.8-2.8 4.6-1.5 1.7 3.5-4.9 1.7Z" fill="#ddc7ff"/>
+    <path d="M37.3 45.1c5.5-4.5 12.1-3.6 17.7-6" fill="none" stroke="#e0c7ff" stroke-width="1.1" stroke-linecap="round"/>
+  </g>
+</svg>

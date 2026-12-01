@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 64 64">
+  <title>PdfCraft — DomiSkew document</title>
+  <defs>
+    <linearGradient id="doc-paper" x2=".45" y2="1">
+      <stop stop-color="#fffaf0"/>
+      <stop offset=".58" stop-color="#f6e9cb"/>
+      <stop offset="1" stop-color="#d2bd9c"/>
+    </linearGradient>
+    <linearGradient id="doc-jacket" x2=".28" y2="1">
+      <stop stop-color="#a7052a"/>
+      <stop offset=".48" stop-color="#B70228"/>
+      <stop offset="1" stop-color="#6f102d"/>
+    </linearGradient>
+    <linearGradient id="doc-fold" x1=".1" y1=".85" x2=".84" y2=".3">
+      <stop stop-color="#c6af8f"/>
+      <stop offset=".48" stop-color="#f7e7ca"/>
+      <stop offset="1" stop-color="#fff9e8"/>
+    </linearGradient>
+    <filter id="doc-relief" x="-10%" y="-10%" width="120%" height="126%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation=".62"/>
+      <feOffset dx="0" dy="1.15"/>
+      <feComponentTransfer><feFuncA type="linear" slope=".43"/></feComponentTransfer>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <g id="document">
+    <path d="M10.8 4.4h30.4l14.4 14.35v39.8q0 3.2-3.15 3.2H11q-2.9 0-2.9-3.2V7.4q0-3 2.7-3Z"
+      fill="#d7c9ac" stroke="#9b8d78" stroke-width="1.2" stroke-linejoin="round"/>
+    <path d="M11 3.25h29.95l14.7 14.35V57.6q0 2.9-2.95 2.9H11q-2.95 0-2.95-2.9V6.25q0-3 2.95-3Z"
+      fill="url(#doc-paper)" stroke="#b6a387" stroke-width="1.15" stroke-linejoin="round"/>
+    <path d="M10.05 29.25V7.3q0-2.1 2.1-2.1H38.3" fill="none" stroke="#fffdf6" stroke-width="1.25" stroke-linecap="round"/>
+    <path d="M40.95 3.25 55.65 17.6l-.2 2.1H43.6q-3.5-.3-3.5-3.55V6.2Z" fill="#c5a886" opacity=".46"/>
+    <path d="M40.95 3.25 55.65 17.6H44.2q-3.25 0-3.25-3.2Z"
+      fill="url(#doc-fold)" stroke="#bca78a" stroke-width="1" stroke-linejoin="round"/>
+    <path d="m41.9 5.45 10.45 10.1" fill="none" stroke="#fff9e9" stroke-width="1.1" stroke-linecap="round"/>
+  </g>
+  <g id="colored-jacket">
+    <path d="M8.1 31.65h47.55v25.9q0 2.9-2.95 2.9H11q-2.9 0-2.9-2.9Z"
+      fill="url(#doc-jacket)" stroke="#5a132e" stroke-width="1.15" stroke-linejoin="round"/>
+    <path d="M9.45 33.05h44.9" fill="none" stroke="#c93e54" stroke-width="1.35" stroke-linecap="round" opacity=".83"/>
+    <path d="M10 56.3q0 2.4 2.7 2.4h38.8" fill="none" stroke="#c93e54" stroke-width="1" stroke-linecap="round" opacity=".5"/>
+  </g>
+  <g id="raised-tool" filter="url(#doc-relief)">
+    <g transform="translate(9.4852 14.3645) scale(0.71053)">
+      <defs xmlns="http://www.w3.org/2000/svg">
+          <linearGradient id="enamel" x1="0" y1="0" x2=".32" y2="1">
+            <stop stop-color="#f67e89" /><stop offset=".46" stop-color="#cc2547" /><stop offset="1" stop-color="#8d1730" />
+          </linearGradient>
+          <linearGradient id="side" x1="0" y1="0" x2="1" y2=".6">
+            <stop stop-color="#8d1730" /><stop offset="1" stop-color="#4e1529" />
+          </linearGradient>
+          <linearGradient id="rim" x1="0" y1="0" x2=".35" y2="1">
+            <stop stop-color="#ffbec0" /><stop offset=".5" stop-color="#f67e89" /><stop offset="1" stop-color="#cc2547" />
+          </linearGradient>
+
+          <linearGradient id="left-page" x2=".86" y2=".32"><stop stop-color="#fff6de" /><stop offset=".55" stop-color="#fff9e8" /><stop offset="1" stop-color="#dfc5a7" /></linearGradient>
+          <linearGradient id="right-page" x2=".8" y2=".42"><stop stop-color="#d9bfa1" /><stop offset=".52" stop-color="#fff8e4" /><stop offset="1" stop-color="#f1dcbd" /></linearGradient>
+        </defs>
+
+        <g xmlns="http://www.w3.org/2000/svg" id="cover">
+          <path d="M10.3 14.8 30.9 16.9l21.2-2.4q7.4-.1 7.4 6.4v26.6q0 7.6-7.6 7.1l-17.3.5-3.5 2.3-4-2.3-17.4-.4Q4 54.5 4 48.1V21.3q0-5.7 6.3-6.5Z" fill="url(#side)" stroke="#65132a" stroke-width="1.4" />
+          <path d="M9.8 13.7 31 16.6l21.2-3.4q7.2 0 7.2 6.2v26.4q0 7.1-7.3 7.1l-16.8.4-4.2 2.4-4.25-2.4-17.3-.7q-5.7-.2-5.7-6V20.8q0-6.3 6-7.1Z" fill="url(#enamel)" stroke="#8b1934" stroke-width="1.25" />
+          <path d="M9.4 15.7h5m40.4 5.6v26.3l-3.2 1.4" fill="none" stroke="#f79a9c" stroke-width="1.3" stroke-linecap="round" opacity=".75" />
+        </g>
+        <g xmlns="http://www.w3.org/2000/svg" id="paper-leaves">
+          <path d="M10.1 43.6v5q0 1.7 2.6 1.5c7.6-.65 11.25.25 18.3 3.25 5.8-2.55 12.35-3.9 20.3-3.1q2.8.3 2.8-2.85v-6.55Z" fill="#d8c3a3" stroke="#98644d" stroke-width="1.2" />
+          <path d="M9.7 43.6c7.8-2.7 14.5-.9 21.3 3.05v4.9c-7.3-3.8-11.9-4.3-19.7-3.5q-1.6-.1-1.6-2.2Z" fill="#efdfbd" />
+          <path d="M31 46.6c6.8-3.8 14.4-5.35 23-3v2.3q0 1.9-2 1.8c-7.7-.4-13.6.9-21 3.85Z" fill="#e8d7b8" />
+          <path d="M31 15.9c-7.3-4.55-13.6-5.2-21-4.1q-1.5.25-1.5 2.35v29.3q0 2.15 2 1.85c7.3-1.02 13.3.87 20.5 4.8Z" fill="url(#left-page)" stroke="#ae8f72" stroke-width="1.1" stroke-linejoin="round" />
+          <path d="M31 15.9c6.3-3.7 11.6-5.6 18.1-4.95l5.9 7.5V43q0 2.2-1.8 2.1c-7.3-.6-14.1 1.05-22.2 5Z" fill="url(#right-page)" stroke="#ae8f72" stroke-width="1.1" stroke-linejoin="round" />
+          <path d="M49 11c-.65 5.8 1.4 8.15 6 7.45Z" fill="#fff7dd" stroke="#cdb596" stroke-width=".85" stroke-linejoin="round" />
+          <path d="M37.1 26.15q6.15-2.4 12-1.9m-12 8.95q6.1-2.35 12-2.1m-12 8.5q4.1-1.6 8.6-1.8" fill="none" stroke="#695d54" stroke-width="1.8" stroke-linecap="round" />
+        </g>
+        <g xmlns="http://www.w3.org/2000/svg" id="ribbon">
+          <path d="M27.2 12.8q3.95.65 7.35-.35l1.7 35.6.55 4.4-5.45-2.65-5.8 3Z" fill="#722135" opacity=".5" transform="translate(1.4 1)" />
+          <path d="M26.2 12.25q4.2 1.05 8.1 0l.7 33.7 1.35 4.7-5.2-2.4-5.65 3.1Z" fill="url(#enamel)" stroke="#922644" stroke-width="1.05" stroke-linejoin="round" />
+          <path d="M27.6 16.3v27.15" fill="none" stroke="#ffd0be" stroke-width="1" stroke-linecap="round" opacity=".6" />
+        </g>
+    </g>
+  </g>
+</svg>

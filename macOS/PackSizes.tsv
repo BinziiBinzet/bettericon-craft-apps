@@ -1,5 +1,5 @@
 # Download size in bytes and file count of each pack in the installer's catalog where the computer reads WebP, then the size where it can't. Written by macOS/pack-sizes.py.
-#catalog	b5372bf57359c4ed1fd73b6ced11cddc5b5ac0b7eff456d3c9424e166a70d2e2
+#catalog	2d2c2d77a5223df7bb9ef23c4219afd8ad3abfdec2627501492f68ee2ec98b12
 Craft-Icons-4NovemberKilo/Mascots	1401282	9	56021705
 Craft-Icons-Cryogenn/ArtCraft iconPackage - Dark	351324	8	646862
 Craft-Icons-Cryogenn/ArtCraft iconPackage - Light	286242	8	1044558
@@ -21,6 +21,8 @@ Craft-Icons-Mike22/CraftApps AIO November - Monochrome	482275	29	482275
 Craft-Icons-VimiummuimiV/Modern Flat	166778	13	1282181
 Craft-Icons-Zach/Cardboard	4531934	22	53324417
 Craft-Icons-Zach/Cardboard_filetypes	4276800	96	61640487
+Craft-Icons-Zach/DomiSkew	1474962	22	2434526
+Craft-Icons-Zach/DomiSkew_filetypes	1632836	20	2714297
 Craft-Icons-Zach/Edgework	126309	22	126309
 Craft-Icons-Zach/Edgework_filetypes	2443220	96	5398686
 Craft-Icons-Zach/Foldmark	244977	22	244977

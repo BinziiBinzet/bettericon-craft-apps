@@ -1,10 +1,11 @@
 # OmegaDarling icon themes
 
-Each theme contains 22 app icons, including ArtCraft Launcher, StencilCraft and FontCraft. The nine animal themes use a glasswing butterfly for StencilCraft and the original platypus for FontCraft. In the Skewd packs, FontCraft is a pair of brass **Aa** letterforms on a typographic rail.
+Each theme contains 22 app icons, including ArtCraft Launcher, StencilCraft and FontCraft. The nine animal themes use a glasswing butterfly for StencilCraft and the original platypus for FontCraft. In Skewd and DomiSkew, FontCraft is a pair of brass **Aa** letterforms on a typographic rail.
 
 | Theme | Example sheet | App icon ZIP |
 | --- | --- | --- |
 | [Cardboard](Cardboard/) | [Preview](8.%20Cardboard.png) | [Download](Cardboard/Cardboard.zip?raw=1) |
+| [DomiSkew](DomiSkew/) | [Preview](DomiSkew.png) | [Download](DomiSkew/DomiSkew.zip?raw=1) |
 | [Edgework](Edgework/) | [Preview](3.%20Edgework.png) | [Download](Edgework/Edgework.zip?raw=1) |
 | [Foldmark](Foldmark/) | [Preview](4.%20Foldmark.png) | [Download](Foldmark/Foldmark.zip?raw=1) |
 | [HyGel](HyGel/) | [Preview](1.%20HyGel.png) | [Download](HyGel/HyGel.zip?raw=1) |
@@ -38,6 +39,12 @@ Pair any of these app packs with Skewd in the file type picker. The 20 catch-all
 
 Refresh the catalog in **Manage Icons** to find the app and file packs. BetterIcon 1.32.0 and later recognize all 22 app icons and 20 document icons. Earlier versions recognize 20 and 19. The ZIPs include the FontCraft and StencilCraft app icons and StencilCraft file type icon for manual use.
 
+## DomiSkew
+
+DomiSkew redraws the same 22 tools for 32-pixel shortcuts. Its matching pack uses folded ivory sheets and one catch-all icon per document app, with the same 20 associations as Skewd. [App preview](DomiSkew.png) · [App ZIP](DomiSkew/DomiSkew.zip?raw=1) · [Document preview](DomiSkew_filetypes/Preview.png) · [File type ZIP](DomiSkew_filetypes/DomiSkew_filetypes.zip?raw=1)
+
+Editable artwork is available for the [apps](DomiSkew/svg/) and [document icons](DomiSkew_filetypes/svg/FileTypes/).
+
 ## File type icon packs
 
 The nine packs below each have their own artwork for all 96 file extensions BetterIcon lists across 17 ArtCraft apps. Eight packs use app mascots on folded pages and add symbols to the new variants. Irridiant gives each format its own central symbol.
@@ -60,4 +67,4 @@ Download one ZIP and import it in BetterIcon’s pack manager. Select the import
 
 Each ZIP includes pack metadata and 96 transparent 1024 × 1024 PNGs in `FileTypes/`. For example, `obj.png`, `glb.png` and `gltf.png` each show their own extension and artwork. Windows Explorer uses one icon for extensions that share a file class. Linux file managers use one icon for extensions that share a MIME type. On macOS, BetterIcon assigns icons by extension to the files and folders you choose.
 
-Skewd, Skewd on Squares, and Skewd on Circles use the ArtCraft Team’s A mark with permission for their Launcher icons. The mark retains its [ArtCraft brand terms](https://github.com/storytold/craft-launcher/blob/main/docs/brand/LICENSE-brand.txt). OmegaDarling’s original artwork is distributed under the repository’s [MIT license](../LICENSE).
+Skewd, Skewd on Squares, Skewd on Circles and DomiSkew use the ArtCraft Team’s A mark with permission for their Launcher icons. The mark retains its [ArtCraft brand terms](https://github.com/storytold/craft-launcher/blob/main/docs/brand/LICENSE-brand.txt). OmegaDarling’s original artwork is distributed under the repository’s [MIT license](../LICENSE).
