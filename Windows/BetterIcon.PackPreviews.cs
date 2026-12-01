@@ -20,7 +20,7 @@ namespace BetterIcon.Tray
     {
         const int Cell = 64, Gap = 6, MaxBytes = 64 * 1024, LargeMaxBytes = 256 * 1024;
         const string LargeAppFolder = "LargeApps", LargeAppSuffix = "/LargeApps";
-        static readonly Size LargeAppSize = new Size(384, 144);
+        static readonly Size LargeAppSize = new Size(240, 240);
         sealed class Entry
         {
             public string File, Hash, Revision, CompactHash;

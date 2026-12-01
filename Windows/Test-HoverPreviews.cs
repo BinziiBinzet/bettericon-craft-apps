@@ -58,10 +58,10 @@ static partial class PackEditionTests
             string previews = Path.Combine(source, "..", "PackPreviews");
             var entry = File.ReadLines(Path.Combine(previews, "catalog.tsv")).Select(l => l.Split('\t')).Single(f => f[0] == (key ?? target.Id));
             string largeIndex = Path.Combine(previews, "LargeApps", "catalog.tsv");
-            var wide = key == null && target.OffersAppIcons && File.Exists(largeIndex)
+            var large = key == null && target.OffersAppIcons && File.Exists(largeIndex)
                 ? File.ReadLines(largeIndex).Select(l => l.Split('\t')).SingleOrDefault(f => f[0] == target.Id && f[4] == entry[2])
                 : null;
-            Size expected = wide != null ? new Size(384, 144) : new Size(entry[4].Split(',').Length * 70 - 6, 64);
+            Size expected = large != null ? new Size(240, 240) : new Size(entry[4].Split(',').Length * 70 - 6, 64);
             shown = String.Join(",", Enumerable.Range(0, (art.Width + 3) / 4).Select(i => art.GetPixel(i * 4, art.Height / 2).ToArgb().ToString("x8")));
             Check(art.Size == expected && popup.AccessibleName == target.DisplayName + " preview" &&
                   combo.DroppedDown && !popup.ContainsFocus, "The correct preview appears beside the open dropdown without taking focus");
@@ -70,7 +70,7 @@ static partial class PackEditionTests
                 popup.DrawToBitmap(shot, new Rectangle(Point.Empty, shot.Size));
                 shot.Save(Path.Combine(state, "hover-window.png"));
             }
-            if (wide != null) { entry = wide; previews = Path.Combine(previews, "LargeApps"); }
+            if (large != null) { entry = large; previews = Path.Combine(previews, "LargeApps"); }
             var cache = Path.Combine(state, "pack-previews", entry[2] + ".webp");
             Check(File.Exists(Path.Combine(previews, entry[1])) && !File.Exists(cache), "A rollover reads the image that ships with the app and downloads nothing");
             if (scroll) {

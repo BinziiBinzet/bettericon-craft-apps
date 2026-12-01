@@ -170,7 +170,7 @@ class PackPreviewTests(unittest.TestCase):
         self.assertEqual(large[0], PACK)
         self.assertEqual(large[4], after[PACK][1])
         with Image.open(large_dir / large[1]) as preview:
-            self.assertEqual(preview.size, (384, 144))
+            self.assertEqual(preview.size, (240, 240))
             pixels = preview.convert("RGBA").getcolors(preview.width * preview.height)
         self.assertEqual({pixel for _, pixel in pixels if pixel[3] == 255}, set(colours))
 

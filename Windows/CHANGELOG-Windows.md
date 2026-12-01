@@ -2,7 +2,7 @@
 
 ## 1.33.0 - Windows review
 
-- Published app pack rollovers render at 384 × 144 pixels, with room for the full icon set. The larger preview appears in Manage Icons and the tray menu.
+- Published app pack rollovers show the full icon set in a 240 × 240 square in Manage Icons and the tray menu.
 
 ## 1.32.0 - 2026-11-30
 
