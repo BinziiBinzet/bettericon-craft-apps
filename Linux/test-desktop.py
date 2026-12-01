@@ -5447,8 +5447,9 @@ def core():
 
 @group("the tray hover shows a WebP strip without a GdkPixbuf loader")
 def tray_webp(app, mast):
-    """The tray menu's hover strip, with GdkPixbuf's file loaders refusing WebP as on a system without a WebP loader:
-    BetterIcon decodes the strip itself and shows it from a pixbuf."""
+    """The tray menu's hover preview, with GdkPixbuf's file loaders refusing WebP as on a system without a WebP loader:
+    BetterIcon decodes the preview itself and shows it from a pixbuf. An app pack's preview is its 240 by 240 square,
+    in a window of that size and its border."""
     real_file, real_scale = GdkPixbuf.Pixbuf.new_from_file, GdkPixbuf.Pixbuf.new_from_file_at_scale
 
     def refusing(real):
@@ -5465,9 +5466,11 @@ def tray_webp(app, mast):
         shown = wait(lambda: app.tray_preview is not None and app.tray_preview.get_visible(), 25)
         image = app.tray_preview.get_child() if shown else None
         drawn = (image is not None and image.get_storage_type() == Gtk.ImageType.PIXBUF and
-                 image.get_pixbuf().get_width() == 204)
+                 (image.get_pixbuf().get_width(), image.get_pixbuf().get_height()) == (240, 240))
+        sized = shown and wait(lambda: app.tray_preview is not None and app.tray_preview.get_size() == (250, 250), 5)
         mast.emit("deselect")
-    check(drawn, "the tray hover shows a WebP strip without a GdkPixbuf loader")
+    check(drawn, "the tray hover shows an app pack's square WebP preview without a GdkPixbuf loader")
+    check(sized, "the tray preview's window takes the square preview's size")
 
 
 @group("the web UI loads WebP")
@@ -6034,12 +6037,13 @@ def gui():
             ids.includes('Craft-Icons-Komplett/Standard') && !ids.includes('Craft-Icons-Zach/Cardboard') &&
             !ids.includes('""" + flat + """') && el('packOptions').getAttribute('aria-label') === 'File type icon packs';
     })()"""), "the file type list offers the original file icons and file type packs, without app icon packs")
-    def hover_strip(pack):
-        """Roll over one row of the open pack list and return the address of the strip it shows."""
+    def hover_strip(pack, width=204):
+        """Roll over one row of the open pack list and return the address of the preview it shows: a strip 204 wide, or
+        an app pack's square one 240 wide."""
         js("""(()=>{clearPackHover();const row=[...el('packOptions').children].find(r=>r.dataset.id==='""" + pack + """');
               row.scrollIntoView({block:'nearest'});const r=row.getBoundingClientRect();row.dispatchEvent(
               new MouseEvent('pointerover',{bubbles:true,clientX:r.left+12,clientY:r.top+r.height/2}));return true})()""")
-        if not wait(lambda: js("!el('hoverPreview').hidden && el('hoverPreview').naturalWidth===204"), 35):
+        if not wait(lambda: js("!el('hoverPreview').hidden && el('hoverPreview').naturalWidth===" + str(width)), 35):
             raise AssertionError("no hover preview for " + pack)
         return js("el('hoverPreview').src")
     both = "Craft-Icons-Mike22/CraftApps AIO November - Dark"
@@ -6067,10 +6071,26 @@ def gui():
         return ids[0] === 'ArtCraft/Default' && el('packOptions').firstElementChild.firstChild.textContent === 'ArtCraft default' &&
             ids.includes('Craft-Icons-Zach/Cardboard') && !ids.some(id => id.startsWith('Craft-Icons-Komplett/'));
     })()"""), "the app icon list leaves out packs that only draw file types")
-    app_strip = hover_strip(both)
+    app_strip = hover_strip(both, 240)
     file_art, app_art = (Path(app.packs.preview(app.packs.all[both], files)) for files in (True, False))
     check(file_strip != app_strip and file_strip == app.art(file_art) and file_art.name.endswith("-FileTypes.webp") and
           app_strip == app.art(app_art), "a pack with app icons and file artwork previews each in its own list")
+    # In the app list a published pack shows its whole set in a square, as on Windows. The box takes the square's size,
+    # stays inside the window and leaves the hovered row in view.
+    check(app_art.parent.name == "LargeApps" and js("""(() => {
+        const image = el('hoverPreview'), box = image.getBoundingClientRect(), row = hoverRow.getBoundingClientRect();
+        return image.naturalHeight === 240 && image.classList.contains('square') &&
+            Math.round(box.width) === 250 && Math.round(box.height) === 250 &&
+            box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight &&
+            (box.left >= row.right || box.right <= row.left || box.top >= row.bottom || box.bottom <= row.top);
+    })()"""), "an app pack's square preview is shown whole, 240 by 240, inside the window and clear of its row")
+    # A strip that follows a square preview gets the strip's box back.
+    js("packPreview(hoverRow.dataset.id, hoverToken, '" + file_strip + "');true")
+    check(wait(lambda: js("!el('hoverPreview').hidden && el('hoverPreview').naturalWidth===204"), 35) and js("""(() => {
+        const image = el('hoverPreview'), box = image.getBoundingClientRect();
+        return !image.classList.contains('square') && Math.round(box.width) === 214 && Math.round(box.height) === 74 &&
+            box.right <= innerWidth && box.bottom <= innerHeight;
+    })()"""), "a strip shown after a square preview has the strip's box again")
     js("closePackPicker();true")
     # The app takes its colors from the chosen app icon, and each scheme stays readable.
     scheme = """(() => {

@@ -406,9 +406,10 @@ class Packs:
         """The hover strip for a pack: its app icons, or in the file type list its file artwork."""
         if file_list:
             # A pack of file artwork alone has one published strip. A mixed pack has one for its FileTypes folder.
+            # The file type list shows strips only, so the first asks for its strip by name.
             if pack.has_file_preview or (pack.has_preview and not pack.can_apps):
                 try:
-                    return self.run("preview", pack.id, *(["files"] if pack.has_file_preview else []))
+                    return self.run("preview", pack.id, "files" if pack.has_file_preview else "strip")
                 except ValueError:
                     # A strip that cannot be fetched gives way to the pack's own artwork when it is here.
                     if not (pack.documents or pack.app_files):

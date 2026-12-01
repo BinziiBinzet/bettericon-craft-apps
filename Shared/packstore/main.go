@@ -96,7 +96,18 @@ func (l *library) refreshPreviews() error {
 	if _, _, e := readPreviews(b); e != nil {
 		return e
 	}
-	return atomic(filepath.Join(l.state, "previews-"+l.seed.Revision), b)
+	if err = atomic(filepath.Join(l.state, "previews-"+l.seed.Revision), b); err != nil {
+		return err
+	}
+	// The square previews have an index of their own beside the strips'. A revision without one, or with one that cannot
+	// be read, changes nothing: the refresh has succeeded, and a pack whose strip changed shows the strip.
+	if b, e := fetch(rawURL(rev, "PackPreviews/LargeApps/catalog.tsv"), 2<<20); e == nil {
+		b = append([]byte(rev+"\n"), b...)
+		if _, _, e = readLargePreviews(b); e == nil {
+			_ = atomic(filepath.Join(l.state, "large-previews-"+l.seed.Revision), b)
+		}
+	}
+	return nil
 }
 func (l *library) fetchPublishedSnapshot(revision string) (snapshot, []byte, error) {
 	b, err := fetch(api+"/trees/"+revision+"?recursive=1", 16<<20)
@@ -484,21 +495,35 @@ func (l *library) forget(id string) error {
 	}
 	return failed
 }
-func (l *library) thumbnail(id string) (string, error) {
+// thumbnail gives the file of a pack's preview. An app pack's square preview stands in for its strip while the square
+// one was made from that strip's artwork; stripOnly asks for the strip all the same. When the square preview cannot be
+// read or fetched, the strip is shown.
+func (l *library) thumbnail(id string, stripOnly bool) (string, error) {
 	p, ok := l.previews[id]
 	if !ok {
 		return "", nil
 	}
-	target := filepath.Join(l.state, "previews", p.Hash+".webp")
-	valid := func(b []byte) bool {
-		return len(b) == p.Length && len(b) >= 12 && bytes.Equal(b[:4], []byte("RIFF")) && bytes.Equal(b[8:12], []byte("WEBP")) && checksum(b) == p.Hash
+	if big, listed := l.large[id]; listed && !stripOnly && big.Compact == p.Hash {
+		if file, err := l.previewFile("LargeApps/"+big.File, l.largeRev, big.Hash, big.Length, largePreviewLimit); err == nil {
+			return file, nil
+		}
 	}
-	for _, file := range []string{filepath.Join(l.resources, "Previews", p.File), target} {
+	return l.previewFile(p.File, l.previewRev, p.Hash, p.Length, previewLimit)
+}
+
+// previewFile finds one preview image by its path under PackPreviews: the copy that came with the app, the one fetched
+// earlier, or the published one at the index's revision. The image must have the listed length and checksum.
+func (l *library) previewFile(name, revision, hash string, length int, limit int64) (string, error) {
+	target := filepath.Join(l.state, "previews", hash+".webp")
+	valid := func(b []byte) bool {
+		return len(b) == length && len(b) >= 12 && bytes.Equal(b[:4], []byte("RIFF")) && bytes.Equal(b[8:12], []byte("WEBP")) && checksum(b) == hash
+	}
+	for _, file := range []string{filepath.Join(l.resources, "Previews", filepath.FromSlash(name)), target} {
 		if b, e := os.ReadFile(file); e == nil && valid(b) {
 			return file, nil
 		}
 	}
-	b, err := fetch(rawURL(l.previewRev, "PackPreviews/"+p.File), 65536)
+	b, err := fetch(rawURL(revision, "PackPreviews/"+name), limit)
 	if err != nil {
 		return "", err
 	}
@@ -560,15 +585,16 @@ func run(args []string) (any, error) {
 		}
 		err = l.forget(l.currentID(args[3]))
 	case "preview":
-		// "files" asks for the strip of the pack's file type artwork.
-		if len(args) != 4 && (len(args) != 5 || args[4] != "files") {
+		// "files" asks for the strip of the pack's file type artwork, and "strip" for the pack's own strip where its
+		// square preview would be given: the file type list shows strips only.
+		if len(args) != 4 && (len(args) != 5 || (args[4] != "files" && args[4] != "strip")) {
 			return nil, errors.New("Missing preview")
 		}
 		key := l.currentID(args[3])
-		if len(args) == 5 {
+		if len(args) == 5 && args[4] == "files" {
 			key += fileSet
 		}
-		return l.thumbnail(key)
+		return l.thumbnail(key, len(args) == 5)
 	case "list":
 	default:
 		return nil, errors.New("Unknown catalog operation")
