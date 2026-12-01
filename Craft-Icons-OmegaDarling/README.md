@@ -14,6 +14,7 @@ Each theme contains 21 app icons, including ArtCraft Launcher and StencilCraft. 
 | [Negative Space](NegativeSpace/) | [Preview](7.%20NegativeSpace.png) | [Download](NegativeSpace/NegativeSpace.zip?raw=1) |
 | [Pop](Pop/) | [Preview](Pop.png) | [Download](Pop/Pop.zip?raw=1) |
 | [Skewd](Skewd/) | [Preview](Skewd.png) | [Download](Skewd/Skewd.zip?raw=1) |
+| [Skewd on Circles](Skewd%20on%20Circles/) | [Preview](Skewd%20on%20Circles.png) | [Download](Skewd%20on%20Circles/Skewd%20on%20Circles.zip?raw=1) |
 | [Skewd on Squares](Skewd%20on%20Squares/) | [Preview](Skewd%20on%20Squares.png) | [Download](Skewd%20on%20Squares/Skewd%20on%20Squares.zip?raw=1) |
 
 BetterIcon 1.32.0 and later apply all 21 app icons, StencilCraft included. Earlier versions import the 20 apps they recognize from each ZIP; for manual use, extract `StencilCraft.png` from the ZIP. Refresh the catalog in **Manage Icons** to see the glasswing in the animal packs’ hover previews.
@@ -23,16 +24,17 @@ Edgework and Foldmark include editable SVG sources and full-resolution PNGs. Edi
 - Edgework [SVG sources](Edgework/svg/) and [PNG exports](Edgework/png/)
 - Foldmark [SVG sources](Foldmark/svg/) and [PNG exports](Foldmark/png/)
 
-## Skewd and Skewd on Squares
+## Skewd app packs
 
-Skewd uses each app’s color on a tool associated with its work. DesignCraft uses a green printer’s chase holding a picture block and metal type. Skewd on Squares sets the selected tools on small satin ceramic tiles so they extend past the edges.
+Skewd uses each app’s color on a tool associated with its work. DesignCraft uses a green printer’s chase holding a picture block and metal type. Skewd on Squares sets the selected tools on small satin ceramic tiles so they extend past the edges. Skewd on Circles uses satin circles 25% wider than the tiles in Skewd on Squares.
 
 | App pack | Preview | Download |
 | --- | --- | --- |
 | Skewd | [Gallery](Skewd.png) | [App ZIP](Skewd/Skewd.zip?raw=1) |
+| Skewd on Circles | [Gallery](Skewd%20on%20Circles.png) | [App ZIP](Skewd%20on%20Circles/Skewd%20on%20Circles.zip?raw=1) |
 | Skewd on Squares | [Gallery](Skewd%20on%20Squares.png) | [App ZIP](Skewd%20on%20Squares/Skewd%20on%20Squares.zip?raw=1) |
 
-Pair either app pack with Skewd in the file type picker. The 20 catch-all designs put the tools on folded ivory sheets and cover eligible unlisted files that open in the app by default and listed formats without dedicated artwork. [Preview the file icons](Skewd_filetypes/Preview.png) · [Skewd file type ZIP](Skewd_filetypes/Skewd_filetypes.zip?raw=1)
+Pair any of these app packs with Skewd in the file type picker. The 20 catch-all designs put the tools on folded ivory sheets and cover eligible unlisted files that open in the app by default and listed formats without dedicated artwork. [Preview the file icons](Skewd_filetypes/Preview.png) · [Skewd file type ZIP](Skewd_filetypes/Skewd_filetypes.zip?raw=1)
 
 Refresh the catalog in **Manage Icons** to find the app and file packs. BetterIcon 1.32.0 and later recognize all 21 app icons and 20 document icons. Earlier versions recognize 20 and 19. The ZIPs include StencilCraft for manual use in those versions.
 
@@ -58,4 +60,4 @@ Download one ZIP and import it in BetterIcon’s pack manager. Select the import
 
 Each ZIP includes pack metadata and 96 transparent 1024 × 1024 PNGs in `FileTypes/`. For example, `obj.png`, `glb.png` and `gltf.png` each show their own extension and artwork. Windows Explorer uses one icon for extensions that share a file class. Linux file managers use one icon for extensions that share a MIME type. On macOS, BetterIcon assigns icons by extension to the files and folders you choose.
 
-Skewd and Skewd on Squares use the ArtCraft Team’s A mark with permission for their Launcher icons. The mark retains its [ArtCraft brand terms](https://github.com/storytold/craft-launcher/blob/main/docs/brand/LICENSE-brand.txt). OmegaDarling’s original artwork is distributed under the repository’s [MIT license](../LICENSE).
+Skewd, Skewd on Squares, and Skewd on Circles use the ArtCraft Team’s A mark with permission for their Launcher icons. The mark retains its [ArtCraft brand terms](https://github.com/storytold/craft-launcher/blob/main/docs/brand/LICENSE-brand.txt). OmegaDarling’s original artwork is distributed under the repository’s [MIT license](../LICENSE).
