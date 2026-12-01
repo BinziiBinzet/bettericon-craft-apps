@@ -5006,7 +5006,7 @@ def offer_session(scenario):
                       "stays usable, with their progress under the tabs and on the status line")
                 ended = wait(lambda: js("!el('offerClose').hidden"), 60)
                 summary = js("el('offerProgressText').textContent")
-                want = ("Downloaded 18 of 20 icon packs. Couldn’t download Getoent / Komplett: GitHub answered with HTTP "
+                want = ("Downloaded 17 of 19 icon packs. Couldn’t download Getoent / Komplett: GitHub answered with HTTP "
                         "404. Couldn’t download CraftApps AIO November - Light / Mike22: its artwork didn’t match the "
                         "published checksum. Choose a pack to try it again.")
                 files = [p.id for p in sorted((p for p in app.packs.all.values() if not p.personal and
@@ -5102,7 +5102,7 @@ def offer_checks(packs):
     catalog = hashlib.sha256((payload / "Catalog/packs.tsv").read_bytes().replace(b"\r\n", b"\n")).hexdigest()
     published = [p for key, p in packs.builtin.items() if key != DEFAULT_ID]
     check(sizes.is_file() and f"#catalog\t{catalog}" in sizes.read_text().splitlines() and
-          all(packs.sizes.get(p.id, 0) > 0 for p in published) and len(published) == 47, OFFER_TITLES[0])
+          all(packs.sizes.get(p.id, 0) > 0 for p in published) and len(published) == 45, OFFER_TITLES[0])
     root = home.parent / "offer-homes"
 
     def start(scenario, name, prepare=None):
@@ -5243,9 +5243,9 @@ def core():
     check(piped == [] and linked == [] and not catalog_module.EXTRA_APPS and "PaperInkCraft" not in catalog_module.CRAFT,
           "a catalog that is a pipe or a link to another file gives no apps, and BetterIcon does not wait on it")
     packs = Packs(payload, cat.data)
-    check(len(packs.builtin) == 48 and not (payload / "Packs").exists() and
+    check(len(packs.builtin) == 46 and not (payload / "Packs").exists() and
           all(p.status == "Download" and not p.icons and not p.app_files for key, p in packs.builtin.items() if key != DEFAULT_ID),
-          "the installer lists 47 packs and carries none of their artwork")
+          "the installer lists 45 packs and carries none of their artwork")
     komplett = [p for key, p in packs.builtin.items() if key.startswith("Craft-Icons-Komplett/")]
     mike = [p for key, p in packs.builtin.items() if key.startswith("Craft-Icons-Mike22/")]
     check(len(komplett) == 5 and all(not p.can_apps and p.can_files and not p.icons for p in komplett) and
