@@ -146,8 +146,8 @@ static class PackTests
                 && ArtCraftApps.DefaultCatalog() == Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ArtCraft Launcher", "launcher-catalog.json"),
                 "StencilCraft and FontCraft are apps without ArtCraft Launcher, whose catalog is looked for in the account's local app data");
             ThemeEntry[] stencil = catalog.Themes.Where(t => t.Icons.Any(icon => icon.Application == "StencilCraft")).ToArray();
-            check(stencil.Length == 12 && stencil.All(t => t.Pack == "Craft-Icons-Zach") && catalog.Themes.Count(t => t.AppFileIcons != null && t.AppFileIcons.ContainsKey("StencilCraft")) == 1,
-                "Twelve OmegaDarling packs give StencilCraft its icon, and one gives it file type art");
+            check(stencil.Length == 13 && stencil.All(t => t.Pack == "Craft-Icons-Zach") && catalog.Themes.Count(t => t.AppFileIcons != null && t.AppFileIcons.ContainsKey("StencilCraft")) == 2,
+                "Thirteen OmegaDarling packs give StencilCraft its icon, and two give it file type art");
             string toml = "[launcher]\nid = \"artcraft-launcher\"\nname = \"ArtCraft Launcher\"\n"
                 + "[[apps]]\nid = \"photocraft\"\nname = \"PhotoCraft\"\n[apps.releases.stable]\nname = \"Not an app\"\n"
                 + "[[apps]]\nid = \"paperinkcraft\"\nname = \"Paper Ink Craft\" # a further app\n[apps.details]\nname = \"Details\"\n"
