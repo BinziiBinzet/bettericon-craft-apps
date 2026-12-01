@@ -1,5 +1,10 @@
 # Windows installer changelog
 
+## Unreleased
+
+- **Apply icons everywhere in one step.** Apply icons and Restore app defaults now offer **Everywhere**, the choice Enter takes. Your own shortcuts change first, and then Windows asks once for administrator access for the shortcuts everyone on the PC shares. ArtCraft's installers put their shortcuts in the shared Start menu, so **Current user** alone changed few of them. Each choice now says how many shortcuts BetterIcon found there. If you decline Windows' request, your own shortcuts stay changed and the results list the shared ones as not changed. Where no shared shortcut would change, Windows is not asked.
+- **Withdrawn packs can be removed.** A pack you downloaded that is no longer in the pack list, such as Veck, is now labelled **No longer offered**, and **Remove app pack** or **Remove file pack** deletes its files and takes it off the list. Before, both choices in the dialog failed with "This pack is not in the installed catalog", so the pack could not be removed.
+
 ## 1.32.0 - 2026-11-30
 
 - **StencilCraft and FontCraft get icons.** BetterIcon now gives icons to StencilCraft, and to FontCraft where you installed it yourself, like the other apps. Eleven of OmegaDarling's packs draw StencilCraft, among them the glasswing butterfly of the nine animal styles, and Skewd also has its file icon art. Folder and ZIP imports and the pack editor take StencilCraft and FontCraft artwork too.

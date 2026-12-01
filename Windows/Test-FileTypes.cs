@@ -116,7 +116,7 @@ static class FileTypeTests
                         check(started.Id == "Craft-Icons-Zach/HyGel" && saved().AppliedTheme == started.Id, "An upgraded installation keeps showing the pack it had chosen");
                         int[] before = Pixels(appArtwork[0]); {
                             themes.SelectedItem = appPacks.First(pack => pack.Id == "Craft-Icons-Zach/Pop"); LoadingTests.Wait(form);
-                            check(saved().Theme == "Craft-Icons-Zach/Pop" && saved().AppliedTheme == started.Id && Pixels(appArtwork[0]).SequenceEqual(before) && preview.Items.Count == 21,
+                            check(saved().Theme == "Craft-Icons-Zach/Pop" && saved().AppliedTheme == started.Id && Pixels(appArtwork[0]).SequenceEqual(before) && preview.Items.Count == 22,
                                 "Choosing an app pack previews it and leaves the Launcher on the applied pack");
                             ThemeEntry documents = filePacks.First(pack => pack.Id == "Craft-Icons-Komplett/Standard");
                             fileThemes.SelectedItem = documents;
@@ -294,6 +294,7 @@ static class FileTypeTests
         }
         if (failure != null) throw failure;
         RunPublished(root, source, json, check);
+        RunWithdrawn(root, source, json, check);
     }
 
     // The colour at the centre of the icon a DefaultIcon value names: purple, red, other, or why there is none.
@@ -361,6 +362,81 @@ static class FileTypeTests
                         check(files != null && files.Id == OptinPack && !files.Managed && opted != null && opted.SequenceEqual(new[] { "PhotoCraft" })
                             && row == "Ready|PhotoCraft (other file types)" && IconColor(catchIcon) == "purple" && IconColor(photoIcon) == "red" && status.Text.Contains("File icons applied"), PublishedTitle);
                         Operation(form, true, true, null);
+                        stop.Set();
+                    }
+                    catch (Exception error) { failure = error; context.ExitThread(); }
+                };
+                ready.Start(); Application.Run(context);
+            }
+        }
+        finally {
+            Registry.CurrentUser.DeleteSubKeyTree(registryPath, false);
+            const string fixtures = @"Software\BetterIcon-Fixtures";
+            bool empty;
+            using (RegistryKey parent = Registry.CurrentUser.OpenSubKey(fixtures)) empty = parent != null && parent.SubKeyCount == 0 && parent.ValueCount == 0;
+            if (empty) Registry.CurrentUser.DeleteSubKey(fixtures, false);
+        }
+        if (failure != null) throw failure;
+    }
+    const string WithdrawnTitle = "Remove file pack deletes the local copy of a downloaded pack the pack list no longer names, and the pack leaves the list";
+    // A downloaded pack that the pack list no longer names: the published-pack fixture's state with the pack list of the
+    // WebP fixture in its place, which names other packs.
+    public static void RunWithdrawn(string root, string source, JavaScriptSerializer json, Action<bool, string> check)
+    {
+        string built = Path.Combine(root, "optin-packs-state"), otherList = Path.Combine(root, "webp-packs-state", "pack-catalog", "latest.tsv");
+        if (!Directory.Exists(built) || !File.Exists(otherList)) { Console.WriteLine("SKIP " + WithdrawnTitle + " (Test-TrayUI.ps1 made no published pack fixtures)"); return; }
+        string state = Path.Combine(root, "withdrawn-packs-run"), links = Path.Combine(root, "withdrawn-packs-links");
+        CopyFolder(built, state); Directory.CreateDirectory(links);
+        File.Copy(otherList, Path.Combine(state, "pack-catalog", "latest.tsv"), true);
+        File.Copy(Path.Combine(root, "PhotoCraft.lnk"), Path.Combine(links, "PhotoCraft.lnk"));
+        string preferencesPath = Path.Combine(state, "tray-preferences.json");
+        File.WriteAllText(preferencesPath, json.Serialize(new Preferences { Theme = "Craft-Icons-Zach/HyGel", FileTheme = OptinPack, IconSize = 48, Hotkey = new HotkeySettings { Enabled = false } }));
+        // The receipt keeps the name the fixture's first folder gave it, so its removal is checked in Test-PackCatalog.ps1.
+        Func<int> copies = () => Directory.Exists(Path.Combine(state, "downloads")) ? Directory.GetDirectories(Path.Combine(state, "downloads"), "Files", SearchOption.AllDirectories).Length : 0;
+        string registryPath;
+        using (SHA256 sha = SHA256.Create())
+            registryPath = @"Software\BetterIcon-Fixtures\" + BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(Path.Combine(state, "project-file-icons")))).Replace("-", "");
+        Exception failure = null;
+        try {
+            using (EventWaitHandle show = new EventWaitHandle(false, EventResetMode.AutoReset))
+            using (EventWaitHandle stop = new EventWaitHandle(false, EventResetMode.AutoReset))
+            using (LauncherForm form = new LauncherForm(source, new FixtureConfig { ShortcutDirectory = new[] { links }, StateDirectory = state, KeepOpenForAutomation = true }, true, show, stop))
+            using (LauncherContext context = new LauncherContext(form))
+            using (System.Windows.Forms.Timer ready = new System.Windows.Forms.Timer { Interval = 50 }) {
+                Func<string, object> field = name => typeof(LauncherForm).GetField(name, Instance).GetValue(form);
+                ready.Tick += delegate {
+                    if ((bool)field("busy") || field("catalog") == null) return;
+                    ready.Stop();
+                    try {
+                        form.ShowManager(); ((TabControl)field("pages")).SelectedIndex = 1; Application.DoEvents();
+                        ComboBox fileThemes = (ComboBox)field("fileThemes"), themes = (ComboBox)field("themes");
+                        Button removeFile = (Button)field("removeFilePackButton");
+                        Label status = (Label)field("status");
+                        Func<ThemeEntry> listed = () => fileThemes.Items.OfType<ThemeEntry>().FirstOrDefault(pack => pack.Id == OptinPack);
+                        ThemeEntry withdrawn = listed();
+                        check(withdrawn != null && withdrawn.Withdrawn && withdrawn.Downloaded && withdrawn.ToString().EndsWith("(No longer offered)") && fileThemes.SelectedItem == withdrawn &&
+                            copies() == 1 && themes.Items.OfType<ThemeEntry>().All(pack => !pack.Withdrawn),
+                            "A downloaded pack the pack list no longer names stays listed, and its label says it is no longer offered");
+                        Func<bool, string> remove = confirm => {
+                            string message = null;
+                            using (System.Windows.Forms.Timer answer = new System.Windows.Forms.Timer { Interval = 25 }) {
+                                answer.Tick += delegate {
+                                    Form dialog = Application.OpenForms.Cast<Form>().FirstOrDefault(window => window != form && window.Visible && window.Text == "Remove icon pack");
+                                    if (dialog == null) return;
+                                    answer.Stop();
+                                    message = String.Join(" ", dialog.Controls[0].Controls.OfType<Label>().Select(label => label.Text));
+                                    dialog.DialogResult = confirm ? DialogResult.OK : DialogResult.Cancel;
+                                };
+                                answer.Start(); removeFile.PerformClick(); answer.Stop();
+                            }
+                            return message;
+                        };
+                        string asked = remove(false);
+                        check(asked != null && asked.Contains("no longer in the pack list") && asked.Contains("can't be downloaded again") && listed() != null && copies() == 1,
+                            "Remove says that a withdrawn pack can't be downloaded again, and canceling keeps it");
+                        remove(true);
+                        bool done = ReapplyTests.WaitFor(() => !(bool)field("busy") && listed() == null, 60);
+                        check(done && copies() == 0 && status.Text.Contains("It is no longer in the pack list.") && json.Deserialize<Preferences>(File.ReadAllText(preferencesPath)).FileTheme == null, WithdrawnTitle);
                         stop.Set();
                     }
                     catch (Exception error) { failure = error; context.ExitThread(); }

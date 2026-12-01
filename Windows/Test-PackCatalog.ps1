@@ -598,6 +598,22 @@ try {
         Install-BetterIconDownloadedPack -Theme $raceId
         $again = Race-Pack
         Check ($again.Downloaded -and [IO.File]::ReadAllText((Join-Path $again.Path 'PhotoCraft.png')) -ceq 'race two' -and [int](Clear-BetterIconDownloadedPack -Theme $raceId) -eq 0 -and [int](Clear-BetterIconDownloadedPack -Theme $raceId) -eq 0 -and (Race-Pack).Status -eq 'Download') 'A cleared pack downloads again when chosen, and clearing a pack that is not downloaded changes nothing'
+        # A pack downloaded here that the pack list stops naming: still listed, marked, and its local copy can be cleared.
+        Install-BetterIconDownloadedPack -Theme $raceId
+        $otherId = 'Craft-Icons-Race/Other'
+        SetTree ('9' * 40) @(Item ($otherId + '/PhotoCraft.png') 'another pack'); Update-BetterIconPackCatalog
+        $withdrawn = Race-Pack
+        $otherPack = @(Get-BetterIconTheme | Where-Object Id -eq $otherId)
+        $stillNamed = & $module { param($id) $null = Get-DownloadCatalog; $script:DownloadCatalog.Contains($id) } $raceId
+        Check ($null -ne $withdrawn -and $withdrawn.Downloaded -and $withdrawn.Withdrawn -and !$stillNamed -and [IO.File]::Exists($clearReceipt) -and
+            $otherPack.Count -eq 1 -and !$otherPack[0].Withdrawn -and $otherPack[0].Status -eq 'Download') 'A downloaded pack that the pack list no longer names stays listed and is marked as withdrawn'
+        $withdrawnLeft = [int](Clear-BetterIconDownloadedPack -Theme $raceId)
+        & $module { $script:DownloadCatalog = $null; $script:AvailableCatalog = $null }
+        Check ($withdrawnLeft -eq 0 -and @(Get-BetterIconTheme | Where-Object Id -eq $raceId).Count -eq 0 -and !(Test-Path -LiteralPath $withdrawn.Path) -and ![IO.File]::Exists($clearReceipt) -and
+            @(Get-BetterIconTheme | Where-Object Id -eq $otherId).Count -eq 1) 'Clearing the local copy of a withdrawn pack deletes its download and receipt, and the pack leaves the list'
+        $refused = ''
+        try { $null = Clear-BetterIconDownloadedPack -Theme $raceId } catch { $refused = $_.Exception.Message }
+        Check ($refused -ceq 'This pack is not in the installed catalog.') 'A pack that is neither in the pack list nor downloaded here is refused'
 
         # ---- Read-only files in the copy an update takes its unchanged files from ----------------------------------------
         $env:BETTERICON_DOWNLOAD_STATE = Join-Path $root 'readonly'

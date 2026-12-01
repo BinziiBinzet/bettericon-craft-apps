@@ -42,6 +42,7 @@ function Get-TrayTheme($Pack) {
     [pscustomobject]@{ Id = $Pack.Id; Name = $Pack.Name; Pack = $Pack.Pack; Author = $Pack.Author; IconCount = $iconCount; FileIconCount = $fileCount;
         NeedsDownload = ($Pack.Status -eq 'Download'); Downloaded = ($Pack.PSObject.Properties['Downloaded'] -and $Pack.Downloaded);
         UpdateAvailable = ($Pack.PSObject.Properties['UpdateAvailable'] -and $Pack.UpdateAvailable);
+        Withdrawn = [bool]($Pack.PSObject.Properties['Withdrawn'] -and $Pack.Withdrawn);
         PublishedFileIconCount = $(if ($Pack.PSObject.Properties['PublishedFileIconCount']) { [int]$Pack.PublishedFileIconCount } else { 0 });
         Icons = $icons; FileIcons = $files; AppFileIcons = $appFiles; UnlistedFileIconApps = [string[]]@($unlisted); LeftOut = $leftOut }
 }
@@ -103,6 +104,30 @@ function Invoke-Scope([string]$Scope, [scriptblock]$Pass) {
 function Test-Elevated {
     ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
+function Add-Scope([string]$Name, $Rows) {
+    # A preview of both scopes says which scope each row belongs to: the tray then writes one scope at a time.
+    foreach ($row in @($Rows)) { $row | Add-Member -NotePropertyName Scope -NotePropertyValue $Name -Force -PassThru }
+}
+function Get-SharedSide {
+    # The shared half of a preview of both scopes. A request that names its own folders (the tray's fixture mode) never
+    # reaches this PC's shared shortcuts or records: its shared half is the folders it names, or nothing.
+    $links = @(if ($request.PSObject.Properties['SharedShortcutDirectory']) { $request.SharedShortcutDirectory | Where-Object { $_ } })
+    $state = if ($request.PSObject.Properties['SharedStateDirectory'] -and $request.SharedStateDirectory) { [string]$request.SharedStateDirectory } else { '' }
+    $named = [bool]$request.StateDirectory -or $directories.Count -gt 0
+    if (-not $named -and ($links.Count -or $state)) { throw 'Shared folders belong to a fixture.' }
+    foreach ($path in @($links) + @($state | Where-Object { $_ })) { if (-not [IO.Path]::IsPathRooted([string]$path)) { throw 'Invalid fixture folder.' } }
+    @{ Named = $named; Links = $links; State = $state }
+}
+function Get-ManifestHash([string]$State) {
+    $manifest = Join-Path $State 'manifest.json'
+    if (-not (Test-Path -LiteralPath $manifest)) { return 'missing' }
+    # Use .NET directly: an inherited PowerShell 7 module path can hide
+    # PS5's Get-FileHash in a worker launched by a native application.
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($manifest)
+    try { [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','') }
+    finally { $stream.Dispose(); $sha.Dispose() }
+}
 try {
     $request = Get-Content -LiteralPath $RequestPath -Raw -Encoding UTF8 | ConvertFrom-Json
     # The further apps of ArtCraft Launcher's catalog, which the module reads as it loads. An elevated worker does not
@@ -133,7 +158,10 @@ try {
             }
         }
     }
-    $scope = if ($request.Scope -eq 'AllUsers') { 'AllUsers' } elseif (-not $request.Scope -or $request.Scope -eq 'CurrentUser') { 'CurrentUser' } else { throw 'Unknown shortcut scope.' }
+    # Both scopes are previewed in one reply. Each is then written with its own request, the shared one elevated.
+    $both = $request.Scope -eq 'Both'
+    if ($both -and $request.Action -notin 'Preview','RestorePreview') { throw 'Unknown shortcut scope.' }
+    $scope = if ($request.Scope -eq 'AllUsers') { 'AllUsers' } elseif ($both -or -not $request.Scope -or $request.Scope -eq 'CurrentUser') { 'CurrentUser' } else { throw 'Unknown shortcut scope.' }
     $options = @{ Scope = $scope }
     if ($request.StateDirectory) { $options.StateDirectory = [string]$request.StateDirectory }
     $directories = @($request.ShortcutDirectory | Where-Object { $_ })
@@ -243,6 +271,13 @@ try {
         }
         'Preview' {
             $reply.Plan = @(Get-BetterIconPlan -Theme $request.Theme -Scope $scope -ShortcutDirectory $directories -StateDirectory $request.StateDirectory @themeOptions)
+            if ($both) {
+                $reply.Plan = @(Add-Scope 'CurrentUser' $reply.Plan)
+                $side = Get-SharedSide
+                if (-not $side.Named -or ($side.Links.Count -and $side.State)) {
+                    $reply.Plan += @(Add-Scope 'AllUsers' (Get-BetterIconPlan -Theme $request.Theme -Scope AllUsers -ShortcutDirectory $side.Links -StateDirectory $side.State @themeOptions))
+                }
+            }
         }
         'ReapplyPreview' {
             $reapply = Get-ReapplyOptions
@@ -277,18 +312,23 @@ try {
                 $options.Application = [string]$request.Application
             }
             $state = if ($request.StateDirectory) { [string]$request.StateDirectory } else { Get-BetterIconStateDirectory $scope }
-            $manifest = Join-Path $state 'manifest.json'
-            # Use .NET directly: an inherited PowerShell 7 module path can hide
-            # PS5's Get-FileHash in a worker launched by a native application.
-            $stateHash = 'missing'
-            if (Test-Path -LiteralPath $manifest) {
-                $sha = [Security.Cryptography.SHA256]::Create()
-                $stream = [IO.File]::OpenRead($manifest)
-                try { $stateHash = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','') }
-                finally { $stream.Dispose(); $sha.Dispose() }
-            }
+            $stateHash = Get-ManifestHash $state
             $reply.StateHash = $stateHash
-            if ($request.Action -eq 'RestorePreview') { $reply.Results = @(Restore-BetterIcon @options -WhatIf) }
+            if ($request.Action -eq 'RestorePreview') {
+                $reply.Results = @(Restore-BetterIcon @options -WhatIf)
+                if ($both) {
+                    $reply.Results = @(Add-Scope 'CurrentUser' $reply.Results)
+                    $side = Get-SharedSide
+                    if (-not $side.Named -or $side.State) {
+                        $sharedOptions = @{ Scope = 'AllUsers' }
+                        if ($side.State) { $sharedOptions.StateDirectory = $side.State }
+                        if ($options.ContainsKey('Application')) { $sharedOptions.Application = $options.Application }
+                        # The shared records' own hash: the elevated Restore checks it as the personal one checks StateHash.
+                        $reply.SharedStateHash = Get-ManifestHash $(if ($side.State) { $side.State } else { Get-BetterIconStateDirectory 'AllUsers' })
+                        $reply.Results += @(Add-Scope 'AllUsers' (Restore-BetterIcon @sharedOptions -WhatIf))
+                    }
+                }
+            }
             else {
                 if ($request.ExpectedStateHash -cne $stateHash) { throw 'The installation changed after preview. Review the restoration again.' }
                 $options.ExpectedStateHash = [string]$request.ExpectedStateHash
