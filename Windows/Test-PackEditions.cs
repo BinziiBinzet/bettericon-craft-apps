@@ -191,7 +191,7 @@ static partial class PackEditionTests
                 }
                 var packs = combo.Items.OfType<ThemeEntry>().Where(t => !t.IsDefault).ToArray();
                 // The saved choice is an earlier name of Modern Flat. The download edition fetches that one pack again.
-                Check(packs.Length == 29 && packs.Sum(t => t.IconCount) == 433 && packs.All(t => t.NeedsDownload == (lean && t.Id != flat)), "First launch lists all 29 app packs and 433 icons with the correct availability");
+                Check(packs.Length == 30 && packs.Sum(t => t.IconCount) == 454 && packs.All(t => t.NeedsDownload == (lean && t.Id != flat)), "First launch lists all 30 app packs and 454 icons with the correct availability");
                 ThemeEntry[] incomplete = packs.Where(t => !t.NeedsDownload && t.Icons.Length != t.IconCount).ToArray();
                 Check(incomplete.Length == 0, "Every pack already on this computer holds an icon for each app it lists" + (incomplete.Length == 0 ? "" : ": " + String.Join(", ", incomplete.Select(t => t.Id + " " + t.Icons.Length + "/" + t.IconCount))));
                 var filePacks = fileCombo.Items.OfType<ThemeEntry>().ToArray();
@@ -472,7 +472,7 @@ static partial class PackEditionTests
             int before = combo.Items.OfType<ThemeEntry>().Count(t => !t.IsDefault);
             byte[] prefs = File.ReadAllBytes(Path.Combine(state, "tray-preferences.json"));
             if (pass == 1) {
-                // The app list holds the 29 app packs. The packs with file type artwork only are in the other list.
+                // The app list holds the 30 app packs. The packs with file type artwork only are in the other list.
                 Check(before >= 30 && Find(combo, id) != null, "The refreshed list survives an offline restart");
                 byte[] saved = File.ReadAllBytes(snapshot);
                 command().PerformClick();
