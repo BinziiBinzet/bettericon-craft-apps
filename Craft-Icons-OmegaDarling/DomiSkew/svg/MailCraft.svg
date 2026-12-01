@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 64 64">
+  <title>MailCraft — Calendar envelope</title>
+  <defs>
+    <linearGradient id="enamel" x1="0" y1="0" x2=".32" y2="1">
+      <stop stop-color="#73c4ff"/><stop offset=".46" stop-color="#2085ef"/><stop offset="1" stop-color="#1851b9"/>
+    </linearGradient>
+    <linearGradient id="side" x1="0" y1="0" x2="1" y2=".6">
+      <stop stop-color="#1851b9"/><stop offset="1" stop-color="#142e7e"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2=".35" y2="1">
+      <stop stop-color="#d4efff"/><stop offset=".5" stop-color="#73c4ff"/><stop offset="1" stop-color="#2085ef"/>
+    </linearGradient>
+
+    <linearGradient id="paper" x2=".32" y2="1"><stop stop-color="#fff9e5"/><stop offset="1" stop-color="#e5d9bd"/></linearGradient>
+    <linearGradient id="wire" x2=".29" y2="1"><stop stop-color="#fff6cf"/><stop offset=".57" stop-color="#c6bea7"/><stop offset="1" stop-color="#464a56"/></linearGradient>
+  </defs>
+
+  <g id="envelope" transform="rotate(-4 32 32)">
+    <path d="M5.8 28.1 29 6.1q2.7-2.35 5.7.1l24 21.9v24.1q0 5.1-4.9 5.1H10.5q-4.7 0-4.7-5.1Z" fill="url(#side)" stroke="#104eaa" stroke-width="1.5" stroke-linejoin="round"/>
+    <path d="M6 29 30.1 7.4q1.8-1.5 3.8.2L58.5 29 34.1 47Z" fill="url(#rim)" stroke="#366bc4" stroke-width="1.25" stroke-linejoin="round"/>
+  </g>
+  <g id="appointment-card" transform="rotate(-9 32 28)">
+    <path d="M15.1 15.1h33.8v29.2H15.1Z" fill="url(#paper)" stroke="#597092" stroke-width="1.35" stroke-linejoin="round"/>
+    <path d="M15.1 15.1h33.8v8.5H15.1Z" fill="url(#enamel)" stroke="#386fc1" stroke-width="1.2"/>
+    <path d="M18.9 29.4h26.3m-26.3 5.2h26.3m-26.3 5.2h26.3m-19.1-13v16.4m8-16.4v16.4m7.1-16.4v16.4" fill="none" stroke="#a9aca9" stroke-width="1.1"/>
+    <ellipse cx="38.3" cy="37.2" rx="4.8" ry="3.3" fill="none" stroke="#dc5847" stroke-width="1.7"/>
+    <path d="M22.7 19.2c-3.1-3.5-2.9-8.2-.5-8.2 2.3 0 3.4 2.5 3.4 4.1m14.6 4.1c-3.1-3.5-2.9-8.2-.5-8.2 2.3 0 3.4 2.5 3.4 4.1" fill="none" stroke="url(#wire)" stroke-width="2.6" stroke-linecap="round"/>
+  </g>
+  <g id="front-folds" transform="rotate(-4 32 32)" stroke-linejoin="round">
+    <path d="M5.8 28.3 34 49.1 6.4 54.7q-.6-1.3-.6-3.5Z" fill="url(#enamel)" stroke="#2c64bd" stroke-width="1.2"/>
+    <path d="M58.6 28.1 31 48.9l26.8 5.8q.8-1.25.8-3.6Z" fill="url(#side)" stroke="#255fb9" stroke-width="1.2"/>
+    <path d="m8 53.4 21.6-16q2.7-1.7 5.6.1l21.4 16q-1 2.4-4.3 2.4H11.4q-2.35 0-3.4-2.5Z" fill="url(#enamel)" stroke="#1c61c5" stroke-width="1.1"/>
+    <path d="m11 52.4 18.9-13.8q2.3-1.5 4.8 0" fill="none" stroke="#a6d7ff" stroke-width="1.2" stroke-linecap="round" opacity=".8"/>
+  </g>
+</svg>

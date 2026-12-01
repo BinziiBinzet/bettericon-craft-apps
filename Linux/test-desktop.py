@@ -4976,7 +4976,7 @@ def offer_session(scenario):
                         "Download " + megabytes(both), True]
                 seen = js("[el('offerAppsText').textContent, el('offerFilesText').textContent, "
                           "el('offerDownload').textContent, el('offerApps').checked && el('offerFiles').checked]")
-                check(shown and seen == want and apps["count"] == 30 and files["count"] == 18 and apps["known"] and
+                check(shown and seen == want and apps["count"] == 31 and files["count"] == 19 and apps["known"] and
                       files["known"] and prefs().get("offerPacks") is True,
                       "a new installation offers once in its window to download all app icon packs and all file type "
                       "icon packs, each with its count and size" + ("" if seen == want else f"; {seen} for {want}"))
@@ -5006,7 +5006,7 @@ def offer_session(scenario):
                       "stays usable, with their progress under the tabs and on the status line")
                 ended = wait(lambda: js("!el('offerClose').hidden"), 60)
                 summary = js("el('offerProgressText').textContent")
-                want = ("Downloaded 16 of 18 icon packs. Couldn’t download Getoent / Komplett: GitHub answered with HTTP "
+                want = ("Downloaded 17 of 19 icon packs. Couldn’t download Getoent / Komplett: GitHub answered with HTTP "
                         "404. Couldn’t download CraftApps AIO November - Light / Mike22: its artwork didn’t match the "
                         "published checksum. Choose a pack to try it again.")
                 files = [p.id for p in sorted((p for p in app.packs.all.values() if not p.personal and
@@ -5016,7 +5016,7 @@ def offer_session(scenario):
                 js("el('offerClose').click(); true")
                 closed = wait(lambda: js("el('offer').hidden && el('status').textContent === "
                                          f"{json.dumps(desktop.IDLE)}"), 10)
-                check(ended and summary == want and calls == files and downloaded == 16 and want in statusline and
+                check(ended and summary == want and calls == files and downloaded == 17 and want in statusline and
                       closed and prefs().get("pendingPacks") == [],
                       "a pack that fails is named with its cause and the others still download, and Close takes the "
                       "outcome away" + ("" if summary == want else f"; {summary!r}"))
@@ -5102,7 +5102,7 @@ def offer_checks(packs):
     catalog = hashlib.sha256((payload / "Catalog/packs.tsv").read_bytes().replace(b"\r\n", b"\n")).hexdigest()
     published = [p for key, p in packs.builtin.items() if key != DEFAULT_ID]
     check(sizes.is_file() and f"#catalog\t{catalog}" in sizes.read_text().splitlines() and
-          all(packs.sizes.get(p.id, 0) > 0 for p in published) and len(published) == 45, OFFER_TITLES[0])
+          all(packs.sizes.get(p.id, 0) > 0 for p in published) and len(published) == 47, OFFER_TITLES[0])
     root = home.parent / "offer-homes"
 
     def start(scenario, name, prepare=None):
@@ -5243,14 +5243,14 @@ def core():
     check(piped == [] and linked == [] and not catalog_module.EXTRA_APPS and "PaperInkCraft" not in catalog_module.CRAFT,
           "a catalog that is a pipe or a link to another file gives no apps, and BetterIcon does not wait on it")
     packs = Packs(payload, cat.data)
-    check(len(packs.builtin) == 46 and not (payload / "Packs").exists() and
+    check(len(packs.builtin) == 48 and not (payload / "Packs").exists() and
           all(p.status == "Download" and not p.icons and not p.app_files for key, p in packs.builtin.items() if key != DEFAULT_ID),
-          "the installer lists 45 packs and carries none of their artwork")
+          "the installer lists 47 packs and carries none of their artwork")
     komplett = [p for key, p in packs.builtin.items() if key.startswith("Craft-Icons-Komplett/")]
     mike = [p for key, p in packs.builtin.items() if key.startswith("Craft-Icons-Mike22/")]
     check(len(komplett) == 5 and all(not p.can_apps and p.can_files and not p.icons for p in komplett) and
           len(mike) == 3 and all(p.can_apps and p.can_files for p in mike) and
-          sum(p.can_files for p in packs.builtin.values()) == 19 and sum(p.can_apps for p in packs.builtin.values()) == 31,
+          sum(p.can_files for p in packs.builtin.values()) == 20 and sum(p.can_apps for p in packs.builtin.values()) == 32,
           "Komplett's five packs and Mike22's three file type sets are file type packs")
     both = "Craft-Icons-Mike22/CraftApps AIO November - Dark"
     # Cardboard's PNG files serve as PNG art in the checks below, so it is fetched as a computer that can't read WebP
@@ -5887,9 +5887,9 @@ def gui():
     check(js("""(() => {
         const komplett = model.packs.filter(p => p.id.startsWith('Craft-Icons-Komplett/'));
         return komplett.length === 5 && komplett.every(p => !p.canApps && p.canFiles) &&
-            model.packs.filter(p => p.canFiles && !p.default && !p.personal).length === 18 &&
+            model.packs.filter(p => p.canFiles && !p.default && !p.personal).length === 19 &&
             model.packs.find(p => p.default).canFiles;
-    })()"""), "the file type list holds the eighteen file type packs and the original file icons")
+    })()"""), "the file type list holds the nineteen file type packs and the original file icons")
     check(js("""!el('filePreview').hidden && el('filePreview').children.length === 1 &&
         el('fileDetail').textContent === '1 file type / Personal pack' &&
         el('applyFiles').textContent === 'Apply file icons…' && el('applyFiles').classList.contains('primary') &&

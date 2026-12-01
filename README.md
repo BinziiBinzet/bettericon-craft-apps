@@ -102,6 +102,8 @@ Export personal packs as ZIPs to share them, or submit your artwork in a pull re
 
 **Skewd on Circles** puts the same 22 objects on satin circles that are 25% wider than the square tiles. Refresh the catalog in **Manage Icons** to find it in the app icon pack picker. [Preview the apps](Craft-Icons-OmegaDarling/Skewd%20on%20Circles.png) · [App icon ZIP](Craft-Icons-OmegaDarling/Skewd%20on%20Circles/Skewd%20on%20Circles.zip?raw=1)
 
+**DomiSkew by OmegaDarling** redraws Skewd’s tools with broader shapes and larger details for 32-pixel shortcuts. The two packs have 22 app icons and 20 catch-all document icons that match Skewd’s coverage. Refresh the catalog in **Manage Icons** to find DomiSkew in both pickers. [App preview](Craft-Icons-OmegaDarling/DomiSkew.png) · [App icon ZIP](Craft-Icons-OmegaDarling/DomiSkew/DomiSkew.zip?raw=1) · [File type preview](Craft-Icons-OmegaDarling/DomiSkew_filetypes/Preview.png) · [File type ZIP](Craft-Icons-OmegaDarling/DomiSkew_filetypes/DomiSkew_filetypes.zip?raw=1)
+
 OmegaDarling’s nine animal styles each include 21 app icons, now with a glasswing butterfly for StencilCraft, and 96 separate file icon designs. BetterIcon 1.32.0 and later apply the glasswing with the pack; for earlier versions, the app ZIPs include StencilCraft for manual use. Most community icons also come as a lighter WebP copy, at most 1,024 pixels per side. BetterIcon 1.29.0 and later download the WebP where the computer can read it and the PNG otherwise. [Browse and download OmegaDarling’s packs](Craft-Icons-OmegaDarling/)
 
 Existing `Craft-Icons-Zach` theme IDs remain compatible.

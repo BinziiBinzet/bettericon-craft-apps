@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 64 64">
+  <title>SoundCraft — DomiSkew document</title>
+  <defs>
+    <linearGradient id="doc-paper" x2=".45" y2="1">
+      <stop stop-color="#fffaf0"/>
+      <stop offset=".58" stop-color="#f6e9cb"/>
+      <stop offset="1" stop-color="#d2bd9c"/>
+    </linearGradient>
+    <linearGradient id="doc-jacket" x2=".28" y2="1">
+      <stop stop-color="#149cb6"/>
+      <stop offset=".48" stop-color="#14A9C4"/>
+      <stop offset="1" stop-color="#156b83"/>
+    </linearGradient>
+    <linearGradient id="doc-fold" x1=".1" y1=".85" x2=".84" y2=".3">
+      <stop stop-color="#c6af8f"/>
+      <stop offset=".48" stop-color="#f7e7ca"/>
+      <stop offset="1" stop-color="#fff9e8"/>
+    </linearGradient>
+    <filter id="doc-relief" x="-10%" y="-10%" width="120%" height="126%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation=".62"/>
+      <feOffset dx="0" dy="1.15"/>
+      <feComponentTransfer><feFuncA type="linear" slope=".43"/></feComponentTransfer>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <g id="document">
+    <path d="M10.8 4.4h30.4l14.4 14.35v39.8q0 3.2-3.15 3.2H11q-2.9 0-2.9-3.2V7.4q0-3 2.7-3Z"
+      fill="#d7c9ac" stroke="#9b8d78" stroke-width="1.2" stroke-linejoin="round"/>
+    <path d="M11 3.25h29.95l14.7 14.35V57.6q0 2.9-2.95 2.9H11q-2.95 0-2.95-2.9V6.25q0-3 2.95-3Z"
+      fill="url(#doc-paper)" stroke="#b6a387" stroke-width="1.15" stroke-linejoin="round"/>
+    <path d="M10.05 29.25V7.3q0-2.1 2.1-2.1H38.3" fill="none" stroke="#fffdf6" stroke-width="1.25" stroke-linecap="round"/>
+    <path d="M40.95 3.25 55.65 17.6l-.2 2.1H43.6q-3.5-.3-3.5-3.55V6.2Z" fill="#c5a886" opacity=".46"/>
+    <path d="M40.95 3.25 55.65 17.6H44.2q-3.25 0-3.25-3.2Z"
+      fill="url(#doc-fold)" stroke="#bca78a" stroke-width="1" stroke-linejoin="round"/>
+    <path d="m41.9 5.45 10.45 10.1" fill="none" stroke="#fff9e9" stroke-width="1.1" stroke-linecap="round"/>
+  </g>
+  <g id="colored-jacket">
+    <path d="M8.1 31.65h47.55v25.9q0 2.9-2.95 2.9H11q-2.9 0-2.9-2.9Z"
+      fill="url(#doc-jacket)" stroke="#165a70" stroke-width="1.15" stroke-linejoin="round"/>
+    <path d="M9.45 33.05h44.9" fill="none" stroke="#4fbbca" stroke-width="1.35" stroke-linecap="round" opacity=".83"/>
+    <path d="M10 56.3q0 2.4 2.7 2.4h38.8" fill="none" stroke="#4fbbca" stroke-width="1" stroke-linecap="round" opacity=".5"/>
+  </g>
+  <g id="raised-tool" filter="url(#doc-relief)">
+    <g transform="translate(11.8824 18.3388) scale(0.64961)">
+      <defs xmlns="http://www.w3.org/2000/svg">
+          <linearGradient id="enamel" x1="0" y1="0" x2=".32" y2="1">
+            <stop stop-color="#87dbeb" /><stop offset=".46" stop-color="#24adca" /><stop offset="1" stop-color="#176b8f" />
+          </linearGradient>
+          <linearGradient id="side" x1="0" y1="0" x2="1" y2=".6">
+            <stop stop-color="#176b8f" /><stop offset="1" stop-color="#1b445d" />
+          </linearGradient>
+          <linearGradient id="rim" x1="0" y1="0" x2=".35" y2="1">
+            <stop stop-color="#d7faff" /><stop offset=".5" stop-color="#87dbeb" /><stop offset="1" stop-color="#24adca" />
+          </linearGradient>
+
+          <linearGradient id="backlight" x2=".1" y2="1"><stop stop-color="#fff1c7" /><stop offset="1" stop-color="#e1b875" /></linearGradient>
+          <linearGradient id="fader-cap" x2=".37" y2="1"><stop stop-color="#fffae0" /><stop offset="1" stop-color="#b7c9c0" /></linearGradient>
+        </defs>
+
+        <g xmlns="http://www.w3.org/2000/svg" id="console" transform="rotate(5 32 32)">
+          <path d="M17.6 6.7h30.7q5.6 0 6.9 6l5.2 34.2q.4 8.8-6.8 10H11.4q-7.4 0-7-8.6l6-33.7q1.5-7.9 7.2-7.9Z" fill="url(#side)" stroke="#174761" stroke-width="1.45" />
+          <path d="M16.6 5.2h30.8q5.1 0 6.1 5.8l5.45 35q.6 6.8-5.5 8H10.8q-6.8 0-5.9-7.5l6-33.4q1.35-7.9 5.7-7.9Z" fill="url(#enamel)" stroke="#226f8a" stroke-width="1.45" />
+          <path d="M12.5 14.1l-5.3 32.4q-1 5.4 4.2 5.4h41.2" fill="none" stroke="#9ce8ee" stroke-width="1.25" stroke-linecap="round" opacity=".75" />
+          <path d="M17 7.8h28.4q4.8 0 5.65 5" fill="none" stroke="#dcf9f1" stroke-width="1.15" stroke-linecap="round" opacity=".76" />
+        </g>
+        <g xmlns="http://www.w3.org/2000/svg" id="meter" transform="rotate(5 32 32)">
+          <rect x="16.2" y="10.15" width="31.8" height="17.05" rx="4.1" fill="#214c61" stroke="#b0dae0" stroke-width="1.25" />
+          <rect x="18.35" y="12.2" width="27.5" height="12.9" rx="2.6" fill="url(#backlight)" />
+          <path d="M22.2 19.75q8.1-8.1 19.4-.65m-9.6 1.7 5.2-4.15" fill="none" stroke="#6b493c" stroke-width="1.25" stroke-linecap="round" />
+          <path d="m40.1 17.95 2.5 2.1" stroke="#c4523a" stroke-width="1.5" stroke-linecap="round" />
+          <circle cx="32" cy="21.8" r="1.45" fill="#62463e" />
+        </g>
+        <g xmlns="http://www.w3.org/2000/svg" id="faders" transform="rotate(5 32 32)" stroke-linecap="round">
+          <path d="m17.5 32.1-1.8 15.65m16.4-15.65v15.65m14.2-15.65 1.8 15.65" fill="none" stroke="#15394d" stroke-width="3.6" />
+          <path d="M21.8 33.6h2.3m-2.9 5.7h2.3m-3 5.7h2.3m13.3-11.4h2.25m-2.25 5.7h2.25m-2.25 5.7h2.25" fill="none" stroke="#9ae1e5" stroke-width="1" />
+          <path d="M11.6 37.1h10.2v6.25H11.6Zm15.1-3.7h10.2v6.25H26.7Zm15.9 7.35h10.2V47H42.6Z" fill="url(#fader-cap)" stroke="#355664" stroke-width="1.2" stroke-linejoin="round" />
+          <path d="M13 38.35h7.4m7.7-3.7h7.4m8.5 7.35h7.45" stroke="#fff8dd" stroke-width="1.1" opacity=".78" />
+        </g>
+    </g>
+  </g>
+</svg>
