@@ -22,6 +22,9 @@ def prepare(resources, source):
     shutil.copyfile(ROOT / "Shared/themes.json", catalog / "themes.json")
     preview_revision = (ROOT / "Windows/PreviewArtworkRevision.txt").read_bytes().strip()
     (catalog / "previews.tsv").write_bytes(preview_revision + b"\n" + previews.read_bytes())
+    # The square previews of the app packs have an index of their own, as in the Windows package.
+    large = ROOT / "PackPreviews/LargeApps/catalog.tsv"
+    (catalog / "large-previews.tsv").write_bytes(preview_revision + b"\n" + large.read_bytes())
     with ExitStack() as stack:
         archive = stack.enter_context(zipfile.ZipFile(source)) if source.is_file() else None
 
@@ -44,6 +47,10 @@ def prepare(resources, source):
         for line in previews.read_text(encoding="utf8").splitlines():
             _, filename, sha, _, _ = line.split("\t")
             copy("PackPreviews/" + filename, "Previews/" + filename, sha)
+        # So are the square previews: 31 images, under 2 MB together.
+        for line in large.read_text(encoding="utf8").splitlines():
+            _, filename, sha, _, _ = line.split("\t")
+            copy("PackPreviews/LargeApps/" + filename, "Previews/LargeApps/" + filename, sha)
 
 
 if __name__ == "__main__":

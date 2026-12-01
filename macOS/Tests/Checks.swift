@@ -718,6 +718,7 @@ import WebKit
             """)
         try check(lists as? Bool == true, "the file type list holds the nineteen file type packs and the original file icons")
         var trayImage = false
+        var traySize = NSSize.zero
         var flatItems = 0, fileItems = 0
         host.statusMenu { menu, _ in
             guard let themes = menu.item(withTitle: "Change icon theme")?.submenu,
@@ -729,12 +730,17 @@ import WebKit
             let until = Date().addingTimeInterval(15)
             while Date() < until && !trayImage {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.05))
-                trayImage = NSApp.windows.contains { $0.identifier?.rawValue == "BetterIconPackPreview" && $0.isVisible }
+                if let panel = NSApp.windows.first(where: { $0.identifier?.rawValue == "BetterIconPackPreview" && $0.isVisible }) {
+                    trayImage = true
+                    traySize = panel.frame.size
+                }
             }
             preview.menuDidClose(themes)
         }
         try check(flatItems == 1 && fileItems == 0, "one Modern Flat menu bar choice, and no file type pack among the app icon themes")
         try check(trayImage, "menu bar pack hover displays a non-activating preview")
+        try check(traySize == NSSize(width: 250, height: 250),
+                  "the menu bar preview of an app pack is its 240 by 240 square, in a panel of that size: \(traySize)")
         let footerStyle = """
             ['fontFamily','fontSize','fontWeight','lineHeight','color'].every(
               key => getComputedStyle(el('launcherShortcut'))[key] === getComputedStyle(el('version'))[key])
@@ -867,13 +873,14 @@ import WebKit
         try check(originalFiles as? Bool == true, "with the original file icons chosen, the one file action is to restore them")
         _ = try await js("el('filePacks').click();true")
         try await until("!el('packOptions').hidden")
-        func hoverStrip(_ pack: String) async throws -> String {
+        // The preview a row of the open pack list shows: a strip 204 wide, or an app pack's square one 240 wide.
+        func hoverStrip(_ pack: String, width: Int = 204) async throws -> String {
             _ = try await js("""
               (()=>{clearPackHover();const row=[...el('packOptions').children].find(r=>r.dataset.id==='\(pack)');
               row.scrollIntoView({block:'nearest'});const r=row.getBoundingClientRect();
               row.dispatchEvent(new MouseEvent('pointerover',{bubbles:true,clientX:r.left+12,clientY:r.top+r.height/2}));return true})()
               """)
-            try await until("!el('hoverPreview').hidden && el('hoverPreview').naturalWidth===204")
+            try await until("!el('hoverPreview').hidden && el('hoverPreview').naturalWidth===\(width)")
             return try await js("el('hoverPreview').src") as? String ?? ""
         }
         let both = "Craft-Icons-Mike22/CraftApps AIO November - Dark"
@@ -912,7 +919,7 @@ import WebKit
             })()
             """)
         try check(appChoices as? Bool == true, "the app icon list leaves out packs that only draw file types")
-        let appStrip = try await hoverStrip(both)
+        let appStrip = try await hoverStrip(both, width: 240)
         let strips = try PublishedPacks(resources: install.resources, state: install.state)
         guard let bothPack = try strips.list().first(where: { $0.id == both }),
               let fileArt = try strips.preview(bothPack, files: true), let appArt = try strips.preview(bothPack)
@@ -925,6 +932,30 @@ import WebKit
         try check(fileStrip != appStrip && addresses(fileArt).contains(fileStrip) && addresses(appArt).contains(appStrip) &&
                   fileArt.lastPathComponent.hasSuffix("-FileTypes.webp"),
                   "a pack with app icons and file artwork previews each in its own list")
+        // In the app list a published pack shows its whole set in a square, as on Windows. The box takes the square's
+        // size, stays inside the window and leaves the hovered row in view.
+        let squareBox = try await js("""
+            (() => {
+              const image = el('hoverPreview'), box = image.getBoundingClientRect(), row = hoverRow.getBoundingClientRect();
+              return image.naturalHeight === 240 && image.classList.contains('square') &&
+                Math.round(box.width) === 250 && Math.round(box.height) === 250 &&
+                box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight &&
+                (box.left >= row.right || box.right <= row.left || box.top >= row.bottom || box.bottom <= row.top);
+            })()
+            """)
+        try check(squareBox as? Bool == true && appArt.deletingLastPathComponent().lastPathComponent == "LargeApps",
+                  "an app pack's square preview is shown whole, 240 by 240, inside the window and clear of its row")
+        // A strip that follows a square preview gets the strip's box back.
+        _ = try await js("packPreview(hoverRow.dataset.id, hoverToken, '\(fileStrip)');true")
+        try await until("!el('hoverPreview').hidden && el('hoverPreview').naturalWidth===204")
+        let stripBox = try await js("""
+            (() => {
+              const image = el('hoverPreview'), box = image.getBoundingClientRect();
+              return !image.classList.contains('square') && Math.round(box.width) === 214 && Math.round(box.height) === 74 &&
+                box.right <= innerWidth && box.bottom <= innerHeight;
+            })()
+            """)
+        try check(stripBox as? Bool == true, "a strip shown after a square preview has the strip's box again")
         _ = try await js("[...el('packOptions').children].find(r=>r.dataset.id==='Craft-Icons-Zach/Cardboard').click();true")
         try await until("model.pack.id==='Craft-Icons-Zach/Cardboard' && !working")
         try await until("model.pack.status==='Downloaded'")

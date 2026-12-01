@@ -39,7 +39,9 @@ final class TrayPackPreview: NSObject, NSMenuDelegate {
         RunLoop.main.add(delay, forMode: .common)
     }
     private func display(_ image: NSImage) {
-        let size = NSSize(width: 214, height: 74)
+        // A strip is 204 by 64 at most. An app pack's square preview is 240 by 240, and the panel takes its size.
+        let art = image.size.height > 64 ? NSSize(width: 240, height: 240) : NSSize(width: 204, height: 64)
+        let size = NSSize(width: art.width + 10, height: art.height + 10)
         let pointer = NSEvent.mouseLocation
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(pointer) })
             ?? NSScreen.screens.first(where: { $0.frame.insetBy(dx: -1, dy: -1).contains(pointer) })
@@ -56,11 +58,13 @@ final class TrayPackPreview: NSObject, NSMenuDelegate {
         panel.hasShadow = true
         panel.level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 1)
         panel.backgroundColor = .windowBackgroundColor
-        let art = NSImageView(frame: NSRect(x: 5, y: 5, width: 204, height: 64))
-        art.image = image
-        art.imageScaling = .scaleProportionallyUpOrDown
+        let view = NSImageView(frame: NSRect(x: 5, y: 5, width: art.width, height: art.height))
+        view.image = image
+        view.imageScaling = .scaleProportionallyUpOrDown
         let content = NSView(frame: NSRect(origin: .zero, size: size))
-        content.addSubview(art)
+        content.addSubview(view)
+        // The panel is kept between rows, and the row before may have shown the other size.
+        panel.setContentSize(size)
         panel.contentView = content
         panel.setFrameOrigin(NSPoint(x: max(area.minX, x), y: y))
         panel.orderFrontRegardless()

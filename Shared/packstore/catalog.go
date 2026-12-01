@@ -35,6 +35,14 @@ type preview struct {
 	Length     int
 	Names      string
 }
+
+// largePreview is the square preview of an app pack's whole set. Compact is the checksum of the same pack's strip: the
+// square preview is shown only while that strip is the listed one, so both sizes always show the same artwork.
+type largePreview struct {
+	File, Hash string
+	Length     int
+	Compact    string
+}
 type snapshot struct {
 	Revision string
 	Packs    map[string]pack
@@ -45,6 +53,8 @@ type library struct {
 	seed, latest     snapshot
 	previewRev       string
 	previews         map[string]preview
+	largeRev         string
+	large            map[string]largePreview
 }
 type view struct {
 	ID, Name, Author, Status       string
@@ -306,10 +316,36 @@ func readPreviews(b []byte) (string, map[string]preview, error) {
 		}
 		size, err := strconv.Atoi(f[3])
 		_, exists := index[f[0]]
-		if err != nil || size <= 0 || size > 65536 || exists {
+		if err != nil || size <= 0 || size > previewLimit || exists {
 			return "", nil, errors.New("Invalid preview metadata")
 		}
 		index[f[0]] = preview{f[1], f[2], size, f[4]}
+	}
+	return rows[0], index, nil
+}
+
+// A strip is at most 64 KiB and a square preview at most 256 KiB, as on Windows.
+const previewLimit, largePreviewLimit = 65536, 262144
+
+// readLargePreviews reads the index of the square previews: a revision, then one row for each app pack with the
+// preview's file, checksum and length and the checksum of the pack's strip.
+func readLargePreviews(b []byte) (string, map[string]largePreview, error) {
+	rows := lines(b)
+	index := map[string]largePreview{}
+	if len(rows) < 2 || len(rows) > 10000 || !hex40.MatchString(rows[0]) {
+		return "", nil, errors.New("Invalid large preview index")
+	}
+	for _, row := range rows[1:] {
+		f := strings.Split(row, "\t")
+		if len(f) != 5 || !strings.HasPrefix(f[0], "Craft-Icons-") || !previewName.MatchString(f[1]) || !hex64.MatchString(f[2]) || !hex64.MatchString(f[4]) {
+			return "", nil, errors.New("Invalid large preview entry")
+		}
+		size, err := strconv.Atoi(f[3])
+		_, exists := index[f[0]]
+		if err != nil || size <= 0 || size > largePreviewLimit || exists {
+			return "", nil, errors.New("Invalid large preview metadata")
+		}
+		index[f[0]] = largePreview{f[1], f[2], size, f[4]}
 	}
 	return rows[0], index, nil
 }
@@ -350,6 +386,16 @@ func openLibrary(resources, state string) (*library, error) {
 		if r, p, e := readPreviews(b); e == nil {
 			l.previewRev = r
 			l.previews = p
+		}
+	}
+	// The square previews are an addition: without their index, or with one that cannot be read, every pack keeps its
+	// strip. A refreshed index takes the place of the one that came with the app, as for the strips.
+	for _, file := range []string{filepath.Join(folder, "large-previews.tsv"), filepath.Join(state, "large-previews-"+l.seed.Revision)} {
+		if b, e := os.ReadFile(file); e == nil {
+			if r, p, e := readLargePreviews(b); e == nil {
+				l.largeRev = r
+				l.large = p
+			}
 		}
 	}
 	return l, nil

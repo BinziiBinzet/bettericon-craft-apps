@@ -96,10 +96,10 @@ func TestExplicitPackLifecycle(t *testing.T) {
 	if v.Status != "Download" || v.CanApps || !v.CanFiles || len(requests) != 0 {
 		t.Fatalf("initial state: %+v", v)
 	}
-	if _, err := l.thumbnail(id); err != nil {
+	if _, err := l.thumbnail(id, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.thumbnail(id); err != nil {
+	if _, err := l.thumbnail(id, false); err != nil {
 		t.Fatal(err)
 	}
 	if len(requests) != 1 || l.list()[0].Status != "Download" {
@@ -150,7 +150,7 @@ func TestExplicitPackLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	offline = true
-	if _, err := load().thumbnail(id); err != nil {
+	if _, err := load().thumbnail(id, false); err != nil {
 		t.Fatal(err)
 	}
 	if load().list()[0].Status != "Downloaded" {
@@ -1342,8 +1342,23 @@ func TestSeedCatalog(t *testing.T) {
 	}
 	// Shared/prepare_packs.py writes the preview index as the revision followed by the index rows.
 	index := strings.TrimSpace(string(revision)) + "\n" + string(previews)
-	if _, p, err := readPreviews([]byte(index)); err != nil || len(p) == 0 {
+	_, strips, err := readPreviews([]byte(index))
+	if err != nil || len(strips) == 0 {
 		t.Fatalf("preview index: %v", err)
+	}
+	// The index of the square previews is written the same way. Each of them was made beside the strip the first index
+	// lists for its pack, and is the file its row describes.
+	_, squares, err := readLargePreviews([]byte(strings.TrimSpace(string(revision)) + "\n" + string(read("PackPreviews/LargeApps/catalog.tsv"))))
+	if err != nil || len(squares) == 0 {
+		t.Fatalf("large preview index: %v", err)
+	}
+	for id, square := range squares {
+		if strips[id].Hash != square.Compact {
+			t.Fatalf("the square preview of %s was made beside another strip", id)
+		}
+		if b := read("PackPreviews/LargeApps/" + square.File); len(b) != square.Length || checksum(b) != square.Hash {
+			t.Fatalf("the square preview of %s is not the file its row describes", id)
+		}
 	}
 }
 
@@ -1821,5 +1836,206 @@ func TestApps(t *testing.T) {
 	useApps(strings.Repeat("ManyCraft\n", 3) + strings.Join(names, "\n"))
 	if len(apps) != len(builtinApps)+moreApps {
 		t.Fatalf("%d apps", len(apps))
+	}
+}
+
+// An app pack's square preview stands in for its strip while both were made from the same artwork. It comes from the
+// app, from the cache or from the published copy, and gives way to the strip when it cannot be had. The file type list
+// keeps the strips, and a refresh takes the square previews' own index when the preview branch has one.
+func TestLargePreviews(t *testing.T) {
+	res, state := t.TempDir(), t.TempDir()
+	catalog := filepath.Join(res, "Catalog")
+	write := func(file, data string) {
+		t.Helper()
+		if err := atomic(file, []byte(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(file string) string {
+		b, _ := os.ReadFile(file)
+		return string(b)
+	}
+	seed, live, later := strings.Repeat("1", 40), strings.Repeat("2", 40), strings.Repeat("3", 40)
+	inApp, published, stale, plain := "Craft-Icons-Artist/In App", "Craft-Icons-Artist/Published", "Craft-Icons-Artist/Stale", "Craft-Icons-Artist/Plain"
+	strip := func(id string) string { return "RIFFxxxxWEBPstrip " + id }
+	square := func(id string) string { return "RIFFxxxxWEBPsquare " + id }
+	fileStrip := "RIFFxxxxWEBPfile strip"
+	name := func(id, kind string) string {
+		return strings.ReplaceAll(strings.TrimPrefix(id, "Craft-Icons-Artist/"), " ", "-") + "-" + kind + ".webp"
+	}
+	packRow := func(id string) string {
+		file := id + "/PhotoCraft.png"
+		return strings.Join([]string{blob(file), file, file, checksum([]byte(file))}, "\t")
+	}
+	stripRow := func(id string) string {
+		return fmt.Sprintf("%s\t%s\t%s\t%d\tPhotoCraft", id, name(id, "strip"), checksum([]byte(strip(id))), len(strip(id)))
+	}
+	// A square preview names the strip it was made beside by that strip's checksum.
+	squareRow := func(id, beside string) string {
+		return fmt.Sprintf("%s\t%s\t%s\t%d\t%s", id, name(id, "square"), checksum([]byte(square(id))), len(square(id)), checksum([]byte(beside)))
+	}
+	strips := []string{stripRow(inApp), stripRow(published), stripRow(stale), stripRow(plain),
+		fmt.Sprintf("%s\tfiles.webp\t%s\t%d\tPhotoCraft,pcraft", inApp+fileSet, checksum([]byte(fileStrip)), len(fileStrip))}
+	write(filepath.Join(catalog, "ProjectFileTypes.json"), `[{"Key":".pcraft","Application":"PhotoCraft"}]`)
+	write(filepath.Join(catalog, "packs.tsv"), strings.Join([]string{seed, packRow(inApp), packRow(published), packRow(stale), packRow(plain)}, "\n"))
+	write(filepath.Join(catalog, "previews.tsv"), seed+"\n"+strings.Join(strips, "\n"))
+	bundledIndex := strings.Join([]string{seed, squareRow(inApp, strip(inApp)), squareRow(published, strip(published)), squareRow(stale, "an earlier strip")}, "\n")
+	write(filepath.Join(catalog, "large-previews.tsv"), bundledIndex)
+	for _, id := range []string{inApp, published, stale, plain} {
+		write(filepath.Join(res, "Previews", name(id, "strip")), strip(id))
+	}
+	write(filepath.Join(res, "Previews", "files.webp"), fileStrip)
+	// The app carries two of the square previews. The third is fetched when its row is first shown.
+	write(filepath.Join(res, "Previews", "LargeApps", name(inApp, "square")), square(inApp))
+	write(filepath.Join(res, "Previews", "LargeApps", name(stale, "square")), square(stale))
+
+	requests := map[string]int{}
+	offline, damaged := false, false
+	branch, liveSquares := seed, ""
+	old := client.Transport
+	t.Cleanup(func() { client.Transport = old })
+	client.Transport = serve(func(r *http.Request) (*http.Response, error) {
+		p := r.URL.Path
+		requests[p]++
+		if offline {
+			return nil, fmt.Errorf("offline")
+		}
+		status, b := 200, ""
+		switch {
+		case strings.HasSuffix(p, "/heads/main"):
+			b = fmt.Sprintf("{\"object\":{\"sha\":%q,\"type\":\"commit\"}}", seed)
+		case strings.Contains(p, "/heads/artwork/"):
+			b = fmt.Sprintf("{\"object\":{\"sha\":%q,\"type\":\"commit\"}}", branch)
+		case strings.HasSuffix(p, "/"+branch+"/PackPreviews/catalog.tsv"):
+			b = strings.Join(strips, "\n")
+		case strings.HasSuffix(p, "/"+branch+"/PackPreviews/LargeApps/catalog.tsv") && liveSquares != "":
+			b = liveSquares
+		case strings.HasSuffix(p, "/PackPreviews/LargeApps/"+name(published, "square")), strings.HasSuffix(p, "/PackPreviews/LargeApps/"+name(plain, "square")):
+			b = square(published)
+			if strings.HasSuffix(p, name(plain, "square")) {
+				b = square(plain)
+			}
+			if damaged {
+				b = "RIFFxxxxWEBPdamaged"
+			}
+		default:
+			status = 404
+		}
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(b)), Header: make(http.Header)}, nil
+	})
+	preview := func(args ...string) string {
+		t.Helper()
+		file, err := run(append([]string{res, state, "preview"}, args...))
+		if err != nil {
+			t.Fatalf("preview %v: %v", args, err)
+		}
+		return file.(string)
+	}
+
+	if file := preview(inApp); file != filepath.Join(res, "Previews", "LargeApps", name(inApp, "square")) || read(file) != square(inApp) {
+		t.Fatalf("the square preview in the app: %s", file)
+	}
+	if read(preview(inApp, "strip")) != strip(inApp) || read(preview(inApp, "files")) != fileStrip {
+		t.Fatal("the file type list must get strips")
+	}
+	if read(preview(stale)) != strip(stale) {
+		t.Fatal("showed a square preview made beside another strip")
+	}
+	if read(preview(plain)) != strip(plain) {
+		t.Fatal("a pack without a square preview shows its strip")
+	}
+	if len(requests) != 0 {
+		t.Fatalf("previews in the app were fetched: %v", requests)
+	}
+
+	// A square preview that is not in the app is fetched from the index's revision. Offline, or with other bytes, the
+	// strip is shown and nothing is kept.
+	address := "/BinziiBinzet/bettericon-craft-apps/" + seed + "/PackPreviews/LargeApps/" + name(published, "square")
+	cached := filepath.Join(state, "previews", checksum([]byte(square(published)))+".webp")
+	offline = true
+	if read(preview(published)) != strip(published) || requests[address] != 1 {
+		t.Fatalf("offline: %v", requests)
+	}
+	offline, damaged = false, true
+	if read(preview(published)) != strip(published) || requests[address] != 2 {
+		t.Fatalf("damaged: %v", requests)
+	}
+	if _, err := os.Stat(cached); err == nil {
+		t.Fatal("kept a square preview that failed its check")
+	}
+	damaged = false
+	if file := preview(published); file != cached || read(file) != square(published) || requests[address] != 3 {
+		t.Fatalf("fetched: %s %v", file, requests)
+	}
+	if file := preview(published); file != cached || requests[address] != 3 {
+		t.Fatalf("fetched a kept square preview again: %v", requests)
+	}
+
+	// The index is checked row by row, and an index that cannot be read leaves every pack its strip.
+	sum := checksum([]byte("x"))
+	for reason, index := range map[string]string{
+		"no rows":            seed,
+		"no revision":        squareRow(inApp, strip(inApp)),
+		"over 256 KiB":       fmt.Sprintf("%s\n%s\tbig.webp\t%s\t262145\t%s", seed, inApp, sum, sum),
+		"no length":          fmt.Sprintf("%s\n%s\tbig.webp\t%s\t0\t%s", seed, inApp, sum, sum),
+		"a strip's names":    fmt.Sprintf("%s\n%s\tbig.webp\t%s\t12\tPhotoCraft", seed, inApp, sum),
+		"a folder in a name": fmt.Sprintf("%s\n%s\tLargeApps/big.webp\t%s\t12\t%s", seed, inApp, sum, sum),
+		"a pack twice":       strings.Join([]string{seed, squareRow(inApp, "a"), squareRow(inApp, "b")}, "\n"),
+		"four fields":        fmt.Sprintf("%s\n%s\tbig.webp\t%s\t12", seed, inApp, sum),
+	} {
+		if _, _, err := readLargePreviews([]byte(index)); err == nil {
+			t.Fatalf("accepted an index with %s", reason)
+		}
+	}
+	if _, rows, err := readLargePreviews([]byte(fmt.Sprintf("%s\n%s\tbig.webp\t%s\t262144\t%s", seed, inApp, sum, sum))); err != nil || len(rows) != 1 {
+		t.Fatalf("a square preview of 256 KiB: %v", err)
+	}
+	write(filepath.Join(catalog, "large-previews.tsv"), "not an index")
+	if read(preview(inApp)) != strip(inApp) {
+		t.Fatal("an unreadable index must leave the strips")
+	}
+	if err := os.Remove(filepath.Join(catalog, "large-previews.tsv")); err != nil {
+		t.Fatal(err)
+	}
+	if read(preview(inApp)) != strip(inApp) {
+		t.Fatal("an app without the index must show the strips")
+	}
+	write(filepath.Join(catalog, "large-previews.tsv"), bundledIndex)
+
+	// A refresh from a branch with no index for square previews succeeds and keeps the one that came with the app.
+	branch = live
+	if _, err := run([]string{res, state, "refresh"}); err != nil {
+		t.Fatal(err)
+	}
+	kept := filepath.Join(state, "large-previews-"+seed)
+	if _, err := os.Stat(kept); err == nil || requests["/BinziiBinzet/bettericon-craft-apps/"+live+"/PackPreviews/LargeApps/catalog.tsv"] != 1 {
+		t.Fatalf("a branch without square previews: %v", requests)
+	}
+	if read(preview(inApp)) != square(inApp) || read(preview(plain)) != strip(plain) {
+		t.Fatal("the refresh changed the previews")
+	}
+	// Once the branch has that index, a refresh keeps it, and a pack it adds gets its square preview from that revision.
+	branch, liveSquares = later, strings.Join([]string{squareRow(inApp, strip(inApp)), squareRow(plain, strip(plain))}, "\n")
+	if _, err := run([]string{res, state, "refresh"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(kept); got != later+"\n"+liveSquares {
+		t.Fatalf("the refreshed index: %q", got)
+	}
+	added := "/BinziiBinzet/bettericon-craft-apps/" + later + "/PackPreviews/LargeApps/" + name(plain, "square")
+	if file := preview(plain); read(file) != square(plain) || requests[added] != 1 {
+		t.Fatalf("a square preview added by a refresh: %s %v", file, requests)
+	}
+	// The refreshed index takes the bundled one's place: a pack it no longer lists shows its strip again.
+	if read(preview(inApp)) != square(inApp) || read(preview(published)) != strip(published) {
+		t.Fatal("the refreshed index did not replace the one in the app")
+	}
+	// An index that cannot be read is not kept, and the earlier one stays.
+	branch, liveSquares = strings.Repeat("4", 40), "not an index"
+	if _, err := run([]string{res, state, "refresh"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(kept); got != later+"\n"+strings.Join([]string{squareRow(inApp, strip(inApp)), squareRow(plain, strip(plain))}, "\n") {
+		t.Fatalf("an unreadable published index replaced the kept one: %q", got)
 	}
 }

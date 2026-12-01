@@ -65,18 +65,22 @@ function packPreview(id, token, url) {
   image.onload = () => {
     if (token !== hoverToken || !hoverRow || !image.naturalWidth) return;
     previewShown = true;
+    // A strip is at most 204 by 64. An app pack's square preview is 240 by 240, and the box takes its size.
+    const square = image.naturalHeight > 64;
+    image.classList.toggle("square", square);
+    const width = square ? 250 : 214, height = square ? 250 : 74;
     const list = el("packOptions").getBoundingClientRect(), row = hoverRow.getBoundingClientRect();
     let left = list.right + 5, top = row.top;
-    if (left + image.offsetWidth > innerWidth || left + 214 > innerWidth) {
-      left = list.left - 219;
+    if (left + width > innerWidth) {
+      left = list.left - width - 5;
       if (left < 4) {
-        left = Math.max(4, Math.min(list.right - 214, innerWidth - 218));
+        left = Math.max(4, Math.min(list.right - width, innerWidth - width - 4));
         top = row.bottom + 4;
-        if (top + 74 > innerHeight) top = row.top - 77;
+        if (top + height > innerHeight) top = row.top - height - 3;
       }
     }
     image.style.left = Math.max(4, left) + "px";
-    image.style.top = Math.max(4, Math.min(top, innerHeight - 78)) + "px";
+    image.style.top = Math.max(4, Math.min(top, innerHeight - height - 4)) + "px";
     image.hidden = false;
   };
   // The same address again raises no load event.

@@ -1108,10 +1108,14 @@ class BetterIcon(Gtk.Application):
             if not path or generation != self.tray_hover_generation:
                 return
             try:
-                # The strips are WebP. BetterIcon decodes them itself, so no GdkPixbuf WebP loader is needed.
-                image = Gtk.Image.new_from_pixbuf(scaled(path))
+                # The previews are WebP. BetterIcon decodes them itself, so no GdkPixbuf WebP loader is needed.
+                art = scaled(path)
+                image = Gtk.Image.new_from_pixbuf(art)
             except (OSError, ValueError, GLib.Error):
                 return
+            # A strip is 204 by 64 at most and an app pack's square preview 240 by 240. The window takes the image's
+            # size, with its border of 5 on each side.
+            width, height = art.get_width() + 10, art.get_height() + 10
             device = Gdk.Display.get_default().get_default_seat().get_pointer()
             _, x, y = device.get_position()
             monitor = Gdk.Display.get_default().get_monitor_at_point(x, y).get_workarea()
@@ -1120,8 +1124,8 @@ class BetterIcon(Gtk.Application):
             win.set_type_hint(Gdk.WindowTypeHint.TOOLTIP)
             win.set_border_width(5)
             win.add(image)
-            win.move(x + 18 if x + 232 < monitor.x + monitor.width else x - 232,
-                     max(monitor.y, min(y + 16, monitor.y + monitor.height - 74)))
+            win.move(x + 18 if x + 18 + width < monitor.x + monitor.width else x - 18 - width,
+                     max(monitor.y, min(y + 16, monitor.y + monitor.height - height)))
             win.show_all()
             win.get_window().set_pass_through(True)
             self.tray_preview = win

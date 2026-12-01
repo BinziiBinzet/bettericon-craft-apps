@@ -233,8 +233,9 @@ struct PublishedPacks {
         let files: [URL]
         if fileList {
             // A pack of file artwork alone has one published strip. A mixed pack has one for its FileTypes folder.
+            // The file type list shows strips only, so the first asks for its strip by name.
             if pack.hasFilePreview || (pack.hasPreview && !pack.canApps) {
-                do { return try published(pack.hasFilePreview ? ["files"] : []) } catch {
+                do { return try published([pack.hasFilePreview ? "files" : "strip"]) } catch {
                     // A strip that cannot be fetched gives way to the pack's own artwork when it is here.
                     if pack.documents.isEmpty && pack.appFiles.isEmpty { throw error }
                 }
