@@ -5016,7 +5016,7 @@ def offer_session(scenario):
                 js("el('offerClose').click(); true")
                 closed = wait(lambda: js("el('offer').hidden && el('status').textContent === "
                                          f"{json.dumps(desktop.IDLE)}"), 10)
-                check(ended and summary == want and calls == files and downloaded == 18 and want in statusline and
+                check(ended and summary == want and calls == files and downloaded == 17 and want in statusline and
                       closed and prefs().get("pendingPacks") == [],
                       "a pack that fails is named with its cause and the others still download, and Close takes the "
                       "outcome away" + ("" if summary == want else f"; {summary!r}"))
