@@ -824,6 +824,7 @@ namespace BetterIcon.Tray
         {
             if (disposing && trayHover != null) trayHover.Dispose();
             if (disposing && runningTaskbarIcons != null) runningTaskbarIcons.Dispose();
+            if (disposing && manageWheel != null) { Application.RemoveMessageFilter(manageWheel); manageWheel = null; }
             if (disposing) { packCheckTimer.Dispose(); if (packSweepTimer != null) packSweepTimer.Dispose(); loadingDelay.Dispose(); StopUpdateWatch(); DisposeRoundedWindow(); if (hotkey != null) hotkey.Dispose(); DisposeAppearance(); ClearAppArtwork(); ClearPackArtwork(); ClearFileArtwork(); thumbnails.Clear(); }
             base.Dispose(disposing);
         }
@@ -861,6 +862,7 @@ namespace BetterIcon.Tray
             apps.BorderStyle = BorderStyle.None; apps.BackColor = Color.White; apps.ShowItemToolTips = true; apps.AccessibleName = "Installed ArtCraft apps";
             apps.ItemActivate += delegate { LaunchSelected(); };
             apps.IconSizeWheel += ChangeIconSizeFromWheel;
+            manageWheel = new ManageWheelFilter(this); Application.AddMessageFilter(manageWheel);
             filterHint.Dock = DockStyle.Top; filterHint.Height = 42; filterHint.Text = "Finding installed apps...";
             filterHint.TextAlign = ContentAlignment.MiddleLeft;
             ConfigureFooterLink(launcherShortcut, "Change the keyboard shortcut that opens the launcher.");
@@ -1473,7 +1475,9 @@ namespace BetterIcon.Tray
             finally { apps.EndUpdate(); }
         }
         void SetFilter(string value) { filterText = value; FilterApps(); }
-        bool CanFilter { get { return Enabled && !busy && pages.SelectedTab == launcherPage && !PackListOpen && !AppearanceMenuOpen && !trayMenu.Visible && !iconMenu.Visible && !importPackMenu.Visible && !managePackMenu.Visible && !manageFilePackMenu.Visible; } }
+        // Nothing is open that keys or the wheel belong to instead: a pack list, the appearance menu or another menu.
+        bool CanChangeIconSize { get { return Enabled && !busy && !PackListOpen && !AppearanceMenuOpen && !trayMenu.Visible && !iconMenu.Visible && !importPackMenu.Visible && !managePackMenu.Visible && !manageFilePackMenu.Visible; } }
+        bool CanFilter { get { return CanChangeIconSize && pages.SelectedTab == launcherPage; } }
         bool HandlePopupKey(Keys key)
         {
             if (key == Keys.Escape && Enabled && pages.SelectedTab == settingsPage && !PackListOpen && !AppearanceMenuOpen && !iconMenu.Visible && !busy) { pages.SelectedTab = launcherPage; apps.Focus(); return true; }

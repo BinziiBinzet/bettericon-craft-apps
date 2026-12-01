@@ -1451,6 +1451,16 @@ static class TrayTests
                         wheel(120, true);
                         Check(reachedMaximum && reachedMinimum && slider.Value == 24, "Ctrl+wheel respects size bounds and cannot resize during a busy operation");
                         typeof(LauncherForm).GetMethod("SetBusy", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, new object[] { false, null });
+                        // Manage Icons: over a preview list, and anywhere else on the page through the page's message filter.
+                        pages.SelectedIndex = 1; slider.Value = 48;
+                        SendMessage(previewGrid.Handle, 0x020A, new IntPtr((120 << 16) | 8), IntPtr.Zero);
+                        bool overPreview = slider.Value == 56 && GridImageSize(previewGrid) == new Size(56, 56) && GridImageSize(list) == GridImageSize(previewGrid) && json.Deserialize<Preferences>(File.ReadAllText(preferencesPath)).IconSize == 56;
+                        MethodInfo manageWheel = typeof(LauncherForm).GetMethod("ManageIconSizeWheel", BindingFlags.Instance | BindingFlags.NonPublic);
+                        bool onPage = (bool)manageWheel.Invoke(form, new object[] { slider.Handle, -120 }) && slider.Value == 48;
+                        bool otherWindow = !(bool)manageWheel.Invoke(form, new object[] { IntPtr.Zero, 120 }) && !(bool)manageWheel.Invoke(form, new object[] { form.Handle, 120 }) && slider.Value == 48;
+                        pages.SelectedIndex = 0;
+                        bool launcherTab = !(bool)manageWheel.Invoke(form, new object[] { list.Handle, 120 }) && slider.Value == 48;
+                        Check(overPreview && onPage && otherWindow && launcherTab, "Ctrl+wheel changes the icon size over a Manage Icons preview and anywhere on that page, and leaves other windows and the Launcher tab to their own handling");
                         pages.SelectedIndex = 0; key(Keys.Control | Keys.Back); pages.SelectedIndex = 1; slider.Value = 80;
                         ComboBox themePicker = (ComboBox)typeof(LauncherForm).GetField("themes", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
                         Panel settingsScroll = (Panel)typeof(LauncherForm).GetField("settingsScroll", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
