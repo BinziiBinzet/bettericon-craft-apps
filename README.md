@@ -100,6 +100,8 @@ Export personal packs as ZIPs to share them, or submit your artwork in a pull re
 
 **Skewd on Squares** pairs 21 physical tools and objects with smaller, app-tinted satin ceramic tiles. The objects extend past the tile edges. Choose Skewd on Squares in the app picker and Skewd in the file type picker for the matching catch-all files. [Preview the apps](Craft-Icons-OmegaDarling/Skewd%20on%20Squares.png) · [App icon ZIP](Craft-Icons-OmegaDarling/Skewd%20on%20Squares/Skewd%20on%20Squares.zip?raw=1) · [Skewd file type ZIP](Craft-Icons-OmegaDarling/Skewd_filetypes/Skewd_filetypes.zip?raw=1)
 
+**Skewd on Circles** puts the same 21 objects on satin circles that are 25% wider than the square tiles. Refresh the catalog in **Manage Icons** to find it in the app icon pack picker. [Preview the apps](Craft-Icons-OmegaDarling/Skewd%20on%20Circles.png) · [App icon ZIP](Craft-Icons-OmegaDarling/Skewd%20on%20Circles/Skewd%20on%20Circles.zip?raw=1)
+
 OmegaDarling’s nine animal styles each include 21 app icons, now with a glasswing butterfly for StencilCraft, and 96 separate file icon designs. BetterIcon 1.32.0 and later apply the glasswing with the pack; for earlier versions, the app ZIPs include StencilCraft for manual use. Most community icons also come as a lighter WebP copy, at most 1,024 pixels per side. BetterIcon 1.29.0 and later download the WebP where the computer can read it and the PNG otherwise. [Browse and download OmegaDarling’s packs](Craft-Icons-OmegaDarling/)
 
 Existing `Craft-Icons-Zach` theme IDs remain compatible.
