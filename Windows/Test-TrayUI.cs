@@ -29,6 +29,27 @@ static class TrayTests
     [DllImport("comctl32.dll")] static extern bool ImageList_GetIconSize(IntPtr list, out int width, out int height);
     [DllImport("comctl32.dll")] static extern int ImageList_GetImageCount(IntPtr list);
     [DllImport("comctl32.dll")] static extern bool ImageList_Draw(IntPtr list, int index, IntPtr dc, int x, int y, uint flags);
+    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr window);
+    [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr window, IntPtr dc);
+    [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr target, int x, int y, int width, int height, IntPtr source, int sourceX, int sourceY, int operation);
+    // What a control's window shows now, read from the window itself: no paint is asked for.
+    static Bitmap WindowPixels(Control control)
+    {
+        Bitmap frame = new Bitmap(control.ClientSize.Width, control.ClientSize.Height, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+        using (Graphics graphics = Graphics.FromImage(frame)) {
+            IntPtr target = graphics.GetHdc(), source = GetDC(control.Handle);
+            try { BitBlt(target, 0, 0, frame.Width, frame.Height, source, 0, 0, 0x00CC0020); }
+            finally { ReleaseDC(control.Handle, source); graphics.ReleaseHdc(target); }
+        }
+        return frame;
+    }
+    static int DifferentPixels(Bitmap first, Bitmap second)
+    {
+        int count = 0;
+        for (int y = 0; y < Math.Min(first.Height, second.Height); y++)
+            for (int x = 0; x < Math.Min(first.Width, second.Width); x++) if (first.GetPixel(x, y) != second.GetPixel(x, y)) count++;
+        return count;
+    }
     static readonly List<object> checks = new List<object>();
     static void PlainText(LauncherForm form, string text)
     {
@@ -1399,6 +1420,24 @@ static class TrayTests
                         ((Button)typeof(LauncherForm).GetField("resetIconSize", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form)).PerformClick();
                         Check(GridImageSize(list) == new Size(48, 48) && GridImageSize(previewGrid) == GridImageSize(list) && list.Items[1].Bounds.Left - list.Items[0].Bounds.Left < 200 && json.Deserialize<Preferences>(File.ReadAllText(preferencesPath)).IconSize == 48, "Reset restores and saves compact 48-pixel icons in both grids");
                         pages.SelectedIndex = 0;
+                        // Between a new icon size and its next paint the native list asks for its items, straight to the
+                        // window and with nothing erased. Artwork drawn then showed every icon twice while the size changed.
+                        IList<Bitmap> launcherArtwork = (IList<Bitmap>)typeof(LauncherForm).GetField("appArtwork", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
+                        list.Refresh(); Application.DoEvents();
+                        using (Bitmap shown = WindowPixels(list)) {
+                            list.BeginUpdate();
+                            try { ((IconGridView)list).SetArtwork(launcherArtwork, 88); }
+                            finally { list.EndUpdate(); }
+                            int early, painted;
+                            using (Bitmap unpainted = WindowPixels(list)) early = DifferentPixels(shown, unpainted);
+                            list.Refresh();
+                            using (Bitmap after = WindowPixels(list)) painted = DifferentPixels(shown, after);
+                            Check(early == 0 && painted > 200, "The Launcher's grid draws nothing between a new icon size and its next paint, so no icon shows twice (" + early + " pixels changed before the paint, " + painted + " with it)");
+                            list.BeginUpdate();
+                            try { ((IconGridView)list).SetArtwork(launcherArtwork, 48); }
+                            finally { list.EndUpdate(); }
+                            list.Refresh();
+                        }
                         Action<int, bool> wheel = delegate(int delta, bool control) { SendMessage(list.Handle, 0x020A, new IntPtr((delta << 16) | (control ? 8 : 0)), IntPtr.Zero); };
                         wheel(120, true);
                         Check(slider.Value == 56 && GridImageSize(list) == new Size(56, 56) && GridImageSize(previewGrid) == GridImageSize(list) && json.Deserialize<Preferences>(File.ReadAllText(preferencesPath)).IconSize == 56 && list.SelectedItems[0].Text == "FilmCraft" && list.AccessibleDescription.Contains("Filter: f."), "Native Ctrl+wheel enlarges both grids, updates the slider, saves the size, and retains filter/selection");
@@ -1412,6 +1451,16 @@ static class TrayTests
                         wheel(120, true);
                         Check(reachedMaximum && reachedMinimum && slider.Value == 24, "Ctrl+wheel respects size bounds and cannot resize during a busy operation");
                         typeof(LauncherForm).GetMethod("SetBusy", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, new object[] { false, null });
+                        // Manage Icons: over a preview list, and anywhere else on the page through the page's message filter.
+                        pages.SelectedIndex = 1; slider.Value = 48;
+                        SendMessage(previewGrid.Handle, 0x020A, new IntPtr((120 << 16) | 8), IntPtr.Zero);
+                        bool overPreview = slider.Value == 56 && GridImageSize(previewGrid) == new Size(56, 56) && GridImageSize(list) == GridImageSize(previewGrid) && json.Deserialize<Preferences>(File.ReadAllText(preferencesPath)).IconSize == 56;
+                        MethodInfo manageWheel = typeof(LauncherForm).GetMethod("ManageIconSizeWheel", BindingFlags.Instance | BindingFlags.NonPublic);
+                        bool onPage = (bool)manageWheel.Invoke(form, new object[] { slider.Handle, -120 }) && slider.Value == 48;
+                        bool otherWindow = !(bool)manageWheel.Invoke(form, new object[] { IntPtr.Zero, 120 }) && !(bool)manageWheel.Invoke(form, new object[] { form.Handle, 120 }) && slider.Value == 48;
+                        pages.SelectedIndex = 0;
+                        bool launcherTab = !(bool)manageWheel.Invoke(form, new object[] { list.Handle, 120 }) && slider.Value == 48;
+                        Check(overPreview && onPage && otherWindow && launcherTab, "Ctrl+wheel changes the icon size over a Manage Icons preview and anywhere on that page, and leaves other windows and the Launcher tab to their own handling");
                         pages.SelectedIndex = 0; key(Keys.Control | Keys.Back); pages.SelectedIndex = 1; slider.Value = 80;
                         ComboBox themePicker = (ComboBox)typeof(LauncherForm).GetField("themes", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
                         Panel settingsScroll = (Panel)typeof(LauncherForm).GetField("settingsScroll", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);

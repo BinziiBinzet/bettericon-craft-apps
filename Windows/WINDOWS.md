@@ -52,7 +52,7 @@ The Launcher uses a compact grid with app names centered underneath their icons.
 
 Uncheck **Manage Icons > Show app names** for an icon-only grid in both tabs. Spacing tightens to use the space previously reserved for names. Full names remain in hover tooltips, typing still filters app names, and keyboard navigation and right-click actions continue to work. The choice is remembered across launches and pack changes; existing preferences keep names visible by default.
 
-You can also hold **Ctrl** and turn the **mouse wheel** over the Launcher to resize icons: wheel up enlarges them, wheel down makes them smaller, in 8-pixel steps. This updates the same slider and saved size for both tabs. Scrolling without Ctrl scrolls the grid normally.
+You can also hold **Ctrl** and turn the **mouse wheel** over the Launcher, or anywhere in Manage Icons, to resize icons: wheel up enlarges them, wheel down makes them smaller, in 8-pixel steps. This updates the same slider and saved size for both tabs. Scrolling without Ctrl scrolls the grid normally.
 
 Click the appearance icon at the bottom right of **Manage Icons** to cycle **Dark → Light → System → Dark**. Each click immediately updates and saves the theme for BetterIcon's controls, grids, menus, and dialogs. Its tooltip identifies the current mode and the next one. System follows Windows' app theme and updates while BetterIcon is running. Windows high contrast colors take precedence.
 

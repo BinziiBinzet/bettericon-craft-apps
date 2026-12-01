@@ -398,6 +398,8 @@ namespace BetterIcon.Tray
             bool dragging = iconSizeSlider.Capture && Control.MouseButtons != MouseButtons.None;
             if (dragging && !iconSizeDragged) iconSizeBeforeDrag = previous;
             if (!ResizeAllIcons(previous, dragging)) return;
+            // Show the new size now. A turning wheel or a dragged thumb keeps sending messages, and a paint waits behind them.
+            apps.Update(); packPreview.Update(); filePreview.Update();
             iconSizeDragged = dragging;
             if (!dragging) SaveIconSize();
         }
@@ -453,13 +455,37 @@ namespace BetterIcon.Tray
             catch (IOException) { status.Text = "App name visibility changed for this session, but could not be saved."; }
             catch (UnauthorizedAccessException) { status.Text = "App name visibility changed for this session, but could not be saved."; }
         }
+        // Ctrl+wheel over the Launcher's grid, and anywhere in Manage Icons.
         void ChangeIconSizeFromWheel(int delta)
         {
-            if (busy || !CanFilter) { iconWheelDelta = 0; return; }
+            if (busy || !CanChangeIconSize) { iconWheelDelta = 0; return; }
             // Fine-resolution wheels may send partial notches; retain the remainder until 120 units accumulate.
             iconWheelDelta += delta;
             int steps = iconWheelDelta / 120; iconWheelDelta %= 120;
             if (steps != 0) iconSizeSlider.Value = Math.Max(iconSizeSlider.Minimum, Math.Min(iconSizeSlider.Maximum, iconSizeSlider.Value + steps * iconSizeSlider.SmallChange));
+        }
+        // Ctrl+wheel anywhere in Manage Icons changes the icon size, where the page would scroll instead. The two preview
+        // lists also take it themselves (IconSizeWheel), as the Launcher's grid does.
+        sealed class ManageWheelFilter : IMessageFilter
+        {
+            readonly LauncherForm form;
+            public ManageWheelFilter(LauncherForm owner) { form = owner; }
+            public bool PreFilterMessage(ref Message message)
+            {
+                // WM_MOUSEWHEEL with MK_CONTROL.
+                return message.Msg == 0x020A && (message.WParam.ToInt64() & 0x0008) != 0 &&
+                    form.ManageIconSizeWheel(message.HWnd, unchecked((short)(message.WParam.ToInt64() >> 16)));
+            }
+        }
+        ManageWheelFilter manageWheel;
+        [DllImport("user32.dll")] static extern bool IsChild(IntPtr parent, IntPtr window);
+        // Answers whether the wheel message was this page's. A pack list's dropdown and a dialog are windows of their own
+        // and keep theirs.
+        bool ManageIconSizeWheel(IntPtr window, int delta)
+        {
+            if (IsDisposed || Disposing || !IsHandleCreated || !Visible || pages.SelectedTab != settingsPage || !IsChild(Handle, window)) return false;
+            ChangeIconSizeFromWheel(delta);
+            return true;
         }
         static TableLayoutPanel SettingsTable(int columns)
         {
@@ -610,6 +636,7 @@ namespace BetterIcon.Tray
                 preview.Dock = DockStyle.Fill; preview.ShowAppNames = preferences.ShowAppNames; preview.SetIconSize(preferences.IconSize);
                 preview.MultiSelect = false; preview.HideSelection = false; preview.ShowItemToolTips = true;
                 preview.BorderStyle = BorderStyle.None; preview.BackColor = Color.White;
+                preview.IconSizeWheel += ChangeIconSizeFromWheel;
             }
             packPreview.Margin = Padding.Empty; packPreview.AccessibleName = "Icon pack preview";
             filePreview.Margin = new Padding(12, 0, 0, 0); filePreview.AccessibleName = "File type icon pack preview"; filePreview.Visible = false;

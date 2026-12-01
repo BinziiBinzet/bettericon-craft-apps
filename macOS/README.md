@@ -33,7 +33,7 @@ The icon change uses Finder metadata on the app. Its executable, signed resource
 
 ## Launcher and packs
 
-Type the beginning of an app name, use the arrow keys, and press Return to launch. A single click opens an app. Hovering or choosing it with the keyboard lightens the icon artwork. While you hold the mouse button, the artwork is slightly smaller and darker. Escape clears the filter and then hides the window. Control-scroll over the launcher to change icon size. **Launcher icon size**, its numeric field, Reset, and Show app names affect both tabs. Drag the popup edges to resize.
+Type the beginning of an app name, use the arrow keys, and press Return to launch. A single click opens an app. Hovering or choosing it with the keyboard lightens the icon artwork. While you hold the mouse button, the artwork is slightly smaller and darker. Escape clears the filter and then hides the window. Control-scroll over the launcher, or anywhere in Manage Icons, to change icon size. **Launcher icon size**, its numeric field, Reset, and Show app names affect both tabs. Drag the popup edges to resize.
 
 **Which apps.** BetterIcon gives icons to ArtCraft's apps, ArtCraft Launcher, StencilCraft and FontCraft. It also reads the list of apps in ArtCraft Launcher's catalog (`~/Library/Caches/ArtCraft Launcher/launcher-catalog.json`), so an app ArtCraft adds later gets icons from any pack with art named for it, such as `Paper Ink Craft.png`, without waiting for a BetterIcon update.
 

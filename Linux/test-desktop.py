@@ -5926,6 +5926,18 @@ def gui():
             document.querySelector('label[for=slider]').textContent === 'Launcher icon size' &&
             shown.every(b => b.scrollWidth <= b.clientWidth && b.getBoundingClientRect().height < 40);
     })()"""), "the two pickers share a row with one refresh button, and no button caption is cut off")
+    # Control and the wheel change the icon size anywhere in Manage Icons, as over the Launcher.
+    wheel_size = js("model.prefs.size")
+    wheel_taken = js("""(() => {
+        const turn = (deltaY, ctrlKey) => !el('manage').dispatchEvent(new WheelEvent('wheel', { deltaY, ctrlKey, bubbles: true, cancelable: true }));
+        const before = model.prefs.size, taken = turn(-120, true), larger = model.prefs.size === before + 8;
+        return taken && larger && !turn(-120, false) && model.prefs.size === before + 8;
+    })()""")
+    check(wheel_taken and wait(lambda: Catalog().prefs["size"] == wheel_size + 8 and js("!working && model.prefs.size") == wheel_size + 8),
+          "Control and the wheel enlarge the icons from anywhere in Manage Icons and save the size, and the wheel alone leaves it")
+    js("el('manage').dispatchEvent(new WheelEvent('wheel', { deltaY: 120, ctrlKey: true, bubbles: true, cancelable: true })); true")
+    check(wait(lambda: Catalog().prefs["size"] == wheel_size and js("!working && model.prefs.size") == wheel_size),
+          "the wheel turned the other way puts the icon size back")
     app.packs.run = lambda action, *args: pack_fixture(app.packs, action, *args)
 
     def run_scheduled_check():
