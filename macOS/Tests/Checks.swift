@@ -935,7 +935,7 @@ import WebKit
             model.apps.every(a => a.name === 'PhotoCraft' ? !model.preview.some(p => p.image === a.image)
                 : a.image === model.preview.find(p => p.craft === a.craft).image)
             """
-        let untouched = try await js("model.preview.length === 21 && " + browsing)
+        let untouched = try await js("model.preview.length === 22 && " + browsing)
         try check(untouched as? Bool == true, "the Launcher does not show a pack that was only selected")
         let leading = try await js("model.preview.slice(0, 3).map(p => p.craft).join()") as? String
         try check(leading == "ArtCraftLauncher,AniCraft,CADCraft", "ArtCraft Launcher leads a pack's icons when the pack draws it")
@@ -1038,7 +1038,7 @@ import WebKit
             "document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));el('manageTab').click();el('packs').value='Craft-Icons-Zach/Cardboard';el('packs').dispatchEvent(new Event('change'));true"
         )
         try await until(
-            "model.pack.id==='Craft-Icons-Zach/Cardboard'&&!working&&el('preview').children.length===21")
+            "model.pack.id==='Craft-Icons-Zach/Cardboard'&&!working&&el('preview').children.length===22")
         try await until("[...el('preview').querySelectorAll('img')].every(i=>i.complete&&i.naturalWidth>0)")
         try check(true, "pack selection, keyboard search, and full-resolution preview")
         _ = try await js("el('names').click();true")
