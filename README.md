@@ -4,7 +4,7 @@ Launch your installed ArtCraft apps from the Windows or Linux system tray or the
 
 **[Download BetterIcon for Windows, macOS, or Linux](https://github.com/BinziiBinzet/bettericon-craft-apps/releases/latest)**
 
-The screenshots and features below are from **BetterIcon 1.30.0**. To make your own icons, read the [Community Guide (PDF)](docs/community/making-icons-for-artcraft.pdf) and try the [Daybreak starter pack](docs/community/daybreak-starter-pack.zip?raw=true).
+The features below are from **BetterIcon 1.32.0**, and the screenshots from 1.30.0. To make your own icons, read the [Community Guide (PDF)](docs/community/making-icons-for-artcraft.pdf) and try the [Daybreak starter pack](docs/community/daybreak-starter-pack.zip?raw=true).
 
 ## BetterIcon in action
 
@@ -36,7 +36,7 @@ Hover over a name in either picker to see up to three sample icons. **Download**
 
 ### Launch apps with one click
 
-Open **Launcher** from the tray or menu bar, or use the configurable keyboard shortcut. Click an app to open it, or type part of its name and press **Enter** or **Return**. Each app appears once, even when its installer adds a copy of its shortcut to the desktop. The icon brightens when you hover over it or select it with the keyboard. Launcher shows the last applied app pack, with ArtCraft Launcher first when installed. The two tabs remember their window sizes separately. You can also change icon size, show or hide app names, and choose BetterIcon’s own icon and light or dark appearance.
+Open **Launcher** from the tray or menu bar, or use the configurable keyboard shortcut. Click an app to open it, or type part of its name and press **Enter** or **Return**. Each app appears once, even when its installer adds a copy of its shortcut to the desktop. Developer builds (nightly versions) that ArtCraft Launcher installs appear beside your stable apps with a small **dev** tag and start with the settings ArtCraft Launcher keeps for them. The tray or menu bar menu can hide the tag or keep developer builds out of Launcher. The icon brightens when you hover over it or select it with the keyboard. Launcher shows the last applied app pack, with ArtCraft Launcher first when installed. The two tabs remember their window sizes separately. You can also change icon size, show or hide app names, and choose BetterIcon’s own icon and light or dark appearance.
 
 <img src="docs/screenshots/1.30.0/launcher-macos.png" width="600" alt="BetterIcon’s macOS Launcher in light appearance showing 19 installed apps with OmegaDarling’s Cardboard artwork.">
 
@@ -44,7 +44,7 @@ Open **Launcher** from the tray or menu bar, or use the configurable keyboard sh
 
 ### Keep your app icons after updates
 
-BetterIcon puts your icons back when an ArtCraft app or ArtCraft Launcher update replaces them. New ArtCraft apps also get your applied pack automatically. On Windows this covers shortcuts created by the app’s installer, on macOS it covers locations included in your last **Apply icons…**, and on Linux it covers new app menu entries.
+BetterIcon puts your icons back when an ArtCraft app or ArtCraft Launcher update replaces them. New ArtCraft apps also get your applied pack automatically. BetterIcon gives icons to ArtCraft’s apps, ArtCraft Launcher, StencilCraft, and FontCraft, and reads the list of apps in ArtCraft Launcher’s catalog, so an app ArtCraft adds later gets icons from any pack with art named for it, without waiting for a BetterIcon update. On Windows this covers shortcuts created by the app’s installer, on macOS it covers locations included in your last **Apply icons…**, and on Linux it covers new app menu entries.
 
 ## How to Run
 
@@ -80,7 +80,7 @@ Try a working example with a PhotoCraft app icon and a matching project-file ico
 
 ### Name your artwork
 
-Put app icons at the top level, such as `PhotoCraft.png`, and document icons in `FileTypes/`, named for their extension, such as `FileTypes/pcraft.png` or `FileTypes/glb.png`. A group’s artwork key still covers the whole group. For example, `FileTypes/obj.png` covers `.fbx`, `.gltf`, and the OBJ group’s other extensions that have no design of their own, so an “OBJ” badge drawn into it appears on FBX files too. A mesh or 3D model symbol works across the group. On Windows, a file class that opens several listed extensions shows one design for all of them.
+Put app icons at the top level, named for the app, such as `PhotoCraft.png`, `StencilCraft.png`, or `ArtCraft Launcher.png`, and document icons in `FileTypes/`, named for their extension, such as `FileTypes/pcraft.png` or `FileTypes/glb.png`. A group’s artwork key still covers the whole group. For example, `FileTypes/obj.png` covers `.fbx`, `.gltf`, and the OBJ group’s other extensions that have no design of their own, so an “OBJ” badge drawn into it appears on FBX files too. A mesh or 3D model symbol works across the group. On Windows, a file class that opens several listed extensions shows one design for all of them.
 
 To supply a catch-all, add `FileTypes/TextureCraft-files.png`. It fills in TextureCraft’s listed formats that have no design of their own or from their group, and covers eligible unlisted types that open in TextureCraft by default. The same rule works for other apps. On a Mac where VectorCraft opens `.afdesign`, a selected `.afdesign` file can use `FileTypes/VectorCraft-files.png`.
 
