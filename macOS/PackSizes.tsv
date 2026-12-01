@@ -1,10 +1,10 @@
 # Download size in bytes and file count of each pack in the installer's catalog where the computer reads WebP, then the size where it can't. Written by macOS/pack-sizes.py.
-#catalog	08296aff4e780f2a48f23d2a05d9f8dcd6911206d2717d5d84d5bf270fbe0ebd
+#catalog	fbea7e0144557934e7f05a30c2d2cfc3010ec725cf97c40ecaaa6907e079e4a5
 Craft-Icons-4NovemberKilo/Mascots	1401282	9	56021705
 Craft-Icons-Cryogenn/ArtCraft iconPackage - Dark	351324	8	646862
 Craft-Icons-Cryogenn/ArtCraft iconPackage - Light	286242	8	1044558
 Craft-Icons-Devil Blanky/Cat Variant	148182	13	148182
-Craft-Icons-Devil Blanky/Mascots	281709	13	339862
+Craft-Icons-Devil Blanky/Mascots	312735	13	382620
 Craft-Icons-Komplett/Dunkel	352050	14	7571918
 Craft-Icons-Komplett/Getoent	273360	14	4992642
 Craft-Icons-Komplett/Standard	330930	14	7151975
@@ -44,6 +44,6 @@ Craft-Icons-Zach/Skewd on Circles	1721160	22	29802136
 Craft-Icons-Zach/Skewd on Squares	1694572	22	25908834
 Craft-Icons-Zach/Skewd_filetypes	1595570	20	18175822
 Craft-Icons-circleb/Root	1031254	15	14802248
-Craft-Icons-kOdeNeRA/Minimal Symbols	147920	11	1240023
+Craft-Icons-kOdeNeRA/Minimal Symbols	164686	11	1059095
 Craft-Icons-kristofp/Engraved Animals	968902	3	6743421
 Craft-Icons-หมาแดนซ์/Mascots	193794	4	1390603
