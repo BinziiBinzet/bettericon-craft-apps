@@ -200,7 +200,7 @@ static partial class PackEditionTests
                 Check(fileCombo.SelectedIndex == 0 && filePacks.Length == 19 && filePacks.Sum(t => t.FileIconCount) == 1016 && filePacks.All(t => t.HasFileIcons && t.NeedsDownload == lean) && !packs.Any(t => t.Pack == "Craft-Icons-Komplett")
                     && filePacks.All(t => t.ToString().EndsWith(lean ? " (Download)" : " (Included)")),
                     "First launch lists the twenty file type packs separately, starting from the original file icons" +
-                    (filePacks.Length == 20 ? "" : ": " + filePacks.Length + " packs, " + filePacks.Sum(t => t.FileIconCount) + " file icons"));
+                    (filePacks.Length == 19 ? "" : ": " + filePacks.Length + " packs, " + filePacks.Sum(t => t.FileIconCount) + " file icons"));
                 Check(packs.Single(t => t.Author == "VimiummuimiV").Id == flat && Find(combo, flat).IconCount == 13, "Modern Flat has one entry with all 13 app icons");
                 var restored = json.Deserialize<Preferences>(File.ReadAllText(prefs));
                 Check(((ThemeEntry)combo.SelectedItem).Id == flat && restored.Theme == flat && restored.FileTheme == flat && Field<string>(form, "wantedThemeId") == null,
