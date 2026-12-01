@@ -691,21 +691,20 @@ document.addEventListener("keydown", (e) => {
 });
 let zoomAt = 0,
   zoomTimer = 0;
-el("launcher").addEventListener(
-  "wheel",
-  (e) => {
-    if (!(e.ctrlKey || e.metaKey) || working) return;
-    e.preventDefault();
-    if (Date.now() - zoomAt < 65 || !e.deltaY) return;
-    zoomAt = Date.now();
-    // As while the slider is dragged, the grid follows at once. The size is saved, and the artwork drawn at it, once
-    // the wheel has stopped.
-    size(Math.min(model.maxSize, Math.max(24, model.prefs.size + (e.deltaY < 0 ? 8 : -8))));
-    clearTimeout(zoomTimer);
-    zoomTimer = setTimeout(() => send("size", { value: model.prefs.size }), 250);
-  },
-  { passive: false },
-);
+// Control or Command with the wheel changes the icon size over the Launcher and anywhere in Manage Icons. A pack list
+// and a menu are outside both pages and keep the wheel while they are open.
+function zoom(e) {
+  if (!(e.ctrlKey || e.metaKey) || working || !el("menu").hidden || !el("packOptions").hidden) return;
+  e.preventDefault();
+  if (Date.now() - zoomAt < 65 || !e.deltaY) return;
+  zoomAt = Date.now();
+  // As while the slider is dragged, the grid follows at once. The size is saved, and the artwork drawn at it, once
+  // the wheel has stopped.
+  size(Math.min(model.maxSize, Math.max(24, model.prefs.size + (e.deltaY < 0 ? 8 : -8))));
+  clearTimeout(zoomTimer);
+  zoomTimer = setTimeout(() => send("size", { value: model.prefs.size }), 250);
+}
+for (const id of ["launcher", "manage"]) el(id).addEventListener("wheel", zoom, { passive: false });
 window.betterIcon = {
   update,
   packUpdateCount,

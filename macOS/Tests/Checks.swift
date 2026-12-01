@@ -1060,6 +1060,21 @@ import WebKit
             "\(tiles).length > 0 && \(tiles).every(i => i.complete && i.naturalWidth > 0 && i.getAttribute('src').endsWith('?size=' + Math.min(4096, Math.round(112 * window.devicePixelRatio))))")
         let blank = try await js("window.tileWatch.disconnect(); window.blankTiles")
         try check(blank as? Int == 0, "a new icon size keeps every tile's picture on screen until its artwork at that size is ready")
+        // Control or Command with the wheel changes the icon size anywhere in Manage Icons, as over the Launcher.
+        try await until("!working")
+        let turned = try await js(
+            """
+            (() => {
+              const turn = (deltaY, ctrlKey) => !el('manage').dispatchEvent(new WheelEvent('wheel', { deltaY, ctrlKey, bubbles: true, cancelable: true }));
+              const taken = turn(-120, true), larger = model.prefs.size === 120 && el('exact').value === '120';
+              return page === 'manage' && taken && larger && !turn(-120, false) && model.prefs.size === 120;
+            })()
+            """)
+        let sized = "\(tiles).every(i => i.complete && i.naturalWidth > 0 && i.getAttribute('src').endsWith('?size=' + Math.min(4096, Math.round(model.prefs.size * window.devicePixelRatio))))"
+        try await until("model.prefs.size===120&&!working&&" + sized)
+        try check(turned as? Bool == true, "Control and the wheel enlarge the icons from anywhere in Manage Icons, and the wheel alone leaves the size")
+        _ = try await js("el('manage').dispatchEvent(new WheelEvent('wheel', { deltaY: 120, ctrlKey: true, bubbles: true, cancelable: true }));true")
+        try await until("model.prefs.size===112&&!working&&" + sized)
         _ = try await js("if(model.prefs.theme==='System')el('appearance').click();true")
         try await until("model.prefs.theme==='Dark'")
         let darkStylesMatch = try await js(footerStyle)
