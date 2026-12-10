@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 64 64"><title>LoopCraft · DomiSkew · Drum Pads</title>
+<defs>
+  <linearGradient id="hw-shell" x1="14%" y1="0%" x2="74%" y2="100%">
+    <stop stop-color="#d7aeff"/><stop offset=".29" stop-color="#bc89f3"/>
+    <stop offset=".68" stop-color="#9861d2"/><stop offset="1" stop-color="#784ab1"/>
+  </linearGradient>
+  <linearGradient id="hw-wall" x1="0%" y1="0%" x2="85%" y2="85%">
+    <stop stop-color="#8552ae"/><stop offset=".55" stop-color="#5c397d"/>
+    <stop offset="1" stop-color="#39264e"/>
+  </linearGradient>
+  <linearGradient id="hw-panel" x1="10%" y1="0%" x2="86%" y2="100%">
+    <stop stop-color="#554b62"/><stop offset="1" stop-color="#302b3c"/>
+  </linearGradient>
+  <linearGradient id="hw-ivory" x2="25%" y2="100%">
+    <stop stop-color="#fff8e3"/><stop offset=".7" stop-color="#efdfc4"/><stop offset="1" stop-color="#dbc4a9"/>
+  </linearGradient>
+  <linearGradient id="hw-lilac" x2="45%" y2="100%">
+    <stop stop-color="#ebcbff"/><stop offset=".65" stop-color="#cf9cf5"/><stop offset="1" stop-color="#ac73de"/>
+  </linearGradient>
+  <linearGradient id="hw-amber" x2="22%" y2="100%">
+    <stop stop-color="#ffe7a0"/><stop offset=".5" stop-color="#ffbf5c"/><stop offset="1" stop-color="#ec9837"/>
+  </linearGradient>
+  <linearGradient id="hw-steel" x1="8%" y1="6%" x2="91%" y2="91%">
+    <stop stop-color="#a59ba7"/><stop offset=".3" stop-color="#fcf4e6"/><stop offset=".48" stop-color="#e0d9d3"/>
+    <stop offset=".71" stop-color="#aba1a7"/><stop offset="1" stop-color="#ddd4cc"/>
+  </linearGradient>
+  <linearGradient id="hw-violet" x1="18%" y1="2%" x2="78%" y2="100%">
+    <stop stop-color="#bd8ce3"/><stop offset=".35" stop-color="#a36dd0"/><stop offset="1" stop-color="#6b458f"/>
+  </linearGradient>
+</defs>
+    <g transform="matrix(.91 -.18 .23 .85 -1.5 10.7)" stroke-linejoin="round">
+      <rect x="5" y="10.3" width="51" height="48.5" rx="7.5" fill="url(#hw-wall)" stroke="#412c53" stroke-width="1.65"/>
+      <rect x="5" y="6" width="51" height="48.5" rx="7" fill="url(#hw-shell)" stroke="#60427b" stroke-width="1.45"/>
+      <rect x="8.2" y="8.8" width="44.4" height="43.5" rx="5.1" fill="url(#hw-panel)" stroke="#e2bafa" stroke-width="1.15"/>
+      <path d="M8 15.8v-1.4q.1-5.8 6.4-5.8h23" stroke="#f0d5ff" fill="none" stroke-width=".85" stroke-linecap="round"/>
+      <rect x="31.8" y="13.4" width="16.1" height="4.7" rx="2.35" fill="#26232d"/>
+      <rect x="34" y="14.55" width="11.9" height="2.1" rx="1.05" fill="#ffbd63"/>
+
+    <g transform="translate(18.4 15.2) scale(4.7)">
+      <ellipse cy=".29" rx="1.1" ry="1.02" fill="#292430"/>
+      <circle r="1" fill="url(#hw-steel)" stroke="#615665" stroke-width=".22"/>
+      <path d="M-.72-.28q.13-.57.72-.6" fill="none" stroke="#fff6e8" stroke-width=".15" stroke-linecap="round"/>
+      <path d="m.07-.22.34-.49" stroke="#795b53" stroke-width=".24" stroke-linecap="round"/>
+    </g>
+    <g transform="translate(12 23)">
+      <rect y="1.45" width="17.1" height="12.8" rx="2.7" fill="#25212c" stroke="#27222e" stroke-width="1.2"/>
+      <rect width="17.1" height="12.8" rx="2.7" fill="url(#hw-ivory)" stroke="#816a81" stroke-width=".9"/>
+      <path d="M2.7 1.15h11.700000000000001" stroke="#fff7ed" stroke-opacity=".78" stroke-linecap="round" stroke-width=".75"/>
+    </g>
+    <g transform="translate(32.6 23)">
+      <rect y="1.45" width="17.1" height="12.8" rx="2.7" fill="#25212c" stroke="#27222e" stroke-width="1.2"/>
+      <rect width="17.1" height="12.8" rx="2.7" fill="url(#hw-ivory)" stroke="#816a81" stroke-width=".9"/>
+      <path d="M2.7 1.15h11.700000000000001" stroke="#fff7ed" stroke-opacity=".78" stroke-linecap="round" stroke-width=".75"/>
+    </g>
+    <g transform="translate(12 39)">
+      <rect y="1.45" width="17.1" height="12.8" rx="2.7" fill="#25212c" stroke="#27222e" stroke-width="1.2"/>
+      <rect width="17.1" height="12.8" rx="2.7" fill="url(#hw-ivory)" stroke="#816a81" stroke-width=".9"/>
+      <path d="M2.7 1.15h11.700000000000001" stroke="#fff7ed" stroke-opacity=".78" stroke-linecap="round" stroke-width=".75"/>
+    </g>
+    <g transform="translate(32.6 39)">
+      <rect y="1.45" width="17.1" height="12.8" rx="2.7" fill="#25212c" stroke="#27222e" stroke-width="1.2"/>
+      <rect width="17.1" height="12.8" rx="2.7" fill="url(#hw-lilac)" stroke="#816a81" stroke-width=".9"/>
+      <path d="M2.7 1.15h11.700000000000001" stroke="#fff7ed" stroke-opacity=".78" stroke-linecap="round" stroke-width=".75"/>
+    </g></g></svg>

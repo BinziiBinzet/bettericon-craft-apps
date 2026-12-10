@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 64 64"><title>NoteCraft · DomiSkew · Pocket Journal</title><defs>
+<linearGradient id="case" x1=".1" y1="0" x2=".67" y2="1"><stop stop-color="#bda0e1"/><stop offset=".36" stop-color="#976dcc"/><stop offset=".72" stop-color="#7946b5"/><stop offset="1" stop-color="#52377e"/></linearGradient>
+<linearGradient id="rim" x2=".35" y2="1"><stop stop-color="#72519a"/><stop offset="1" stop-color="#3f2b61"/></linearGradient>
+<linearGradient id="leaf" x2=".25" y2="1"><stop stop-color="#fffbee"/><stop offset=".63" stop-color="#f8efdd"/><stop offset="1" stop-color="#dbcab6"/></linearGradient>
+<linearGradient id="gold" x2=".45" y2="1"><stop stop-color="#fff0b2"/><stop offset=".4" stop-color="#d99f54"/><stop offset="1" stop-color="#926537"/></linearGradient>
+<linearGradient id="silver" x2="1" y2=".32"><stop stop-color="#554e64"/><stop offset=".24" stop-color="#dcd9e3"/><stop offset=".47" stop-color="#fffaf1"/><stop offset=".74" stop-color="#a7a1af"/><stop offset="1" stop-color="#584f66"/></linearGradient>
+</defs><g transform="translate(2 .9) scale(.92)"><g transform="rotate(-12 32 32)" stroke-linejoin="round">
+<path d="M10 10Q10 7 14 7h30q3 0 4 3l2 41q0 4-3.5 5L16 60q-4 .5-5.4-3.2L7 17q-.4-4 3-7Z" fill="url(#rim)" stroke="#402b5a" stroke-width="1.7"/>
+<path d="M12 49 47 46l1 7-31 4.5q-3 .2-3.6-2.8Z" fill="url(#leaf)" stroke="#79667b" stroke-width=".9"/>
+<path d="m17 53.4 28-3.9m-22 5.3 20-2.8" fill="none" stroke="#c9b7a8" stroke-width=".65"/>
+<path d="m21.8 55.8 5-.7.8 6.9-3-1.5-2.3 2.1Z" fill="#d1a15f" stroke="#86603d" stroke-width=".6"/>
+<path d="M9.7 11q0-3.6 3.7-4l28.8-2.5q3.2-.2 3.5 3.4l2.2 37.5q.2 3.2-3 3.6l-29.4 3.9q-3.9.4-4.2-3.3Z" fill="url(#case)" stroke="#4d3267" stroke-width="1.5"/>
+<path d="m14.9 9.4 2.4 39.7" fill="none" stroke="#d6b7eb" opacity=".76" stroke-width="1.1"/>
+<path d="m17.3 8.3 23.4-2.1" fill="none" stroke="#edd4f6" stroke-width=".95" stroke-linecap="round"/>
+<path d="m35.2 5.6 4.4-.4 2.9 44.1-4.4.6Z" fill="#4c345f" stroke="#52375e" stroke-width=".65"/>
+<path d="m36 6.6 2.7 41.7" fill="none" stroke="#9073a1" stroke-width=".7"/>
+<path d="m51.2 13.5 4.6-.2.5 30.9-2.1 6-2.7-5.7Z" fill="url(#gold)" stroke="#714e39" stroke-width="1.1"/>
+<path d="m51.4 13.6-.1-2.5q1.6-2.2 4.2-.6l.2 2.9Z" fill="#705365"/><path d="m51.5 43.5 4.7-.2-2.1 6.9Z" fill="#f0d3a3"/><path d="m53.1 47.7 1.9-.1-.8 2.8Z" fill="#353141"/>
+<path d="m47.6 26.1 8.1-.5.2 5.7-8.1.8Z" fill="url(#case)" stroke="#533567" stroke-width="1.05"/>
+</g></g></svg>

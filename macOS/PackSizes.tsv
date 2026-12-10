@@ -1,5 +1,5 @@
 # Download size in bytes and file count of each pack in the installer's catalog where the computer reads WebP, then the size where it can't. Written by macOS/pack-sizes.py.
-#catalog	fbea7e0144557934e7f05a30c2d2cfc3010ec725cf97c40ecaaa6907e079e4a5
+#catalog	4c9e1faa92a4e80424b0426897a0399ce3fc7ca5d96581760c9064d83987c896
 Craft-Icons-4NovemberKilo/Mascots	1401282	9	56021705
 Craft-Icons-Cryogenn/ArtCraft iconPackage - Dark	351324	8	646862
 Craft-Icons-Cryogenn/ArtCraft iconPackage - Light	286242	8	1044558
@@ -19,30 +19,30 @@ Craft-Icons-Mike22/CraftApps AIO November - Dark	608206	29	624494
 Craft-Icons-Mike22/CraftApps AIO November - Light	606904	29	619111
 Craft-Icons-Mike22/CraftApps AIO November - Monochrome	482275	29	482275
 Craft-Icons-VimiummuimiV/Modern Flat	166778	13	1282181
-Craft-Icons-Zach/Cardboard	4531934	22	53324417
-Craft-Icons-Zach/Cardboard_filetypes	4276800	96	61640487
-Craft-Icons-Zach/DomiSkew	1474962	22	2434526
-Craft-Icons-Zach/DomiSkew_filetypes	1632836	20	2714297
-Craft-Icons-Zach/Edgework	126309	22	126309
-Craft-Icons-Zach/Edgework_filetypes	2443220	96	5398686
-Craft-Icons-Zach/Foldmark	244977	22	244977
-Craft-Icons-Zach/Foldmark_filetypes	2588712	96	6188202
-Craft-Icons-Zach/HyGel	2731776	22	32720239
-Craft-Icons-Zach/HyGel_filetypes	3262884	96	25034091
-Craft-Icons-Zach/Ink	754382	22	11002832
-Craft-Icons-Zach/Ink_filetypes	2408428	96	15949920
-Craft-Icons-Zach/Irridiant	8371876	22	38948109
-Craft-Icons-Zach/Irridiant_filetypes	3537902	96	14862096
-Craft-Icons-Zach/KnivesAndFeathers	4170532	22	51812042
-Craft-Icons-Zach/KnivesAndFeathers_filetypes	3672132	96	28960149
-Craft-Icons-Zach/NegativeSpace	1436112	22	27603686
-Craft-Icons-Zach/NegativeSpace_filetypes	2870096	96	19372000
-Craft-Icons-Zach/Pop	1596738	22	26611061
-Craft-Icons-Zach/Pop_filetypes	2283224	96	13410747
-Craft-Icons-Zach/Skewd	2752954	22	33323818
-Craft-Icons-Zach/Skewd on Circles	1721160	22	29802136
-Craft-Icons-Zach/Skewd on Squares	1694572	22	25908834
-Craft-Icons-Zach/Skewd_filetypes	1595570	20	18175822
+Craft-Icons-Zach/Cardboard	6479962	24	56412492
+Craft-Icons-Zach/Cardboard_filetypes	7430920	104	67114128
+Craft-Icons-Zach/DomiSkew	1621686	24	2798042
+Craft-Icons-Zach/DomiSkew_filetypes	1814044	22	3130182
+Craft-Icons-Zach/Edgework	130788	24	130788
+Craft-Icons-Zach/Edgework_filetypes	2670208	104	5918664
+Craft-Icons-Zach/Foldmark	249269	24	249269
+Craft-Icons-Zach/Foldmark_filetypes	2841448	104	6761966
+Craft-Icons-Zach/HyGel	4049968	24	34846855
+Craft-Icons-Zach/HyGel_filetypes	4713156	104	27668768
+Craft-Icons-Zach/Ink	800804	24	11132016
+Craft-Icons-Zach/Ink_filetypes	2568660	104	16386453
+Craft-Icons-Zach/Irridiant	9879366	24	41264915
+Craft-Icons-Zach/Irridiant_filetypes	4371150	104	16359213
+Craft-Icons-Zach/KnivesAndFeathers	4305324	24	52050036
+Craft-Icons-Zach/KnivesAndFeathers_filetypes	4045958	104	29760762
+Craft-Icons-Zach/NegativeSpace	1482996	24	27733107
+Craft-Icons-Zach/NegativeSpace_filetypes	3133322	104	19900602
+Craft-Icons-Zach/Pop	1645724	24	26751171
+Craft-Icons-Zach/Pop_filetypes	2514884	104	13840782
+Craft-Icons-Zach/Skewd	4917980	24	35127642
+Craft-Icons-Zach/Skewd on Circles	3927522	24	32223966
+Craft-Icons-Zach/Skewd on Squares	3342326	24	27546931
+Craft-Icons-Zach/Skewd_filetypes	3284358	22	20009325
 Craft-Icons-circleb/Root	1031254	15	14802248
 Craft-Icons-kOdeNeRA/Minimal Symbols	164686	11	1059095
 Craft-Icons-kristofp/Engraved Animals	968902	3	6743421
