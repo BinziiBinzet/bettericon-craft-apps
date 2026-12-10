@@ -71,34 +71,8 @@ function closeSettings() {
   if (settingsFrom === "launcher") send("tab", { name: "launcher" });
   else tab("manage");
 }
-// The shortcut at the left of the Launcher's foot and the Settings gear at its right, on one line where both fit. In
-// a narrow window the shortcut's text wraps over the whole width, in as many lines as before the gear was there, and
-// the gear takes the room its last line leaves at the right, or else its first line. Only when neither leaves room
-// is the text made narrower, which can cost a line.
-function placeFooter() {
-  const gear = el("launcherSettings"),
-    shortcut = el("launcherShortcut"),
-    foot = shortcut.parentElement;
-  shortcut.style.maxWidth = "";
-  gear.style.top = "";
-  gear.style.bottom = "";
-  if (el("launcher").hidden || !foot.clientWidth) return;
-  const range = document.createRange();
-  range.selectNodeContents(shortcut);
-  const lines = [...range.getClientRects()].filter((line) => line.width > 0),
-    box = foot.getBoundingClientRect(),
-    size = gear.getBoundingClientRect(),
-    need = size.width + 8;
-  if (!lines.length) return;
-  const first = lines.reduce((a, b) => (b.top < a.top ? b : a)),
-    last = lines.reduce((a, b) => (b.top > a.top ? b : a)),
-    room = (line) => box.right - Math.max(...lines.filter((other) => Math.abs(other.top - line.top) < 2).map((other) => other.right)) >= need;
-  if (room(last)) return;
-  if (room(first)) {
-    gear.style.bottom = "auto";
-    gear.style.top = first.top - box.top - (size.height - first.height) / 2 + "px";
-  } else shortcut.style.maxWidth = "calc(100% - " + Math.ceil(need + 4) + "px)";
-}
+// The Launcher's foot places itself: the shortcut wraps beside the gear, which is as large as in Manage Icons.
+function placeFooter() {}
 function requestTab(name) {
   if (name !== page) send("tab", { name });
 }
@@ -250,15 +224,17 @@ function colorMenu() {
     }
   atButton("brand", items, true);
 }
-function tileMenu(item, x, y) {
-  menu(
-    [
-      ["Choose icon…", () => send("chooseIcon", { craft: item.craft })],
-      ["Restore ArtCraft default", () => send("review", { restore: true, only: item.craft })],
-    ],
-    x,
-    y,
-  );
+// A developer build has no icon of its own to choose or restore: its tile follows its app's, and can only be hidden.
+// Hiding is the Launcher's: a pack's preview shows artwork, not the apps to launch.
+function tileMenu(item, x, y, launcher) {
+  const items = item.dev
+    ? []
+    : [
+        ["Choose icon…", () => send("chooseIcon", { craft: item.craft })],
+        ["Restore ArtCraft default", () => send("review", { restore: true, only: item.craft })],
+      ];
+  if (launcher) items.push(["Hide from Launcher", () => send("hideApp", { key: item.key })]);
+  if (items.length) menu(items, x, y);
 }
 let hoveredApp = null;
 function highlightHoveredApp(tile) {
@@ -276,17 +252,85 @@ function pressApp(tile) {
   pressedApp = tile;
   tile?.classList.add("pressed");
 }
-el("apps").onpointerdown = e => pressApp(working || e.button !== 0 || e.ctrlKey ? null : e.target.closest(".tile"));
+// Arranging: an app dragged with the main button goes where the bar shows when it is let go. The tiles change places
+// with the pictures they have, and the app is told the new order. Off while a typed filter narrows the apps: the
+// order is of all of them.
+let pressedAt = null,
+  draggedApp = null,
+  dropBefore = null,
+  dragEnded = 0;
+const dropMark = make("div");
+dropMark.id = "dropMark";
+dropMark.hidden = true;
+document.body.append(dropMark);
+// The tile a point is in front of: the first whose middle is right of it on its row, or the first of a later row.
+// Null for the end.
+function dropPlace(x, y) {
+  for (const tile of el("apps").children) {
+    const box = tile.getBoundingClientRect();
+    if (y < box.top || (y < box.bottom && x < box.left + box.width / 2)) return tile;
+  }
+  return null;
+}
+function showDropMark(before) {
+  const tile = before || el("apps").lastElementChild,
+    box = tile.getBoundingClientRect(),
+    icon = tile.querySelector("img").getBoundingClientRect();
+  dropMark.style.left = Math.max(0, before ? box.left - 2 : box.right - 1) + "px";
+  dropMark.style.top = icon.top + "px";
+  dropMark.style.height = icon.height + "px";
+  dropMark.hidden = false;
+}
+function stopDrag() {
+  pressedAt = null;
+  if (!draggedApp) return null;
+  const tile = draggedApp;
+  draggedApp = dropBefore = null;
+  dropMark.hidden = true;
+  dragEnded = Date.now();
+  return tile;
+}
+el("apps").onpointerdown = e => {
+  const tile = working || e.button !== 0 || e.ctrlKey ? null : e.target.closest(".tile");
+  pressApp(tile);
+  pressedAt = tile ? { tile, x: e.clientX, y: e.clientY } : null;
+};
 el("apps").onpointermove = e => {
+  if (!draggedApp && pressedAt && !working && prefix === "" && el("apps").children.length > 1 && Math.hypot(e.clientX - pressedAt.x, e.clientY - pressedAt.y) > 6) {
+    draggedApp = pressedAt.tile;
+    highlightHoveredApp(null);
+    pressApp(draggedApp);
+    // Later moves come here also from outside the grid. A made-up pointer, as a check sends, cannot be held.
+    try {
+      el("apps").setPointerCapture(e.pointerId);
+    } catch {}
+  }
+  if (draggedApp) {
+    dropBefore = dropPlace(e.clientX, e.clientY);
+    showDropMark(dropBefore);
+    return;
+  }
   const tile = working ? null : e.target.closest(".tile");
   if (pressedApp && tile !== pressedApp) pressApp(null);
   highlightHoveredApp(tile);
 };
 el("apps").onpointerleave = () => {
+  if (draggedApp) return;
   pressApp(null);
   highlightHoveredApp(null);
 };
-for (const released of ["pointerup", "pointercancel", "blur"]) window.addEventListener(released, () => pressApp(null));
+window.addEventListener("pointerup", () => {
+  const before = dropBefore,
+    tile = stopDrag();
+  if (!tile || working || before === tile || tile.nextElementSibling === before) return;
+  el("apps").insertBefore(tile, before);
+  send("orderApps", { keys: [...el("apps").children].map((other) => other.dataset.name) });
+});
+for (const released of ["pointerup", "pointercancel", "blur"])
+  window.addEventListener(released, () => {
+    stopDrag();
+    pressApp(null);
+  });
 function grid(id, items) {
   const area = el(id),
     previous = area.scrollTop,
@@ -302,10 +346,12 @@ function grid(id, items) {
     b.tabIndex = -1;
     b.dataset.key = item.id;
     b.dataset.craft = item.craft;
+    // What the app is hidden and ordered by.
+    if (item.key) b.dataset.name = item.key;
     b.title = (item.hint || item.name) + "\n" + (item.dev
-      ? "Click to open. A developer build shows the applied pack's icon for its app."
+      ? "Click to open. A developer build shows the applied pack's icon for its app. Right-click to hide it, or drag it to another place."
       : id === "apps"
-        ? "Click to open. Right-click to choose its icon or restore its default."
+        ? "Click to open. Right-click to choose its icon, restore its default or hide it. Drag it to another place."
         : "Right-click to choose this app's icon or restore its default.");
     b.setAttribute("role", "option");
     b.setAttribute("aria-label", item.name);
@@ -327,15 +373,15 @@ function grid(id, items) {
       area.focus({ preventScroll: true });
     };
     b.onclick = id === "apps" ? e => {
-      if (working || e.button !== 0 || e.ctrlKey) return;
+      // Letting go of a dragged app is not a click on the app under the pointer.
+      if (working || e.button !== 0 || e.ctrlKey || Date.now() - dragEnded < 300) return;
       select();
       if (e.detail <= 1) send("launch", { id: item.id });
     } : select;
     b.oncontextmenu = (e) => {
       e.preventDefault();
       select();
-      // A developer build has no icon of its own to choose or restore: its tile follows its app's.
-      if (!item.dev) tileMenu(item, e.clientX, e.clientY);
+      tileMenu(item, e.clientX, e.clientY, id === "apps");
     };
     return b;
   });
@@ -472,8 +518,33 @@ function update(next) {
 // the app offers one.
 const counted = (n, one, many) => (n === 1 ? "1 " + one : n + " " + many);
 function settings(s) {
-  const builds = s.devBuilds;
-  el("launcherSettingsGroup").hidden = !builds;
+  const builds = s.devBuilds,
+    hidden = s.hidden || [];
+  el("devBuildsRow").hidden = el("devTagRow").hidden = !builds;
+  text(
+    "hiddenHint",
+    hidden.length
+      ? counted(hidden.length, "app is hidden from the Launcher.", "apps are hidden from the Launcher.")
+      : "No app is hidden. Right-click an app in the Launcher to hide it.",
+  );
+  el("showAllApps").disabled = !hidden.length;
+  el("hiddenApps").hidden = !hidden.length;
+  el("hiddenApps").replaceChildren(
+    ...hidden.map((app) => {
+      const row = make("div"),
+        show = make("button", "Show");
+      row.className = "hidden-app";
+      row.setAttribute("role", "listitem");
+      show.type = "button";
+      show.title = "Put " + app.name + " back in the Launcher.";
+      show.setAttribute("aria-label", "Show " + app.name);
+      show.onclick = () => send("showApp", { key: app.key });
+      row.append(make("span", app.name), show);
+      return row;
+    }),
+  );
+  text("orderHint", s.ordered ? "The Launcher shows the apps in the order you gave them." : "Drag an app in the Launcher to put the apps in your own order.");
+  el("resetOrder").disabled = !s.ordered;
   if (builds) {
     el("devBuilds").checked = builds.shown;
     el("devTag").checked = builds.tag;
@@ -673,6 +744,8 @@ el("addFolder").onclick = () => send("addFolder");
 el("settingsRefreshPacks").onclick = () => send("refreshPacks");
 el("restoreBuiltIn").onclick = () => send("unhide");
 el("devBuilds").onchange = () => send("devBuilds", { value: el("devBuilds").checked });
+el("showAllApps").onclick = () => send("showApp", {});
+el("resetOrder").onclick = () => send("resetOrder");
 el("devTag").onchange = () => send("devTag", { value: el("devTag").checked });
 // The page repeats the status line of Manage Icons, which it covers.
 new MutationObserver(() => text("settingsStatus", el("status").textContent)).observe(el("status"), { childList: true, characterData: true, subtree: true });

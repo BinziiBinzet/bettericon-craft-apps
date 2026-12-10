@@ -246,7 +246,11 @@ static class DevBuildTests
                         foreach (ListViewItem selected in grid.SelectedItems.Cast<ListViewItem>().ToArray()) selected.Selected = false;
                         dev.Selected = true;
                         Call(form, "ShowIconMenu", grid, null);
-                        check(Field(form, "iconMenuTarget") == null && !((ContextMenuStrip)Field(form, "iconMenu")).Visible, "A developer build's tile has no icon menu: it has no shortcut to change");
+                        // Its menu only hides it: it has no shortcut to give an icon to or to restore.
+                        bool hideOnly = ReferenceEquals(Field(form, "iconMenuTarget"), dev.Tag) && ((ToolStripMenuItem)Field(form, "hideApp")).Enabled &&
+                            !((ToolStripMenuItem)Field(form, "chooseAppIcon")).Enabled && !((ToolStripMenuItem)Field(form, "restoreIconDefault")).Enabled;
+                        ((ContextMenuStrip)Field(form, "iconMenu")).Close();
+                        check(hideOnly, "A developer build's menu offers to hide it and nothing else: it has no shortcut to change");
                         Call(form, "LaunchSelected");
                     }
                     else if (phase == 1 && receipts().Length == 1) {

@@ -3083,12 +3083,14 @@ def developer_builds_check(app, settle):
             Gdk.pixbuf_get_from_window(pop.win.get_window(), 0, 0, w, h).savev(str(Path(capture).with_name("developer-builds.png")), "png", [], [])
         script(pop, """(() => { const t = [...el('apps').children].find(t => t.getAttribute('aria-label') === 'PhotoCraft Nightly');
             t.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX: 5, clientY: 5})); return true; })()""")
-        check(script(pop, "el('menu').hidden && selected.apps === 'dev:photocraft'"),
-              "a developer build's tile has no icon menu: it has no entry to change")
+        check(script(pop, """!el('menu').hidden && selected.apps === 'dev:photocraft' &&
+            [...el('menu').querySelectorAll('button')].map((item) => item.textContent.trim()).join() === 'Hide from Launcher'"""),
+              "a developer build's menu offers to hide it and nothing else: it has no entry to change")
+        script(pop, "el('menu').hidden = true; true")
         app.menu(app.tray, 3, Gtk.get_current_event_time())
         labels = [i.get_label() for i in app.tray_menu.get_children() if not isinstance(i, Gtk.SeparatorMenuItem)]
         app.tray_menu.popdown()
-        offered = script(pop, """!el('launcherSettingsGroup').hidden && el('devBuilds').checked && el('devTag').checked &&
+        offered = script(pop, """!el('devBuildsRow').hidden && el('devBuilds').checked && el('devTag').checked &&
             !el('devTag').disabled && el('devBuilds').getAttribute('role') === 'switch' && el('devTag').getAttribute('role') === 'switch' &&
             el('devBuildsHint').textContent.length > 0 && el('devTagHint').textContent.length > 0""")
         check(offered and not any("developer" in text for text in labels),
@@ -3119,7 +3121,7 @@ def developer_builds_check(app, settle):
               len(app.dev_builds) == 3,
               "turning it off takes every developer build out of the Launcher, the unpacked ones and the nightly package's "
               f"menu entry, and is saved; left {hidden_names}")
-        unshown = script(pop, "!el('devBuilds').checked && el('devTag').disabled && !el('launcherSettingsGroup').hidden")
+        unshown = script(pop, "!el('devBuilds').checked && el('devTag').disabled && !el('devBuildsRow').hidden")
         script(pop, "el('devBuilds').click(); true")
         check(unshown and wait(lambda: script(pop, "model.apps.map(a => a.name).join('|')") == "|".join(names)) and
               Catalog().prefs.get("devBuilds") is True and app.status == "Developer builds are shown in the Launcher.",
@@ -3229,7 +3231,7 @@ def developer_builds_check(app, settle):
         app.menu(app.tray, 3, Gtk.get_current_event_time())
         app.tray_menu.popdown()
         check(not app.dev_builds and
-              wait(lambda: script(pop, "model.apps.every(a => !a.dev) && !model.settings.devBuilds && el('launcherSettingsGroup').hidden")) and
+              wait(lambda: script(pop, "model.apps.every(a => !a.dev) && !model.settings.devBuilds && el('devBuildsRow').hidden")) and
               Catalog().prefs.get("devTag") is True,
               "opening the tray menu does too: with no developer build left the Settings page no longer offers the two "
               "developer build switches, and the saved choice stays")
@@ -5450,6 +5452,134 @@ SETTINGS_TITLES = (
 
 
 @group(*SETTINGS_TITLES)
+def launcher_choices(app, js):
+    """Hiding apps from the Launcher, arranging them by dragging, the Settings rows for both, and the one size of the two
+    Settings gears. The window is closed when this starts, and closed again when it ends."""
+    pop = app.popup
+    sizes = dict(app.catalog.prefs["sizes"])
+    manage, launcher = tuple(sizes["manage"]), tuple(sizes["launcher"])
+    before = {key: app.catalog.prefs.get(key) for key in ("hiddenApps", "appOrder")}
+    names = "[...el('apps').children].map((tile) => tile.dataset.name)"
+
+    def shown(tab, size):
+        return wait(lambda: pop.win.get_visible() and pop.bounds()[2:] == size and js("document.body.dataset.page") == tab)
+
+    def menu_of(grid, index):
+        """The labels of the menu a right-click on a tile opens."""
+        js(f"""(() => {{ const tile = el('{grid}').children[{index}], box = tile.getBoundingClientRect();
+            el('menu').hidden = true;
+            tile.dispatchEvent(new MouseEvent('contextmenu', {{bubbles: true, cancelable: true, clientX: box.left + 8, clientY: box.top + 8}}));
+            return true; }})()""")
+        return js("el('menu').hidden ? [] : [...el('menu').querySelectorAll('button')].map((item) => item.textContent.trim())")
+
+    def drag(source, x, y, let_go=True):
+        """Press the tile at an index, carry it to a point of the first tile's box (0..1 each way), and let go."""
+        return js(f"""(() => {{ const tiles = el('apps').children, tile = tiles[{source}], from = tile.getBoundingClientRect(),
+            to = tiles[0].getBoundingClientRect(), at = {{clientX: to.left + to.width * {x}, clientY: to.top + to.height * {y}}};
+            const event = (type, where) => new PointerEvent(type, {{bubbles: true, cancelable: true, pointerId: 7, button: 0, ...where}});
+            tile.dispatchEvent(event('pointerdown', {{clientX: from.left + from.width / 2, clientY: from.top + from.height / 2}}));
+            el('apps').dispatchEvent(event('pointermove', at));
+            el('apps').dispatchEvent(event('pointermove', at));
+            const marked = !el('dropMark').hidden, pressed = tile.classList.contains('pressed');
+            if ({'true' if let_go else 'false'}) window.dispatchEvent(event('pointerup', at));
+            return [marked, pressed, !el('dropMark').hidden]; }})()""")
+
+    try:
+        app.catalog.update(hiddenApps=[], appOrder=[])
+        app.render()
+        pop.open()
+        opened = shown("launcher", launcher)
+        usual = js(names)
+        if not opened or len(usual) < 2:
+            check(False, f"The Launcher's checks of hiding and arranging need two apps: opened {opened}, apps {usual}")
+            return
+        last = usual[-1]
+        labels = menu_of("apps", len(usual) - 1)
+        js("[...el('menu').querySelectorAll('button')].find((item) => item.textContent.trim() === 'Hide from Launcher').click(); true")
+        hidden = wait(lambda: js(names) == usual[:-1])
+        check(labels[-1:] == ["Hide from Launcher"] and hidden and app.catalog.prefs.get("hiddenApps") == [last] and
+              app.status == f"{app.app_title(last)} is hidden from the Launcher. Settings shows it again.",
+              f"Hide from Launcher in an app's right-click menu takes it off the Launcher and is saved: {labels}, {js(names)}, {app.status}")
+        js("el('manageTab').click(); true")
+        at_manage = shown("manage", manage)
+        preview = menu_of("preview", 0)
+        js("el('menu').hidden = true; el('launcherTab').click(); true")
+        check(at_manage and preview and "Hide from Launcher" not in preview and shown("launcher", launcher),
+              f"The menu of an icon in a pack's preview does not offer to hide the app: {preview}")
+
+        js("el('launcherSettings').click(); true")
+        on_page = shown("settings", manage)
+        listed = js("""[!el('launcherSettingsGroup').hidden, !el('hiddenRow').hidden, !el('hiddenApps').hidden,
+            [...el('hiddenApps').children].map((row) => [row.querySelector('span').textContent, row.querySelector('button').textContent, Boolean(row.querySelector('button').title)]),
+            el('showAllApps').disabled, el('hiddenHint').textContent]""")
+        check(on_page and listed == [True, True, True, [[app.app_title(last), "Show", True]], False, "1 app is hidden from the Launcher."],
+              f"The Settings page lists the hidden app with a Show button of its own, and offers Show all: {listed}")
+        js("el('hiddenApps').querySelector('button').click(); true")
+        back = wait(lambda: app.catalog.prefs.get("hiddenApps") == [] and js(names) == usual)
+        after = js("[el('hiddenApps').hidden, el('showAllApps').disabled, el('hiddenHint').textContent, document.body.dataset.page]")
+        check(back and after == [True, True, "No app is hidden. Right-click an app in the Launcher to hide it.", "settings"] and
+              app.status == f"{app.app_title(last)} is back in the Launcher.",
+              f"Show puts the app back at its usual place, and the page then says that no app is hidden: {js(names)}, {after}, {app.status}")
+        app.hide_app(usual[0])
+        app.hide_app(usual[1])
+        two = wait(lambda: js(names) == usual[2:] and js("el('hiddenApps').children.length") == 2 and
+                   js("el('hiddenHint').textContent") == "2 apps are hidden from the Launcher.")
+        js("el('showAllApps').click(); true")
+        check(two and wait(lambda: js(names) == usual and app.catalog.prefs.get("hiddenApps") == []) and
+              app.status == "Every app is back in the Launcher.", f"Show all puts every hidden app back in the Launcher: {js(names)}")
+        usual_order = js("[el('resetOrder').disabled, el('orderHint').textContent]")
+        js("el('settingsBack').click(); true")
+        shown("launcher", launcher)
+
+        # A drag: the last app let go on the left half of the first goes in front of it.
+        moved = [last] + usual[:-1]
+        carried = drag(len(usual) - 1, .25, .5)
+        dropped = wait(lambda: app.catalog.prefs.get("appOrder") == moved and js(names) == moved)
+        check(carried == [True, True, False] and dropped and app.status == "The Launcher keeps your order. Settings resets it.",
+              f"An app dragged in front of the first is first in the Launcher, with a mark where it would go while it is carried: {carried}, {js(names)}, {app.status}")
+        app.render()
+        kept = wait(lambda: js(names) == moved)
+        app.catalog.update(appOrder=[usual[1]])
+        app.render()
+        check(kept and wait(lambda: js(names) == [usual[1]] + [name for name in usual if name != usual[1]]),
+              f"The order holds when the apps are read again, and an app it does not name follows those it names: {js(names)}")
+        app.catalog.update(appOrder=moved)
+        app.render()
+        wait(lambda: js(names) == moved)
+        js("prefix = el('apps').children[0].dataset.name.slice(0, 1); true")
+        drag(len(usual) - 1, .25, .5)
+        js("prefix = ''; true")
+        wait(lambda: False, .3)
+        check(app.catalog.prefs.get("appOrder") == moved and js(names) == moved and js("el('dropMark').hidden"),
+              f"While a typed filter narrows the Launcher its apps cannot be arranged: {js(names)}")
+        js("el('launcherSettings').click(); true")
+        shown("settings", manage)
+        yours = js("[el('resetOrder').disabled, el('orderHint').textContent]")
+        js("el('resetOrder').click(); true")
+        reset = wait(lambda: app.catalog.prefs.get("appOrder") == [] and js(names) == usual)
+        check(usual_order == [True, "Drag an app in the Launcher to put the apps in your own order."] and
+              yours == [False, "The Launcher shows the apps in the order you gave them."] and reset and
+              js("el('resetOrder').disabled") and app.status == "The Launcher's apps are back in their usual order.",
+              f"Reset on the Settings page puts the apps back in their usual order, and is offered only while they are in the user's: {usual_order}, {yours}, {js(names)}")
+        js("el('settingsBack').click(); true")
+        shown("launcher", launcher)
+
+        # Both gears: one size, and equally far from the window's lower right corner.
+        corner = "((id) => { const box = el(id).getBoundingClientRect(); return [Math.round(box.width), Math.round(box.height), Math.round(innerWidth - box.right), Math.round(innerHeight - box.bottom)]; })"
+        at_launcher = js(corner + "('launcherSettings')")
+        js("el('manageTab').click(); true")
+        shown("manage", manage)
+        at_manage = js(corner + "('manageSettings')")
+        check(at_launcher == at_manage and at_launcher[0] == at_launcher[1] >= 36,
+              f"The Launcher's Settings gear is as large as the one in Manage Icons and as far from the window's corner: {at_launcher}, {at_manage}")
+    finally:
+        app.catalog.update(hiddenApps=before["hiddenApps"] or [], appOrder=before["appOrder"] or [])
+        app.status = ""
+        app.render()
+        pop.hide()
+        wait(lambda: not pop.win.get_visible())
+
+
 def settings_page(app, js):
     """The Settings page holds what the tray menu held beyond opening and leaving. It takes the tabs' place at the size
     of Manage Icons, from the tray menu or the gear at the lower right of either tab, and Back or Escape returns to the
@@ -5518,9 +5648,9 @@ def settings_page(app, js):
         const r = (id) => el(id).getBoundingClientRect(), s = r('launcherShortcut'), g = r('launcherSettings'), grid = r('apps');
         const foot = el('launcherShortcut').parentElement.getBoundingClientRect();
         return el('launcherShortcut').textContent === 'Launcher shortcut · ' + model.shortcut && Math.abs(s.left - grid.left) < 1 &&
-            s.top >= grid.bottom && Math.abs(g.right - foot.right) < 1 && grid.right - foot.right <= 12 && g.left > s.right &&
+            s.top >= grid.bottom && Math.abs(foot.right - g.right - 6) < 1 && grid.right - foot.right <= 12 && g.left > s.right &&
             g.top >= grid.bottom &&
-            g.bottom <= innerHeight && Math.abs(g.bottom - s.bottom) <= 2 && el('launcherSettings').querySelector('svg') !== null &&
+            g.bottom <= innerHeight && Math.abs(g.top + g.bottom - s.top - s.bottom) <= 2 && el('launcherSettings').querySelector('svg') !== null &&
             el('launcherSettings').getAttribute('aria-label') === 'Settings' && el('launcherSettings').textContent.trim() === '';
     })()"""), f"{SETTINGS_TITLES[6]}: {foot}")
     js("el('launcherSettings').click(); true")
@@ -5592,7 +5722,7 @@ def settings_page(app, js):
         range.selectNodeContents(el('launcherShortcut'));
         const lines = [...range.getClientRects()].filter((line) => line.width > 0);
         const beside = lines.filter((line) => line.bottom > g.top + 1 && line.top < g.bottom - 1);
-        const ok = Math.abs(g.right - foot.right) < 1 && g.bottom <= innerHeight && g.top >= grid.bottom - 1 && s.left >= 0 &&
+        const ok = Math.abs(foot.right - g.right - 6) < 1 && g.bottom <= innerHeight && g.top >= grid.bottom - 1 && s.left >= 0 &&
             s.right <= innerWidth && s.bottom <= innerHeight && grid.bottom <= s.top + 1 && beside.length > 0 &&
             beside.every((line) => line.right + 4 <= g.left);
         showShortcut(model.shortcut);
@@ -6598,6 +6728,7 @@ def gui():
           ids.index("Craft-Icons-Mains/Stained Glass") < ids.index("Craft-Icons-Mike22/CraftApps AIO November - Dark") <
           ids.index(cardboard) < ids.index("Craft-Icons-Zach/Ink"), "packs are listed by author, then by name")
     settings_page(app, js)
+    launcher_choices(app, js)
     entry_watch(app, settle)
     new_app_watch(app, settle)
     backstop_check(app, settle)

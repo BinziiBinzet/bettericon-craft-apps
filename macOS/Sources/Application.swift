@@ -524,6 +524,67 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     /// The apps in their order, one per copy that opens, with each developer build where its name falls among them. A
     /// build of ArtCraft Launcher stays with it at the head. The others fall among the apps after it.
     private func launchTiles() -> [LaunchTile] {
+        let all = allLaunchTiles()
+        let hidden = prefs.hiddenApps ?? [], order = prefs.appOrder ?? []
+        guard !hidden.isEmpty || !order.isEmpty else { return all }
+        let gone = Set(hidden.map { $0.lowercased() })
+        var place: [String: Int] = [:]
+        for (index, key) in order.enumerated() where place[key.lowercased()] == nil { place[key.lowercased()] = index }
+        // An app the order does not name, such as one installed since, follows those it names, in its usual place.
+        return all.enumerated().filter { !gone.contains(Self.key(of: $0.element).lowercased()) }
+            .sorted { a, b in
+                let first = place[Self.key(of: a.element).lowercased()] ?? Int.max
+                let second = place[Self.key(of: b.element).lowercased()] ?? Int.max
+                return first != second ? first < second : a.offset < b.offset
+            }
+            .map(\.element)
+    }
+    /// What an app is hidden and ordered by: its name in the Launcher. A developer build is apart from its stable app.
+    private static func key(of tile: LaunchTile) -> String {
+        switch tile {
+        case .app(let app): return app.name.trimmingCharacters(in: .whitespaces)
+        case .build(let build): return "dev:" + build.name.trimmingCharacters(in: .whitespaces)
+        }
+    }
+    private static func title(of key: String) -> String {
+        key.hasPrefix("dev:") ? String(key.dropFirst(4)) + " (developer build)" : key
+    }
+    private func hideApp(_ key: String) {
+        guard !key.isEmpty else { return }
+        var hidden = prefs.hiddenApps ?? []
+        if !hidden.contains(where: { $0.lowercased() == key.lowercased() }) { hidden.append(key) }
+        prefs.hiddenApps = hidden
+        status = Self.title(of: key) + " is hidden from the Launcher. Settings shows it again."
+        savePrefs()
+        render()
+    }
+    /// One hidden app back in the Launcher, or all of them.
+    private func showApps(_ key: String?) {
+        let hidden = prefs.hiddenApps ?? []
+        let kept = key.map { shown in hidden.filter { $0.lowercased() != shown.lowercased() } } ?? []
+        guard kept.count != hidden.count else { return }
+        prefs.hiddenApps = kept
+        status = key.map { Self.title(of: $0) + " is back in the Launcher." } ?? "Every app is back in the Launcher."
+        savePrefs()
+        render()
+    }
+    private func orderApps(_ keys: [String]) {
+        let keys = keys.filter { !$0.isEmpty }
+        guard !keys.isEmpty, keys != (prefs.appOrder ?? []) else { return }
+        prefs.appOrder = keys
+        status = "The Launcher keeps your order. Settings resets it."
+        savePrefs()
+        render()
+    }
+    private func resetOrder() {
+        guard !(prefs.appOrder ?? []).isEmpty else { return }
+        prefs.appOrder = []
+        status = "The Launcher's apps are back in their usual order."
+        savePrefs()
+        render()
+    }
+    /// Every tile in the usual order, the hidden ones too.
+    private func allLaunchTiles() -> [LaunchTile] {
         var tiles = AppCatalog.launchEntries(apps).map { LaunchTile.app($0) }
         func follows(_ name: String, _ other: String) -> Bool {
             name.localizedCaseInsensitiveCompare(other) == .orderedDescending
@@ -720,11 +781,11 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             case .app(let app):
                 return [
                     "id": app.url.path, "name": app.name, "craft": app.craft, "hint": app.name + "\n" + app.url.path,
-                    "image": current(app),
+                    "image": current(app), "key": Self.key(of: tile),
                 ]
             case .build(let build):
                 return [
-                    "id": build.tileID, "name": build.name, "craft": build.craft, "dev": true,
+                    "id": build.tileID, "name": build.name, "craft": build.craft, "dev": true, "key": Self.key(of: tile),
                     "hint": build.name + "\nDeveloper build " + build.version, "image": developerArt(build),
                 ]
             }
@@ -772,11 +833,16 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             "apps": AppCatalog.launchEntries(apps).count, "packs": packs.filter { !$0.isDefault }.count,
         ]
         if !devBuilds.isEmpty { page["devBuilds"] = ["shown": devBuildsShown, "tag": devTagShown] }
+        page["hidden"] = (prefs.hiddenApps ?? []).map { ["key": $0, "name": Self.title(of: $0)] }
+        page["ordered"] = !(prefs.appOrder ?? []).isEmpty
         if !install.fixture {
             page["folder"] = ["name": "Another apps folder", "hint": "Also look for ArtCraft apps in a folder you choose."]
         }
         state["settings"] = page
         if !appsSearched { state["emptyMessage"] = "Finding installed apps…" }
+        else if tiles.isEmpty && !(prefs.hiddenApps ?? []).isEmpty && !allLaunchTiles().isEmpty {
+            state["emptyMessage"] = "Every app is hidden. Open Settings to show them again."
+        }
         // The Open at login switch shows what macOS says, and is left out where there is no such option. While macOS waits
         // for the user to allow it, a note under the tabs, which both tabs show, says where.
         if loginItem != nil {
@@ -2295,6 +2361,10 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         // The rows of the Settings page that the menu bar menu held before it.
         case "refreshApps": if !modal { refresh(tell: true) }
         case "addFolder": if !modal { addFolder() }
+        case "hideApp": if !modal { hideApp(data["key"] as? String ?? "") }
+        case "showApp": if !modal { showApps(data["key"] as? String) }
+        case "orderApps": if !modal { orderApps(data["keys"] as? [String] ?? []) }
+        case "resetOrder": if !modal { resetOrder() }
         case "devBuilds": if (data["value"] as? Bool ?? devBuildsShown) != devBuildsShown { toggleDevBuilds() }
         case "devTag": if (data["value"] as? Bool ?? devTagShown) != devTagShown { toggleDevTag() }
         case "openAtLogin": setOpenAtLogin(data["value"] as? Bool ?? false)

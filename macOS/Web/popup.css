@@ -297,7 +297,7 @@ nav button[aria-selected="true"]:hover {
   min-height: 0;
 }
 #launcher {
-  padding: 18px;
+  padding: 18px 18px 12px;
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -368,9 +368,21 @@ body[data-page="settings"] #offer {
   margin-top: 2px;
   color: var(--muted);
 }
-.option button {
+.option button,
+.hidden-app button {
   flex: none;
   min-width: 110px;
+}
+/* The hidden apps, one to a line under their row, each with its Show button. */
+#hiddenApps {
+  margin: -2px 0 12px 12px;
+}
+.hidden-app {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 8px;
 }
 /* A switch is a check box drawn as a track and a thumb, in the theme's colors. */
 input[role="switch"] {
@@ -784,29 +796,16 @@ footer {
   flex: none;
   color: var(--muted);
 }
-/* The Launcher's shortcut at the left, written out, and the Settings gear at the right, as in Manage Icons. The gear
-   is as tall as a line of the text, so the foot is no taller for it. placeFooter puts it beside a line of the
-   shortcut's text that leaves room for it. */
+/* The Launcher's shortcut at the left, written out, and the Settings gear at the right: as large as the one in
+   Manage Icons and as far from the window's corner (24 from the right and 12 from the bottom), so it stays where it is
+   when the tab changes. The shortcut wraps beside it and shares its middle. */
 #launcher footer {
   justify-content: flex-start;
-  padding: 6px 0 0;
-  position: relative;
+  padding: 6px 6px 0 0;
 }
 #launcherShortcut {
   text-align: left;
-}
-#launcherSettings {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  width: 20px;
-  height: 20px;
-  min-height: 0;
-  padding: 0;
-  border: 0;
-  border-radius: 5px;
-  display: grid;
-  place-items: center;
+  margin-right: auto;
 }
 /* In Manage Icons the version is at the left. The appearance button, BetterIcon's own icon and the Settings gear are
    at the right, evenly spaced. */
@@ -833,7 +832,9 @@ button.footer-link:hover:enabled {
 .footer-link:focus-visible {
   outline-offset: 2px;
 }
-#manage footer button {
+#manage footer button,
+#launcherSettings {
+  flex: none;
   height: 40px;
   width: 40px;
   border: 0;
@@ -854,10 +855,17 @@ footer img {
   stroke-width: 1.6;
   fill: none;
 }
-#launcherSettings svg {
-  width: 18px;
-  height: 18px;
-  stroke-width: 2;
+/* Where a dragged app would go: a bar between two apps, as tall as an icon. */
+#dropMark {
+  position: fixed;
+  z-index: 3;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+#dropMark[hidden] {
+  display: none;
 }
 #menu {
   position: fixed;

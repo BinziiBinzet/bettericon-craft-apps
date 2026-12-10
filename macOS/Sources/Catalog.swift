@@ -486,6 +486,11 @@ struct Preferences: Codable {
     /// Developer builds in the Launcher and the menu's launch list. Shown until they are hidden in the menu bar menu, so
     /// nil is shown.
     var devBuilds: Bool?
+    /// The apps hidden from the Launcher and the menu's launch list, and the order the user gave the others. An app is
+    /// known by its name in the Launcher, with "dev:" in front for a developer build. Nil or empty: none is hidden, and
+    /// the apps are in their usual order.
+    var hiddenApps: [String]?
+    var appOrder: [String]?
     /// The pack a build that carried every pack opened with. A saved choice of it may never have been made by the user.
     static let openingPack = "Craft-Icons-Zach/Cardboard"
     var selected = Preferences.openingPack

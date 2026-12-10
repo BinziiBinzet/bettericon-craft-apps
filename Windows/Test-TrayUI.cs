@@ -190,8 +190,12 @@ static class TrayTests
         Check(Directory.GetFiles(root, "launches.txt.*.launched").Length == initial + 1,
             "The second press of a double-click does not open a duplicate app");
 
-        // A press that turns into a drag pops back at once and opens nothing.
-        IntPtr away = MousePoint(grid.GetItemRect(0, ItemBoundsPortion.Icon));
+        // A press that turns into a drag carries the app, which stays pressed until it is let go, and opens nothing.
+        // Let go on the left half of the first app, the third app goes in front of it.
+        Rectangle firstIcon = grid.GetItemRect(0, ItemBoundsPortion.Icon);
+        IntPtr away = MousePoint(new Rectangle(firstIcon.Left, firstIcon.Top, firstIcon.Width / 2, firstIcon.Height));
+        ListViewItem carried = grid.Items[2];
+        string[] usualOrder = grid.Items.Cast<ListViewItem>().Select(item => item.Text).ToArray();
         bool moved = false;
         using (System.Windows.Forms.Timer whileDown = new System.Windows.Forms.Timer { Interval = 40 }) {
             whileDown.Tick += delegate { whileDown.Stop(); moved = true; PostMessage(window, 0x0200, new IntPtr(1), away); };
@@ -199,13 +203,22 @@ static class TrayTests
             whileDown.Start();
             SendMessage(window, 0x0201, new IntPtr(1), point);
         }
-        Rectangle draggedBox; double draggedLight;
-        using (Bitmap dragged = PaintGrid(grid)) Artwork(dragged, cell, grid.BackColor, out draggedBox, out draggedLight);
         PostMessage(window, 0x0202, IntPtr.Zero, away);
         for (int elapsed = 0; elapsed < 300; elapsed += 20) { Application.DoEvents(); Thread.Sleep(20); }
-        Check(moved && draggedBox.Width >= restBox.Width - 1 && draggedBox.Height >= restBox.Height - 1
+        // The pointer is still over the app, which draws it lighter: measured as at rest, with the pointer gone.
+        SendMessage(window, 0x02A3, IntPtr.Zero, IntPtr.Zero); Application.DoEvents();
+        bool first = grid.Items.Count == usualOrder.Length && grid.Items[0] == carried;
+        foreach (ListViewItem item in grid.Items) item.Selected = item.Focused = false;
+        Rectangle draggedBox; double draggedLight;
+        using (Bitmap dragged = PaintGrid(grid)) Artwork(dragged, grid.GetItemRect(0, ItemBoundsPortion.Icon), grid.BackColor, out draggedBox, out draggedLight);
+        Check(moved && first && draggedBox.Width >= restBox.Width - 1 && draggedBox.Height >= restBox.Height - 1
             && Directory.GetFiles(root, "launches.txt.*.launched").Length == initial + 1,
-            "Dragging off a pressed app returns its artwork to full size and opens nothing (" + draggedBox.Size + ")");
+            "An app dragged with the mouse and let go on the first app goes in front of it, is drawn at full size again, and nothing opens (" + draggedBox.Size +
+            "; " + String.Join(", ", grid.Items.Cast<ListViewItem>().Select(item => item.Text)) + ")");
+        // The checks that follow find the apps in their usual order.
+        typeof(LauncherForm).GetMethod("ResetAppOrder", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(grid.FindForm(), null);
+        Application.DoEvents();
+        Check(grid.Items.Cast<ListViewItem>().Select(item => item.Text).SequenceEqual(usualOrder), "Resetting the order puts the dragged app back in its usual place");
     }
     // The extent and average brightness of the artwork drawn inside one icon cell.
     static void Artwork(Bitmap frame, Rectangle cell, Color background, out Rectangle box, out double brightness)
@@ -237,7 +250,7 @@ static class TrayTests
     }
     static void CheckTabWindowSizes(string root, string source)
     {
-        Size compact = new Size(301, 241), manage = new Size(836, 606);
+        Size compact = new Size(301, 261), manage = new Size(836, 606);
         foreach (Rectangle area in new[] { new Rectangle(-1440, -180, 1440, 850), new Rectangle(40, 60, 640, 480), new Rectangle(-1, -1, 1, 1) }) {
             foreach (Point edge in new[] { area.Location, new Point(area.Right, area.Bottom) }) {
                 Rectangle a = PopupPlacement.AtTabDivider(compact, manage, edge, area);
@@ -281,10 +294,10 @@ static class TrayTests
                                 }
                         }
                         bool settingsFits = toSettings.Visible && toSettings.Image != null && toSettings.AccessibleName == "Settings" && toSettings.Parent == shortcut.Parent &&
-                            toSettings.Parent.ClientRectangle.Contains(toSettings.Bounds) && toSettings.Right == toSettings.Parent.ClientSize.Width && shortcut.Left == 0 && shortcut.Left + reach < toSettings.Left;
+                            toSettings.Parent.ClientRectangle.Contains(toSettings.Bounds) && toSettings.Right == toSettings.Parent.ClientSize.Width - 6 && shortcut.Left == 0 && shortcut.Left + reach < toSettings.Left;
                         Check(settingsFits, "Compact Launcher also fits its Settings gear, at the right of a line the shortcut's text leaves room on" + (settingsFits ? "" :
                             ": gear " + toSettings.Bounds + " in " + toSettings.Parent.ClientRectangle + ", text reaches " + (shortcut.Left + reach) + " of " + shortcut.Bounds));
-                        bool compactFits = form.Size == new Size(300, 240) && tabs.GetTabRect(1).Right <= tabs.ClientSize.Width &&
+                        bool compactFits = form.Size == new Size(300, 260) && tabs.GetTabRect(1).Right <= tabs.ClientSize.Width &&
                             shortcut.Visible && shortcut.Text.Contains("unavailable") && shortcut.Parent.ClientRectangle.Contains(shortcut.Bounds) &&
                             shortcut.Height >= shortcut.GetPreferredSize(new Size(shortcut.Width, 0)).Height && grid.Height >= 48;
                         Check(compactFits, "Compact Launcher fits both tab headers, the unavailable-shortcut link and the app grid" + (compactFits ? "" :
@@ -1402,15 +1415,16 @@ static class TrayTests
                         LinkLabel shortcutLink = Descendants(launcherPage).OfType<LinkLabel>().Single();
                         LinkLabel versionLink = Descendants(pages.TabPages[1]).OfType<LinkLabel>().Single();
                         Rectangle linkBounds = launcherPage.RectangleToClient(shortcutLink.RectangleToScreen(shortcutLink.ClientRectangle));
+                        // The shortcut shares its middle with the gear beside it, which is taller.
                         Check(!filter.Visible && shortcutLink.Visible && linkBounds.Left == list.Left && linkBounds.Top >= list.Bottom &&
-                            launcherPage.ClientSize.Height - linkBounds.Bottom <= launcherPage.Padding.Bottom + 2 &&
+                            launcherPage.ClientSize.Height - linkBounds.Bottom <= launcherPage.Padding.Bottom + 24 &&
                             linkBounds.Right < launcherPage.ClientSize.Width / 2 &&
                             shortcutLink.Size == shortcutLink.PreferredSize && shortcutLink.Parent.ClientRectangle.Contains(shortcutLink.Bounds),
                             "The shortcut sits at the lower left of the populated Launcher, below the grid, on one line that its foot shows whole" +
                             " (" + shortcutLink.Bounds + " of " + shortcutLink.PreferredSize + " in " + shortcutLink.Parent.ClientSize + ")");
                         Button settingsGear = Descendants(launcherPage).OfType<Button>().Single(button => button.Name == "LauncherSettingsButton");
                         Rectangle gearBounds = launcherPage.RectangleToClient(settingsGear.RectangleToScreen(settingsGear.ClientRectangle));
-                        Check(settingsGear.Visible && settingsGear.Image != null && gearBounds.Right == list.Right && gearBounds.Top >= list.Bottom && gearBounds.Left > linkBounds.Right &&
+                        Check(settingsGear.Visible && settingsGear.Image != null && gearBounds.Right == list.Right - 6 && gearBounds.Top >= list.Bottom && gearBounds.Left > linkBounds.Right &&
                             launcherPage.ClientSize.Height - gearBounds.Bottom <= launcherPage.Padding.Bottom + 2,
                             "The Settings gear sits at the lower right of the Launcher, as it does in Manage Icons");
                         Check(shortcutLink.Text.EndsWith("Disabled") && shortcutLink.Enabled && shortcutLink.TabStop &&
@@ -1679,6 +1693,7 @@ static class TrayTests
                         LoadingTests.Run(form, preferencesPath, Check);
                         CheckAppNames(form, preferencesPath, json);
                         SettingsTests.Run(form, preferencesPath, Check);
+                        LauncherChoiceTests.Run(form, preferencesPath, Check);
                         stop.Set(); // Exercise normal shutdown through the same message loop.
                     }
                     catch (Exception error) { eventFailure = error; timer.Stop(); context.ExitThread(); }

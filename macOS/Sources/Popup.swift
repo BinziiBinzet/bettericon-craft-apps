@@ -3,7 +3,8 @@ import WebKit
 
 enum PopupTab: String {
     case launcher, manage
-    var minimum: NSSize { self == .launcher ? NSSize(width: 300, height: 240) : NSSize(width: 790, height: 570) }
+    // The Launcher at its smallest keeps a row of apps in view above its foot, also under the offer's line.
+    var minimum: NSSize { self == .launcher ? NSSize(width: 300, height: 260) : NSSize(width: 790, height: 570) }
     var other: PopupTab { self == .launcher ? .manage : .launcher }
 }
 

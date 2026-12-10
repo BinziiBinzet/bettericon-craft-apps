@@ -689,6 +689,54 @@ class BetterIcon(Gtk.Application):
                        else "Developer builds are hidden from the Launcher.")
         self.render()
 
+    # ---- Hiding and arranging the Launcher's apps. An app is known by its name in the Launcher, as on Windows: a
+    # developer build apart from its stable app. ----
+    @staticmethod
+    def app_key(name, dev=False):
+        return ("dev:" if dev else "") + (name or "").strip()
+
+    @staticmethod
+    def app_title(key):
+        return key[4:] + " (developer build)" if key.startswith("dev:") else key
+
+    def launcher_names(self, pref):
+        saved = self.catalog.prefs.get(pref)
+        return [key for key in saved if isinstance(key, str)] if isinstance(saved, list) else []
+
+    def hide_app(self, key):
+        if not key:
+            return
+        hidden = self.launcher_names("hiddenApps")
+        if key.casefold() not in {name.casefold() for name in hidden}:
+            self.catalog.update(hiddenApps=hidden + [key])
+        self.status = f"{self.app_title(key)} is hidden from the Launcher. Settings shows it again."
+        self.render()
+
+    def show_apps(self, key=None):
+        """One hidden app back in the Launcher, or all of them."""
+        hidden = self.launcher_names("hiddenApps")
+        kept = [name for name in hidden if key and name.casefold() != key.casefold()]
+        if len(kept) == len(hidden):
+            return
+        self.catalog.update(hiddenApps=kept)
+        self.status = f"{self.app_title(key)} is back in the Launcher." if key else "Every app is back in the Launcher."
+        self.render()
+
+    def order_apps(self, keys):
+        keys = [key for key in keys if isinstance(key, str) and key] if isinstance(keys, list) else []
+        if not keys or keys == self.launcher_names("appOrder"):
+            return
+        self.catalog.update(appOrder=keys)
+        self.status = "The Launcher keeps your order. Settings resets it."
+        self.render()
+
+    def reset_order(self):
+        if not self.launcher_names("appOrder"):
+            return
+        self.catalog.update(appOrder=[])
+        self.status = "The Launcher's apps are back in their usual order."
+        self.render()
+
     def toggle_dev_tag(self):
         shown = not self.dev_tag_shown()
         self.catalog.update(devTag=shown)
@@ -833,7 +881,7 @@ class BetterIcon(Gtk.Application):
                 if p.get("appliedPack") != DEFAULT_ID and entry.craft and not kept:
                     saved = recorded.get(entry.craft)
                     art = Path(saved) if saved and Path(saved).is_file() else applied_icons.get(entry.craft)
-                apps.append(dict(id=entry.id, name=entry.name, craft=entry.craft, dev=True,
+                apps.append(dict(id=entry.id, name=entry.name, craft=entry.craft, dev=True, key=self.app_key(entry.name, True),
                                  hint=f"{entry.name}\nDeveloper build {entry.version}",
                                  image=self.art(art or entry.badge or self.generic_icon())))
                 continue
@@ -845,7 +893,17 @@ class BetterIcon(Gtk.Application):
                 # When the pack's artwork is not on this computer, the entry's own icon is the one that was applied.
                 art = art or self.system_icon(entry)
             apps.append(dict(id=entry.id, name=entry.name, craft=entry.craft, hint=str(entry.file), dev=entry.dev,
-                             image=self.art(art or original)))
+                             key=self.app_key(entry.name, entry.dev), image=self.art(art or original)))
+        # The hidden apps leave, and the others take the user's order. An app the order does not name, such as one
+        # installed since, follows those it names, in its usual place among such.
+        found = sum(1 for tile in apps if not tile.get("dev"))
+        hidden_apps, app_order = self.launcher_names("hiddenApps"), self.launcher_names("appOrder")
+        gone = {key.casefold() for key in hidden_apps}
+        place = {}
+        for index, key in enumerate(app_order):
+            place.setdefault(key.casefold(), index)
+        apps = sorted((tile for tile in apps if tile["key"].casefold() not in gone),
+                      key=lambda tile: place.get(tile["key"].casefold(), len(app_order)))
         # ArtCraft Launcher leads the pack's icons when the pack draws it.
         drawn = sorted((originals if pack.id == DEFAULT_ID else pack.icons).items(), key=lambda item: (item[0] != LEAD, item[0]))
         preview = [dict(id=k, name=k, craft=k, image=self.art(v)) for k, v in drawn]
@@ -858,10 +916,12 @@ class BetterIcon(Gtk.Application):
                      packUpdateCount=self.pack_check["count"] if self.pack_check else 0,
                      preview=preview, brands=brands, dark=dark, maxSize=4096, version=VERSION, projectURL=PROJECT,
                      status=self.shown_status(), shortcut=label(p["hotkey"]) + (" (unavailable)" if self.key_error else ""),
-                     emptyMessage="No ArtCraft apps found. Open Settings to look again or to add an applications folder.",
+                     emptyMessage="Every app is hidden. Open Settings to show them again." if found and not apps else
+                     "No ArtCraft apps found. Open Settings to look again or to add an applications folder.",
                      # What the Settings page shows: how many apps and packs there are, the two developer build
                      # switches while a developer build is installed, and the row for another applications folder.
-                     settings=dict(apps=sum(1 for tile in apps if not tile.get("dev")),
+                     settings=dict(apps=found, ordered=bool(app_order),
+                                   hidden=[dict(key=key, name=self.app_title(key)) for key in hidden_apps],
                                    packs=sum(1 for choice in choices if choice.id != DEFAULT_ID),
                                    devBuilds=dict(shown=with_dev, tag=self.dev_tag_shown()) if self.has_dev_builds() else None,
                                    folder=dict(name="Another applications folder",
@@ -1879,6 +1939,14 @@ class BetterIcon(Gtk.Application):
             self.refresh(tell=True)
         elif name == "addFolder" and not pop.modal:
             self.folder()
+        elif name == "hideApp":
+            self.hide_app(v.get("key"))
+        elif name == "showApp":
+            self.show_apps(v.get("key"))
+        elif name == "orderApps":
+            self.order_apps(v.get("keys"))
+        elif name == "resetOrder":
+            self.reset_order()
         elif name == "devBuilds":
             if bool(v.get("value")) != self.dev_builds_shown():
                 self.toggle_dev_builds()

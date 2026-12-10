@@ -2513,7 +2513,7 @@ import WebKit
         try check(back, "an apps folder created after BetterIcon started is watched from the next sweep on")
     }
     @MainActor static func tabWindows(resources: URL, root: URL) async throws {
-        let compact = NSSize(width: 301, height: 241), manage = NSSize(width: 836, height: 606)
+        let compact = NSSize(width: 301, height: 261), manage = NSSize(width: 836, height: 606)
         let wide = NSSize(width: 1024, height: 540), legacy = NSSize(width: 870, height: 809)
         for screen in [NSRect(x: -1440, y: -200, width: 1440, height: 850),
                        NSRect(x: 40, y: 60, width: 640, height: 440), NSRect(x: -1, y: -1, width: 1, height: 1)] {
@@ -2817,7 +2817,7 @@ import WebKit
               && el('launcher').hidden && el('settingsTitle').textContent === 'Settings' && document.activeElement === el('settingsBack')
               && !el('loginRow').hidden && el('openAtLogin').getAttribute('role') === 'switch' && !el('shortcutRow').hidden
               && !el('appsRow').hidden && !el('packsRow').hidden && !el('builtInRow').hidden && el('folderRow').hidden
-              && el('launcherSettingsGroup').hidden && el('settingsVersion').textContent === el('version').textContent
+              && el('devBuildsRow').hidden && el('settingsVersion').textContent === el('version').textContent
             """) as? Bool == true
         try check(
             ready && opened && over && sized(.manage),
@@ -2866,8 +2866,8 @@ import WebKit
               const r = (id) => el(id).getBoundingClientRect(), s = r('launcherShortcut'), g = r('launcherSettings'), grid = r('apps');
               const foot = el('launcherShortcut').parentElement.getBoundingClientRect();
               return el('launcherShortcut').textContent === 'Launcher shortcut · ' + model.shortcut && Math.abs(s.left - grid.left) < 1
-                && s.top >= grid.bottom && Math.abs(g.right - foot.right) < 1 && g.left > s.right && g.top >= grid.bottom
-                && g.bottom <= innerHeight && Math.abs(g.bottom - s.bottom) <= 2 && el('launcherSettings').querySelector('svg') !== null
+                && s.top >= grid.bottom && Math.abs(foot.right - g.right - 6) < 1 && g.left > s.right && g.top >= grid.bottom
+                && g.bottom <= innerHeight && Math.abs(g.top + g.bottom - s.top - s.bottom) <= 2 && el('launcherSettings').querySelector('svg') !== null
                 && el('launcherSettings').getAttribute('aria-label') === 'Settings' && el('launcherSettings').textContent.trim() === '';
             })()
             """) as? Bool == true
@@ -2928,7 +2928,7 @@ import WebKit
         let kept = await at("launcher")
         try check(first && again && kept, "choosing Settings in the menu again keeps the tab that Back returns to")
         host.window.setFrame(NSRect(origin: host.window.frame.origin, size: PopupTab.launcher.minimum), display: true)
-        let small = await jsUntil(host, "innerWidth <= 301 && innerHeight <= 241", 10)
+        let small = await jsUntil(host, "innerWidth <= 301 && innerHeight <= 261", 10)
         let fits = await js(host, """
             (() => {
               showShortcut('Ctrl+Alt+Shift+A (unavailable)');
@@ -2937,7 +2937,7 @@ import WebKit
               range.selectNodeContents(el('launcherShortcut'));
               const lines = [...range.getClientRects()].filter((line) => line.width > 0);
               const beside = lines.filter((line) => line.bottom > g.top + 1 && line.top < g.bottom - 1);
-              const ok = Math.abs(g.right - foot.right) < 1 && g.bottom <= innerHeight && g.top >= grid.bottom - 1 && s.left >= 0
+              const ok = Math.abs(foot.right - g.right - 6) < 1 && g.bottom <= innerHeight && g.top >= grid.bottom - 1 && s.left >= 0
                 && s.right <= innerWidth && s.bottom <= innerHeight && grid.bottom <= s.top + 1 && beside.length > 0
                 && beside.every((line) => line.right + 4 <= g.left);
               showShortcut(model.shortcut);
@@ -2945,6 +2945,152 @@ import WebKit
             })()
             """) as? Bool == true
         try check(small && fits, "the smallest Launcher keeps the gear inside, beside a line of the shortcut's text")
+        retire([host])
+    }
+    /// Hiding apps from the Launcher, arranging them by dragging, the Settings rows for both, and the one size of the two
+    /// Settings gears.
+    @MainActor static func launcherChoiceChecks(resources: URL, root: URL) async throws {
+        let icon = resources.appendingPathComponent("BetterIcon.icns")
+        let user = root.appendingPathComponent("Applications")
+        for folder in [user, root.appendingPathComponent("Shared")] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        for name in ["FilmCraft", "GridCraft", "PhotoCraft"] {
+            _ = try fixtureApp(user, name, id: "local.bettericon.choices." + name.lowercased(), icon: icon)
+        }
+        let install = try Installation(resources: resources, fixture: root)
+        let host = try startHost(install)
+        let ready = await settled(host)
+        func at(_ page: String, _ seconds: Double = 10) async -> Bool {
+            await jsUntil(host, "document.body.dataset.page === '\(page)'", seconds)
+        }
+        let names = "[...el('apps').children].map((tile) => tile.dataset.name)"
+        func tiles() async -> [String] { await js(host, names) as? [String] ?? [] }
+        func tilesBecome(_ wanted: [String]) async -> Bool {
+            let end = Date().addingTimeInterval(10)
+            while Date() < end {
+                if await tiles() == wanted { return true }
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            return false
+        }
+        func launchList() -> [String] {
+            var shown: NSMenu?
+            host.statusMenu { menu, _ in shown = menu }
+            return (shown?.items.first { $0.title == "Launch an ArtCraft app" }?.submenu?.items ?? []).map(\.title)
+        }
+        func menuOf(_ grid: String, _ index: Int) async -> [String] {
+            _ = await js(host, """
+                (() => { const tile = el('\(grid)').children[\(index)], box = tile.getBoundingClientRect();
+                  el('menu').hidden = true;
+                  tile.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX: box.left + 8, clientY: box.top + 8}));
+                  return true; })()
+                """)
+            return await js(host, "el('menu').hidden ? [] : [...el('menu').querySelectorAll('button')].map((item) => item.textContent.trim())") as? [String] ?? []
+        }
+        // Press the tile at an index, carry it to a point of the first tile's box, and let go.
+        func drag(_ source: Int, _ x: Double, _ y: Double) async -> [Bool] {
+            await js(host, """
+                (() => { const tiles = el('apps').children, tile = tiles[\(source)], from = tile.getBoundingClientRect(),
+                  to = tiles[0].getBoundingClientRect(), at = {clientX: to.left + to.width * \(x), clientY: to.top + to.height * \(y)};
+                  const event = (type, where) => new PointerEvent(type, {bubbles: true, cancelable: true, pointerId: 7, button: 0, ...where});
+                  tile.dispatchEvent(event('pointerdown', {clientX: from.left + from.width / 2, clientY: from.top + from.height / 2}));
+                  el('apps').dispatchEvent(event('pointermove', at));
+                  el('apps').dispatchEvent(event('pointermove', at));
+                  const marked = !el('dropMark').hidden, pressed = tile.classList.contains('pressed');
+                  window.dispatchEvent(event('pointerup', at));
+                  return [marked, pressed, !el('dropMark').hidden]; })()
+                """) as? [Bool] ?? []
+        }
+        host.show()
+        let opened = await at("launcher")
+        let usual = await tiles()
+        try check(ready && opened && usual == ["FilmCraft", "GridCraft", "PhotoCraft"], "the fixture's three apps are in the Launcher in their usual order: \(usual)")
+        let labels = await menuOf("apps", 2)
+        _ = await js(host, "[...el('menu').querySelectorAll('button')].find((item) => item.textContent.trim() === 'Hide from Launcher').click(); true")
+        let hidden = await tilesBecome(["FilmCraft", "GridCraft"])
+        let hiddenStatus = await statusText(host)
+        try check(
+            labels == ["Choose icon…", "Restore ArtCraft default", "Hide from Launcher"] && hidden && storedPrefs(install)?.hiddenApps == ["PhotoCraft"]
+                && launchList() == ["FilmCraft", "GridCraft"] && hiddenStatus == "PhotoCraft is hidden from the Launcher. Settings shows it again.",
+            "Hide from Launcher in an app's menu takes it off the Launcher and the menu's launch list, and is saved: \(labels), \(launchList()), \(hiddenStatus)")
+        _ = await js(host, "el('manageTab').click(); true")
+        let atManage = await at("manage")
+        let preview = await menuOf("preview", 0)
+        _ = await js(host, "el('menu').hidden = true; el('launcherTab').click(); true")
+        let backAtLauncher = await at("launcher")
+        try check(atManage && !preview.isEmpty && !preview.contains("Hide from Launcher") && backAtLauncher,
+            "the menu of an icon in a pack's preview does not offer to hide the app: \(preview)")
+
+        _ = await js(host, "el('launcherSettings').click(); true")
+        let onPage = await at("settings")
+        let listed = await js(host, """
+            !el('launcherSettingsGroup').hidden && !el('hiddenRow').hidden && !el('hiddenApps').hidden && el('devBuildsRow').hidden
+              && el('hiddenApps').children.length === 1 && el('hiddenApps').querySelector('span').textContent === 'PhotoCraft'
+              && el('hiddenApps').querySelector('button').textContent === 'Show' && Boolean(el('hiddenApps').querySelector('button').title)
+              && !el('showAllApps').disabled && el('hiddenHint').textContent === '1 app is hidden from the Launcher.'
+            """) as? Bool == true
+        try check(onPage && listed, "the Settings page lists the hidden app with a Show button of its own, and offers Show all")
+        _ = await js(host, "el('hiddenApps').querySelector('button').click(); true")
+        let back = await tilesBecome(usual)
+        let none = await js(host, """
+            el('hiddenApps').hidden && el('showAllApps').disabled && document.body.dataset.page === 'settings'
+              && el('hiddenHint').textContent === 'No app is hidden. Right-click an app in the Launcher to hide it.'
+              && el('settingsStatus').textContent === 'PhotoCraft is back in the Launcher.'
+            """) as? Bool == true
+        try check(back && none && storedPrefs(install)?.hiddenApps == [] && launchList() == usual,
+            "Show puts the app back at its usual place, and the page then says that no app is hidden")
+        _ = await js(host, "send('hideApp', {key: 'FilmCraft'}); send('hideApp', {key: 'GridCraft'}); true")
+        let two = await tilesBecome(["PhotoCraft"])
+        let twoListed = await js(host, "el('hiddenApps').children.length === 2 && el('hiddenHint').textContent === '2 apps are hidden from the Launcher.'") as? Bool == true
+        _ = await js(host, "el('showAllApps').click(); true")
+        let all = await tilesBecome(usual)
+        let allStatus = await js(host, "el('settingsStatus').textContent") as? String ?? ""
+        try check(two && twoListed && all && storedPrefs(install)?.hiddenApps == [] && allStatus == "Every app is back in the Launcher.",
+            "Show all puts every hidden app back in the Launcher: \(allStatus)")
+        let usualOrder = await js(host, "el('resetOrder').disabled && el('orderHint').textContent === 'Drag an app in the Launcher to put the apps in your own order.'") as? Bool == true
+        _ = await js(host, "el('settingsBack').click(); true")
+        _ = await at("launcher")
+
+        // A drag: the last app let go on the left half of the first goes in front of it.
+        let moved = ["PhotoCraft", "FilmCraft", "GridCraft"]
+        let carried = await drag(2, 0.25, 0.5)
+        let dropped = await tilesBecome(moved)
+        let orderStatus = await statusText(host)
+        try check(
+            carried == [true, true, false] && dropped && storedPrefs(install)?.appOrder == moved && launchList() == moved
+                && orderStatus == "The Launcher keeps your order. Settings resets it.",
+            "an app dragged in front of the first is first in the Launcher and in the menu's launch list, with a mark where it would go while it is carried: \(carried), \(launchList()), \(orderStatus)")
+        _ = await js(host, "send('orderApps', {keys: ['GridCraft']}); true")
+        let partial = await tilesBecome(["GridCraft", "FilmCraft", "PhotoCraft"])
+        try check(partial, "an app the order does not name follows those it names, in its usual place")
+        _ = await js(host, "send('orderApps', {keys: ['PhotoCraft', 'FilmCraft', 'GridCraft']}); true")
+        _ = await tilesBecome(moved)
+        _ = await js(host, "prefix = 'P'; true")
+        _ = await drag(2, 0.25, 0.5)
+        _ = await js(host, "prefix = ''; true")
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let unmoved = await tiles()
+        let markGone = await js(host, "el('dropMark').hidden") as? Bool == true
+        try check(unmoved == moved && storedPrefs(install)?.appOrder == moved && markGone,
+            "while a typed filter narrows the Launcher its apps cannot be arranged: \(unmoved)")
+        _ = await js(host, "el('launcherSettings').click(); true")
+        _ = await at("settings")
+        let yours = await js(host, "!el('resetOrder').disabled && el('orderHint').textContent === 'The Launcher shows the apps in the order you gave them.'") as? Bool == true
+        _ = await js(host, "el('resetOrder').click(); true")
+        let reset = await tilesBecome(usual)
+        let resetTold = await js(host, "el('resetOrder').disabled && el('settingsStatus').textContent === \"The Launcher's apps are back in their usual order.\"") as? Bool == true
+        try check(usualOrder && yours && reset && resetTold && storedPrefs(install)?.appOrder == [] && launchList() == usual,
+            "Reset on the Settings page puts the apps back in their usual order, and is offered only while they are in the user's")
+        _ = await js(host, "el('settingsBack').click(); true")
+        _ = await at("launcher")
+
+        // Both gears: one size, and equally far from the window's lower right corner.
+        let corner = "((id) => { const box = el(id).getBoundingClientRect(); return [Math.round(box.width), Math.round(box.height), Math.round(innerWidth - box.right), Math.round(innerHeight - box.bottom)]; })"
+        let atLauncher = await js(host, corner + "('launcherSettings')") as? [Int] ?? []
+        _ = await js(host, "el('manageTab').click(); true")
+        _ = await at("manage")
+        let atManageGear = await js(host, corner + "('manageSettings')") as? [Int] ?? []
+        try check(atLauncher.count == 4 && atLauncher == atManageGear && atLauncher[0] == atLauncher[1] && atLauncher[0] >= 36,
+            "the Launcher's Settings gear is as large as the one in Manage Icons and as far from the window's corner: \(atLauncher), \(atManageGear)")
         retire([host])
     }
     /// An Apple event that opens or reopens an app, with an optional keyAEPropData value such as a login item launch.
@@ -3761,8 +3907,12 @@ import WebKit
             (() => { const t = [...el('apps').children].find(t => t.getAttribute('aria-label') === 'PhotoCraft Nightly');
               t.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX: 5, clientY: 5})); return true; })()
             """)
-        let noMenu = await js(host, "el('menu').hidden && selected.apps === 'dev:photocraft'") as? Bool
-        try check(noMenu == true, "a developer build's tile has no icon menu: BetterIcon never gives a developer build an icon")
+        let hideOnly = await js(host, """
+            !el('menu').hidden && selected.apps === 'dev:photocraft'
+              && [...el('menu').querySelectorAll('button')].map((item) => item.textContent.trim()).join() === 'Hide from Launcher'
+            """) as? Bool
+        _ = await js(host, "el('menu').hidden = true; true")
+        try check(hideOnly == true, "a developer build's menu offers to hide it and nothing else: BetterIcon never gives a developer build an icon")
         // The menu bar menu's launch list, captured instead of shown. The two developer build choices are switches on the
         // Settings page: whether each is on, and whether the dev tag can be chosen.
         func launchItems() -> [NSMenuItem] {
@@ -3773,7 +3923,7 @@ import WebKit
         func choose(_ item: NSMenuItem?) { if let item, let action = item.action { NSApp.sendAction(action, to: item.target, from: item) } }
         func devSwitches() async -> String {
             await js(host, """
-                el('launcherSettingsGroup').hidden ? 'none' : [el('devBuilds').checked, el('devTag').checked, el('devTag').disabled].join()
+                el('devBuildsRow').hidden ? 'none' : [el('devBuilds').checked, el('devTag').checked, el('devTag').disabled].join()
                 """) as? String ?? "?"
         }
         func flip(_ id: String) async {
@@ -3860,7 +4010,7 @@ import WebKit
         try list([:])
         launch = launchItems()
         let none = await jsUntil(host, """
-            model.apps.every(a => !a.dev) && el('launcherSettingsGroup').hidden && model.settings.devBuilds === undefined
+            model.apps.every(a => !a.dev) && el('devBuildsRow').hidden && model.settings.devBuilds === undefined
             """, 15)
         try check(
             launch.map(\.title) == ["PhotoCraft (shared)"] && none && host.devBuilds.isEmpty && storedPrefs(install)?.devTag == true,
@@ -4710,7 +4860,7 @@ import WebKit
         smallHost.window.setFrame(NSRect(origin: smallHost.window.frame.origin, size: PopupTab.launcher.minimum), display: true)
         let fits = await jsUntil(smallHost, """
             (() => {
-              if (innerWidth !== 300 || innerHeight !== 240 || page !== 'launcher' || el('offer').hidden) return false;
+              if (innerWidth !== 300 || innerHeight !== 260 || page !== 'launcher' || el('offer').hidden) return false;
               const tile = el('apps').querySelector('.tile'), grid = el('apps').getBoundingClientRect();
               if (!tile) return false;
               const r = tile.getBoundingClientRect();
@@ -6070,6 +6220,7 @@ import WebKit
     @MainActor static func startupApps(resources: URL, out: URL) async throws {
         try await part("login item") { try await loginChecks(resources: resources, root: out.appendingPathComponent("login")) }
         try await part("settings page") { try await settingsChecks(resources: resources, root: out.appendingPathComponent("settings")) }
+        try await part("launcher choices") { try await launcherChoiceChecks(resources: resources, root: out.appendingPathComponent("choices")) }
         try await part("download offer") { try await offerChecks(resources: resources, root: out.appendingPathComponent("offer")) }
         try await part("superseded downloads") { try supersededChecks(resources: resources, root: out.appendingPathComponent("superseded")) }
         try await part("leftover downloads") { try await leftoverChecks(resources: resources, root: out.appendingPathComponent("leftover")) }

@@ -1,5 +1,13 @@
 # Windows installer changelog
 
+## 1.35.0 - 2026-12-10
+
+- **Hide apps you don't launch.** Right-click an app in the Launcher and choose **Hide from Launcher**. It leaves the Launcher and the tray menu's launch list; its icons and shortcuts are untouched. **Settings** lists the hidden apps under **Launcher**, with **Show** for each and **Show all**.
+- **Put the apps in your own order.** Drag an app in the Launcher: a bar shows where it will go. The tray menu's launch list follows. An app installed later goes after the ones you arranged. **Reset** in **Settings** returns to the usual order. The apps cannot be arranged while a typed filter narrows them.
+- **One size for the Settings gear.** The Launcher's gear is as large as the one in Manage Icons and sits at the same place, so it does not jump when you switch tabs. The Launcher's smallest height grew from 240 to 260 pixels to keep room for a row of icons above it.
+- A developer build's right-click menu now opens, to hide it; it still has no icon to choose or restore.
+- When every app is hidden the Launcher says so and points to Settings.
+
 ## 1.34.1 - 2026-12-10
 
 - **Switching between Launcher and Manage Icons is quick and steady.** When the two tabs have different sizes, a switch to Manage Icons used to show the window change size and fill in afterwards, which took about a fifth of a second on a test PC. The window now takes the tab's size first and the tab appears whole, in about a fifth of that time. The first switch after a start is as quick as later ones.
