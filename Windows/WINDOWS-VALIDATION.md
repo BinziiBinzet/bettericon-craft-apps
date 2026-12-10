@@ -1,5 +1,30 @@
 # Windows validation
 
+## 1.34.1: a tab switch that is drawn once - 2026-12-10
+
+**What was wrong.** With different saved sizes for the two tabs, a click on **Manage Icons** showed the tab at the Launcher's size, then resized the window, then set the tab headers' width. `TabControl.ItemSize` applies a width by resizing the whole control twice. The tab's contents were laid out about seven times, twice at the Launcher's size, and the window stood at its new size with old pixels in it until that was over.
+
+**What changed.**
+- The window takes the incoming tab's bounds in `TabControl.Selecting`, before the tab shows (`RestorePageAtDivider(e.TabPage)`), no longer in `SelectedIndexChanged`.
+- `ApplyPageBounds` holds the layout of the window, the tab control and every container of the tab, sets the bounds before the new minimum size (a larger minimum set first resized the window by itself), and then lets each container lay out once: from the inside out when the tab has the size it was last arranged at, from the outside in when it has a new one (`arrangedAt`).
+- `SizeTabs` sends `TCM_SETITEMSIZE` itself instead of setting `ItemSize`.
+- The tab control's painting is held (`WM_SETREDRAW`) until the layout is over, and then the window and all its children are painted in one call (`RedrawWindow` with update now). The tab control is a child window that covers the window but for its edge: holding the painting of the top window itself would let what is behind it show through.
+- `PrepareManageIcons`: 400 ms after the window first shows on the Launcher, Manage Icons' controls get their windows and are arranged at the size the tab will have, so the first switch does not pay for either.
+
+**Measured,** with `D:\tmp\bi-dev\tabprobe` (a private desktop, copies of this PC's 16 ArtCraft shortcuts and downloaded packs, Launcher 840 x 648, Manage Icons 1076 x 807, icon size 104; from the click until the last paint, median of 8 switches, several runs):
+
+| Switch | 1.34.0 | 1.34.1 |
+|---|---|---|
+| To Manage Icons | 215 to 265 ms | 41 to 47 ms |
+| To Manage Icons, the first after a start | 229 to 327 ms | 73 to 76 ms |
+| To Launcher | 32 to 43 ms | 20 to 25 ms |
+
+In 1.34.0 a switch to Manage Icons ran 233 layouts and painted 35 windows one after another once the click was over. In 1.34.1 it runs 20 layouts and everything is painted before the click returns.
+
+**Checks.** Three new ones in `CheckTabWindowSizes`: the window takes Manage Icons' size once, before the tab shows; Manage Icons is arranged at its own size only; it is painted whole when the click is over. The first of them found the minimum-size resize.
+
+**Not measured:** a screen's own frames. The times are of the program's work, not of what a camera would see.
+
 ## 1.34.0: a Settings page, and a short tray menu - 2026-12-09
 
 **What moved.** The tray's right-click menu had grown to some twenty items. It now holds **Open BetterIcon**, **Launch an ArtCraft app**, **Manage Icons...**, **Settings...** and **Exit BetterIcon**, and **Apply your icons to shared shortcuts...** only while shared shortcuts wait (`BuildTrayMenu`, `AddSharedReapplyItem`). The Settings page (`BuildAppSettings` in `BetterIcon.Window.cs`) holds the rest in five sections: General (Open at login, the Launcher shortcut), Launcher (the two developer build switches), Apps and icon packs (Refresh for the installed apps and for the available packs, Restore for the built-in packs), Shared shortcuts (the automatic choice, and Apply while some wait) and Downloads (WebP support, what was chosen in Setup). Each row runs what its menu item ran: `ToggleOpenAtLogin`, `ChangeHotkey`, `ToggleDeveloperBuilds`, `ToggleDevTag`, `RefreshInstalledApps`, `ReadCatalog(true)` with `RestoreChosenPacks`, `RestoreBundled`, `ToggleAutomaticShared`, `ReapplySharedIcons`, and, after opening Manage Icons as the menu did, `InstallWebPSupport` and `ProcessSetupDownloads`. **Change icon theme** with its pack preview, **Pack actions** and **Restore original icons...** left the tray without a new place: Manage Icons has the two pack lists, the app pack list's own menu and **Restore app defaults**. The user approved this layout and the menu before and after on December 9, before any of it was built.
