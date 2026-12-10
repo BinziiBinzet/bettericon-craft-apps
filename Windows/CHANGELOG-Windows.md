@@ -1,5 +1,9 @@
 # Windows installer changelog
 
+## 1.34.1 - 2026-12-10
+
+- **Switching between Launcher and Manage Icons is quick and steady.** When the two tabs have different sizes, a switch to Manage Icons used to show the window change size and fill in afterwards, which took about a fifth of a second on a test PC. The window now takes the tab's size first and the tab appears whole, in about a fifth of that time. The first switch after a start is as quick as later ones.
+
 ## 1.34.0 - 2026-12-10
 
 - **BetterIcon opens ready to use.** Every start used to find your apps and icon packs again before the window could be used, which took about ten seconds on a test PC with 32 downloaded packs. BetterIcon now opens with the apps and packs it showed last, in a little over a second on the same PC, and looks for changes in the background. An app you installed or removed while BetterIcon was closed shows up a few seconds after it opens. The first start after an update still looks before the window can be used.

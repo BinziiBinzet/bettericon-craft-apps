@@ -862,6 +862,7 @@ namespace BetterIcon.Tray
         {
             pages.Dock = DockStyle.Fill; pages.SizeMode = TabSizeMode.Fixed; pages.ItemSize = new Size(420, 38);
             pages.DrawMode = TabDrawMode.OwnerDrawFixed; pages.DrawItem += DrawPageTab;
+            pages.HandleCreated += delegate { tabHeaderSize = Size.Empty; };
             // Updating ItemSize from TabControl.SizeChanged re-enters native layout.
             // Resize only once layout settles, after showing or a user resize.
             ResizeEnd += delegate { FinishWindowResize(); TraceFixture("Resized"); };
@@ -896,8 +897,12 @@ namespace BetterIcon.Tray
             };
             apps.IconMenuRequested += point => ShowIconMenu(apps, point);
             packPreview.IconMenuRequested += point => ShowIconMenu(packPreview, point);
+            // The window takes a tab's size before the tab shows. The tab is then laid out and drawn once, at that size,
+            // instead of at the size of the tab it replaces and again at its own.
+            pages.Selecting += (sender, e) => {
+                if (Visible && !openingPopup && WindowState == FormWindowState.Normal) RestorePageAtDivider(e.TabPage);
+            };
             pages.SelectedIndexChanged += delegate {
-                if (Visible && !openingPopup && WindowState == FormWindowState.Normal) RestorePageAtDivider();
                 pages.Invalidate();
                 if (pages.SelectedTab == launcherPage) apps.Focus();
             };
@@ -958,20 +963,62 @@ namespace BetterIcon.Tray
             Size minimum = launcher ? LauncherMinimum : ManageMinimum;
             return new Size(Math.Max(size.Width, minimum.Width), Math.Max(size.Height, minimum.Height));
         }
-        void ApplyPageBounds(Rectangle bounds)
+        // page: the tab the bounds are for, when it is not the selected one yet.
+        void ApplyPageBounds(Rectangle bounds, TabPage page = null)
         {
-            Size minimum = pages.SelectedTab == launcherPage ? LauncherMinimum : ManageMinimum;
-            MinimumSize = new Size(Math.Min(minimum.Width, bounds.Width), Math.Min(minimum.Height, bounds.Height));
-            Bounds = bounds;
-            SizeTabs();
+            page = page ?? pages.SelectedTab;
+            Size minimum = page == launcherPage ? LauncherMinimum : ManageMinimum;
+            // One layout, at the end: a new minimum size, the new bounds and the tab headers' new width would each lay
+            // the tab out again, at sizes it never shows at.
+            // A tab that shows also lays its containers out once for each control in them that becomes visible.
+            List<Control> held = new List<Control>();
+            // The tabs are not painted until they have their place: nothing shows half way. They cover the window but
+            // for its edge, and they are a child window: holding the painting of the window itself would let what is
+            // behind it show through.
+            bool paintHeld = Visible && IsHandleCreated && pages.IsHandleCreated && pages.Visible && !pagesHeld;
+            if (paintHeld) { pagesHeld = true; SendTabMessage(pages.Handle, 0x000B, IntPtr.Zero, IntPtr.Zero); } // WM_SETREDRAW
+            SuspendLayout(); pages.SuspendLayout();
+            if (page != null) HoldLayout(page, held);
+            try {
+                // A larger minimum set first would resize the window by itself, before it gets its bounds.
+                MinimumSize = Size.Empty;
+                Bounds = bounds;
+                MinimumSize = new Size(Math.Min(minimum.Width, bounds.Width), Math.Min(minimum.Height, bounds.Height));
+                ResumeLayout(true);
+                SizeTabs();
+            }
+            finally {
+                pages.ResumeLayout(true);
+                Size arranged;
+                if (page != null && arrangedAt.TryGetValue(page, out arranged) && arranged == page.Size) {
+                    // From the inside out: a container that lays itself out while those around it still wait does not
+                    // make them lay out again, and each already has the size it was last arranged at.
+                    for (int index = held.Count - 1; index >= 0; index--) held[index].ResumeLayout(true);
+                }
+                // The tab has a new size. From the outside in: each container has its size before it places what it holds.
+                else foreach (Control container in held) container.ResumeLayout(true);
+                if (page != null) arrangedAt[page] = page.Size;
+                if (paintHeld) {
+                    pagesHeld = false; SendTabMessage(pages.Handle, 0x000B, new IntPtr(1), IntPtr.Zero);
+                    // Everything at once, now: invalidate, erase, all children, update now.
+                    RedrawWindow(Handle, IntPtr.Zero, IntPtr.Zero, 0x0001 | 0x0004 | 0x0080 | 0x0100);
+                }
+            }
             displayedPageSize = Size;
         }
-        void RestorePageAtDivider()
+        // The size each tab's contents were last arranged at.
+        readonly Dictionary<TabPage, Size> arrangedAt = new Dictionary<TabPage, Size>();
+        static void HoldLayout(Control container, List<Control> held)
         {
-            bool launcher = pages.SelectedTab == launcherPage;
+            container.SuspendLayout(); held.Add(container);
+            foreach (Control child in container.Controls) if (child.Controls.Count > 0) HoldLayout(child, held);
+        }
+        void RestorePageAtDivider(TabPage page = null)
+        {
+            bool launcher = (page ?? pages.SelectedTab) == launcherPage;
             Point topCenter = new Point(Left + Width / 2, Top);
             ApplyPageBounds(PopupPlacement.AtTabDivider(PreferredPageSize(launcher), PreferredPageSize(!launcher),
-                topCenter, Screen.FromPoint(topCenter).WorkingArea));
+                topCenter, Screen.FromPoint(topCenter).WorkingArea), page);
         }
         void FinishWindowResize()
         {

@@ -23,6 +23,7 @@ static class TrayTests
     [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr window, int index);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
     [DllImport("user32.dll")] static extern int GetWindowRgn(IntPtr window, IntPtr region);
+    [DllImport("user32.dll")] static extern bool GetUpdateRect(IntPtr window, IntPtr rectangle, bool erase);
     [DllImport("gdi32.dll")] static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);
     [DllImport("gdi32.dll")] static extern bool PtInRegion(IntPtr region, int x, int y);
     [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr value);
@@ -302,6 +303,34 @@ static class TrayTests
                         ResizePopup(form, manage);
                     }
                     Check(form.Size == manage, "Manage Icons restores its own dimensions, pass " + pass);
+                    if (pass == 0) {
+                        // One switch to Manage Icons, watched: the window's size when the tab shows, the sizes the tab's
+                        // contents are arranged at, and what is still to paint when the click is over.
+                        ClickTab(tabs, 0);
+                        Application.DoEvents();
+                        TabPage managePage = tabs.TabPages[1];
+                        Control contents = managePage.Controls[0];
+                        Size contentsSize = contents.Size, shownAt = Size.Empty;
+                        List<Size> arranged = new List<Size>(), windowSizes = new List<Size>();
+                        EventHandler shown = delegate { if (managePage.Visible) shownAt = form.Size; };
+                        LayoutEventHandler laidOut = delegate { arranged.Add(contents.Size); };
+                        EventHandler resized = delegate { windowSizes.Add(form.Size); };
+                        managePage.VisibleChanged += shown; contents.Layout += laidOut; form.SizeChanged += resized;
+                        try { ClickTab(tabs, 1); }
+                        finally { managePage.VisibleChanged -= shown; contents.Layout -= laidOut; form.SizeChanged -= resized; }
+                        bool sizedFirst = shownAt == manage && windowSizes.Count == 1 && windowSizes[0] == manage;
+                        Check(sizedFirst, "The window takes Manage Icons' size once, before the tab shows" + (sizedFirst ? "" :
+                            ": shown at " + shownAt + ", window sizes " + String.Join(", ", windowSizes)));
+                        bool once = arranged.Count > 0 && arranged.Count <= 2 && arranged.All(size => size == contentsSize) && contents.Size == contentsSize;
+                        Check(once, "Manage Icons is arranged at its own size only when its tab shows, not at the Launcher's" + (once ? "" :
+                            ": " + arranged.Count + " times, at " + String.Join(", ", arranged.Distinct()) + ", for " + contentsSize));
+                        Func<Control, IEnumerable<Control>> tree = null;
+                        tree = control => new[] { control }.Concat(control.Controls.Cast<Control>().SelectMany(child => tree(child)));
+                        string[] unpainted = tree(contents).Where(control => control.Visible && control.IsHandleCreated && GetUpdateRect(control.Handle, IntPtr.Zero, false))
+                            .Select(control => String.IsNullOrEmpty(control.Name) ? control.GetType().Name : control.Name).ToArray();
+                        Check(unpainted.Length == 0, "Manage Icons is painted whole when the click that shows it is over" + (unpainted.Length == 0 ? "" :
+                            ": still to paint " + String.Join(", ", unpainted)));
+                    }
                     join = TabDivider(tabs);
                     for (int i = 0; i < 4; i++) {
                         int page = i % 2;
