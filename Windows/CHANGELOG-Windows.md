@@ -7,6 +7,7 @@
 - **One size for the Settings gear.** The Launcher's gear is as large as the one in Manage Icons and sits at the same place, so it does not jump when you switch tabs. The Launcher's smallest height grew from 240 to 260 pixels to keep room for a row of icons above it.
 - A developer build's right-click menu now opens, to hide it; it still has no icon to choose or restore.
 - When every app is hidden the Launcher says so and points to Settings.
+- **LoopCraft and NoteCraft** are apps BetterIcon knows by itself, with their icons in OmegaDarling's packs, LoopCraft's four project formats (`.loopproj`, `.loopmix`, `.loopchan`, `.loopscript`) and the formats NoteCraft imports (`.one`, `.onepkg`, `.onetoc2`, `.html`). BetterIcon now draws 104 file extensions.
 
 ## 1.34.1 - 2026-12-10
 

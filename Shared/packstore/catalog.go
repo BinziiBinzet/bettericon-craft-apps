@@ -101,8 +101,8 @@ var excluded = regexp.MustCompile("(?i)(^|[\\W_])(uninstall|uninstaller|remove|s
 // builtinApps are the apps BetterIcon gives icons to, by the names lists show: the apps of ArtCraft Launcher's catalog,
 // ArtCraft Launcher itself, and FontCraft, which is no ArtCraft app but which BetterIcon also knows.
 var builtinApps = []string{"AniCraft", "ArtCraft Launcher", "CADCraft", "Craft Anything", "DeckCraft", "DesignCraft",
-	"EffectCraft", "FigCraft", "FilmCraft", "FontCraft", "GridCraft", "LightCraft", "MailCraft", "MaterialCraft",
-	"PdfCraft", "PhotoCraft", "SolidCraft", "SoundCraft", "StencilCraft", "TextureCraft", "VectorCraft", "WordCraft"}
+	"EffectCraft", "FigCraft", "FilmCraft", "FontCraft", "GridCraft", "LightCraft", "LoopCraft", "MailCraft", "MaterialCraft",
+	"NoteCraft", "PdfCraft", "PhotoCraft", "SolidCraft", "SoundCraft", "StencilCraft", "TextureCraft", "VectorCraft", "WordCraft"}
 
 // appName is the form a further app's name must have: up to four words of ASCII letters and digits, the first starting
 // with a letter, with "Craft" in it, as ArtCraft names its apps. Anything else, from another program's file, is left out.

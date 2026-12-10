@@ -6409,10 +6409,10 @@ def gui():
     check(wait(lambda: js("model.prefs.color==='sage' && model.prefs.variant==='auto' && model.prefs.theme==='System'")) and
           Catalog().prefs["theme"] == "System", "Match app theme and the theme button return to the system appearance")
     js("el('new').click();true")
-    check(wait(lambda: js("el('editor').open && el('assignments').children.length===118")) and js("""
+    check(wait(lambda: js("el('editor').open && el('assignments').children.length===128")) and js("""
         [...el('assignments').children].some(r => r.firstChild.textContent === '.psb (PhotoCraft)') &&
-            [...el('assignments').children].filter(r => r.firstChild.textContent.includes('(')).length === 96"""),
-          "the pack editor lists 22 apps and 96 file formats with their apps")
+            [...el('assignments').children].filter(r => r.firstChild.textContent.includes('(')).length === 104"""),
+          "the pack editor lists 24 apps and 104 file formats with their apps")
     js("el('editor').close();true")
     check(wait(lambda: not pop.modal and js("!el('editor').open")), "closing the editor returns to Manage Icons")
     js("el('packs').click();el('packOptions').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));true")

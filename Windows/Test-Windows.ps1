@@ -145,7 +145,7 @@ $m = Import-Module $Module -Force -PassThru
     try { $further = & $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $appProbe -Module $moduleFile | ConvertFrom-Json }
     finally { Remove-Item Env:BETTERICON_APPS -ErrorAction SilentlyContinue }
     $builtin = & $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $appProbe -Module $moduleFile | ConvertFrom-Json
-    $builtinApps = 'PhotoCraft,VectorCraft,FilmCraft,LightCraft,PdfCraft,EffectCraft,AniCraft,DesignCraft,FigCraft,TextureCraft,MaterialCraft,SoundCraft,WordCraft,DeckCraft,CADCraft,GridCraft,CraftAnything,SolidCraft,MailCraft,ArtCraftLauncher,StencilCraft,FontCraft'
+    $builtinApps = 'PhotoCraft,VectorCraft,FilmCraft,LightCraft,PdfCraft,EffectCraft,AniCraft,DesignCraft,FigCraft,TextureCraft,MaterialCraft,SoundCraft,WordCraft,DeckCraft,CADCraft,GridCraft,CraftAnything,SolidCraft,MailCraft,ArtCraftLauncher,StencilCraft,FontCraft,LoopCraft,NoteCraft'
     Assert ($builtin.Stencil -ceq 'StencilCraft' -and $builtin.Font -ceq 'FontCraft' -and $builtin.Paper -ceq '' -and (@($builtin.Apps) -join ',') -ceq $builtinApps -and
         $further.Paper -ceq 'PaperInkCraft' -and $further.Display -ceq 'Paper Ink Craft' -and $further.Files -eq $true -and $further.Launcher -ceq 'ArtCraftLauncher' -and
         $further.Art -ceq 'ArtCraft' -and $further.Uninstall -ceq '' -and (@($further.Apps) -join ',') -ceq ($builtinApps + ',PaperInkCraft,ArtCraft')) 'StencilCraft and FontCraft are apps, and so are the further apps BETTERICON_APPS names, checked as the tray checks them'

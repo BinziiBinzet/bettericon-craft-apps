@@ -26,8 +26,9 @@ enum Craft {
     /// name it.
     static let builtin = [
         "AniCraft", "ArtCraft Launcher", "CADCraft", "Craft Anything", "DeckCraft", "DesignCraft", "EffectCraft",
-        "FigCraft", "FilmCraft", "FontCraft", "GridCraft", "LightCraft", "MailCraft", "MaterialCraft", "PdfCraft",
-        "PhotoCraft", "SolidCraft", "SoundCraft", "StencilCraft", "TextureCraft", "VectorCraft", "WordCraft",
+        "FigCraft", "FilmCraft", "FontCraft", "GridCraft", "LightCraft", "LoopCraft", "MailCraft", "MaterialCraft",
+        "NoteCraft", "PdfCraft", "PhotoCraft", "SolidCraft", "SoundCraft", "StencilCraft", "TextureCraft", "VectorCraft",
+        "WordCraft",
     ]
     /// The most further apps BetterIcon takes.
     static let moreApps = 64

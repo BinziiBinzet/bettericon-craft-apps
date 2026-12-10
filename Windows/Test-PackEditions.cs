@@ -196,7 +196,7 @@ static partial class PackEditionTests
                 }
                 var packs = combo.Items.OfType<ThemeEntry>().Where(t => !t.IsDefault).ToArray();
                 // The saved choice is an earlier name of Modern Flat. The download edition fetches that one pack again.
-                Check(packs.Length == 31 && packs.Sum(t => t.IconCount) == 488 && packs.All(t => t.NeedsDownload == (lean && t.Id != flat)), "First launch lists all 31 app packs and 488 icons with the correct availability");
+                Check(packs.Length == 31 && packs.Sum(t => t.IconCount) == 514 && packs.All(t => t.NeedsDownload == (lean && t.Id != flat)), "First launch lists all 31 app packs and 514 icons with the correct availability (" + packs.Length + " packs, " + packs.Sum(t => t.IconCount) + " icons)");
                 ThemeEntry[] incomplete = packs.Where(t => !t.NeedsDownload && t.Icons.Length != t.IconCount).ToArray();
                 Check(incomplete.Length == 0, "Every pack already on this computer holds an icon for each app it lists" + (incomplete.Length == 0 ? "" : ": " + String.Join(", ", incomplete.Select(t => t.Id + " " + t.Icons.Length + "/" + t.IconCount))));
                 var filePacks = fileCombo.Items.OfType<ThemeEntry>().ToArray();

@@ -959,8 +959,9 @@ import WebKit
             model.apps.every(a => a.name === 'PhotoCraft' ? !model.preview.some(p => p.image === a.image)
                 : a.image === model.preview.find(p => p.craft === a.craft).image)
             """
-        let untouched = try await js("model.preview.length === 22 && " + browsing)
-        try check(untouched as? Bool == true, "the Launcher does not show a pack that was only selected")
+        let untouched = try await js("model.preview.length === 24 && " + browsing)
+        let previewed = try await js("model.preview.length + ' icons of ' + model.pack.id")
+        try check(untouched as? Bool == true, "the Launcher does not show a pack that was only selected: \(previewed ?? "?")")
         let leading = try await js("model.preview.slice(0, 3).map(p => p.craft).join()") as? String
         try check(leading == "ArtCraftLauncher,AniCraft,CADCraft", "ArtCraft Launcher leads a pack's icons when the pack draws it")
         let grouped = try await js("""
@@ -1061,7 +1062,7 @@ import WebKit
             "document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));el('manageTab').click();el('packs').value='Craft-Icons-Zach/Cardboard';el('packs').dispatchEvent(new Event('change'));true"
         )
         try await until(
-            "model.pack.id==='Craft-Icons-Zach/Cardboard'&&!working&&el('preview').children.length===22")
+            "model.pack.id==='Craft-Icons-Zach/Cardboard'&&!working&&el('preview').children.length===24")
         try await until("[...el('preview').querySelectorAll('img')].every(i=>i.complete&&i.naturalWidth>0)")
         try check(true, "pack selection, keyboard search, and full-resolution preview")
         _ = try await js("el('names').click();true")
@@ -1200,12 +1201,12 @@ import WebKit
                 && ["#7f726d #42312c", "not colored"].contains(chrome?["scroll"] ?? ""),
             "the loading bars take Clay Dark's colors too, the button gray with an accent chunk that moves, or fades with Reduce Motion on, and the scroll bars take them where this WebKit can color them")
         _ = try await js("el('new').click();true")
-        try await until("el('editor').open&&el('assignments').children.length===118")
+        try await until("el('editor').open&&el('assignments').children.length===128")
         let fileRows = try await js("""
             [...el('assignments').children].some(r => r.firstChild.textContent === '.psb (PhotoCraft)') &&
-                [...el('assignments').children].filter(r => r.firstChild.textContent.includes('(')).length === 96
+                [...el('assignments').children].filter(r => r.firstChild.textContent.includes('(')).length === 104
             """)
-        try check(fileRows as? Bool == true, "the pack editor lists 22 apps and 96 file formats with their apps")
+        try check(fileRows as? Bool == true, "the pack editor lists 24 apps and 104 file formats with their apps")
         _ = try await js("el('editor').close();true")
         try await until("!el('editor').open")
         try check(true, "personal editor lists all canonical ArtCraft apps")

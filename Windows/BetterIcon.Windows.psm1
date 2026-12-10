@@ -22,7 +22,7 @@ $script:RepositoryRoot = Split-Path -Parent $PSScriptRoot
 $script:BuiltinApplications = @('PhotoCraft','VectorCraft','FilmCraft','LightCraft','PdfCraft',
     'EffectCraft','AniCraft','DesignCraft','FigCraft','TextureCraft','MaterialCraft',
     'SoundCraft','WordCraft','DeckCraft','CADCraft','GridCraft','Craft Anything','SolidCraft','MailCraft','ArtCraft Launcher',
-    'StencilCraft','FontCraft')
+    'StencilCraft','FontCraft','LoopCraft','NoteCraft')
 
 function Use-BetterIconApplications([string]$Further) {
     # The built-in apps, then each further name. A name of the wrong form (up to four words of ASCII letters and digits,

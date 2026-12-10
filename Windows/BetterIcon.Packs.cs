@@ -55,7 +55,7 @@ namespace BetterIcon.Tray
     {
         // The apps BetterIcon 1.31.0 and earlier know.
         public static readonly string[] Legacy = { "PhotoCraft", "VectorCraft", "FilmCraft", "LightCraft", "PdfCraft", "EffectCraft", "AniCraft", "DesignCraft", "FigCraft", "TextureCraft", "MaterialCraft", "SoundCraft", "WordCraft", "DeckCraft", "CADCraft", "GridCraft", "CraftAnything", "SolidCraft", "MailCraft", "ArtCraftLauncher" };
-        static readonly string[] Builtin = { "PhotoCraft", "VectorCraft", "FilmCraft", "LightCraft", "PdfCraft", "EffectCraft", "AniCraft", "DesignCraft", "FigCraft", "TextureCraft", "MaterialCraft", "SoundCraft", "WordCraft", "DeckCraft", "CADCraft", "GridCraft", "Craft Anything", "SolidCraft", "MailCraft", "ArtCraft Launcher", "StencilCraft", "FontCraft" };
+        static readonly string[] Builtin = { "PhotoCraft", "VectorCraft", "FilmCraft", "LightCraft", "PdfCraft", "EffectCraft", "AniCraft", "DesignCraft", "FigCraft", "TextureCraft", "MaterialCraft", "SoundCraft", "WordCraft", "DeckCraft", "CADCraft", "GridCraft", "Craft Anything", "SolidCraft", "MailCraft", "ArtCraft Launcher", "StencilCraft", "FontCraft", "LoopCraft", "NoteCraft" };
         public const int MoreApps = 64;
         public const string Variable = "BETTERICON_APPS";
         // The form a further app's name must have: up to four words of ASCII letters and digits, the first starting with
