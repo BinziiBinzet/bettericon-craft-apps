@@ -78,7 +78,10 @@ Check ($null -ne $itemReply -and $itemReply.CachedProjectIcons.ContainsKey('.fig
 $formats = [BetterIcon.Tray.ProjectFormat]::All
 $extensions = @($formats | ForEach-Object { $_.Extensions })
 Check (@($extensions | Group-Object | Where-Object Count -gt 1).Count -eq 0 -and @($extensions | Where-Object { $_ -cnotmatch '^\.[a-z0-9]+$' }).Count -eq 0) 'Every supported extension belongs to exactly one design'
-Check (@($formats | Where-Object { $_.Native -and !$_.Fallback }).Count -eq 13 -and [BetterIcon.Tray.ProjectFormat]::Classes['Figcraft.Image'] -eq 'FigCraft' -and [BetterIcon.Tray.ProjectFormat]::Classes['Photocraft.Image'] -eq 'PhotoCraft') 'The table keeps the thirteen original ArtCraft formats and names the app behind each file class'
+$native = @($formats | Where-Object { $_.Native -and !$_.Fallback })
+Check (@($native | Where-Object Application -ne 'LoopCraft').Count -eq 13 -and [BetterIcon.Tray.ProjectFormat]::Classes['Figcraft.Image'] -eq 'FigCraft' -and [BetterIcon.Tray.ProjectFormat]::Classes['Photocraft.Image'] -eq 'PhotoCraft') 'The table keeps the thirteen original ArtCraft formats and names the app behind each file class'
+$loopFormats = @($native | Where-Object Application -eq 'LoopCraft' | ForEach-Object Key | Sort-Object)
+Check (($loopFormats -join ',') -ceq '.loopchan,.loopmix,.loopproj,.loopscript' -and [BetterIcon.Tray.ProjectFormat]::Classes['Loopcraft.Project'] -ceq 'LoopCraft') 'LoopCraft has four independently drawable native formats and owns its project class'
 
 # ---- File types outside the index: only art named <App>-files opts in ------------------------------------------------
 Add-Type -AssemblyName System.IO.Compression,System.Web.Extensions

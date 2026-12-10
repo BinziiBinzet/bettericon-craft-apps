@@ -8,6 +8,9 @@ param([string]$OutputPath, [string]$Revision, [switch]$CheckOnly)
 $ErrorActionPreference = 'Stop'
 if (!$OutputPath) { $OutputPath=Join-Path $PSScriptRoot 'PackCatalog.tsv' }
 $module = Import-Module (Join-Path $PSScriptRoot 'BetterIcon.Windows.psm1') -Force -PassThru
+# A seed build can run without ArtCraft Launcher. Include the apps named by the file-format index.
+$formats = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ProjectFileTypes.json') -Raw | ConvertFrom-Json
+& $module { param($names) Use-BetterIconApplications $names } ((@($formats.Application | Sort-Object -Unique) + $env:BETTERICON_APPS) -join [char]10)
 $root = Split-Path -Parent $PSScriptRoot
 $revision = if ($Revision) { $Revision.Trim() } else { [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ArtworkRevision.txt')).Trim() }
 if ($revision -cnotmatch '^[a-f0-9]{40}$') { throw 'Invalid artwork revision.' }
