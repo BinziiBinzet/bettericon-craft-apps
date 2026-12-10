@@ -371,7 +371,61 @@ namespace BetterIcon.Tray
                 TextRenderer.DrawText(e.Graphics, pages.TabPages[e.Index].Text, font, e.Bounds, foreground, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             if (selected && (e.State & DrawItemState.Focus) != 0) ControlPaint.DrawFocusRectangle(e.Graphics, Rectangle.Inflate(e.Bounds, -5, -5), foreground, background);
         }
-        void SizeTabs() { Size size = new Size(Math.Max(80, (pages.ClientSize.Width - 10) / 2), 38); if (pages.ItemSize != size) pages.ItemSize = size; }
+        [DllImport("user32.dll", EntryPoint = "SendMessage")] static extern IntPtr SendTabMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+        [DllImport("user32.dll")] static extern bool RedrawWindow(IntPtr window, IntPtr rectangle, IntPtr region, uint flags);
+        // The header size the tab control was last told, or empty when its window is new.
+        Size tabHeaderSize;
+        // True while ApplyPageBounds holds the tabs' painting.
+        bool pagesHeld;
+        // TabControl.ItemSize makes the control take a new header size by resizing the whole control twice, and the
+        // tab is laid out again each time. The headers keep their height here, so the control only needs the width.
+        void SizeTabs()
+        {
+            Size size = new Size(Math.Max(80, (pages.ClientSize.Width - 10) / 2), 38);
+            if (!pages.IsHandleCreated) { if (pages.ItemSize != size) pages.ItemSize = size; return; }
+            if (tabHeaderSize == size) return;
+            tabHeaderSize = size;
+            // The native control answers a new header size by painting itself and everything in it at once. With its
+            // painting held it is painted once, with the rest, when the window next paints.
+            bool hold = pages.Visible && !pagesHeld;
+            if (hold) SendTabMessage(pages.Handle, 0x000B, IntPtr.Zero, IntPtr.Zero); // WM_SETREDRAW
+            try { SendTabMessage(pages.Handle, 0x1329, IntPtr.Zero, new IntPtr((size.Height << 16) | size.Width)); } // TCM_SETITEMSIZE
+            finally { if (hold) SendTabMessage(pages.Handle, 0x000B, new IntPtr(1), IntPtr.Zero); }
+            pages.Invalidate(true);
+        }
+        // Manage Icons' controls get their windows, and their places at the size the tab will have, shortly after
+        // BetterIcon's window first shows on the Launcher, not at the first switch to the tab, which then takes as
+        // long as every later one.
+        System.Windows.Forms.Timer manageReady;
+        void PrepareManageIcons()
+        {
+            if (manageReady != null || !IsHandleCreated) return;
+            manageReady = new System.Windows.Forms.Timer { Interval = 400 };
+            manageReady.Tick += delegate {
+                if (IsDisposed || !IsHandleCreated) { manageReady.Stop(); return; }
+                if (busy || !Visible) return;
+                manageReady.Stop();
+                if (settingsPage.Visible || pages.SelectedTab != launcherPage || WindowState != FormWindowState.Normal) return;
+                CreateWindows(settingsPage);
+                if (settingsPage.Controls.Count != 1) return;
+                Point topCenter = new Point(Left + Width / 2, Top);
+                Size window = PopupPlacement.AtTabDivider(PreferredPageSize(false), PreferredPageSize(true), topCenter, Screen.FromPoint(topCenter).WorkingArea).Size;
+                // A tab keeps the tab control's own size, so its one child is given the size it will fill.
+                Size tab = new Size(launcherPage.Width + window.Width - Width, launcherPage.Height + window.Height - Height);
+                Rectangle inside = new Rectangle(settingsPage.Padding.Left, settingsPage.Padding.Top, tab.Width - settingsPage.Padding.Horizontal, tab.Height - settingsPage.Padding.Vertical);
+                if (inside.Width < 1 || inside.Height < 1) return;
+                settingsPage.SuspendLayout();
+                try { settingsPage.Controls[0].Bounds = inside; }
+                finally { settingsPage.ResumeLayout(false); }
+                arrangedAt[settingsPage] = tab;
+            };
+            manageReady.Start();
+        }
+        static void CreateWindows(Control control)
+        {
+            IntPtr created = control.Handle;
+            foreach (Control child in control.Controls) CreateWindows(child);
+        }
 
         Button PackButton(string text, int width, Action action)
         {
@@ -726,6 +780,8 @@ namespace BetterIcon.Tray
             settingsContent.Layout += delegate { LayoutManageIcons(); };
             // The hover previews' decoder is prepared in the background as Manage Icons opens, well before a pack list does.
             settingsPage.VisibleChanged += delegate { if (settingsPage.Visible) { LayoutManageIcons(); previewStore.WarmUp(); } };
+            VisibleChanged += delegate { if (Visible) PrepareManageIcons(); };
+            FormClosed += delegate { if (manageReady != null) { manageReady.Stop(); manageReady.Dispose(); } };
         }
         void LayoutManageIcons()
         {
