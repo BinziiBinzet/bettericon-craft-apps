@@ -60,7 +60,6 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private var triedChosenPacks = false
     private var packRefreshGeneration = 0
     private var packUpdates: PackUpdateCheck?
-    private lazy var trayPreview = TrayPackPreview(published)
     private lazy var folderIcons = FolderIcons(formats: published.formats)
     private lazy var folderWatcher = FolderWatcher { [weak self] files in self?.keepUpToDate(files) }
     private let folderQueue = DispatchQueue(label: "com.omegadarling.bettericon.folder-scan", qos: .utility)
@@ -193,27 +192,16 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private var ready = false, working = false, modal = false, nativePanel = false
     private var trackingStatusMenu = false
     private var activeTab = PopupTab.launcher
+    /// The tab the Settings page goes back to, while the menu's Settings item waits for the page to load.
+    private var settingsOrigin: PopupTab?
     /// The status line before there is any news.
     private static let idleStatus = "Changes are reviewed before they are applied."
     /// What each menu bar menu item does, shown when the pointer rests on it.
     static let menuTips: [String: String] = [
         "Open BetterIcon": "Open the BetterIcon window.",
         "Launch an ArtCraft app": "Open one of your installed ArtCraft apps.",
-        "Refresh available icon packs": "Check for new icon packs and for updates to the packs you have.",
-        "Change icon theme": "Choose an app icon pack in Manage Icons. Hover a name to see sample icons.",
-        "Pack actions": "Customize, edit, export or restore icon packs.",
-        "Customize…": "Make your own copy of this pack, then change any of its icons.",
-        "Edit pack…": "Change the name, author or artwork of this pack you made.",
-        "Export ZIP…": "Save this pack you made as a ZIP file to share or keep.",
-        "Restore built-in packs": "Bring back the published packs you removed.",
-        "Refresh installed apps": "Look again for installed ArtCraft apps.",
-        "Include another apps folder…": "Also look for ArtCraft apps in a folder you choose.",
-        "Restore original icons…": "Put your apps' original icons back. You see the list before anything changes.",
         "Manage Icons…": "Open the Manage Icons tab.",
-        "Change hotkey…": "Change the keyboard shortcut that opens the Launcher.",
-        "Show developer builds in the Launcher": "Show the developer builds ArtCraft Launcher installed, in the Launcher and in this menu's launch list.",
-        "Show dev tag on developer builds": "Mark developer builds in the Launcher with a small dev tag on their icons.",
-        "Open at Login": "Start BetterIcon in the menu bar when you log in.",
+        "Settings…": "Open at login, the Launcher shortcut, refreshing your apps and icon packs, and more.",
         "Exit BetterIcon": "Quit BetterIcon. Applied icons stay, but they are not put back after app updates until BetterIcon runs again.",
     ]
     private var status = Application.idleStatus, keyStatus = ""
@@ -602,6 +590,22 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         savePrefs()
         render()
     }
+    /// From the menu bar menu: the Settings page, which the page shows in place of the tabs at the size of Manage Icons.
+    /// Back returns to the tab the window showed, or to the Launcher when the window was closed.
+    private func showSettings() {
+        let origin = window.isVisible ? activeTab : .launcher
+        if window.isVisible && activeTab == .manage && !modal && !nativePanel {
+            // Already at the size of Manage Icons: the window stays where it is, and a Settings page that is open keeps
+            // the tab it goes back to.
+            followLoginItem()
+            showCurrentDevBuilds()
+            presentWindow(window)
+        } else {
+            show(tab: .manage)
+        }
+        // Before the page has loaded, the request waits for it.
+        if ready { call("settings", ["from": origin.rawValue]) } else { settingsOrigin = origin }
+    }
     func show(atCursor: Bool = false, tab: PopupTab = .launcher) {
         guard window != nil else { return }
         // The login item can be changed in System Settings while BetterIcon runs.
@@ -647,6 +651,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             "update": ["next"], "reset": ["pageName"], "tab": ["name"], "busy": ["message"], "editor": ["info"],
             "assignment": ["craft", "name"], "hotkey": ["info"], "keyStatus": ["message", "shortcut"], "doneDialog": ["id"],
             "showError": ["id", "message"], "packPreview": ["id", "token", "url"], "packUpdateCount": ["count"],
+            "settings": ["from"],
         ]
         guard let keys = order[fn] else { return }
         web.callAsyncJavaScript(
@@ -761,8 +766,18 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             "status": shownStatus, "shortcut": shortcutText, "projectURL": Self.projectURL.absoluteString,
             "packUpdateCount": packUpdates?.count ?? 0,
         ]
+        // What the Settings page shows: how many apps and packs there are, the two developer build switches while a
+        // developer build is installed, and the row for another apps folder, which a fixture installation leaves out.
+        var page: [String: Any] = [
+            "apps": AppCatalog.launchEntries(apps).count, "packs": packs.filter { !$0.isDefault }.count,
+        ]
+        if !devBuilds.isEmpty { page["devBuilds"] = ["shown": devBuildsShown, "tag": devTagShown] }
+        if !install.fixture {
+            page["folder"] = ["name": "Another apps folder", "hint": "Also look for ArtCraft apps in a folder you choose."]
+        }
+        state["settings"] = page
         if !appsSearched { state["emptyMessage"] = "Finding installed apps…" }
-        // The Open at login box shows what macOS says, and is left out where there is no such option. While macOS waits
+        // The Open at login switch shows what macOS says, and is left out where there is no such option. While macOS waits
         // for the user to allow it, a note under the tabs, which both tabs show, says where.
         if loginItem != nil {
             state["loginItem"] = [
@@ -840,7 +855,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         }
         return true
     }
-    private func refresh() {
+    private func refresh(tell: Bool = false) {
         // ArtCraft may have added an app. The pack list reads it as soon as its art is in a pack.
         if Craft.use(ArtCraftCatalog.names(install.artcraftCatalog)), let rows = try? published.list() { builtins = rows }
         let folders = prefs.folders
@@ -862,6 +877,11 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             }
             self.apps = apps
             self.appsSearched = true
+            if tell {
+                // Asked for on the Settings page, which shows the status line: how many apps the Launcher has now.
+                let found = AppCatalog.launchEntries(apps).count
+                self.status = found == 1 ? "1 ArtCraft app found." : "\(found) ArtCraft apps found."
+            }
             self.readDevBuilds()
             self.takeIconsOffDevBuilds()
             self.scheme.reset()
@@ -1369,7 +1389,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             status = "Could not save preferences: " + error.localizedDescription
         }
     }
-    /// Read what macOS says about the login item, and show it in Manage Icons when it changed. When the user turned it
+    /// Read what macOS says about the login item, and show it on the Settings page when it changed. When the user turned it
     /// off in System Settings, the saved choice becomes off, so BetterIcon never registers it again; when they turned it
     /// on there, it becomes on.
     private func followLoginItem() {
@@ -1384,8 +1404,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         loginState = state
         render()
     }
-    /// Turn opening at login on or off, from the menu bar icon's menu or the box in Manage Icons. News that asks
-    /// something of the user shows Manage Icons, whose status line the menu bar icon's menu cannot show otherwise.
+    /// Turn opening at login on or off, from the switch on the Settings page, which repeats the status line of Manage
+    /// Icons. News that asks something of the user shows the window when it is not there.
     private func setOpenAtLogin(_ on: Bool) {
         guard let item = loginItem else { return }
         followLoginItem()
@@ -1593,8 +1613,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             }
         }
     }
-    private func refreshPacks(revealManage: Bool = true) {
-        if revealManage { show(tab: .manage) }
+    private func refreshPacks() {
         background("Refreshing available icon packs…", work: { try self.published.list("refresh") }) { rows in
             self.packRefreshGeneration += 1
             self.packUpdates = nil
@@ -2131,6 +2150,13 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             self.selectSaved(id, craft + " artwork saved. Apply icons to change the installed app.")
         }
     }
+    /// Another folder to look for ArtCraft apps in, asked for on the Settings page.
+    private func addFolder() {
+        guard !install.fixture, let url = chooseFile(folder: true), !prefs.folders.contains(url) else { return }
+        prefs.folders.append(url)
+        savePrefs()
+        refresh(tell: true)
+    }
     private func unhide() {
         do {
             try library.restoreBuiltins()
@@ -2161,6 +2187,11 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             ready = true
             render()
             call("reset", ["pageName": activeTab.rawValue])
+            // The menu's Settings item, chosen before the page had loaded.
+            if let origin = settingsOrigin {
+                settingsOrigin = nil
+                call("settings", ["from": origin.rawValue])
+            }
             refresh()
             return
         }
@@ -2187,7 +2218,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 launch(app)
             }
         case "select": changeSelection(data["id"] as? String ?? "", group: data["group"] as? String ?? "apps")
-        case "refreshPacks": if !modal { refreshPacks(revealManage: false) }
+        case "refreshPacks": if !modal { refreshPacks() }
         case "previewPack":
             preview(data["id"] as? String ?? "", token: data["token"] as? Int ?? 0, files: data["group"] as? String == "files")
         case "reviewFiles": reviewFiles(restore: data["restore"] as? Bool ?? false)
@@ -2261,6 +2292,11 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         case "export": exportPack(group: data["group"] as? String ?? "apps")
         case "remove": removePack(data["group"] as? String == "files" ? fileSelection : selected)
         case "unhide": unhide()
+        // The rows of the Settings page that the menu bar menu held before it.
+        case "refreshApps": if !modal { refresh(tell: true) }
+        case "addFolder": if !modal { addFolder() }
+        case "devBuilds": if (data["value"] as? Bool ?? devBuildsShown) != devBuildsShown { toggleDevBuilds() }
+        case "devTag": if (data["value"] as? Bool ?? devTagShown) != devTagShown { toggleDevTag() }
         case "openAtLogin": setOpenAtLogin(data["value"] as? Bool ?? false)
         case "openLoginSettings": loginItem?.openSettings()
         case "downloadPacks": downloadPacks(apps: data["apps"] as? Bool ?? false, files: data["files"] as? Bool ?? false)
@@ -2333,74 +2369,14 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             }
         }
         if launchable.isEmpty { _ = add("No ArtCraft apps found", to: launchMenu, enabled: false) {} }
-        _ = add("Refresh available icon packs", to: menu) { self.refreshPacks() }
-        let themes = sub("Change icon theme")
-        themes.delegate = trayPreview
-        for p in packs where p.canApps {
-            let e = add(p.title + "  ·  " + (p.isDefault ? "Default" : p.status), to: themes, enabled: !working) {
-                self.show(tab: .manage)
-                self.changeSelection(p.id)
-            }
-            if p.canPreview { e.representedObject = p }
-            e.state = p.id == selected.id ? .on : .off
-        }
-        menu.addItem(.separator())
-        let packMenu = sub("Pack actions")
-        _ = add("Customize…", to: packMenu, enabled: !working && !selected.isDefault) {
-            self.show(tab: .manage)
-            self.editor("customize")
-        }
-        _ = add("Edit pack…", to: packMenu, enabled: !working && selected.personal) {
-            self.show(tab: .manage)
-            self.editor("edit")
-        }
-        _ = add("Export ZIP…", to: packMenu, enabled: !working && selected.personal) {
-            self.show(tab: .manage)
-            self.exportPack()
-        }
-        packMenu.addItem(.separator())
-        _ = add("Restore built-in packs", to: packMenu, enabled: !working) {
-            self.show(tab: .manage)
-            self.unhide()
-        }
-        _ = add("Refresh installed apps", to: menu, enabled: !working) { self.refresh() }
-        _ = add("Include another apps folder…", to: menu, enabled: !working && !install.fixture) {
-            self.show(tab: .manage)
-            if let url = self.chooseFile(folder: true), !self.prefs.folders.contains(url) {
-                self.prefs.folders.append(url)
-                self.savePrefs()
-                self.refresh()
-            }
-        }
-        _ = add("Restore original icons…", to: menu, enabled: !working) {
-            self.show(tab: .manage)
-            self.review(restore: true, only: nil)
-        }
         _ = add("Manage Icons…", to: menu, enabled: !working) { self.show(tab: .manage) }
-        _ = add("Change hotkey…", to: menu, enabled: !working) {
-            self.show(tab: .manage)
-            self.openHotkey()
-        }
-        // Offered while a developer build is installed: whether the Launcher shows developer builds, and the pill on
-        // their tiles. Both are on until they are turned off here. A hidden build has no pill to choose.
-        if !devBuilds.isEmpty {
-            add("Show developer builds in the Launcher", to: menu, enabled: !working) { self.toggleDevBuilds() }.state =
-                devBuildsShown ? .on : .off
-            add("Show dev tag on developer builds", to: menu, enabled: !working && devBuildsShown) { self.toggleDevTag() }.state =
-                devTagShown ? .on : .off
-        }
-        if loginItem != nil {
-            // Checked only while macOS really opens BetterIcon at login.
-            followLoginItem()
-            let on = loginState == .enabled
-            add("Open at Login", to: menu) { self.setOpenAtLogin(!on) }.state = on ? .on : .off
-        }
+        // What the menu held beyond these is on the Settings page, which the window shows.
+        _ = add("Settings…", to: menu, enabled: !working) { self.showSettings() }
         menu.addItem(.separator())
         _ = add("Exit BetterIcon", to: menu, enabled: !working) { NSApp.terminate(nil) }
         // AppKit can send a selected item's action before menu tracking returns.
         trackingStatusMenu = true
         defer { trackingStatusMenu = false }
         present(menu, button)
-        trayPreview.dismiss()
     }
 }

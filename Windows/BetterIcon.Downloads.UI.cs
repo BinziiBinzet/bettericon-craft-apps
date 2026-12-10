@@ -17,7 +17,6 @@ namespace BetterIcon.Tray
     {
         public const string WebPAction = "Install WebP support ({0})";
         public const string WebPActionTip = "Downloads Google's libwebp decoder from BetterIcon's release, checks it against its published checksum and installs it for your account. Microsoft's free WebP Image Extensions from the Microsoft Store work too.";
-        public const string WebPMenu = "Install WebP support...";
         public const string WebPBusy = "Installing WebP support...";
         public const string WebPDone = "WebP support installed. Icons drawn in WebP now load and apply, without restarting BetterIcon.";
         public const string WebPWaiting = "WebP support installed. The left-out icons load when the current task finishes.";
@@ -39,7 +38,6 @@ namespace BetterIcon.Tray
         public const string SetupDismissTip = "Forget what Setup still had to download. Each pack still downloads when you choose it.";
         public const string SetupStop = "Stop";
         public const string SetupStopTip = "Stops after the pack that is downloading now. BetterIcon offers the rest again.";
-        public const string SetupMenu = "Download what you chose in Setup...";
     }
 
     // Setup's choices, kept in the state folder until they are downloaded or the user declines them.
@@ -241,7 +239,7 @@ namespace BetterIcon.Tray
             webpOfferForArtwork = true;
             UpdateWebPOffer();
         }
-        // Beside the status line that names the left-out items, and in the tray menu. Never a dialog.
+        // Beside the status line that names the left-out items, and on the Settings page. Never a dialog.
         void UpdateWebPOffer()
         {
             bool offer = !webpInstalling && (WebPOfferPacks().Any() || webpOfferForArtwork) && WebPSupportHelps();
@@ -283,20 +281,6 @@ namespace BetterIcon.Tray
             finally { shortcutsSection.ResumeLayout(true); }
             if (appearancePalette != null) AppAppearance.Apply(row, appearancePalette);
             return row;
-        }
-        // From the offers' own state, also while the window is hidden or shows the Launcher.
-        void AddDownloadItems()
-        {
-            if (webpOffered) {
-                ToolStripMenuItem item = new ToolStripMenuItem(DownloadTexts.WebPMenu) { Name = "WebPSupportItem", Enabled = !busy && !webpInstalling, ToolTipText = DownloadTexts.WebPActionTip };
-                item.Click += async delegate { ShowSettings(); await InstallWebPSupport(false); };
-                trayMenu.Items.Add(item);
-            }
-            if (setupOffered) {
-                ToolStripMenuItem item = new ToolStripMenuItem(DownloadTexts.SetupMenu) { Name = "SetupDownloadsItem", Enabled = !setupDownloading, ToolTipText = DownloadTexts.SetupRetryTip };
-                item.Click += async delegate { ShowSettings(); await ProcessSetupDownloads(true); };
-                trayMenu.Items.Add(item);
-            }
         }
         async Task InstallNeededWebPSupport(CancellationToken token)
         {
@@ -356,7 +340,8 @@ namespace BetterIcon.Tray
         // is offered, with Download them and Not now.
         async Task StartSetupDownloads()
         {
-            if (catalog == null || setupDownloading || IsDisposed || Disposing) return;
+            // Not from the apps and packs kept from the last start: the start asks again once they have been read.
+            if (catalog == null || catalogUnconfirmed || setupDownloading || IsDisposed || Disposing) return;
             SetupDownloadRequest request = stateDirectory == null ? null : SetupDownloadRequest.Read(stateDirectory);
             if (request == null || !request.Any) return;
             if (request.Attempts == 0) await ProcessSetupDownloads(false);
@@ -457,6 +442,7 @@ namespace BetterIcon.Tray
                             current.UnlistedFileIconApps = reply.DownloadedUnlistedFileIconApps ?? new string[0];
                             current.LeftOut = reply.DownloadedLeftOut ?? new LeftOutItem[0];
                             current.NeedsDownload = false; current.UpdateAvailable = false; current.Downloaded = true;
+                            catalogEpoch++; KeepCatalogSoon();
                         }
                         done++;
                         themes.RefreshLabels(); fileThemes.RefreshLabels();

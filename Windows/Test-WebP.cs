@@ -104,7 +104,9 @@ static class WebPTests
                         ContextMenuStrip tray = (ContextMenuStrip)Field(form, "trayMenu");
                         Func<FlowLayoutPanel> offerRow = () => (FlowLayoutPanel)Field(form, "webpActions");
                         Func<bool> offered = () => offerRow() != null && offerRow().Visible;
-                        Func<string, bool> inTray = name => tray.Items.Cast<ToolStripItem>().Any(item => item.Name == name);
+                        // What the tray menu offered by these names, the Settings page offers now. The menu no longer has them.
+                        Func<string, bool> inSettings = name => SettingsPage.Offered(form, name == "WebPSupportItem" ? "WebPSupportSetting" : "SetupDownloadsSetting") &&
+                            !tray.Items.Cast<ToolStripItem>().Any(item => item.Name == name);
                         ThemeEntry original = (ThemeEntry)themes.SelectedItem;
                         PngIcon(state, "PhotoCraft");
                         ThemeEntry fixture = new ThemeEntry { Id = "Craft-Icons-Fixture/WebP Only", Name = "WebP Only", Pack = "Craft-Icons-Fixture", Author = "Fixture", IconCount = 1, Downloaded = true,
@@ -124,25 +126,25 @@ static class WebPTests
                         LinkLabel link = offered() ? offerRow().Controls.OfType<LinkLabel>().FirstOrDefault(control => control.Name == "WebPSupportLink") : null;
                         check(text == fixture + " loaded. Left out: PhotoCraft. " + WebpArtwork.NoDecoder + " Choose Apply icons to change Windows shortcuts."
                             && offered() && link != null && link.Text == String.Format("Install WebP support ({0})", LauncherFormSize(LibWebP.DownloadBytes(LibWebP.NeededArchitectures)))
-                            && offerRow().Parent == status.Parent && inTray("WebPSupportItem") && form.OwnedForms.Length == 0,
-                            "A pack whose WebP-only artwork this PC can't read offers WebP support beside the status line and in the tray menu, never in a dialog");
+                            && offerRow().Parent == status.Parent && inSettings("WebPSupportItem") && form.OwnedForms.Length == 0,
+                            "A pack whose WebP-only artwork this PC can't read offers WebP support beside the status line and on the Settings page, never in a dialog");
 
                         // The usual way to choose a pack (a row click, Enter or the tray), which loads it while BetterIcon is busy.
                         select(original);
                         themes.GetType().GetMethod("ChooseItem").Invoke(themes, new object[] { fixture });
                         bool loaded = Within(() => ((Task)Field(form, "packLoadTask")).IsCompleted && !(bool)Field(form, "busy"), 60);
                         link = offered() ? offerRow().Controls.OfType<LinkLabel>().FirstOrDefault(control => control.Name == "WebPSupportLink") : null;
-                        check(loaded && themes.SelectedItem == fixture && link != null && link.Enabled && inTray("WebPSupportItem"),
+                        check(loaded && themes.SelectedItem == fixture && link != null && link.Enabled && inSettings("WebPSupportItem"),
                             "After a pack is chosen the usual way, its Install WebP support link can be clicked");
 
                         fixture.LeftOut = new[] { new LeftOutItem { Item = "PhotoCraft", Reason = WebpArtwork.Animated, Kind = "App" } };
                         Call(form, "UpdateWebPOffer");
-                        check(!offered() && !inTray("WebPSupportItem"), "Other reasons for left-out artwork do not offer WebP support");
+                        check(!offered() && !inSettings("WebPSupportItem"), "Other reasons for left-out artwork do not offer WebP support");
 
                         fixture.LeftOut = new[] { new LeftOutItem { Item = "PhotoCraft", Reason = WebpArtwork.NoDecoder, Kind = "App" } };
                         Environment.SetEnvironmentVariable(WebpArtwork.DecoderSeam, null);
                         Call(form, "UpdateWebPOffer");
-                        if (WebpArtwork.SystemDecoderAvailable) check(!offered() && !inTray("WebPSupportItem"), "When Windows decodes WebP, BetterIcon never offers WebP support");
+                        if (WebpArtwork.SystemDecoderAvailable) check(!offered() && !inSettings("WebPSupportItem"), "When Windows decodes WebP, BetterIcon never offers WebP support");
                         else Console.WriteLine("SKIP When Windows decodes WebP, BetterIcon never offers WebP support (no system WebP decoder)");
 
                         // Setup handed over WebP support, and the download fails: BetterIcon goes on and offers it again.
@@ -156,12 +158,12 @@ static class WebPTests
                         FlowLayoutPanel setupRow = (FlowLayoutPanel)Field(form, "setupActions");
                         LinkLabel retry = setupRow == null ? null : setupRow.Controls.OfType<LinkLabel>().FirstOrDefault(control => control.Name == "SetupDownloadsRetry");
                         check(handOver.IsCompleted && !handOver.IsFaulted && kept != null && kept.WebP && kept.Attempts == 1 && kept.Failure != null && kept.Failure.StartsWith("Couldn't install the WebP support you chose in Setup.")
-                            && status.Text == kept.Failure && setupRow.Visible && retry != null && retry.Visible && retry.Text == "Try again" && inTray("SetupDownloadsItem") && form.OwnedForms.Length == 0
+                            && status.Text == kept.Failure && setupRow.Visible && retry != null && retry.Visible && retry.Text == "Try again" && inSettings("SetupDownloadsItem") && form.OwnedForms.Length == 0
                             && !LibWebP.Installed("x64"),
                             "A failed download of the WebP support chosen in Setup lets BetterIcon go on and offers it again");
 
                         // The same failure while BetterIcon waits hidden in the tray, as after a silent install or at login: the
-                        // tray menu keeps offering it, and one balloon tells of it.
+                        // Settings page keeps offering it, and one balloon tells of it.
                         form.Hide(); Application.DoEvents();
                         SetupDownloadRequest.Merge(state, "webp");
                         Task hiddenHandOver = (Task)Call(form, "ProcessSetupDownloads", false);
@@ -169,8 +171,8 @@ static class WebPTests
                         string trace = Path.Combine(state, "tray-events.jsonl");
                         int balloons = File.Exists(trace) ? File.ReadAllLines(trace).Count(line => line.Contains("Setup downloads balloon")) : 0;
                         Call(form, "BuildTrayMenu");
-                        check(!form.Visible && inTray("SetupDownloadsItem") && balloons == 1,
-                            "A download Setup handed over that fails while BetterIcon is hidden stays in the tray menu, and one balloon tells of it");
+                        check(!form.Visible && inSettings("SetupDownloadsItem") && balloons == 1,
+                            "A download Setup handed over that fails while BetterIcon is hidden stays on the Settings page, and one balloon tells of it");
                         form.ShowManager(); ((TabControl)Field(form, "pages")).SelectedIndex = 1; Application.DoEvents();
                         Call(form, "UpdateWebPOffer");
 
@@ -208,8 +210,8 @@ static class WebPTests
                             LoadingTests.Wait((Task)importFrom.Invoke(form, new object[] { importFolder }));
                             answer.Stop();
                         }
-                        check(quietBefore && reported != null && reported.Contains(WebpArtwork.NoDecoder) && offered() && inTray("WebPSupportItem") && form.OwnedForms.Length == 0,
-                            "When an import fails because this PC can't read WebP, WebP support is offered beside the status line and in the tray menu");
+                        check(quietBefore && reported != null && reported.Contains(WebpArtwork.NoDecoder) && offered() && inSettings("WebPSupportItem") && form.OwnedForms.Length == 0,
+                            "When an import fails because this PC can't read WebP, WebP support is offered beside the status line and on the Settings page");
                         // Not now puts that offer away again.
                         if (offerRow() != null) Click(offerRow().Controls.OfType<LinkLabel>().First(control => control.Name == "WebPSupportNotNow"));
 
@@ -253,9 +255,9 @@ static class WebPTests
     // ---- Packs on this computer, from the start of BetterIcon, in a process of its own ---------------------------------
     static readonly string[] PackTitles = {
         "At start, the status line names what the chosen packs leave out and why",
-        "While BetterIcon waits hidden in the tray, its menu offers WebP support for the packs that need it",
+        "While BetterIcon waits hidden in the tray, its Settings page offers WebP support for the packs that need it",
         "After start, the Install WebP support link beside the status line can be clicked",
-        "With the Launcher showing, the tray menu still offers WebP support",
+        "With the Launcher showing, the Settings page still offers WebP support",
         "One Not now hides the offer when the chosen app pack and file type pack both leave WebP artwork out",
         "Choosing a pack again after Not now offers WebP support again, and its link can be clicked" };
     static readonly string[] InstallTitles = {
@@ -331,7 +333,9 @@ static class WebPTests
                         TabControl pages = (TabControl)Field(form, "pages");
                         Func<FlowLayoutPanel> offerRow = () => (FlowLayoutPanel)Field(form, "webpActions");
                         Func<string, LinkLabel> offerLink = name => offerRow() == null ? null : offerRow().Controls.OfType<LinkLabel>().FirstOrDefault(control => control.Name == name);
-                        Func<string, bool> inTray = name => tray.Items.Cast<ToolStripItem>().Any(item => item.Name == name);
+                        // What the tray menu offered by these names, the Settings page offers now. The menu no longer has them.
+                        Func<string, bool> inSettings = name => SettingsPage.Offered(form, name == "WebPSupportItem" ? "WebPSupportSetting" : "SetupDownloadsSetting") &&
+                            !tray.Items.Cast<ToolStripItem>().Any(item => item.Name == name);
                         Func<bool> idle = () => ((Task)Field(form, "packLoadTask")).IsCompleted && !(bool)Field(form, "busy");
                         ThemeEntry apps = themes.SelectedItem as ThemeEntry, files = fileThemes.SelectedItem as ThemeEntry;
                         bool chosen = apps != null && apps.Id == AppsPack && files != null && files.Id == FilesPack;
@@ -339,18 +343,18 @@ static class WebPTests
                         // Started hidden in the tray, as at login.
                         check(chosen && !form.Visible && status.Text == "Left out: PhotoCraft. " + WebpArtwork.NoDecoder, PackTitles[0]);
                         Call(form, "BuildTrayMenu");
-                        check(!form.Visible && inTray("WebPSupportItem"), PackTitles[1]);
+                        check(!form.Visible && inSettings("WebPSupportItem"), PackTitles[1]);
                         LinkLabel install = offerLink("WebPSupportLink");
                         check(install != null && install.Enabled, PackTitles[2]);
                         form.ShowManager(); pages.SelectedIndex = 0; Application.DoEvents();
                         Call(form, "BuildTrayMenu");
-                        check(form.Visible && pages.SelectedIndex == 0 && inTray("WebPSupportItem"), PackTitles[3]);
+                        check(form.Visible && pages.SelectedIndex == 0 && inSettings("WebPSupportItem"), PackTitles[3]);
 
                         pages.SelectedIndex = 1; Application.DoEvents();
                         bool shownBefore = offerRow() != null && offerRow().Visible;
                         LinkLabel notNow = offerLink("WebPSupportNotNow");
                         if (notNow != null) Click(notNow);
-                        check(shownBefore && notNow != null && !offerRow().Visible && !inTray("WebPSupportItem"), PackTitles[4]);
+                        check(shownBefore && notNow != null && !offerRow().Visible && !inSettings("WebPSupportItem"), PackTitles[4]);
 
                         // Another pack, then the app pack again: Not now lasted only while the packs it put off stayed chosen.
                         MethodInfo chooseItem = themes.GetType().GetMethod("ChooseItem");
@@ -359,7 +363,7 @@ static class WebPTests
                         chooseItem.Invoke(themes, new object[] { apps });
                         loaded = loaded && Within(idle, 60);
                         install = offerLink("WebPSupportLink");
-                        check(loaded && themes.SelectedItem == apps && offerRow().Visible && inTray("WebPSupportItem") && install != null && install.Enabled, PackTitles[5]);
+                        check(loaded && themes.SelectedItem == apps && offerRow().Visible && inSettings("WebPSupportItem") && install != null && install.Enabled, PackTitles[5]);
 
                         if (!havePackages) foreach (string title in InstallTitles) Console.WriteLine("SKIP " + title + " (BETTERICON_TEST_LIBWEBP names no folder with the release zips)");
                         else {

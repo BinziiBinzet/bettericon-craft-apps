@@ -31,7 +31,7 @@ from catalog import (CRAFT, DEFAULT_ID, DEFAULT_KEY, EXTRA_APPS, LEAD, OPENING_P
                      developer_builds, developer_list, developer_packages, developer_root, developer_stamp,
                      launch_entries, load_json, log, reason, with_developer_builds)
 from project_icons import ProjectIcons, ReviewChanged
-from packs import FORMATS, Packs, app_name, format_label, left_out_text, scaled
+from packs import FORMATS, Packs, app_name, format_label, left_out_text
 from shortcuts import KEYS, backend, label
 from window import Popup
 
@@ -158,7 +158,6 @@ class BetterIcon(Gtk.Application):
         super().__init__(application_id="com.omegadarling.BetterIcon", flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.status = IDLE
         self.key_error = ""
-        self.shortcut_editor_pending = False
         self.shortcut = self.popup = None
         self.editing, self.files = None, {}
         self.editing_group = "apps"
@@ -179,8 +178,6 @@ class BetterIcon(Gtk.Application):
         self.dev_builds = []
         self.dev_packages = {}
         self.dev_stamp = None
-        self.tray_preview = None
-        self.tray_hover_generation = 0
         # GNOME's own interface settings, when that schema is installed. Files follows its icon theme.
         self.interface = None
         self.reconcile_timer = 0
@@ -822,7 +819,7 @@ class BetterIcon(Gtk.Application):
             originals.setdefault(entry.craft, own[entry.id])
         # Copies of one entry, such as a menu entry and the same entry on the Desktop, share one tile. The developer
         # builds ArtCraft Launcher unpacked have no entry: each gets a tile where its name falls.
-        # Hidden in the tray menu, developer builds leave the Launcher: the unpacked ones, and the menu entries of the
+        # Hidden on the Settings page, developer builds leave the Launcher: the unpacked ones, and the menu entries of the
         # ones that are packages.
         with_dev = self.dev_builds_shown()
         listed = [entry for entry in launch_entries(list(self.catalog.entries.values())) if with_dev or not entry.dev]
@@ -861,7 +858,14 @@ class BetterIcon(Gtk.Application):
                      packUpdateCount=self.pack_check["count"] if self.pack_check else 0,
                      preview=preview, brands=brands, dark=dark, maxSize=4096, version=VERSION, projectURL=PROJECT,
                      status=self.shown_status(), shortcut=label(p["hotkey"]) + (" (unavailable)" if self.key_error else ""),
-                     emptyMessage="No ArtCraft apps found. Right-click the tray icon to refresh or choose an applications folder.")
+                     emptyMessage="No ArtCraft apps found. Open Settings to look again or to add an applications folder.",
+                     # What the Settings page shows: how many apps and packs there are, the two developer build
+                     # switches while a developer build is installed, and the row for another applications folder.
+                     settings=dict(apps=sum(1 for tile in apps if not tile.get("dev")),
+                                   packs=sum(1 for choice in choices if choice.id != DEFAULT_ID),
+                                   devBuilds=dict(shown=with_dev, tag=self.dev_tag_shown()) if self.has_dev_builds() else None,
+                                   folder=dict(name="Another applications folder",
+                                               hint="Also look for ArtCraft apps' desktop entries in a folder you choose.")))
         # The count line when the file type pack also draws file types outside the list, as on the Mac: the page then
         # names them and offers Apply file icons also for a pack of such art alone, for an app without listed formats.
         summary = self.packs.file_summary(file_pack)
@@ -1038,102 +1042,31 @@ class BetterIcon(Gtk.Application):
         self.popup.open("tray", rect if ok else None, orientation)
 
     def menu(self, icon, button, timestamp):
+        # The Settings page follows the developer builds there are now.
         self.show_current_dev_builds()
         menu = self.tray_menu = Gtk.Menu()
+        # What the menu held beyond these is on the Settings page, which the window shows.
         choices = [("Open Launcher", lambda: self.popup.open()), ("Manage Icons…", lambda: self.popup.open("manage")),
-                   ("Refresh available icon packs", self.refresh_packs), ("Refresh installed apps", self.refresh), ("Add an applications folder…", self.folder),
-                   ("Change launcher shortcut…", self.show_key), ("Exit BetterIcon", self.safe_quit)]
+                   ("Settings…", self.popup.open_settings), None, ("Exit BetterIcon", self.safe_quit)]
         # What each item does, shown when the pointer rests on it.
         tips = {
             "Open Launcher": "Open the Launcher with your installed ArtCraft apps.",
             "Manage Icons…": "Choose icon packs for your apps and files, apply them, or put the original icons back.",
-            "Refresh available icon packs": "Check for new icon packs and for updates to the packs you have.",
-            "Refresh installed apps": "Look again for installed ArtCraft apps and their menu entries.",
-            "Add an applications folder…": "Also look for ArtCraft apps' desktop entries in a folder you choose.",
-            "Change launcher shortcut…": "Change the keyboard shortcut that opens the Launcher.",
+            "Settings…": "The Launcher shortcut, refreshing your apps and icon packs, and more.",
             "Exit BetterIcon": "Close BetterIcon. Applied icons stay, but they are not put back after app updates until "
                                "BetterIcon runs again.",
         }
-        for title, callback in choices:
+        for choice in choices:
+            if choice is None:
+                menu.append(Gtk.SeparatorMenuItem())
+                continue
+            title, callback = choice
             item = Gtk.MenuItem.new_with_label(title)
             item.set_tooltip_text(tips.get(title))
             item.connect("activate", lambda _, action=callback: action())
             menu.append(item)
-        themes = Gtk.MenuItem.new_with_label("Change icon theme")
-        themes.set_tooltip_text("Choose an app icon pack in Manage Icons. Hover a name to see sample icons.")
-        submenu = Gtk.Menu()
-        themes.set_submenu(submenu)
-        packs = [p for p in self.packs.all.values() if p.can_apps and p.id not in self.catalog.prefs["hidden"]]
-        for pack in sorted(packs, key=lambda p: p.order):
-            item = Gtk.MenuItem.new_with_label(pack.model()["title"] + "  ·  " + pack.status)
-            item.connect("activate", lambda _, key=pack.id: self.tray_select(key))
-            if pack.model()["hasPreview"]:
-                item.connect("select", lambda _, key=pack.id: self.tray_hover(key))
-            item.connect("deselect", lambda *_: self.clear_tray_preview())
-            submenu.append(item)
-        submenu.connect("hide", lambda *_: self.clear_tray_preview())
-        menu.connect("hide", lambda *_: self.clear_tray_preview())
-        menu.insert(themes, 2)
-        # Offered while a developer build is installed: whether the Launcher shows developer builds, and the pill on
-        # their tiles. Both are on until they are turned off here. A hidden build has no pill to choose.
-        if self.has_dev_builds():
-            shown = Gtk.CheckMenuItem.new_with_label("Show developer builds in the Launcher")
-            shown.set_active(self.dev_builds_shown())
-            shown.set_tooltip_text("Show the developer builds ArtCraft Launcher installed in the Launcher.")
-            shown.connect("activate", lambda _: self.toggle_dev_builds())
-            menu.insert(shown, len(choices))
-            tag = Gtk.CheckMenuItem.new_with_label("Show dev tag on developer builds")
-            tag.set_active(self.dev_tag_shown())
-            tag.set_sensitive(self.dev_builds_shown())
-            tag.set_tooltip_text("Mark developer builds in the Launcher with a small dev tag on their icons.")
-            tag.connect("activate", lambda _: self.toggle_dev_tag())
-            menu.insert(tag, len(choices) + 1)
         menu.show_all()
         menu.popup(None, None, Gtk.StatusIcon.position_menu, icon, button, timestamp)
-
-    def tray_select(self, key):
-        self.popup.open("manage")
-        self.select_pack(key, "apps")
-
-    def clear_tray_preview(self):
-        self.tray_hover_generation += 1
-        if self.tray_preview:
-            self.tray_preview.destroy()
-            self.tray_preview = None
-
-    def tray_hover(self, key):
-        self.clear_tray_preview()
-        generation = self.tray_hover_generation
-        def display(path):
-            if not path or generation != self.tray_hover_generation:
-                return
-            try:
-                # The previews are WebP. BetterIcon decodes them itself, so no GdkPixbuf WebP loader is needed.
-                art = scaled(path)
-                image = Gtk.Image.new_from_pixbuf(art)
-            except (OSError, ValueError, GLib.Error):
-                return
-            # A strip is 204 by 64 at most and an app pack's square preview 240 by 240. The window takes the image's
-            # size, with its border of 5 on each side.
-            width, height = art.get_width() + 10, art.get_height() + 10
-            device = Gdk.Display.get_default().get_default_seat().get_pointer()
-            _, x, y = device.get_position()
-            monitor = Gdk.Display.get_default().get_monitor_at_point(x, y).get_workarea()
-            win = Gtk.Window(type=Gtk.WindowType.POPUP)
-            win.set_accept_focus(False)
-            win.set_type_hint(Gdk.WindowTypeHint.TOOLTIP)
-            win.set_border_width(5)
-            win.add(image)
-            win.move(x + 18 if x + 18 + width < monitor.x + monitor.width else x - 18 - width,
-                     max(monitor.y, min(y + 16, monitor.y + monitor.height - height)))
-            win.show_all()
-            win.get_window().set_pass_through(True)
-            self.tray_preview = win
-        def request():
-            if generation == self.tray_hover_generation:
-                self.load_preview(key, display)
-            return False
-        GLib.timeout_add(180, request)
 
     def check_pack_updates(self):
         # GTK looks at theme folders again only when it looks an icon up. This makes an icon theme package update
@@ -1177,9 +1110,7 @@ class BetterIcon(Gtk.Application):
             self.reconcile_files("the periodic check")
         return GLib.SOURCE_CONTINUE
 
-    def refresh_packs(self, reveal_manage=True):
-        if reveal_manage:
-            self.popup.open("manage")
+    def refresh_packs(self):
         self.catalog_operation("Refreshing available icon packs…", lambda: self.packs.run("refresh"),
                                lambda rows: self.finish_catalog(rows, "Available icon packs refreshed."))
 
@@ -1535,7 +1466,7 @@ class BetterIcon(Gtk.Application):
         else:
             self.quit()
 
-    def refresh(self):
+    def refresh(self, tell=False):
         # ArtCraft may have added an app. The pack list reads it as soon as its art is in a pack.
         before = list(EXTRA_APPS)
         use_apps(artcraft_apps())
@@ -1543,15 +1474,11 @@ class BetterIcon(Gtk.Application):
             self.packs.reload()
         self.catalog.discover()
         self.read_dev_builds()
+        if tell:
+            # Asked for on the Settings page, which shows the status line: how many apps the Launcher has now.
+            found = sum(1 for entry in launch_entries(list(self.catalog.entries.values())) if not entry.dev)
+            self.status = "1 ArtCraft app found." if found == 1 else f"{found} ArtCraft apps found."
         self.render()
-
-    def show_key(self):
-        if not self.popup.win.get_visible():
-            self.popup.open()
-        if self.popup.ready:
-            self.action("changeHotkey", {})
-        else:
-            self.shortcut_editor_pending = True
 
     def choose(self, title, kind, patterns=(), name=None):
         dialog = Gtk.FileChooserDialog(title=title, transient_for=self.popup.win, action=kind)
@@ -1673,11 +1600,11 @@ class BetterIcon(Gtk.Application):
             self.popup.win.present()
 
     def folder(self):
-        self.popup.open("manage")
+        """Another folder of desktop entries to look for ArtCraft apps in, asked for on the Settings page."""
         directory = self.choose("Choose an applications folder", Gtk.FileChooserAction.SELECT_FOLDER)
         if directory and str(directory) not in self.catalog.prefs["folders"]:
             self.catalog.update(folders=self.catalog.prefs["folders"] + [str(directory)])
-            self.refresh()
+            self.refresh(tell=True)
 
     def choose_image(self):
         return self.choose("Choose icon artwork", Gtk.FileChooserAction.OPEN, ["*" + ext for ext in FORMATS])
@@ -1794,10 +1721,10 @@ class BetterIcon(Gtk.Application):
             pop.ready = True
             self.render()
             pop.js("reset", pop.tab)
-            if self.shortcut_editor_pending:
-                self.shortcut_editor_pending = False
-                if pop.win.get_visible():
-                    self.action("changeHotkey", {})
+            # The tray's Settings item, chosen before the page had loaded.
+            if pop.settings_from:
+                pop.js("settings", pop.settings_from)
+                pop.settings_from = None
             return
         if name == "dialogClosed":
             pop.modal = False
@@ -1810,7 +1737,7 @@ class BetterIcon(Gtk.Application):
         if self.catalog_busy:
             return
         if name == "refreshPacks":
-            self.refresh_packs(reveal_manage=False)
+            self.refresh_packs()
             return
         if name == "select":
             self.select_pack(v.get("id"), v.get("group", "apps"))
@@ -1941,8 +1868,23 @@ class BetterIcon(Gtk.Application):
         elif name == "remove" and target.id != DEFAULT_ID:
             self.remove_pack(target)
         elif name == "unhide":
+            # Also asked for on the Settings page, which does not show the lists: the status line tells.
+            back = len(p.get("hidden") or [])
             self.catalog.update(hidden=[])
+            self.status = ("Every built-in pack is already on the lists." if not back else
+                           "1 built-in pack is back on the lists." if back == 1 else f"{back} built-in packs are back on the lists.")
             self.render()
+        # The rows of the Settings page that the tray menu held before it.
+        elif name == "refreshApps":
+            self.refresh(tell=True)
+        elif name == "addFolder" and not pop.modal:
+            self.folder()
+        elif name == "devBuilds":
+            if bool(v.get("value")) != self.dev_builds_shown():
+                self.toggle_dev_builds()
+        elif name == "devTag":
+            if bool(v.get("value")) != self.dev_tag_shown():
+                self.toggle_dev_tag()
 
 
 if __name__ == "__main__":

@@ -87,7 +87,8 @@ html[data-gtk] ::-webkit-scrollbar-corner {
 :root[data-gtk] .grid {
   margin-right: -12px;
 }
-:root[data-gtk] .settings {
+:root[data-gtk] .settings,
+:root[data-gtk] .options {
   padding-right: 20px;
 }
 :root[data-gtk] dialog {
@@ -290,7 +291,8 @@ nav button[aria-selected="true"]:hover {
   color: var(--ink);
 }
 #launcher,
-#manage {
+#manage,
+#settings {
   flex: 1;
   min-height: 0;
 }
@@ -307,9 +309,120 @@ nav button[aria-selected="true"]:hover {
   margin: 12px 0;
   color: var(--muted);
 }
-#manage {
+#manage,
+#settings {
   display: flex;
   flex-direction: column;
+}
+/* The Settings page: no tabs above it, and the offer of a new installation waits behind it. */
+body[data-page="settings"] nav,
+body[data-page="settings"] #offer {
+  display: none;
+}
+#settings > header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex: none;
+  padding: 18px 32px 10px;
+}
+#settings h1 {
+  margin: 0;
+  font-size: 1.3em;
+  font-weight: 600;
+}
+#settings h2 {
+  margin: 0 0 10px;
+  font-size: 1em;
+  font-weight: 600;
+}
+.options {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 32px 8px;
+}
+/* Each group is a card, as the notes under the tabs are. */
+.options > section {
+  padding: 12px 16px 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--background);
+}
+.option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 12px;
+}
+.option > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+.option-name,
+.option-hint {
+  display: block;
+}
+.option-hint {
+  margin-top: 2px;
+  color: var(--muted);
+}
+.option button {
+  flex: none;
+  min-width: 110px;
+}
+/* A switch is a check box drawn as a track and a thumb, in the theme's colors. */
+input[role="switch"] {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  position: relative;
+  width: 38px;
+  height: 20px;
+  margin: 0;
+  border: 1px solid var(--muted);
+  border-radius: 10px;
+  background: var(--input);
+}
+input[role="switch"]::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+input[role="switch"]:checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+input[role="switch"]:checked::before {
+  left: auto;
+  right: 2px;
+  background: var(--accent-ink);
+}
+input[role="switch"]:disabled {
+  opacity: 0.5;
+}
+input[role="switch"]:focus-visible {
+  outline-offset: 2px;
+}
+#settings footer {
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 32px 12px;
+}
+/* The status line of Manage Icons, repeated here. A long one wraps beside the version. */
+#settingsStatus {
+  min-width: 0;
+  color: var(--ink);
+}
+#settingsVersion {
+  flex: none;
+  margin-left: auto;
 }
 .scroll {
   flex: 1;
@@ -671,9 +784,34 @@ footer {
   flex: none;
   color: var(--muted);
 }
+/* The Launcher's shortcut at the left, written out, and the Settings gear at the right, as in Manage Icons. The gear
+   is as tall as a line of the text, so the foot is no taller for it. placeFooter puts it beside a line of the
+   shortcut's text that leaves room for it. */
 #launcher footer {
   justify-content: flex-start;
   padding: 6px 0 0;
+  position: relative;
+}
+#launcherShortcut {
+  text-align: left;
+}
+#launcherSettings {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 20px;
+  height: 20px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  display: grid;
+  place-items: center;
+}
+/* In Manage Icons the version is at the left. The appearance button, BetterIcon's own icon and the Settings gear are
+   at the right, evenly spaced. */
+#version {
+  margin-right: auto;
 }
 .footer-link {
   font: inherit;
@@ -708,12 +846,18 @@ footer img {
   width: 28px;
   height: 28px;
 }
-#appearance svg {
+#appearance svg,
+.gear svg {
   width: 26px;
   height: 26px;
   stroke: var(--ink);
   stroke-width: 1.6;
   fill: none;
+}
+#launcherSettings svg {
+  width: 18px;
+  height: 18px;
+  stroke-width: 2;
 }
 #menu {
   position: fixed;

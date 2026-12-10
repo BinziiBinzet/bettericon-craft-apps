@@ -55,7 +55,8 @@
         <p id="empty" hidden></p>
         <div id="apps" class="grid" role="listbox" aria-label="Installed ArtCraft apps" tabindex="0"></div>
         <footer>
-          <button type="button" id="launcherShortcut" class="footer-link" aria-haspopup="dialog" aria-controls="hotkey" title="Change the keyboard shortcut that opens the launcher."></button>
+          <button type="button" id="launcherShortcut" class="footer-link" aria-haspopup="dialog" aria-controls="hotkey" title="Change the keyboard shortcut that opens the launcher."></button
+          ><button type="button" id="launcherSettings" class="gear" aria-label="Settings" title="Settings: the Launcher shortcut, refreshing your apps and icon packs, and more."><svg viewBox="0 0 24 24" aria-hidden="true"><path stroke-linejoin="round" d="M19.29 10.25L21.90 10.60L21.90 13.40L19.29 13.75L18.39 15.92L19.99 18.02L18.02 19.99L15.92 18.39L13.75 19.29L13.40 21.90L10.60 21.90L10.25 19.29L8.08 18.39L5.98 19.99L4.01 18.02L5.61 15.92L4.71 13.75L2.10 13.40L2.10 10.60L4.71 10.25L5.61 8.08L4.01 5.98L5.98 4.01L8.08 5.61L10.25 4.71L10.60 2.10L13.40 2.10L13.75 4.71L15.92 5.61L18.02 4.01L19.99 5.98L18.39 8.08Z"/><circle cx="12" cy="12" r="3"/></svg></button>
         </footer>
       </section>
       <section id="manage" role="tabpanel" aria-labelledby="manageTab" hidden>
@@ -96,7 +97,6 @@
             </div>
             <div class="display">
               <label class="check" title="Show each app's name under its icon in the Launcher."><input id="names" type="checkbox" />Show app names</label>
-              <label class="check" id="loginRow" title="Start BetterIcon in the menu bar when you log in." hidden><input id="openAtLogin" type="checkbox" />Open at login</label>
               <div class="sizing">
                 <label for="slider" title="How large the app icons are in the Launcher.">Launcher icon size</label
                 ><input id="slider" type="range" min="24" max="4096" step="1" title="Drag to change how large the app icons are in the Launcher." />
@@ -121,8 +121,66 @@
           </div>
         </div>
         <footer>
-          <a id="version" class="footer-link" title="Open the BetterIcon project on GitHub."></a><button id="brand" aria-label="BetterIcon app icon"><img alt="" /></button
-          ><button id="appearance" aria-label="Appearance"></button>
+          <a id="version" class="footer-link" title="Open the BetterIcon project on GitHub."></a><button id="appearance" aria-label="Appearance"></button
+          ><button id="brand" aria-label="BetterIcon app icon"><img alt="" /></button
+          ><button type="button" id="manageSettings" class="gear" aria-label="Settings" title="Settings: the Launcher shortcut, refreshing your apps and icon packs, and more."><svg viewBox="0 0 24 24" aria-hidden="true"><path stroke-linejoin="round" d="M19.29 10.25L21.90 10.60L21.90 13.40L19.29 13.75L18.39 15.92L19.99 18.02L18.02 19.99L15.92 18.39L13.75 19.29L13.40 21.90L10.60 21.90L10.25 19.29L8.08 18.39L5.98 19.99L4.01 18.02L5.61 15.92L4.71 13.75L2.10 13.40L2.10 10.60L4.71 10.25L5.61 8.08L4.01 5.98L5.98 4.01L8.08 5.61L10.25 4.71L10.60 2.10L13.40 2.10L13.75 4.71L15.92 5.61L18.02 4.01L19.99 5.98L18.39 8.08Z"/><circle cx="12" cy="12" r="3"/></svg></button>
+        </footer>
+      </section>
+      <!-- What the menu bar and tray menus held beyond opening, launching and leaving. The page takes the tabs' place at
+           the size of Manage Icons, and Back or Escape returns to the tab it was opened from. A row is there only while
+           it applies, and a group with no row is left out. -->
+      <section id="settings" aria-labelledby="settingsTitle" hidden>
+        <header>
+          <button type="button" id="settingsBack" title="Go back to the tab you came from. Escape does the same.">←&ensp;Back</button>
+          <h1 id="settingsTitle">Settings</h1>
+        </header>
+        <div class="scroll">
+          <div class="options">
+            <section id="generalSettings" aria-labelledby="generalTitle">
+              <h2 id="generalTitle">General</h2>
+              <div class="option" id="loginRow" title="Start BetterIcon in the menu bar when you log in." hidden>
+                <label for="openAtLogin"><span class="option-name">Open at login</span><span class="option-hint" id="loginHint"></span></label>
+                <input id="openAtLogin" type="checkbox" role="switch" aria-describedby="loginHint" />
+              </div>
+              <div class="option" id="shortcutRow" title="The keyboard shortcut that opens the Launcher from any app.">
+                <div><span class="option-name" id="shortcutName">Launcher shortcut</span><span class="option-hint" id="shortcutHint"></span></div>
+                <button type="button" id="shortcutChange" aria-label="Change the Launcher shortcut" aria-describedby="shortcutHint" aria-haspopup="dialog" aria-controls="hotkey" title="Change the keyboard shortcut that opens the Launcher.">Change…</button>
+              </div>
+            </section>
+            <section id="launcherSettingsGroup" aria-labelledby="launcherGroupTitle" hidden>
+              <h2 id="launcherGroupTitle">Launcher</h2>
+              <div class="option" id="devBuildsRow" title="Show the developer builds that ArtCraft Launcher installed among your apps in the Launcher.">
+                <label for="devBuilds"><span class="option-name">Show developer builds in the Launcher</span><span class="option-hint" id="devBuildsHint">The nightly versions that ArtCraft Launcher installed, among your apps.</span></label>
+                <input id="devBuilds" type="checkbox" role="switch" aria-describedby="devBuildsHint" />
+              </div>
+              <div class="option" id="devTagRow" title="Mark developer builds in the Launcher with a small dev tag on their icons.">
+                <label for="devTag"><span class="option-name">Show dev tag on developer builds</span><span class="option-hint" id="devTagHint">A small dev tag at the corner of their icons in the Launcher.</span></label>
+                <input id="devTag" type="checkbox" role="switch" aria-describedby="devTagHint" />
+              </div>
+            </section>
+            <section id="appsSettings" aria-labelledby="appsGroupTitle">
+              <h2 id="appsGroupTitle">Apps and icon packs</h2>
+              <div class="option" id="appsRow">
+                <div><span class="option-name" id="appsName">Installed apps</span><span class="option-hint" id="appsHint"></span></div>
+                <button type="button" id="refreshApps" aria-label="Refresh installed apps" aria-describedby="appsHint" title="Look again for installed ArtCraft apps.">Refresh</button>
+              </div>
+              <div class="option" id="folderRow" title="Also look for ArtCraft apps in a folder you choose." hidden>
+                <div><span class="option-name" id="folderName"></span><span class="option-hint" id="folderHint"></span></div>
+                <button type="button" id="addFolder" aria-describedby="folderHint">Add…</button>
+              </div>
+              <div class="option" id="packsRow">
+                <div><span class="option-name" id="packsName">Available icon packs</span><span class="option-hint" id="packsHint"></span></div>
+                <button type="button" id="settingsRefreshPacks" aria-label="Refresh available icon packs" aria-describedby="packsHint" title="Check for new icon packs and for updates to the packs you have.">Refresh</button>
+              </div>
+              <div class="option" id="builtInRow">
+                <div><span class="option-name" id="builtInName">Built-in packs</span><span class="option-hint" id="builtInHint">Bring back the published packs you took off the lists.</span></div>
+                <button type="button" id="restoreBuiltIn" aria-label="Restore built-in packs" aria-describedby="builtInHint" title="Bring back the published packs you removed.">Restore</button>
+              </div>
+            </section>
+          </div>
+        </div>
+        <footer>
+          <span id="settingsStatus" role="status"></span><a id="settingsVersion" class="footer-link" title="Open the BetterIcon project on GitHub."></a>
         </footer>
       </section>
       <div id="busy" role="status" hidden><span></span><progress></progress></div>

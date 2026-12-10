@@ -75,11 +75,16 @@ static partial class PackEditionTests
         Check(Object.Equals(active, combo.SelectedItem) && target.NeedsDownload && Cached(cache) == before,
             "Opening, hovering, arrowing across the list, canceling and programmatic selection never download a pack");
     }
-    static string MenuLabel(LauncherForm form, ThemeEntry pack)
+    // A row of the Settings page: its line of explanation, and its button.
+    static TableLayoutPanel SettingRow(LauncherForm form, string row)
     {
-        var menu = Field<ContextMenuStrip>(form, "trayMenu").Items.OfType<ToolStripMenuItem>().Single(i => i.Text == "Change icon theme");
-        return menu.DropDownItems.Cast<ToolStripMenuItem>().Single(i => i.Text.StartsWith(pack.DisplayName + " (")).Text;
+        // The page is built when it is first opened, or here.
+        typeof(LauncherForm).GetMethod("EnsureAppSettings", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, null);
+        return (TableLayoutPanel)form.Controls.Find(row, true).Single();
     }
+    static string SettingHint(LauncherForm form, string row) { return SettingRow(form, row).GetControlFromPosition(0, 1).Text; }
+    static Button SettingButton(LauncherForm form, string row) { return (Button)SettingRow(form, row).GetControlFromPosition(1, 0); }
+    static void Click(Control control) { typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(control, new object[] { EventArgs.Empty }); }
     // seen: the pack was shown before in this window, so its artwork comes from the thumbnail cache at once.
     static void SelectPack(Form form, string id, bool file, bool download, bool fails, bool seen = false)
     {
@@ -208,22 +213,21 @@ static partial class PackEditionTests
                 var cache = Path.Combine(state, "downloads");
                 int chosen = lean ? 1 : 0;
                 Check(Cached(cache) == chosen, "Listing the catalog downloads nothing but the pack that was chosen before");
-                Check(packs.All(t => t.ToString().EndsWith(!lean ? " (Included)" : t.Id == flat ? " (Downloaded)" : " (Download)") && MenuLabel(form, t) == t.ToString()), "Picker and tray labels identify each pack's availability at installation");
+                Check(packs.All(t => t.ToString().EndsWith(!lean ? " (Included)" : t.Id == flat ? " (Downloaded)" : " (Download)") ), "The picker's labels identify each pack's availability at installation");
                 if (lean) Browse(combo, Find(combo, third), cache);
                 Check(!Directory.Exists(Path.Combine(state, "pack-previews")), "Opening and quickly browsing the catalog fetched no previews");
                 HoverPack(combo, Find(combo, third), state, args[0], lean, true);
                 HoverPack(combo, Find(combo, flat), state, args[0], lean);
                 HoverRaces(form, Find(combo, third), Find(fileCombo, second), state, args[0], lean);
                 PersonalHover(form, state);
-                TrayHover(form, Find(combo, third));
                 Check(Cached(cache) == chosen, "Hover previews download no pack");
                 SelectPack(form, first, false, lean, false);
-                Check(MenuLabel(form, Find(combo, first)).EndsWith(lean ? " (Downloaded)" : " (Included)"), "The clicked pack has the correct local status in the tray");
+                Check(Find(combo, first).ToString().EndsWith(lean ? " (Downloaded)" : " (Included)"), "The clicked pack shows its local status in the list");
                 string fileStrip = HoverPack(fileCombo, Find(fileCombo, mixed), state, args[0], lean, false, mixed + "/FileTypes");
                 Check(fileStrip != null && fileStrip != HoverPack(combo, Find(combo, mixed), state, args[0], lean),
                     "The file type list previews a pack's file artwork, not its app icons");
                 SelectPack(form, mixed, true, lean, false);
-                Check(MenuLabel(form, Find(combo, mixed)).EndsWith(lean ? " (Downloaded)" : " (Included)") && !Find(combo, mixed).NeedsDownload, "Choosing a file pack updates its availability in the other menus");
+                Check(Find(combo, mixed).ToString().EndsWith(lean ? " (Downloaded)" : " (Included)") && !Find(combo, mixed).NeedsDownload, "Choosing a file pack updates its availability in the app pack list too");
                 SelectPack(form, second, true, lean, false);
                 Check(Find(fileCombo, second).ToString().EndsWith(lean ? " (Downloaded)" : " (Included)"), "A document pack shows its own availability once chosen");
                 Offline();
@@ -466,7 +470,8 @@ static partial class PackEditionTests
             var combo = Field<ComboBox>(form, "themes");
             var refresh = Field<Button>(form, "refreshPacksButton");
             const string refreshLabel = "Refresh available icon packs";
-            Func<ToolStripMenuItem> command = () => tray.Items.OfType<ToolStripMenuItem>().Single(i => i.Text == refreshLabel);
+            // The Settings page's Refresh for the available icon packs, where the tray menu's command went.
+            Func<Button> command = () => SettingButton(form, "AvailablePacksSetting");
             const string id = "Craft-Icons-Cryogenn/ArtCraft iconPackage - Dark";
             string snapshot = Path.Combine(state, "pack-catalog", "latest.tsv");
             int before = combo.Items.OfType<ThemeEntry>().Count(t => !t.IsDefault);
@@ -475,7 +480,7 @@ static partial class PackEditionTests
                 // The app list holds the 31 app packs. The packs with file type artwork only are in the other list.
                 Check(before >= 31 && Find(combo, id) != null, "The refreshed list survives an offline restart");
                 byte[] saved = File.ReadAllBytes(snapshot);
-                command().PerformClick();
+                Click(command());
                 Wait(() => !Field<bool>(form, "busy"));
                 Check(Field<Label>(form, "status").Text.Contains("Couldn't refresh") && saved.SequenceEqual(File.ReadAllBytes(snapshot)) &&
                     combo.Items.OfType<ThemeEntry>().Count(t => !t.IsDefault) == before, "An offline retry reports failure and retains the complete last-known list");
@@ -487,15 +492,15 @@ static partial class PackEditionTests
                     "The refresh button is visible directly to the right of the icon pack picker");
                 Check(refresh.AccessibleName == refreshLabel && Field<ToolTip>(form, "appearanceTips").GetToolTip(refresh) == "Check for new icon packs and for updates to the packs you have.",
                     "The icon-only refresh button has a descriptive hover tooltip and accessible name");
-                tray.Show(form, new Point(15, 15)); Application.DoEvents();
-                Check(command().Enabled, "The real tray context menu offers Refresh available icon packs");
-                tray.Close(); refresh.PerformClick();
+                Check(command().Enabled && command().Text == "Refresh" && !tray.Items.OfType<ToolStripMenuItem>().Any(i => i.Text == refreshLabel),
+                    "The Settings page offers Refresh for the available icon packs, and the tray menu no longer does");
+                refresh.PerformClick();
                 Check(Field<bool>(form, "busy") && !refresh.Enabled && !command().Enabled, "Both refresh controls are disabled while the status bar is checking");
                 Wait(() => !Field<bool>(form, "busy"));
                 int after = combo.Items.OfType<ThemeEntry>().Count(t => !t.IsDefault);
                 Check(refresh.Enabled && File.Exists(snapshot) && after >= 27 && after >= before && Find(combo, id) != null,
                     "The button reads the public catalog, refreshes the app dropdown (" + before + " to " + after + ") and is ready to use again. " + Field<Label>(form, "status").Text);
-                Check(MenuLabel(form, Find(combo, id)) == Find(combo, id).ToString(), "The tray theme menu shows the refreshed entry and its availability");
+                Check(SettingHint(form, "AvailablePacksSetting").StartsWith(Field<ThemeEntry[]>(form, "bundledThemes").Length + " packs in the list."), "The Settings page counts the refreshed list: " + SettingHint(form, "AvailablePacksSetting"));
                 var fileCombo = Field<ComboBox>(form, "fileThemes");
                 Check(fileCombo.Items.OfType<ThemeEntry>().Count(t => t.Pack == "Craft-Icons-Komplett") == 5 && fileCombo.Items.OfType<ThemeEntry>().All(t => t.HasFileIcons), "The file type dropdown lists the refreshed file type packs");
                 Check(!Directory.Exists(Path.Combine(state, "downloads")) && !Directory.Exists(Path.Combine(state, "pack-previews")), "Refreshing requests metadata without downloading packs or WebP artwork");

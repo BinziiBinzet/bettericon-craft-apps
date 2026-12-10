@@ -126,8 +126,8 @@ static class ShortcutScopeTests
                     ((TabControl)field("pages")).SelectedIndex = 1;
                     SelectScope(() => ((Button)field("apply")).PerformClick(), null);
                     SelectScope(() => ((Button)field("restore")).PerformClick(), null);
-                    SelectScope(() => ((ContextMenuStrip)field("trayMenu")).Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "Restore original icons...").PerformClick(), null);
-                    check(true, "Settings Apply, Settings Restore and tray Restore all open a fresh location prompt");
+                    check(!((ContextMenuStrip)field("trayMenu")).Items.OfType<ToolStripMenuItem>().Any(item => item.Text.StartsWith("Restore")),
+                        "Apply icons and Restore app defaults each open a fresh location prompt, and the tray menu no longer has a Restore of its own");
                     check(File.ReadAllBytes(preferencesPath).SequenceEqual(before) && !File.Exists(Path.Combine(state, "manifest.json")) && File.ReadAllBytes(photo).SequenceEqual(originalPhoto) && File.ReadAllBytes(film).SequenceEqual(originalFilm),
                         "Canceling either location prompt leaves preferences, shortcuts and backup state unchanged");
                     int applyReviews = 0;
@@ -619,12 +619,12 @@ static class ReapplyTests
             check(found && row.Visible && MenuItem(form, "SharedReapplyItem") != null && Events(d.State, "Elevation requested") == 0 &&
                 status.Text == "PhotoCraft was updated. Its shared shortcut needs administrator access to show your icon again.",
                 "Shared shortcuts that need administrator access show one action and nothing asks for elevation by itself");
-            bool offeredNot = MenuItem(form, "AutomaticSharedItem") == null;
+            bool offeredNot = SettingsPage.Find(form, "AutomaticSharedSetting") == null && MenuItem(form, "AutomaticSharedItem") == null;
             d.Fixture.SilentElevation = true; Call(form, "BuildTrayMenu");
-            ToolStripMenuItem automatic = MenuItem(form, "AutomaticSharedItem");
+            SettingsPage.Row automatic = SettingsPage.Find(form, "AutomaticSharedSetting");
             bool offered = automatic != null && automatic.Checked && automatic.Text == "Apply icons to shared shortcuts automatically";
             d.Fixture.SilentElevation = false; Call(form, "UpdateSharedActions"); Pump(0.3);
-            check(offeredNot && offered && MenuItem(form, "AutomaticSharedItem") == null && row.Visible, "The automatic shared option is offered only where Windows elevates without asking");
+            check(offeredNot && offered && SettingsPage.Find(form, "AutomaticSharedSetting") == null && row.Visible, "The automatic shared option is offered, on the Settings page, only where Windows elevates without asking");
             int asks = ExactEvents(d.State, "Elevation requested");
             MenuItem(form, "SharedReapplyItem").PerformClick();
             bool asked = WaitFor(() => ExactEvents(d.State, "Elevation requested") > asks && !Running(form), 20);
@@ -680,10 +680,8 @@ static class LoginItemTests
             return value == null ? "missing" : bytes != null ? BitConverter.ToString(bytes) : value.ToString();
         }));
     }
-    static ToolStripMenuItem LoginMenu(LauncherForm form)
-    {
-        return ((ContextMenuStrip)ReapplyTests.Field(form, "trayMenu")).Items.OfType<ToolStripMenuItem>().FirstOrDefault(item => item.Text == "Open at login");
-    }
+    // Open at login on the Settings page, or null where it is not offered.
+    static SettingsPage.Row LoginMenu(LauncherForm form) { return SettingsPage.Find(form, "OpenAtLoginSetting"); }
     static FixtureConfig Fixture(string root, string source, string name, JavaScriptSerializer json, string run, string approved, bool? installed)
     {
         string links = Path.Combine(root, name + "-links"), state = Path.Combine(root, name + "-state");
@@ -714,7 +712,7 @@ static class LoginItemTests
                 bool off = !LoginMenu(form).Checked;
                 using (RegistryKey state = Registry.CurrentUser.OpenSubKey(approved, true)) state.DeleteValue("BetterIcon", false);
                 ReapplyTests.Call(form, "BuildTrayMenu");
-                check(off && LoginMenu(form).Checked, "Open at login in the tray menu shows a choice made in Windows Startup apps");
+                check(off && LoginMenu(form).Checked, "Open at login on the Settings page shows a choice made in Windows Startup apps");
                 LoginMenu(form).PerformClick();
                 Label status = (Label)ReapplyTests.Field(form, "status");
                 turnedOff = Value(run, "BetterIcon") == null && Saved(installed, json).OpenAtLogin == false && status.Text == "BetterIcon won't open at login." && !LoginMenu(form).Checked;
@@ -995,8 +993,8 @@ static class ReapplyFixTests
         ReapplyTests.WithForm(source, e.Fixture, form => {
             Label status = (Label)Field(form, "status");
             bool refused = ReapplyTests.WaitFor(() => ReapplyTests.ExactEvents(e.State, "Elevation requested (automatic)") >= 1 && !ReapplyTests.Running(form), 90);
-            Try(check, "After Windows refuses the automatic shared pass, its menu item shows it off for this session", () => {
-                ToolStripMenuItem automatic = MenuItem(form, "AutomaticSharedItem");
+            Try(check, "After Windows refuses the automatic shared pass, its switch on the Settings page shows it off for this session", () => {
+                SettingsPage.Row automatic = SettingsPage.Find(form, "AutomaticSharedSetting");
                 bool told = status.Text == "Windows didn't let BetterIcon put the shared icons back by itself. Choose Apply your icons to shared shortcuts... to try again.";
                 bool shownOff = automatic != null && !automatic.Checked;
                 int asks = ReapplyTests.ExactEvents(e.State, "Elevation requested (automatic)");
@@ -1011,11 +1009,11 @@ static class ReapplyFixTests
             e.Fixture.ElevationProbe = "Locked";
             int automaticAsks = ReapplyTests.ExactEvents(e.State, "Elevation requested (automatic)");
             Try(check, "One click on the automatic shared option turns it back on", () => {
-                ToolStripMenuItem automatic = MenuItem(form, "AutomaticSharedItem");
+                SettingsPage.Row automatic = SettingsPage.Find(form, "AutomaticSharedSetting");
                 if (automatic == null) return false;
                 automatic.PerformClick();
                 Preferences saved = json.Deserialize<Preferences>(File.ReadAllText(preferences));
-                ToolStripMenuItem after = MenuItem(form, "AutomaticSharedItem");
+                SettingsPage.Row after = SettingsPage.Find(form, "AutomaticSharedSetting");
                 return saved.AutoReapplyShared == true && !(bool)Field(form, "autoSharedOff") && after != null && after.Checked;
             });
             Try(check, "Another BetterIcon operation holding the shared records does not turn the automatic option off", () => {
