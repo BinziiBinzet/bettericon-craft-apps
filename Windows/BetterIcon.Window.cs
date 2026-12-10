@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -9,6 +10,384 @@ namespace BetterIcon.Tray
 {
     public sealed partial class LauncherForm
     {
+        // ---- The Settings page ---------------------------------------------------------------------------------------
+        // What the tray menu used to hold beyond opening, launching and leaving, sorted into sections. The page takes the
+        // place of the two tabs in the same window, at the size of Manage Icons, whose page lies under it. Back, or Escape,
+        // returns to the tab it was opened from. A row is offered only while it applies, as its menu item was, and a
+        // section with no row on offer is hidden.
+        public static class SettingsTexts
+        {
+            public const string Title = "Settings", MenuItem = "Settings...", Back = "Back", BackTip = "Go back to the tab you came from. Escape does the same.";
+            public const string LinkTip = "Open at login, the Launcher shortcut, refreshing your apps and icon packs, and more.";
+            public const string General = "General", Launcher = "Launcher", Apps = "Apps and icon packs", Shared = "Shared shortcuts", Downloads = "Downloads";
+            public const string Login = "Open at login", LoginHint = "Start BetterIcon in the tray when you sign in to Windows.";
+            public const string Hotkey = "Launcher shortcut", HotkeyButton = "Change...", HotkeyOff = "The shortcut is turned off.";
+            public const string HotkeyOn = "{0} opens the Launcher at your cursor.", HotkeyTaken = "{0} is not available: another app may hold it. Choose another combination.";
+            public const string DevBuildsHint = "The nightly versions ArtCraft Launcher installed, in the Launcher and in the tray menu's launch list.";
+            public const string DevTagHint = "A small dev tag at the corner of their icons in the Launcher.";
+            public const string InstalledApps = "Installed apps", AppsLooking = "Looking for your ArtCraft apps...", AppsOne = "1 app found.", AppsMany = "{0} apps found.";
+            public const string AppsAfter = " Refresh after you install or remove an ArtCraft app.";
+            public const string Packs = "Available icon packs", PacksOne = "1 pack in the list.", PacksMany = "{0} packs in the list.";
+            public const string PacksAfter = " Check for new packs and for updates to the ones you have.", PacksWaitingOne = " 1 new or updated pack is waiting.", PacksWaitingMany = " {0} new or updated packs are waiting.";
+            public const string Refresh = "Refresh";
+            public const string BuiltIn = "Built-in packs", BuiltInHint = "Bring back the published packs you took off the lists.", BuiltInButton = "Restore";
+            public const string BuiltInNone = "Every built-in pack is already on the lists.", BuiltInOne = "1 built-in pack is back on the lists.", BuiltInMany = "{0} built-in packs are back on the lists.";
+            public const string AutomaticHint = "After an app update, without asking each time. On this PC Windows gives administrator access without a prompt.";
+            public const string SharedOne = "1 shared shortcut waits for your icons", SharedMany = "{0} shared shortcuts wait for your icons", SharedButton = "Apply...";
+            public const string SharedHint = "Shared shortcuts need administrator access, so Windows asks before they change.";
+            public const string WebP = "WebP support", WebPHint = "Some icons are drawn in WebP, which this PC cannot read yet.", WebPButton = "Install...";
+            public const string Setup = "Chosen in Setup", SetupHint = "Some of what you chose in Setup is still to download.", SetupButton = "Download";
+        }
+        sealed class SettingRow { public TableLayoutPanel Section, Panel; public Label Title, Hint; public Control Control; public bool Offered = true; }
+        readonly TableLayoutPanel appSettingsView = new TableLayoutPanel(), appSettingsContent = new TableLayoutPanel();
+        readonly Panel appSettingsScroll = new Panel();
+        readonly Button appSettingsBack = new Button();
+        readonly Label appSettingsStatus = new Label();
+        readonly Button launcherSettings = new Button(), manageSettings = new Button();
+        readonly LinkLabel appSettingsVersion = new LinkLabel();
+        readonly ToggleSwitch loginSwitch = new ToggleSwitch(), devBuildsSwitch = new ToggleSwitch(), devTagSwitch = new ToggleSwitch(), autoSharedSwitch = new ToggleSwitch();
+        readonly Button hotkeySetting = new Button(), refreshAppsSetting = new Button(), refreshPacksSetting = new Button(), builtInPacksSetting = new Button(),
+            sharedShortcutsSetting = new Button(), webpSetting = new Button(), setupDownloadsSetting = new Button();
+        readonly Dictionary<string, SettingRow> appSettingsRows = new Dictionary<string, SettingRow>(StringComparer.Ordinal);
+        // The tab Back returns to. Null while the page is closed.
+        TabPage appSettingsReturn;
+        bool AppSettingsOpen { get { return appSettingsReturn != null; } }
+        bool appSettingsBuilt;
+        // While the page is being built: its tables, each of which is laid out once at the end.
+        List<Control> appSettingsPending;
+        T Pending<T>(T table) where T : Control { table.SuspendLayout(); appSettingsPending.Add(table); return table; }
+
+        TableLayoutPanel AppSettingsSection(string name, string title)
+        {
+            TableLayoutPanel section = Pending(SettingsTable(1)); section.Name = name; section.BackColor = Color.White;
+            section.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            section.Padding = new Padding(16, 14, 16, 2); section.Margin = new Padding(0, 0, 0, 14);
+            SettingsRow(section, new Label { Text = title, AutoSize = true, UseMnemonic = false, Font = new Font(Font, FontStyle.Bold), Margin = new Padding(0, 0, 0, 12) });
+            SettingsRow(appSettingsContent, section);
+            return section;
+        }
+        // One setting: what it is and a line about it on the left, its switch or button on the right.
+        SettingRow AddSetting(TableLayoutPanel section, string name, string title, string hint, Control control)
+        {
+            TableLayoutPanel panel = Pending(SettingsTable(2)); panel.Name = name; panel.Margin = new Padding(0, 0, 0, 14);
+            panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); panel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            panel.RowCount = 2; panel.RowStyles.Add(new RowStyle(SizeType.AutoSize)); panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            Label titleLabel = new Label { Text = title, AutoSize = true, Dock = DockStyle.Fill, UseMnemonic = false, Margin = new Padding(0, 0, 0, 2) };
+            Label hintLabel = new Label { Text = hint, AutoSize = true, Dock = DockStyle.Fill, UseMnemonic = false, Tag = "SecondaryText", Margin = Padding.Empty };
+            panel.Controls.Add(titleLabel, 0, 0); panel.Controls.Add(hintLabel, 0, 1);
+            control.Anchor = AnchorStyles.Right; control.AccessibleName = title; control.AccessibleDescription = hint;
+            panel.Controls.Add(control, 1, 0); panel.SetRowSpan(control, 2);
+            appearanceTips.SetToolTip(control, hint);
+            SettingsRow(section, panel);
+            SettingRow row = new SettingRow { Section = section, Panel = panel, Title = titleLabel, Hint = hintLabel, Control = control };
+            appSettingsRows[name] = row;
+            return row;
+        }
+        static Button SettingButton(Button button, string name, string text)
+        {
+            button.Name = name; button.Text = text; button.UseMnemonic = false;
+            button.AutoSize = true; button.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            button.MinimumSize = new Size(110, 32); button.Padding = new Padding(10, 3, 10, 3); button.Margin = new Padding(12, 0, 0, 0);
+            return button;
+        }
+        void BuildAppSettings()
+        {
+            appSettingsPending = new List<Control>();
+            Pending(appSettingsView); Pending(appSettingsScroll); Pending(appSettingsContent);
+            appSettingsView.Name = "AppSettingsView"; appSettingsView.Dock = DockStyle.Fill; appSettingsView.Margin = Padding.Empty; appSettingsView.Visible = false;
+            appSettingsView.ColumnCount = 1; appSettingsView.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            appSettingsView.RowCount = 3;
+            appSettingsView.RowStyles.Add(new RowStyle(SizeType.AutoSize)); appSettingsView.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); appSettingsView.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            // The window's corners are round: the header and the footer keep clear of them.
+            TableLayoutPanel header = Pending(SettingsTable(2)); header.Name = "AppSettingsHeader"; header.Padding = new Padding(28, 18, 28, 8);
+            header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize)); header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            appSettingsBack.Name = "AppSettingsBack"; appSettingsBack.Text = "\u2190  " + SettingsTexts.Back; appSettingsBack.UseMnemonic = false;
+            appSettingsBack.AutoSize = true; appSettingsBack.AutoSizeMode = AutoSizeMode.GrowAndShrink; appSettingsBack.MinimumSize = new Size(0, 32);
+            appSettingsBack.Padding = new Padding(10, 3, 10, 3); appSettingsBack.Margin = new Padding(0, 0, 16, 0); appSettingsBack.Anchor = AnchorStyles.Left;
+            appSettingsBack.AccessibleName = SettingsTexts.Back; appSettingsBack.AccessibleDescription = SettingsTexts.BackTip;
+            appearanceTips.SetToolTip(appSettingsBack, SettingsTexts.BackTip);
+            appSettingsBack.Click += delegate { CloseAppSettings(); };
+            Label title = new Label { Name = "AppSettingsTitle", Text = SettingsTexts.Title, AutoSize = true, UseMnemonic = false, Anchor = AnchorStyles.Left,
+                Font = new Font(Font.FontFamily, Font.Size + 3F, FontStyle.Bold), Margin = Padding.Empty };
+            header.Controls.Add(appSettingsBack, 0, 0); header.Controls.Add(title, 1, 0);
+            appSettingsView.Controls.Add(header, 0, 0);
+
+            appSettingsScroll.Name = "AppSettingsScroll"; appSettingsScroll.Dock = DockStyle.Fill; appSettingsScroll.AutoScroll = true; appSettingsScroll.Margin = Padding.Empty;
+            appSettingsContent.Name = "AppSettingsContent"; appSettingsContent.Dock = DockStyle.Top; appSettingsContent.AutoSize = true; appSettingsContent.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            appSettingsContent.ColumnCount = 1; appSettingsContent.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            appSettingsContent.Padding = new Padding(32, 8, 32, 8); appSettingsContent.Margin = Padding.Empty;
+            appSettingsScroll.Controls.Add(appSettingsContent); appSettingsView.Controls.Add(appSettingsScroll, 0, 1);
+
+            TableLayoutPanel general = AppSettingsSection("GeneralSettingsSection", SettingsTexts.General);
+            loginSwitch.Name = "OpenAtLoginSwitch";
+            AddSetting(general, "OpenAtLoginSetting", SettingsTexts.Login, SettingsTexts.LoginHint, loginSwitch);
+            AddSetting(general, "LauncherShortcutSetting", SettingsTexts.Hotkey, SettingsTexts.HotkeyOff, SettingButton(hotkeySetting, "LauncherShortcutButton", SettingsTexts.HotkeyButton));
+            appearanceTips.SetToolTip(hotkeySetting, "Change the keyboard shortcut that opens the Launcher.");
+            loginSwitch.Click += delegate { if (!busy) ToggleOpenAtLogin(); };
+            hotkeySetting.Click += delegate { ChangeHotkey(); };
+
+            TableLayoutPanel launcher = AppSettingsSection("LauncherSettingsSection", SettingsTexts.Launcher);
+            devBuildsSwitch.Name = "DeveloperBuildsSwitch"; devTagSwitch.Name = "DevTagSwitch";
+            AddSetting(launcher, "DeveloperBuildsSetting", DevBuildsItem, SettingsTexts.DevBuildsHint, devBuildsSwitch);
+            AddSetting(launcher, "DevTagSetting", DevTagItem, SettingsTexts.DevTagHint, devTagSwitch);
+            devBuildsSwitch.Click += delegate { if (!busy) ToggleDeveloperBuilds(); };
+            devTagSwitch.Click += delegate { if (!busy && preferences.ShowDeveloperBuilds) ToggleDevTag(); };
+
+            TableLayoutPanel packs = AppSettingsSection("AppsAndPacksSettingsSection", SettingsTexts.Apps);
+            AddSetting(packs, "InstalledAppsSetting", SettingsTexts.InstalledApps, SettingsTexts.AppsLooking, SettingButton(refreshAppsSetting, "RefreshAppsButton", SettingsTexts.Refresh));
+            AddSetting(packs, "AvailablePacksSetting", SettingsTexts.Packs, SettingsTexts.PacksAfter.Trim(), SettingButton(refreshPacksSetting, "RefreshPacksButton", SettingsTexts.Refresh));
+            AddSetting(packs, "BuiltInPacksSetting", SettingsTexts.BuiltIn, SettingsTexts.BuiltInHint, SettingButton(builtInPacksSetting, "BuiltInPacksButton", SettingsTexts.BuiltInButton));
+            appearanceTips.SetToolTip(refreshAppsSetting, "Look again for installed ArtCraft apps and their shortcuts."); appearanceTips.SetToolTip(refreshPacksSetting, Tips.Refresh);
+            refreshAppsSetting.Click += async delegate { await RefreshInstalledApps(); };
+            refreshPacksSetting.Click += async delegate { await ReadCatalog(true); await RestoreChosenPacks(); };
+            builtInPacksSetting.Click += delegate {
+                if (busy) return;
+                try {
+                    // The lists are on Manage Icons, under this page: the status line says what came back.
+                    int listed = library.VisibleThemes(bundledThemes).Length;
+                    library.RestoreBundled(); ReloadLibrary(null);
+                    int back = library.VisibleThemes(bundledThemes).Length - listed;
+                    status.Text = back <= 0 ? SettingsTexts.BuiltInNone : back == 1 ? SettingsTexts.BuiltInOne : String.Format(SettingsTexts.BuiltInMany, back);
+                }
+                catch (Exception error) { Report(error); }
+            };
+
+            TableLayoutPanel shared = AppSettingsSection("SharedShortcutsSettingsSection", SettingsTexts.Shared);
+            autoSharedSwitch.Name = "AutomaticSharedSwitch";
+            AddSetting(shared, "AutomaticSharedSetting", ReapplyTexts.Automatic, SettingsTexts.AutomaticHint, autoSharedSwitch);
+            AddSetting(shared, "SharedShortcutsSetting", SettingsTexts.SharedOne, SettingsTexts.SharedHint, SettingButton(sharedShortcutsSetting, "SharedShortcutsButton", SettingsTexts.SharedButton));
+            appearanceTips.SetToolTip(sharedShortcutsSetting, ReapplyTexts.SharedActionTip);
+            autoSharedSwitch.Click += delegate { if (!busy) ToggleAutomaticShared(); };
+            sharedShortcutsSetting.Click += async delegate { await ReapplySharedIcons(false); };
+
+            TableLayoutPanel downloads = AppSettingsSection("DownloadsSettingsSection", SettingsTexts.Downloads);
+            AddSetting(downloads, "WebPSupportSetting", SettingsTexts.WebP, SettingsTexts.WebPHint, SettingButton(webpSetting, "WebPSupportButton", SettingsTexts.WebPButton));
+            AddSetting(downloads, "SetupDownloadsSetting", SettingsTexts.Setup, SettingsTexts.SetupHint, SettingButton(setupDownloadsSetting, "SetupDownloadsButton", SettingsTexts.SetupButton));
+            appearanceTips.SetToolTip(webpSetting, DownloadTexts.WebPActionTip); appearanceTips.SetToolTip(setupDownloadsSetting, DownloadTexts.SetupRetryTip);
+            // Both go on in Manage Icons, as from the tray menu before: its status line names what loads again, and a download
+            // from Setup shows its progress there with Stop beside it.
+            webpSetting.Click += async delegate { ShowSettings(); await InstallWebPSupport(false); };
+            setupDownloadsSetting.Click += async delegate { ShowSettings(); await ProcessSetupDownloads(true); };
+
+            // The status line of Manage Icons, which this page covers, is repeated here.
+            TableLayoutPanel footer = Pending(SettingsTable(2)); footer.Name = "AppSettingsFooter"; footer.Padding = new Padding(28, 6, 28, 12);
+            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            appSettingsStatus.Name = "AppSettingsStatus"; appSettingsStatus.AutoSize = false; appSettingsStatus.Height = Font.Height + 10; appSettingsStatus.Dock = DockStyle.Fill;
+            appSettingsStatus.AutoEllipsis = true; appSettingsStatus.UseMnemonic = false; appSettingsStatus.TextAlign = ContentAlignment.MiddleLeft;
+            appSettingsStatus.Margin = new Padding(0, 0, 12, 0); appSettingsStatus.AccessibleName = "Status"; appSettingsStatus.Text = status.Text;
+            status.TextChanged += delegate { appSettingsStatus.Text = status.Text; };
+            appSettingsVersion.Name = "AppSettingsVersion"; appSettingsVersion.Text = appVersion.Text;
+            ConfigureFooterLink(appSettingsVersion, "Open the BetterIcon project on GitHub.");
+            appSettingsVersion.Anchor = AnchorStyles.Right; appSettingsVersion.Margin = Padding.Empty;
+            appSettingsVersion.LinkClicked += delegate {
+                try { using (System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo((string)appVersion.Links[0].LinkData) { UseShellExecute = true })) { } }
+                catch (System.ComponentModel.Win32Exception error) { Report(error); }
+            };
+            footer.Controls.Add(appSettingsStatus, 0, 0); footer.Controls.Add(appSettingsVersion, 1, 0);
+            appSettingsView.Controls.Add(footer, 0, 2);
+
+            // Each table is laid out once, the inner ones first.
+            for (int index = appSettingsPending.Count - 1; index >= 0; index--) appSettingsPending[index].ResumeLayout(true);
+            appSettingsPending = null;
+            // Right in front of the tabs, and behind the loading bar that lies over them.
+            Controls.Add(appSettingsView); Controls.SetChildIndex(appSettingsView, Controls.GetChildIndex(pages));
+            if (appearancePalette != null) AppAppearance.Apply(appSettingsView, appearancePalette);
+            UpdateAppSettings();
+        }
+        // The buttons that open the page, at the lower right of each tab: a gear drawn like the theme glyphs beside it.
+        void BuildSettingsLinks()
+        {
+            foreach (Button button in new[] { launcherSettings, manageSettings }) {
+                button.FlatStyle = FlatStyle.Flat; button.FlatAppearance.BorderSize = 0;
+                button.ImageAlign = ContentAlignment.MiddleCenter; button.Text = ""; button.UseMnemonic = false;
+                button.Padding = Padding.Empty;
+                button.AccessibleName = SettingsTexts.Title; button.AccessibleDescription = SettingsTexts.LinkTip;
+                appearanceTips.SetToolTip(button, SettingsTexts.Title + ": " + SettingsTexts.LinkTip);
+                button.Click += delegate { ShowAppSettings(); };
+            }
+            launcherSettings.Name = "LauncherSettingsButton"; manageSettings.Name = "ManageSettingsButton";
+            manageSettings.Size = new Size(44, 44);
+        }
+        // The gears take the theme's text color. The one in Manage Icons is as large as the glyphs beside it, and the
+        // Launcher's as tall as a line of its foot.
+        void UpdateSettingsGlyphs()
+        {
+            if (appearancePalette == null) return;
+            foreach (Button button in new[] { manageSettings, launcherSettings }) {
+                Image old = button.Image;
+                button.Image = AppSettingsGlyph(appearancePalette.Text, button == manageSettings ? 32 : Math.Max(12, launcherSettings.Height - 2));
+                if (old != null) old.Dispose();
+            }
+        }
+        // The page is built when it is first opened or first asked about. Built with the window, it took about 0.2 s of
+        // every start on the test PC, and 40 ms more to keep up to date until the window showed.
+        void EnsureAppSettings()
+        {
+            if (appSettingsBuilt || IsDisposed || Disposing) return;
+            appSettingsBuilt = true;
+            BuildAppSettings();
+        }
+        // From either tab's link, or from the tray menu.
+        void ShowAppSettings()
+        {
+            if (busy || hotkey == null) return;
+            if (!Enabled) { ActivateDialog(); return; }
+            if (AppSettingsOpen) { Activate(); return; }
+            EnsureAppSettings();
+            // The window takes the size of Manage Icons, whose page lies under this one. A hidden window opens at that
+            // size at once, and Back then shows the Launcher, as Open BetterIcon does.
+            TabPage from = Visible ? pages.SelectedTab : launcherPage;
+            if (Visible) pages.SelectedTab = settingsPage;
+            else {
+                Rectangle work = Screen.FromPoint(trayAnchor ?? Cursor.Position).WorkingArea;
+                ShowPopup(trayAnchor ?? new Point(work.Right, work.Bottom), false, false, settingsPage);
+            }
+            appSettingsReturn = from;
+            UpdateAppSettings();
+            appSettingsScroll.AutoScrollPosition = Point.Empty;
+            appSettingsView.Visible = true; pages.Visible = false;
+            appSettingsBack.Focus();
+            TraceFixture("Settings opened");
+        }
+        // back false leaves the tabs as they are: the window is hiding, or something else chooses the tab.
+        void CloseAppSettings(bool back = true)
+        {
+            if (!AppSettingsOpen) return;
+            TabPage tab = appSettingsReturn;
+            appSettingsReturn = null;
+            pages.Visible = true; appSettingsView.Visible = false;
+            if (!back) return;
+            if (tab != null) pages.SelectedTab = tab;
+            if (pages.SelectedTab == launcherPage) apps.Focus(); else themes.Focus();
+            TraceFixture("Settings closed");
+        }
+        void OfferSetting(string name, bool offered)
+        {
+            SettingRow row = appSettingsRows[name];
+            row.Offered = offered; row.Panel.Visible = offered;
+        }
+        // A row's texts, also as assistive technology reads them from its switch or button. Null leaves one as it is.
+        // A switch's tooltip is its row's line of explanation; a button's says what the button does.
+        void DescribeSetting(string name, string title, string hint)
+        {
+            SettingRow row = appSettingsRows[name];
+            if (title != null && row.Title.Text != title) { row.Title.Text = title; row.Control.AccessibleName = title; }
+            if (hint == null || row.Hint.Text == hint) return;
+            row.Hint.Text = hint; row.Control.AccessibleDescription = hint;
+            if (row.Control is ToggleSwitch) appearanceTips.SetToolTip(row.Control, hint);
+        }
+        // For the checks: whether the page offers a row now. A hidden window reports every control as not visible.
+        bool AppSettingOffered(string name)
+        {
+            EnsureAppSettings();
+            SettingRow row;
+            return appSettingsRows.TryGetValue(name, out row) && row.Offered;
+        }
+        // The page follows what it shows: called whenever the tray menu is built, which is whenever any of it changes.
+        // Nothing to do until the page exists; building it ends with a call here.
+        void UpdateAppSettings()
+        {
+            if (!appSettingsBuilt || appSettingsPending != null || IsDisposed || Disposing) return;
+            bool idle = !busy, login = loginItem != null && loginItem.Available, atLogin = false;
+            if (login) { try { atLogin = loginItem.IsEnabled(); } catch (Exception) { atLogin = false; } }
+            appSettingsView.SuspendLayout();
+            try {
+                OfferSetting("OpenAtLoginSetting", login);
+                loginSwitch.Checked = atLogin; loginSwitch.Enabled = idle;
+                bool registered = hotkey != null && hotkey.IsRegistered;
+                DescribeSetting("LauncherShortcutSetting", null, !preferences.Hotkey.Enabled ? SettingsTexts.HotkeyOff
+                    : String.Format(registered ? SettingsTexts.HotkeyOn : SettingsTexts.HotkeyTaken, preferences.Hotkey));
+                hotkeySetting.Enabled = idle && hotkey != null;
+
+                // Offered while a developer build is installed, as in the tray menu before.
+                bool builds = developerBuilds.Length > 0;
+                OfferSetting("DeveloperBuildsSetting", builds); OfferSetting("DevTagSetting", builds);
+                devBuildsSwitch.Checked = preferences.ShowDeveloperBuilds; devBuildsSwitch.Enabled = idle;
+                devTagSwitch.Checked = preferences.ShowDevTag; devTagSwitch.Enabled = idle && preferences.ShowDeveloperBuilds;
+
+                int found = catalog == null ? 0 : catalog.Apps.Select(app => app.Application).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+                DescribeSetting("InstalledAppsSetting", null, catalog == null ? SettingsTexts.AppsLooking
+                    : (found == 1 ? SettingsTexts.AppsOne : String.Format(SettingsTexts.AppsMany, found)) + SettingsTexts.AppsAfter);
+                int listed = bundledThemes.Length, waiting = packUpdateCheck == null ? 0 : packUpdateCheck.Count;
+                DescribeSetting("AvailablePacksSetting", null, (listed == 1 ? SettingsTexts.PacksOne : String.Format(SettingsTexts.PacksMany, listed)) +
+                    (waiting == 0 ? SettingsTexts.PacksAfter : waiting == 1 ? SettingsTexts.PacksWaitingOne : String.Format(SettingsTexts.PacksWaitingMany, waiting)));
+                refreshAppsSetting.Enabled = refreshPacksSetting.Enabled = builtInPacksSetting.Enabled = idle;
+
+                // The automatic choice exists only where Windows elevates without asking, and nothing waits while it is on.
+                bool automatic = AutomaticSharedReapply(false);
+                OfferSetting("AutomaticSharedSetting", WindowsElevatesWithoutAsking(false));
+                autoSharedSwitch.Checked = automatic; autoSharedSwitch.Enabled = idle;
+                DescribeSetting("AutomaticSharedSetting", null, autoSharedOff && (preferences.AutoReapplyShared ?? true) ? ReapplyTexts.AutomaticPaused : SettingsTexts.AutomaticHint);
+                OfferSetting("SharedShortcutsSetting", pendingShared.Length > 0 && !automatic);
+                DescribeSetting("SharedShortcutsSetting", pendingShared.Length == 1 ? SettingsTexts.SharedOne : String.Format(SettingsTexts.SharedMany, pendingShared.Length), null);
+                sharedShortcutsSetting.Enabled = idle && !sharedRunning;
+
+                OfferSetting("WebPSupportSetting", webpOffered); webpSetting.Enabled = idle && !webpInstalling;
+                OfferSetting("SetupDownloadsSetting", setupOffered); setupDownloadsSetting.Enabled = !setupDownloading;
+
+                foreach (IGrouping<TableLayoutPanel, SettingRow> section in appSettingsRows.Values.GroupBy(row => row.Section)) section.Key.Visible = section.Any(row => row.Offered);
+            }
+            finally { appSettingsView.ResumeLayout(true); }
+        }
+
+        // ---- The Launcher's foot --------------------------------------------------------------------------------
+        readonly Panel launcherFooter = new Panel();
+        bool placingLauncherFooter;
+        static int LineWidth(string text, Font font) { return TextRenderer.MeasureText(text, font, Size.Empty, TextFormatFlags.NoPrefix).Width; }
+        // The lines a label's text takes at a width, as Windows breaks it: between words.
+        static List<string> WrappedLines(string text, Font font, int width)
+        {
+            List<string> lines = new List<string>();
+            string line = "";
+            foreach (string word in text.Split(' ')) {
+                string longer = line.Length == 0 ? word : line + " " + word;
+                if (line.Length > 0 && LineWidth(longer, font) > width) { lines.Add(line); line = word; }
+                else line = longer;
+            }
+            lines.Add(line);
+            return lines;
+        }
+        // The shortcut link on the left, written out as it always was, and the Settings gear on the right, as in Manage
+        // Icons. The gear is as tall as one line of the text, so the foot is no taller for it. In a narrow window the
+        // text wraps over the whole width, in as many lines as before the gear was there, and the gear takes the room
+        // its last line leaves at the right, or else its first line. Only when neither leaves room is the text made
+        // narrower, which can cost a line. The smallest window shows one row of icons above a text of two lines.
+        void PlaceLauncherFooter()
+        {
+            if (placingLauncherFooter || launcherFooter.ClientSize.Width <= 0) return;
+            placingLauncherFooter = true;
+            try {
+                const int top = 6, gap = 12, close = 4;
+                int width = launcherFooter.ClientSize.Width, linkTop;
+                Font font = launcherShortcut.Font;
+                launcherShortcut.MaximumSize = Size.Empty;
+                Size text = launcherShortcut.GetPreferredSize(Size.Empty);
+                Size link = new Size(text.Height, text.Height);
+                if (launcherSettings.Size != link) { launcherSettings.Size = link; UpdateSettingsGlyphs(); }
+                if (text.Width + gap + link.Width <= width) linkTop = top + Math.Max(0, (text.Height - link.Height) / 2);
+                else {
+                    launcherShortcut.MaximumSize = new Size(width, 0);
+                    text = launcherShortcut.GetPreferredSize(Size.Empty);
+                    List<string> lines = WrappedLines(launcherShortcut.Text, font, width);
+                    // Only where the text breaks as worked out here, which its height shows.
+                    bool known = lines.Count == Math.Max(1, (int)Math.Round((double)text.Height / font.Height));
+                    if (known && LineWidth(lines[lines.Count - 1], font) + close + link.Width <= width) linkTop = top + Math.Max(0, text.Height - link.Height);
+                    else if (known && LineWidth(lines[0], font) + close + link.Width <= width) linkTop = top;
+                    else {
+                        launcherShortcut.MaximumSize = new Size(Math.Max(1, width - gap - link.Width), 0);
+                        text = launcherShortcut.GetPreferredSize(Size.Empty);
+                        linkTop = top + Math.Max(0, text.Height - link.Height);
+                    }
+                }
+                // Lifting a limit does not resize a label: it takes its size when it is given its bounds.
+                launcherShortcut.Bounds = new Rectangle(new Point(0, top), text);
+                launcherSettings.Location = new Point(Math.Max(0, width - link.Width), linkTop);
+                launcherFooter.Height = top + Math.Max(text.Height, link.Height);
+            }
+            finally { placingLauncherFooter = false; }
+        }
+        // ---- The window's round corners and its edges ------------------------------------------------------------
         const int WindowCornerRadius = 32;
         readonly Dictionary<Control, ResizeHitWindow> resizeWindows = new Dictionary<Control, ResizeHitWindow>();
         bool roundedWindowReady, outlinedSquare;

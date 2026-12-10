@@ -48,14 +48,9 @@ static class DevBuildTests
         ContextMenuStrip menu = (ContextMenuStrip)Field(form, "trayMenu");
         return menu.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "Launch an ArtCraft app").DropDownItems.OfType<ToolStripMenuItem>().Select(item => item.Text).ToArray();
     }
-    static ToolStripMenuItem BuildsItem(LauncherForm form)
-    {
-        return ((ContextMenuStrip)Field(form, "trayMenu")).Items.OfType<ToolStripMenuItem>().FirstOrDefault(item => item.Name == "DevBuildsItem");
-    }
-    static ToolStripMenuItem TagItem(LauncherForm form)
-    {
-        return ((ContextMenuStrip)Field(form, "trayMenu")).Items.OfType<ToolStripMenuItem>().FirstOrDefault(item => item.Name == "DevTagItem");
-    }
+    // The two switches of the Settings page, or null while it does not offer them.
+    static SettingsPage.Row BuildsItem(LauncherForm form) { return SettingsPage.Find(form, "DeveloperBuildsSetting"); }
+    static SettingsPage.Row TagItem(LauncherForm form) { return SettingsPage.Find(form, "DevTagSetting"); }
     static Bitmap Paint(ListView grid)
     {
         Bitmap frame = new Bitmap(grid.Width, grid.Height);
@@ -214,9 +209,9 @@ static class DevBuildTests
                         using (Bitmap on = Paint(grid)) {
                             int filled = Count(on, pill, color => color.ToArgb() == fill.ToArgb());
                             check(filled * 3 > pill.Width * pill.Height && filled < pill.Width * pill.Height, "The pill is drawn in the app's accent color with its label over it");
-                            ToolStripMenuItem item = TagItem(form);
+                            SettingsPage.Row item = TagItem(form);
                             check(item != null && item.Checked && item.Text == "Show dev tag on developer builds" && !String.IsNullOrEmpty(item.ToolTipText),
-                                "With a developer build installed, the tray menu offers the dev tag, checked");
+                                "With a developer build installed, the Settings page offers the dev tag, turned on");
                             check(LaunchMenu(form).SequenceEqual(Names(grid)), "The tray's launch menu lists the developer builds as the Launcher does");
                             item.PerformClick();
                             using (Bitmap off = Paint(grid)) {
@@ -227,17 +222,16 @@ static class DevBuildTests
                         }
                         Preferences saved = json.Deserialize<Preferences>(File.ReadAllText(preferencesPath));
                         check(!saved.ShowDevTag && saved.Theme == "Craft-Icons-Zach/HyGel" && saved.IconSize == 64 && !TagItem(form).Checked && status.Text == "Developer builds show no dev tag.",
-                            "The choice is saved with the other preferences, and the menu shows it");
+                            "The choice is saved with the other preferences, and the switch shows it");
                         TagItem(form).PerformClick();
                         saved = json.Deserialize<Preferences>(File.ReadAllText(preferencesPath));
                         check(saved.ShowDevTag && TagItem(form).Checked && !((Rectangle)Call(grid, "DevTagBounds", dev)).IsEmpty && status.Text == "Developer builds show the dev tag.", "Turning it on again brings the pill back");
                         // Developer builds can leave the Launcher and the launch menu altogether.
                         string[] withBuilds = Names(grid);
-                        ToolStripItemCollection trayItems = ((ContextMenuStrip)Field(form, "trayMenu")).Items;
-                        ToolStripMenuItem buildsItem = BuildsItem(form);
+                        SettingsPage.Row buildsItem = BuildsItem(form);
                         check(buildsItem != null && buildsItem.Checked && buildsItem.Text == "Show developer builds in the Launcher" && !String.IsNullOrEmpty(buildsItem.ToolTipText) &&
-                            new Preferences().ShowDeveloperBuilds && read.ShowDeveloperBuilds && trayItems.IndexOf(buildsItem) + 1 == trayItems.IndexOf(TagItem(form)),
-                            "The tray menu also offers to show developer builds in the Launcher, checked, right above the dev tag, also for preferences saved before it existed");
+                            new Preferences().ShowDeveloperBuilds && read.ShowDeveloperBuilds && SettingsPage.Above(buildsItem, TagItem(form)),
+                            "The Settings page also offers to show developer builds in the Launcher, turned on, right above the dev tag, also for preferences saved before it existed");
                         buildsItem.PerformClick();
                         saved = json.Deserialize<Preferences>(File.ReadAllText(preferencesPath));
                         check(Names(grid).SequenceEqual(new[] { "PhotoCraft" }) && LaunchMenu(form).SequenceEqual(new[] { "PhotoCraft" }) && !saved.ShowDeveloperBuilds && saved.ShowDevTag &&
@@ -283,7 +277,7 @@ static class DevBuildTests
                         ContextMenuStrip menu = (ContextMenuStrip)Field(form, "trayMenu");
                         Call(menu, "OnOpening", new System.ComponentModel.CancelEventArgs());
                         check(Names(grid).SequenceEqual(new[] { "PhotoCraft" }) && LaunchMenu(form).SequenceEqual(new[] { "PhotoCraft" }) && TagItem(form) == null && BuildsItem(form) == null,
-                            "Opening the tray menu does too, and with no developer build left the menu no longer offers the two developer build items");
+                            "Opening the tray menu does too, and with no developer build left the Settings page no longer offers the two developer build switches");
                         Preferences saved = json.Deserialize<Preferences>(File.ReadAllText(preferencesPath));
                         check(saved.ShowDevTag, "The saved choice stays for the next developer build");
                         timer.Stop(); stop.Set();

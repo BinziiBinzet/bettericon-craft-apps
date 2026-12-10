@@ -717,30 +717,16 @@ import WebKit
             })()
             """)
         try check(lists as? Bool == true, "the file type list holds the nineteen file type packs and the original file icons")
-        var trayImage = false
-        var traySize = NSSize.zero
-        var flatItems = 0, fileItems = 0
+        // The menu bar menu, captured instead of shown: opening, launching, Settings and leaving.
+        var menuTitles = [String](), untippedItems = [String]()
         host.statusMenu { menu, _ in
-            guard let themes = menu.item(withTitle: "Change icon theme")?.submenu,
-                  let row = themes.items.first(where: { ($0.representedObject as? Pack)?.name == "Mascots" }),
-                  let preview = themes.delegate as? TrayPackPreview else { return }
-            flatItems = themes.items.filter { $0.title.hasPrefix("Modern Flat") }.count
-            fileItems = themes.items.filter { $0.title.contains("Komplett") }.count
-            preview.menu(themes, willHighlight: row)
-            let until = Date().addingTimeInterval(15)
-            while Date() < until && !trayImage {
-                RunLoop.current.run(until: Date().addingTimeInterval(0.05))
-                if let panel = NSApp.windows.first(where: { $0.identifier?.rawValue == "BetterIconPackPreview" && $0.isVisible }) {
-                    trayImage = true
-                    traySize = panel.frame.size
-                }
-            }
-            preview.menuDidClose(themes)
+            menuTitles = menu.items.map { $0.isSeparatorItem ? "-" : $0.title }
+            untippedItems = menu.items.filter { !$0.isSeparatorItem && ($0.toolTip ?? "").isEmpty }.map(\.title)
         }
-        try check(flatItems == 1 && fileItems == 0, "one Modern Flat menu bar choice, and no file type pack among the app icon themes")
-        try check(trayImage, "menu bar pack hover displays a non-activating preview")
-        try check(traySize == NSSize(width: 250, height: 250),
-                  "the menu bar preview of an app pack is its 240 by 240 square, in a panel of that size: \(traySize)")
+        try check(
+            menuTitles == ["Open BetterIcon", "Launch an ArtCraft app", "Manage Icons…", "Settings…", "-", "Exit BetterIcon"]
+                && untippedItems.isEmpty,
+            "the menu bar menu holds opening, launching, Manage Icons, Settings and Exit, each with a tip: \(menuTitles) \(untippedItems)")
         let footerStyle = """
             ['fontFamily','fontSize','fontWeight','lineHeight','color'].every(
               key => getComputedStyle(el('launcherShortcut'))[key] === getComputedStyle(el('version'))[key])
@@ -779,17 +765,24 @@ import WebKit
         try check(packsBeforeCheck == packsAfterCheck && selectionsBeforeCheck == [host.prefs.selected, host.prefs.fileSelected] &&
                   acquired() == 1,
                   "startup pack checks preserve the displayed catalog and pack choices without downloading artwork")
-        host.statusMenu { menu, _ in
-            let i = menu.indexOfItem(withTitle: "Refresh available icon packs")
-            if i >= 0 { menu.performActionForItem(at: i) }
-        }
+        // The Settings page's row for the available packs, with the page opened by the gear in Manage Icons.
+        _ = try await js("el('manageTab').click(); true")
+        try await until("page==='manage' && document.body.dataset.page==='manage'")
+        _ = try await js("el('manageSettings').click(); true")
+        try await until("document.body.dataset.page==='settings'")
+        _ = try await js("el('settingsRefreshPacks').click(); true")
         try await until("model.status==='Available icon packs refreshed.' && !working")
+        let toldOnPage = try await js("""
+            document.body.dataset.page === 'settings' && el('settingsStatus').textContent === 'Available icon packs refreshed.'
+            """)
+        _ = try await js("el('settingsBack').click(); true")
+        try await until("document.body.dataset.page==='manage'")
         let badgeCleared = try await js("""
             model.packUpdateCount === 0 && !el('refreshPacks').classList.contains('has-pack-updates') &&
                 !el('refreshPacks').hasAttribute('aria-describedby')
             """)
         try check(badgeCleared as? Bool == true, "successful manual refresh clears both the dot and its description")
-        try check(acquired() == 1, "native tray refresh fetches metadata only")
+        try check(acquired() == 1 && toldOnPage as? Bool == true, "the Settings page's refresh fetches metadata only and tells on the page")
         try await until("page==='manage'")
         let refreshLayout = try await js("""
             (() => {
@@ -987,11 +980,10 @@ import WebKit
         guard let cardboard = listed.first(where: { $0.id == "Craft-Icons-Zach/Cardboard" && !$0.icons.isEmpty }) else {
             throw Problem("Cardboard artwork is missing after selection")
         }
-        func refreshApps() {
-            host.statusMenu { menu, _ in
-                let i = menu.indexOfItem(withTitle: "Refresh installed apps")
-                if i >= 0 { menu.performActionForItem(at: i) }
-            }
+        func refreshApps() async throws {
+            try await until("!working")
+            let before = try await js("(() => { const g = viewGeneration; el('refreshApps').click(); return g; })()") as? Int ?? 0
+            try await until("viewGeneration > \(before) && !working")
         }
         for restore in [false, true] {
             // The command line applies with the same store and record as the Apply button.
@@ -1003,7 +995,7 @@ import WebKit
                 if restore { $0.defaultPaths.formUnion(result.defaults) } else { $0.defaultPaths.subtract(result.changed) }
                 $0.noteApplied(plan, result, pack: cardboard)
             }
-            refreshApps()
+            try await refreshApps()
             try await until("!working && " + (restore ? browsing : adopted))
             try check(true, restore
                 ? "restoring every default returns the Launcher to the original icons"
@@ -2772,17 +2764,188 @@ import WebKit
     }
     /// The saved choice about opening at login.
     static func loginChoice(_ install: Installation) -> Bool? { Choices.load(install.state)?.openAtLogin }
-    /// The Open at Login item of the menu bar icon's menu as it is built now, and whether it is checked. With `choose`,
-    /// it is also chosen.
-    @MainActor static func loginMenu(_ host: Application, choose: Bool = false) -> (found: Bool, on: Bool) {
-        var seen = (found: false, on: false)
+    /// Choose an item of the menu bar icon's menu, as it is built now. False when the menu has no such item to choose.
+    @MainActor static func chooseMenu(_ host: Application, _ title: String) -> Bool {
+        var chosen = false
         host.statusMenu { menu, _ in
-            let index = menu.indexOfItem(withTitle: "Open at Login")
-            guard index >= 0, let entry = menu.item(at: index) else { return }
-            seen = (true, entry.state == .on)
-            if choose { menu.performActionForItem(at: index) }
+            let index = menu.indexOfItem(withTitle: title)
+            guard index >= 0, menu.item(at: index)?.isEnabled == true else { return }
+            chosen = true
+            menu.performActionForItem(at: index)
         }
-        return seen
+        return chosen
+    }
+    /// The Settings page, opened from the menu bar icon's menu.
+    @MainActor static func openSettings(_ host: Application) async -> Bool {
+        guard chooseMenu(host, "Settings…") else { return false }
+        return await jsUntil(host, "document.body.dataset.page === 'settings'", 10)
+    }
+    /// The Open at login switch of the Settings page, opened from the menu bar icon's menu, which is when BetterIcon looks
+    /// at the login item again: whether the page has the switch, and whether it is on. With `choose` it is also clicked,
+    /// and the answer waits until BetterIcon has taken the click.
+    @MainActor static func loginSwitch(_ host: Application, choose: Bool = false) async -> (found: Bool, on: Bool) {
+        _ = await openSettings(host)
+        let seen = await js(host, """
+            model.loginItem === undefined || el('loginRow').hidden ? 'none' : el('openAtLogin').checked ? 'on' : 'off'
+            """) as? String ?? "none"
+        if choose && seen != "none" {
+            let before = await js(host, "(() => { const g = viewGeneration; el('openAtLogin').click(); return g; })()") as? Int ?? 0
+            _ = await jsUntil(host, "viewGeneration > \(before)", 10)
+        }
+        return (seen != "none", seen == "on")
+    }
+    /// The Settings page holds what the menu bar menu held beyond opening, launching and leaving. It takes the tabs' place
+    /// at the size of Manage Icons, from the menu or the gear at the lower right of either tab, and Back or Escape returns
+    /// to the tab it was opened from.
+    @MainActor static func settingsChecks(resources: URL, root: URL) async throws {
+        let icon = resources.appendingPathComponent("BetterIcon.icns")
+        let user = root.appendingPathComponent("Applications"), all = root.appendingPathComponent("Shared")
+        for folder in [user, all] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        _ = try fixtureApp(all, "FilmCraft", id: "local.bettericon.settings.film", icon: icon)
+        _ = try fixtureApp(user, "GridCraft", id: "local.bettericon.settings.grid", icon: icon)
+        let install = try Installation(resources: resources, fixture: root)
+        let host = try startHost(install, login: FakeLoginItem())
+        let ready = await settled(host)
+        func at(_ page: String, _ seconds: Double = 10) async -> Bool {
+            await jsUntil(host, "document.body.dataset.page === '\(page)'", seconds)
+        }
+        func sized(_ tab: PopupTab) -> Bool { host.window.minSize == tab.minimum }
+        let escape = "document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true})); true"
+        let opened = await openSettings(host)
+        let over = await js(host, """
+            getComputedStyle(document.querySelector('nav')).display === 'none' && !el('settings').hidden && el('manage').hidden
+              && el('launcher').hidden && el('settingsTitle').textContent === 'Settings' && document.activeElement === el('settingsBack')
+              && !el('loginRow').hidden && el('openAtLogin').getAttribute('role') === 'switch' && !el('shortcutRow').hidden
+              && !el('appsRow').hidden && !el('packsRow').hidden && !el('builtInRow').hidden && el('folderRow').hidden
+              && el('launcherSettingsGroup').hidden && el('settingsVersion').textContent === el('version').textContent
+            """) as? Bool == true
+        try check(
+            ready && opened && over && sized(.manage),
+            "the menu's Settings item opens the Settings page in place of the tabs, at the size of Manage Icons: \(host.window.frame.size)")
+        _ = await js(host, "el('settingsBack').click(); true")
+        let backToLauncher = await jsUntil(host, """
+            document.body.dataset.page === 'launcher' && el('settings').hidden && !el('launcher').hidden
+              && getComputedStyle(document.querySelector('nav')).display !== 'none'
+            """, 10)
+        try check(
+            backToLauncher && sized(.launcher),
+            "Back returns to the Launcher at its size when the page was opened while the window was closed: \(host.window.frame.size)")
+        _ = await js(host, "el('launcherSettings').click(); true")
+        let byGear = await at("settings") && sized(.manage)
+        _ = await js(host, escape)
+        let escaped = await at("launcher") && sized(.launcher)
+        try check(byGear && escaped, "the Launcher's gear opens the Settings page, and Escape returns to the Launcher")
+        _ = await js(host, "el('manageTab').click(); true")
+        let atManage = await at("manage")
+        let frame = host.window.frame
+        _ = await js(host, "el('manageSettings').click(); true")
+        let overManage = await at("settings") && host.window.frame == frame
+        _ = await js(host, "el('settingsBack').click(); true")
+        let backToManage = await jsUntil(host, "document.body.dataset.page === 'manage' && document.activeElement === el('packs')", 10)
+        try check(
+            atManage && overManage && backToManage && host.window.frame == frame,
+            "the gear in Manage Icons opens the page without moving or resizing the window, and Back returns to Manage Icons")
+        let manageFoot = await js(host, """
+            (() => {
+              const r = (id) => el(id).getBoundingClientRect(), foot = el('version').parentElement.getBoundingClientRect();
+              const v = r('version'), a = r('appearance'), b = r('brand'), g = r('manageSettings');
+              return v.left - foot.left < 30 && v.right < a.left && a.right <= b.left && b.right <= g.left
+                && Math.abs((b.left - a.left) - (g.left - b.left)) < 1 && a.width === b.width && b.width === g.width
+                && foot.right - g.right < 30 && el('manageSettings').querySelector('svg') !== null
+                && el('manageSettings').getAttribute('aria-label') === 'Settings' && el('manageSettings').title.startsWith('Settings: ')
+                && el('manageSettings').textContent.trim() === '';
+            })()
+            """) as? Bool == true
+        try check(
+            manageFoot,
+            "Manage Icons has the version at the left and the appearance button, BetterIcon's icon and the gear at the right, evenly spaced")
+        _ = await js(host, "el('launcherTab').click(); true")
+        let atLauncher = await at("launcher")
+        let launcherFoot = await js(host, """
+            (() => {
+              const r = (id) => el(id).getBoundingClientRect(), s = r('launcherShortcut'), g = r('launcherSettings'), grid = r('apps');
+              const foot = el('launcherShortcut').parentElement.getBoundingClientRect();
+              return el('launcherShortcut').textContent === 'Launcher shortcut · ' + model.shortcut && Math.abs(s.left - grid.left) < 1
+                && s.top >= grid.bottom && Math.abs(g.right - foot.right) < 1 && g.left > s.right && g.top >= grid.bottom
+                && g.bottom <= innerHeight && Math.abs(g.bottom - s.bottom) <= 2 && el('launcherSettings').querySelector('svg') !== null
+                && el('launcherSettings').getAttribute('aria-label') === 'Settings' && el('launcherSettings').textContent.trim() === '';
+            })()
+            """) as? Bool == true
+        try check(
+            atLauncher && launcherFoot,
+            "the Launcher writes its shortcut out at the lower left and has the Settings gear at the lower right")
+        _ = await js(host, "el('launcherSettings').click(); true")
+        let onPage = await at("settings")
+        let told = await js(host, """
+            (() => {
+              const s = model.shortcut;
+              const want = s === 'Disabled' ? 'The shortcut is turned off.'
+                : s.endsWith(' (unavailable)') ? s.slice(0, -14) + ' is not available right now. Change it to see why, or to choose another combination.'
+                : s + ' opens the Launcher.';
+              return el('shortcutName').textContent === 'Launcher shortcut' && el('shortcutHint').textContent === want
+                && el('shortcutChange').textContent === 'Change…';
+            })()
+            """) as? Bool == true
+        _ = await js(host, "el('shortcutChange').click(); true")
+        let editing = await jsUntil(host, "el('hotkey').open", 10)
+        _ = await js(host, "el('hotkey').close(); true")
+        let closed = await jsUntil(host, "!el('hotkey').open && document.body.dataset.page === 'settings'", 10)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        try check(onPage && told && editing && closed, "the Settings page tells the shortcut, and Change opens the shortcut editor")
+        await refreshApps(host)
+        let count = await js(host, "model.settings.apps") as? Int ?? -1
+        let said = count == 1 ? "1 ArtCraft app found." : "\(count) ArtCraft apps found."
+        let hint = (count == 1 ? "1 app found." : "\(count) apps found.") + " Refresh after you install or remove an ArtCraft app."
+        let refreshed = await js(host, """
+            el('settingsStatus').textContent === '\(said)' && el('appsHint').textContent === '\(hint)'
+              && model.apps.filter(a => !a.dev).length === \(count) && document.body.dataset.page === 'settings'
+            """) as? Bool == true
+        try check(count == 2 && refreshed, "Refresh on the installed apps row looks again and tells how many apps there are: \(count)")
+        let before = await js(host, "(() => { const g = viewGeneration; el('restoreBuiltIn').click(); return g; })()") as? Int ?? 0
+        let restored = await jsUntil(host, """
+            viewGeneration > \(before) && el('settingsStatus').textContent === 'Built-in packs restored.'
+              && document.body.dataset.page === 'settings'
+            """, 10)
+        let packsTold = await js(host, """
+            model.settings.packs === model.packs.filter(p => !p.default).length
+              && el('packsHint').textContent.startsWith((model.settings.packs === 1 ? '1 pack' : model.settings.packs + ' packs') + ' in the list. ')
+            """) as? Bool == true
+        try check(
+            restored && packsTold,
+            "Restore brings the built-in packs back and tells on the page, and the packs row counts the packs in the lists")
+        let waits = await js(host, """
+            (() => { busy('Working…'); const inert = el('settings').inert; busy(''); return inert && !el('settings').inert; })()
+            """) as? Bool == true
+        host.window.orderOut(nil)
+        host.show()
+        let closedByShow = await jsUntil(host, "document.body.dataset.page === 'launcher' && el('settings').hidden", 10)
+        try check(waits && closedByShow, "the page waits while an operation runs, and is closed when the window opens again")
+        _ = await js(host, "el('launcherSettings').click(); true")
+        let first = await at("settings")
+        let again = chooseMenu(host, "Settings…")
+        try await Task.sleep(nanoseconds: 300_000_000)
+        _ = await js(host, "el('settingsBack').click(); true")
+        let kept = await at("launcher")
+        try check(first && again && kept, "choosing Settings in the menu again keeps the tab that Back returns to")
+        host.window.setFrame(NSRect(origin: host.window.frame.origin, size: PopupTab.launcher.minimum), display: true)
+        let small = await jsUntil(host, "innerWidth <= 301 && innerHeight <= 241", 10)
+        let fits = await js(host, """
+            (() => {
+              showShortcut('Ctrl+Alt+Shift+A (unavailable)');
+              const r = (id) => el(id).getBoundingClientRect(), s = r('launcherShortcut'), g = r('launcherSettings'), grid = r('apps');
+              const foot = el('launcherShortcut').parentElement.getBoundingClientRect(), range = document.createRange();
+              range.selectNodeContents(el('launcherShortcut'));
+              const lines = [...range.getClientRects()].filter((line) => line.width > 0);
+              const beside = lines.filter((line) => line.bottom > g.top + 1 && line.top < g.bottom - 1);
+              const ok = Math.abs(g.right - foot.right) < 1 && g.bottom <= innerHeight && g.top >= grid.bottom - 1 && s.left >= 0
+                && s.right <= innerWidth && s.bottom <= innerHeight && grid.bottom <= s.top + 1 && beside.length > 0
+                && beside.every((line) => line.right + 4 <= g.left);
+              showShortcut(model.shortcut);
+              return ok;
+            })()
+            """) as? Bool == true
+        try check(small && fits, "the smallest Launcher keeps the gear inside, beside a line of the shortcut's text")
+        retire([host])
     }
     /// An Apple event that opens or reopens an app, with an optional keyAEPropData value such as a login item launch.
     static func launchEvent(reopen: Bool = false, as property: OSType? = nil) -> NSAppleEventDescriptor {
@@ -2807,40 +2970,42 @@ import WebKit
             ready && item.registrations == 1 && item.state == .enabled && loginChoice(first) == true
                 && plain.loginItem == nil,
             "the first start of this version opens BetterIcon at login once and saves that choice, and a fixture installation never uses the system's login items")
-        let menuOn = loginMenu(host)
-        let boxOn = await jsUntil(host, "!el('loginRow').hidden && el('openAtLogin').checked", 10)
+        let switchOn = await loginSwitch(host)
+        let rowOn = await jsUntil(host, """
+            !el('loginRow').hidden && el('openAtLogin').checked && el('openAtLogin').getAttribute('role') === 'switch'
+              && el('settings').contains(el('loginRow')) && !el('manage').contains(el('openAtLogin'))
+              && el('loginHint').textContent.length > 0
+            """, 10)
         item.state = .requiresApproval
-        let menuWaiting = loginMenu(host)
-        host.show()
-        let boxWaiting = await jsUntil(host, "!el('loginRow').hidden && !el('openAtLogin').checked", 10)
+        let switchWaiting = await loginSwitch(host)
+        let rowWaiting = await jsUntil(host, "!el('loginRow').hidden && !el('openAtLogin').checked", 10)
         item.state = .enabled
-        let menuBack = loginMenu(host)
+        let switchBack = await loginSwitch(host)
+        var loginItems = [String]()
+        host.statusMenu { menu, _ in loginItems = menu.items.map(\.title).filter { $0.localizedCaseInsensitiveContains("login") } }
         try check(
-            menuOn == (true, true) && boxOn && menuWaiting == (true, false) && boxWaiting && menuBack == (true, true)
-                && item.registrations == 1,
-            "the Open at Login menu item and the box in Manage Icons are checked only while macOS really opens BetterIcon at login")
-        _ = loginMenu(host, choose: true)
+            switchOn == (true, true) && rowOn && switchWaiting == (true, false) && rowWaiting && switchBack == (true, true)
+                && item.registrations == 1 && loginItems.isEmpty,
+            "the Open at login switch, on the Settings page and no longer in the menu or in Manage Icons, is on only while macOS really opens BetterIcon at login")
+        _ = await loginSwitch(host, choose: true)
         let turnedOff = item.unregistrations == 1 && item.state == .off && loginChoice(first) == false
         let saidOff = await statusUntil(host, "BetterIcon no longer opens at login.", 10)
-        _ = loginMenu(host, choose: true)
+        let saidOnPage = await js(host, """
+            document.body.dataset.page === 'settings' && el('settingsStatus').textContent === el('status').textContent
+              && !el('openAtLogin').checked
+            """) as? Bool == true
+        _ = await loginSwitch(host, choose: true)
         let turnedOn = item.registrations == 2 && item.state == .enabled && loginChoice(first) == true
+        let shownOn = await loginSwitch(host)
         try check(
-            turnedOff && saidOff && turnedOn && loginMenu(host) == (true, true),
-            "choosing Open at Login in the menu turns it off, which unregisters it and saves off, and choosing it again registers it and saves on")
-        _ = await js(host, "el('openAtLogin').click(); true")
-        let boxOff = await waitUntil(10) { item.state == .off && loginChoice(first) == false }
-        let unchecked = await jsUntil(host, "!el('openAtLogin').checked", 10)
-        _ = await js(host, "el('openAtLogin').click(); true")
-        let boxBack = await waitUntil(10) { item.state == .enabled && loginChoice(first) == true }
-        try check(
-            boxOff && unchecked && boxBack && item.unregistrations == 2 && item.registrations == 3,
-            "the Open at login box in Manage Icons turns it off and on")
+            turnedOff && saidOff && saidOnPage && turnedOn && shownOn == (true, true),
+            "the switch turns it off, which unregisters it, saves off and tells on the page, and turns it on again, which registers it and saves on")
         // Turned off in BetterIcon, then BetterIcon starts again.
-        _ = loginMenu(host, choose: true)
+        _ = await loginSwitch(host, choose: true)
         let again = FakeLoginItem()
         let restarted = try startHost(first, login: again)
         let restartReady = await settled(restarted)
-        let restartedMenu = loginMenu(restarted)
+        let restartedMenu = await loginSwitch(restarted)
         try check(
             restartReady && item.state == .off && loginChoice(first) == false && again.registrations == 0
                 && restartedMenu == (true, false),
@@ -2852,7 +3017,7 @@ import WebKit
         let noticed = try startHost(settings, login: removed)
         let noticedReady = await settled(noticed)
         noticed.show()
-        let menuRemoved = loginMenu(noticed)
+        let menuRemoved = await loginSwitch(noticed)
         let later = FakeLoginItem()
         let third = try startHost(settings, login: later)
         let thirdReady = await settled(third)
@@ -2861,7 +3026,7 @@ import WebKit
         let liveHost = try startHost(live, login: liveItem)
         let liveReady = await settled(liveHost)
         liveItem.state = .off
-        let liveMenu = loginMenu(liveHost)
+        let liveMenu = await loginSwitch(liveHost)
         try check(
             noticedReady && thirdReady && liveReady && removed.registrations == 0 && later.registrations == 0
                 && loginChoice(settings) == false && menuRemoved == (true, false) && liveItem.registrations == 1
@@ -2874,7 +3039,7 @@ import WebKit
         let asked = try startHost(approval, login: asking)
         let askedReady = await settled(asked)
         let told = await statusUntil(asked, "allow it in System Settings > General > Login Items", 10)
-        let menuAsked = loginMenu(asked)
+        let menuAsked = await loginSwitch(asked)
         let pending = FakeLoginItem()
         pending.state = .requiresApproval
         let next = try startHost(approval, login: pending)
@@ -2889,9 +3054,10 @@ import WebKit
         let twelve = try startHost(emptyFixture(resources, root, "twelve"), login: nil)
         let twelveReady = await settled(twelve)
         let noBox = await jsUntil(twelve, "el('loginRow').hidden && model.loginItem === undefined", 10)
+        let noSwitch = await loginSwitch(twelve), stillThere = await loginSwitch(host)
         try check(
-            twelveReady && noBox && loginMenu(twelve) == (false, false) && loginMenu(host).found,
-            "where macOS has no Open at Login option the menu item and the box are left out, and nothing is registered")
+            twelveReady && noBox && noSwitch == (false, false) && stillThere.found,
+            "where macOS has no Open at Login option the Settings page leaves the switch out, and nothing is registered")
         // Opened from the disk image, then from the Applications folder.
         let image = try emptyFixture(resources, root, "disk-image")
         let mounted = FakeLoginItem()
@@ -2899,7 +3065,7 @@ import WebKit
         let fromImage = try startHost(image, login: mounted)
         let imageReady = await settled(fromImage)
         let unset = loginChoice(image) == nil && mounted.registrations == 0
-        _ = loginMenu(fromImage, choose: true)
+        _ = await loginSwitch(fromImage, choose: true)
         let explained = await statusUntil(fromImage, "drag it into your Applications folder", 10)
         let installed = FakeLoginItem()
         let moved = try startHost(image, login: installed)
@@ -3597,62 +3763,68 @@ import WebKit
             """)
         let noMenu = await js(host, "el('menu').hidden && selected.apps === 'dev:photocraft'") as? Bool
         try check(noMenu == true, "a developer build's tile has no icon menu: BetterIcon never gives a developer build an icon")
-        // The menu bar menu, captured instead of shown.
-        func menuItems() -> (launch: [NSMenuItem], tag: NSMenuItem?) {
+        // The menu bar menu's launch list, captured instead of shown. The two developer build choices are switches on the
+        // Settings page: whether each is on, and whether the dev tag can be chosen.
+        func launchItems() -> [NSMenuItem] {
             var shown: NSMenu?
             host.statusMenu { menu, _ in shown = menu }
-            let launch = shown?.items.first { $0.title == "Launch an ArtCraft app" }?.submenu?.items ?? []
-            return (launch, shown?.items.first { $0.title == "Show dev tag on developer builds" })
+            return shown?.items.first { $0.title == "Launch an ArtCraft app" }?.submenu?.items ?? []
         }
         func choose(_ item: NSMenuItem?) { if let item, let action = item.action { NSApp.sendAction(action, to: item.target, from: item) } }
-        var menu = menuItems()
+        func devSwitches() async -> String {
+            await js(host, """
+                el('launcherSettingsGroup').hidden ? 'none' : [el('devBuilds').checked, el('devTag').checked, el('devTag').disabled].join()
+                """) as? String ?? "?"
+        }
+        func flip(_ id: String) async {
+            let before = await js(host, "(() => { const g = viewGeneration; el('\(id)').click(); return g; })()") as? Int ?? 0
+            _ = await jsUntil(host, "viewGeneration > \(before)", 10)
+        }
+        var launch = launchItems()
+        let offered = await devSwitches()
         try check(
-            menu.launch.map(\.title) == ["FilmCraft Nightly", "PhotoCraft (shared)", "PhotoCraft Nightly", "SpindleCraft Nightly"]
-                && menu.tag?.state == .on && menu.tag?.toolTip?.isEmpty == false
-                && menu.launch[2].toolTip == "Open this developer build, version \(photoVersion).",
-            "the menu bar's launch menu lists the developer builds as the Launcher does, and the menu offers the dev tag, checked")
-        choose(menu.tag)
+            launch.map(\.title) == ["FilmCraft Nightly", "PhotoCraft (shared)", "PhotoCraft Nightly", "SpindleCraft Nightly"]
+                && offered == "true,true,false" && launch[2].toolTip == "Open this developer build, version \(photoVersion).",
+            "the menu bar's launch menu lists the developer builds as the Launcher does, and the Settings page offers the dev tag switch, on: \(offered)")
+        await flip("devTag")
         let hidden = await jsUntil(host, "document.body.classList.contains('noDevTag') && [...document.querySelectorAll('.devTag')].every(p => getComputedStyle(p).display === 'none')", 10)
         let offStatus = await statusText(host)
         try check(
             hidden && storedPrefs(install)?.devTag == false && host.prefs.appliedPack == pack.id
                 && offStatus == "Developer builds show no dev tag.",
-            "turning the dev tag off in the menu hides the pill and is saved with the other preferences")
-        menu = menuItems()
-        let unchecked = menu.tag?.state == .off
-        choose(menu.tag)
+            "turning the dev tag off on the Settings page hides the pill and is saved with the other preferences")
+        let unchecked = await devSwitches() == "true,false,false"
+        await flip("devTag")
         let back = await jsUntil(host, "!document.body.classList.contains('noDevTag')", 10)
         let onStatus = await statusText(host)
         try check(
             unchecked && back && storedPrefs(install)?.devTag == true && onStatus == "Developer builds show the dev tag.",
-            "the menu shows the choice, and turning it on again brings the pill back")
+            "the switch shows the choice, and turning it on again brings the pill back")
         // Developer builds can leave the Launcher and the launch menu altogether.
-        func shownItem() -> NSMenuItem? {
-            var captured: NSMenu?
-            host.statusMenu { menu, _ in captured = menu }
-            return captured?.items.first { $0.title == "Show developer builds in the Launcher" }
-        }
-        let shownFirst = shownItem()
+        let shownFirst = await devSwitches()
+        var devItems = [String]()
+        host.statusMenu { menu, _ in devItems = menu.items.map(\.title).filter { $0.localizedCaseInsensitiveContains("developer") } }
         try check(
-            shownFirst?.state == .on && shownFirst?.toolTip?.isEmpty == false && menuItems().tag?.isEnabled == true,
-            "the menu also offers to show developer builds in the Launcher, checked")
-        choose(shownFirst)
+            shownFirst == "true,true,false" && devItems.isEmpty,
+            "the Settings page also offers to show developer builds in the Launcher, on, and the menu has no developer build item")
+        await flip("devBuilds")
         let devGone = await jsUntil(host, "model.apps.every(a => !a.dev)", 10)
         let hiddenStatus = await statusText(host)
-        menu = menuItems()
+        launch = launchItems()
+        let whileHidden = await devSwitches()
         try check(
             devGone && storedPrefs(install)?.devBuilds == false && hiddenStatus == "Developer builds are hidden from the Launcher."
-                && menu.launch.map(\.title) == ["PhotoCraft (shared)"] && menu.tag?.isEnabled == false
-                && shownItem()?.state == .off && host.devBuilds.count == 3,
-            "turning it off takes the developer builds out of the Launcher and the launch menu and is saved, and the dev tag cannot be chosen meanwhile")
-        choose(shownItem())
+                && launch.map(\.title) == ["PhotoCraft (shared)"] && whileHidden == "false,true,true" && host.devBuilds.count == 3,
+            "turning it off takes the developer builds out of the Launcher and the launch menu and is saved, and the dev tag cannot be chosen meanwhile: \(whileHidden)")
+        await flip("devBuilds")
         let devBack = await jsUntil(host, "model.apps.filter(a => a.dev).length === 3", 10)
         let shownStatus = await statusText(host)
-        menu = menuItems()
+        launch = launchItems()
+        let backOn = await devSwitches()
         try check(
             devBack && storedPrefs(install)?.devBuilds == true && shownStatus == "Developer builds are shown in the Launcher."
-                && menu.launch.map(\.title) == ["FilmCraft Nightly", "PhotoCraft (shared)", "PhotoCraft Nightly", "SpindleCraft Nightly"]
-                && menu.tag?.isEnabled == true,
+                && launch.map(\.title) == ["FilmCraft Nightly", "PhotoCraft (shared)", "PhotoCraft Nightly", "SpindleCraft Nightly"]
+                && backOn == "true,true,false",
             "turning it on again brings the developer builds back where they were")
         func listing() -> [String] {
             (fm.enumerator(atPath: builds.path)?.allObjects as? [String] ?? []).sorted()
@@ -3665,7 +3837,7 @@ import WebKit
             started && windowHidden && opened.first?.opened.path == nightlyApp.path
                 && opened.first?.arguments == profile + [builds.path + "/profiles/photocraft", "--"] && host.alertsShown == 0,
             "opening a developer build opens its app, as the launcher names it, with the launcher's profile for it, and hides the window; opened \(opened.map(\.opened.path))")
-        choose(menu.launch.first { $0.title == "FilmCraft Nightly" })
+        choose(launchItems().first { $0.title == "FilmCraft Nightly" })
         let menuStarted = await waitUntil(15) { opened.count == 2 }
         try check(
             menuStarted && opened.last?.id == "filmcraft" && opened.last?.arguments == profile + [builds.path + "/profiles/filmcraft", "--"],
@@ -3686,12 +3858,13 @@ import WebKit
                 && ownArt?.url.lastPathComponent == "PhotoCraft Nightly.app",
             "opening the window shows the developer builds the launcher has now, each with its own icon while the original icons are in the Launcher")
         try list([:])
-        menu = menuItems()
-        let none = await jsUntil(host, "model.apps.every(a => !a.dev)", 15)
+        launch = launchItems()
+        let none = await jsUntil(host, """
+            model.apps.every(a => !a.dev) && el('launcherSettingsGroup').hidden && model.settings.devBuilds === undefined
+            """, 15)
         try check(
-            menu.tag == nil && menu.launch.map(\.title) == ["PhotoCraft (shared)"] && none && host.devBuilds.isEmpty
-                && storedPrefs(install)?.devTag == true,
-            "opening the menu does too: with no developer build left it no longer offers the dev tag, and the saved choice stays")
+            launch.map(\.title) == ["PhotoCraft (shared)"] && none && host.devBuilds.isEmpty && storedPrefs(install)?.devTag == true,
+            "opening the menu does too: with no developer build left the Settings page no longer offers the two switches, and the saved choice stays")
         retire([host])
     }
     /// A copy of a release put into place with its resource forks and extended attributes, as a Finder copy keeps a
@@ -3954,12 +4127,11 @@ import WebKit
     @MainActor static func drawn(_ host: Application, _ id: String) async -> Bool {
         await js(host, "(() => { const e = el('\(id)'); return !!e && e.getClientRects().length > 0; })()") as? Bool == true
     }
-    /// The menu bar icon's Refresh installed apps.
-    @MainActor static func refreshApps(_ host: Application) {
-        host.statusMenu { menu, _ in
-            let index = menu.indexOfItem(withTitle: "Refresh installed apps")
-            if index >= 0 { menu.performActionForItem(at: index) }
-        }
+    /// The Settings page's Refresh of the installed apps, and the look for apps that it starts, until that has ended.
+    @MainActor static func refreshApps(_ host: Application) async {
+        _ = await jsUntil(host, "!working", 30)
+        let before = await js(host, "(() => { const g = viewGeneration; el('refreshApps').click(); return g; })()") as? Int ?? 0
+        _ = await jsUntil(host, "viewGeneration > \(before) && !working", 60)
     }
     /// Whether the Launcher draws an app with the icon the app carries now.
     @MainActor static func tileShowsApp(_ host: Application, _ app: URL) async -> Bool {
@@ -4000,15 +4172,16 @@ import WebKit
         let first = try startHost(older, login: item)
         hosts.append(first)
         _ = await settled(first)
-        _ = loginMenu(first, choose: true)
+        _ = await loginSwitch(first, choose: true)
         let off = item.registrations == 1 && item.unregistrations == 1 && item.state == .off
         try rewriteAsOlder(older.state)
         let later = FakeLoginItem()
         let second = try startHost(older, login: later)
         hosts.append(second)
         let ready = await settled(second)
+        let secondSwitch = await loginSwitch(second)
         try check(
-            off && ready && later.registrations == 0 && loginMenu(second) == (true, false),
+            off && ready && later.registrations == 0 && secondSwitch == (true, false),
             "after an earlier version saves the preferences, the user's Open at Login off stands and BetterIcon registers nothing by itself")
         retire([first, second])
         // macOS asks the user to allow BetterIcon first, at the first start. The window opens on the Launcher.
@@ -4039,8 +4212,8 @@ import WebKit
             atStart == 1 && noted && said && news && stays && opened && gone && asked.alertsShown == 0,
             "while macOS waits for the user to allow BetterIcon at login, a note both tabs show says where until it is allowed, and its button opens System Settings there")
         retire([asked])
-        // The menu bar icon's Open at Login, with the window hidden: while macOS waits for approval, and in a copy opened
-        // from the disk image.
+        // Open at login turned on on the Settings page: while macOS waits for approval, and in a copy opened from the disk
+        // image. The page tells, since it repeats the status line of Manage Icons.
         let waiting = try emptyFixture(resources, root, "approval-menu")
         let pending = FakeLoginItem()
         pending.registers = .requiresApproval
@@ -4048,27 +4221,28 @@ import WebKit
         let menuHost = try startHost(waiting, login: pending, presented: { waitShown += 1 })
         hosts.append(menuHost)
         _ = await settled(menuHost)
-        let before = loginMenu(menuHost)
-        _ = loginMenu(menuHost, choose: true)
+        let before = await loginSwitch(menuHost)
+        let shownOnce = waitShown == 1
+        _ = await loginSwitch(menuHost, choose: true)
         let revealed = await jsUntil(menuHost, """
-            page === 'manage' && el('status').getClientRects().length > 0 && el('status').textContent.includes('\(pane)')
+            document.body.dataset.page === 'settings' && el('settingsStatus').getClientRects().length > 0
+              && el('settingsStatus').textContent.includes('\(pane)')
             """, 10)
         let image = try emptyFixture(resources, root, "image-menu")
         let mounted = FakeLoginItem()
         mounted.unavailable = "To open BetterIcon at login, drag it into your Applications folder and open it from there."
-        var imageShown = 0
-        let imageHost = try startHost(image, login: mounted, presented: { imageShown += 1 })
+        let imageHost = try startHost(image, login: mounted)
         hosts.append(imageHost)
         _ = await settled(imageHost)
-        _ = loginMenu(imageHost, choose: true)
+        _ = await loginSwitch(imageHost, choose: true)
         let explained = await jsUntil(imageHost, """
-            page === 'manage' && el('status').getClientRects().length > 0
-              && el('status').textContent.includes('drag it into your Applications folder')
+            document.body.dataset.page === 'settings' && el('settingsStatus').getClientRects().length > 0
+              && el('settingsStatus').textContent.includes('drag it into your Applications folder')
             """, 10)
         try check(
-            before == (true, false) && waitShown == 1 && revealed && pending.registrations == 1 && pending.settingsOpened == 1
-                && imageShown == 1 && explained && mounted.registrations == 0,
-            "Open at Login chosen in the menu bar icon's menu shows its news in Manage Icons when it needs the user, and opens System Settings where macOS waits for approval")
+            before == (true, false) && shownOnce && revealed && pending.registrations == 1 && pending.settingsOpened == 1
+                && explained && mounted.registrations == 0,
+            "Open at login turned on on the Settings page tells its news there when it needs the user, and opens System Settings where macOS waits for approval")
         retire([menuHost, imageHost])
         // A real read-only disk image holding a copy of an app, and a copy in a writable folder. Only resource values are
         // read: nothing is registered.
@@ -4163,8 +4337,8 @@ import WebKit
         func path(_ app: URL) -> String { app.standardizedFileURL.path }
         func untouched(_ f: Fixture, _ apps: [URL]) -> Bool { apps.allSatisfy { clean($0) && record(f.store, path($0)) == nil } }
 
-        // Apply Everywhere, then the user includes a folder that already holds ArtCraft apps, as the menu's Include another
-        // apps folder… does: add it, save it, and look for apps again.
+        // Apply Everywhere, then the user includes a folder that already holds ArtCraft apps, as the Settings page's row
+        // for another apps folder does: add it, save it, and look for apps again.
         let one = try setup("1-included", shared: ["FilmCraft"])
         let host = try startHost(one.install)
         hosts.append(host)
@@ -4175,14 +4349,14 @@ import WebKit
         let light = try fixtureApp(work, "LightCraft", id: appID(one, "LightCraft"), icon: icon)
         host.prefs.folders.append(work)
         _ = try updatePreferences(one.install.state) { $0.folders.append(work) }
-        refreshApps(host)
+        await refreshApps(host)
         let found = await jsUntil(host, "model.apps.some(a => a.name === 'GridCraft') && model.apps.some(a => a.name === 'LightCraft') && !working")
         try await Task.sleep(nanoseconds: 3_000_000_000)
         let quiet = await statusText(host)
         let waited = untouched(one, [grid, light]) && !quiet.contains("Gave your")
         // The next Apply covers that folder: its apps take the pack, and an app installed there afterwards gets it too.
         try change(one, pack, scope: nil, extra: [work])
-        refreshApps(host)
+        await refreshApps(host)
         _ = await settled(host)
         let texture = try arrive(one, work, "TextureCraft")
         let adopted = await waitUntil(30) { !clean(texture) }
@@ -5895,6 +6069,7 @@ import WebKit
     /// The checks of this round: open at login, the first-start offer, each copy's artwork and new apps.
     @MainActor static func startupApps(resources: URL, out: URL) async throws {
         try await part("login item") { try await loginChecks(resources: resources, root: out.appendingPathComponent("login")) }
+        try await part("settings page") { try await settingsChecks(resources: resources, root: out.appendingPathComponent("settings")) }
         try await part("download offer") { try await offerChecks(resources: resources, root: out.appendingPathComponent("offer")) }
         try await part("superseded downloads") { try supersededChecks(resources: resources, root: out.appendingPathComponent("superseded")) }
         try await part("leftover downloads") { try await leftoverChecks(resources: resources, root: out.appendingPathComponent("leftover")) }

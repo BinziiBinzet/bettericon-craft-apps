@@ -162,6 +162,67 @@ namespace BetterIcon.Tray
         protected override void OnPaint(PaintEventArgs e) { AppAppearance.DrawProgress(this, e.Graphics, running, offset); }
         protected override void Dispose(bool disposing) { if (disposing) timer.Dispose(); base.Dispose(disposing); }
     }
+    // An on/off switch for the Settings page, in the theme's colors. To Windows it is a check box, so the keyboard and
+    // assistive technology treat it as one. It never changes itself: a click or Space raises Click, and the page then
+    // sets Checked to what the setting is afterwards.
+    public sealed class ToggleSwitch : CheckBox
+    {
+        bool hot, pressed;
+        public ToggleSwitch()
+        {
+            AutoCheck = false; AutoSize = false; Text = ""; CheckAlign = ContentAlignment.MiddleRight;
+            Size = new Size(46, 26); Margin = new Padding(12, 0, 0, 0);
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hot = true; Invalidate(); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hot = pressed = false; Invalidate(); }
+        protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); if (e.Button == MouseButtons.Left) { pressed = true; Invalidate(); } }
+        protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); pressed = false; Invalidate(); }
+        protected override void OnCheckedChanged(EventArgs e) { base.OnCheckedChanged(e); Invalidate(); }
+        protected override void OnEnabledChanged(EventArgs e) { base.OnEnabledChanged(e); Invalidate(); }
+        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+        protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+        // The track and where the thumb sits, at the right of the control.
+        internal RectangleF Track
+        {
+            get {
+                int height = Math.Max(12, Math.Min(ClientSize.Height - 6, 20)), width = Math.Max(height, Math.Min(ClientSize.Width - 6, height * 2 - 2));
+                return new RectangleF(ClientSize.Width - width - 3.5f, (ClientSize.Height - height) / 2f, width, height);
+            }
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            AppearancePalette p = AppAppearance.PaletteOf(this);
+            bool plain = p == null || p.HighContrast, on = Checked;
+            Graphics canvas = e.Graphics;
+            using (Brush back = new SolidBrush(BackColor)) canvas.FillRectangle(back, ClientRectangle);
+            RectangleF track = Track;
+            Color fill, edge, thumb;
+            if (plain) {
+                edge = !Enabled ? SystemColors.GrayText : on ? SystemColors.Highlight : SystemColors.WindowText;
+                fill = on ? edge : SystemColors.Window;
+                thumb = on ? SystemColors.HighlightText : edge;
+            }
+            else if (on) {
+                fill = edge = !Enabled ? AppAppearance.Mix(p.Accent, p.Surface, 0.55) : pressed ? p.AccentPressed : hot ? p.AccentHover : p.Accent;
+                thumb = Enabled ? p.AccentText : AppAppearance.Mix(p.AccentText, fill, 0.5);
+            }
+            else {
+                fill = !Enabled ? p.Surface : pressed ? p.Pressed : hot ? p.Selection : p.Input;
+                edge = thumb = Enabled ? p.Muted : AppAppearance.Mix(p.Muted, p.Surface, 0.6);
+            }
+            GraphicsState saved = canvas.Save();
+            try {
+                canvas.SmoothingMode = SmoothingMode.AntiAlias;
+                using (GraphicsPath shape = ScrollSkin.Rounded(track, track.Height / 2f))
+                using (Brush brush = new SolidBrush(fill)) using (Pen pen = new Pen(edge)) { canvas.FillPath(brush, shape); canvas.DrawPath(pen, shape); }
+                float size = track.Height - 7f, left = on ? track.Right - size - 3.5f : track.Left + 3.5f;
+                using (Brush brush = new SolidBrush(thumb)) canvas.FillEllipse(brush, left, track.Top + 3.5f, size, size);
+            }
+            finally { canvas.Restore(saved); }
+            if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(canvas, Rectangle.Inflate(Rectangle.Round(track), 3, 3), ForeColor, BackColor);
+        }
+    }
     // Draws a text box's, list's or table's border in the theme's border color, in place of Windows' own frame on screen
     // and over it when the window is printed.
     sealed class FrameBorder : NativeWindow
@@ -567,7 +628,13 @@ namespace BetterIcon.Tray
             double a = Luminance(first), b = Luminance(second);
             return (Math.Max(a, b) + 0.05) / (Math.Min(a, b) + 0.05);
         }
-        static Color Mix(Color from, Color to, double amount)
+        // The palette a control was last given, for a control that draws itself.
+        internal static AppearancePalette PaletteOf(Control control)
+        {
+            Hook hook;
+            return hooks.TryGetValue(control, out hook) ? hook.Palette : null;
+        }
+        internal static Color Mix(Color from, Color to, double amount)
         {
             return Color.FromArgb((int)Math.Round(from.R + (to.R - from.R) * amount), (int)Math.Round(from.G + (to.G - from.G) * amount), (int)Math.Round(from.B + (to.B - from.B) * amount));
         }
@@ -1329,7 +1396,29 @@ namespace BetterIcon.Tray
             Image oldGlyph = appearanceModeButton.Image;
             appearanceModeButton.Image = AppThemeGlyph(preferences.AppearanceMode, appearancePalette.Text);
             if (oldGlyph != null) oldGlyph.Dispose();
+            UpdateSettingsGlyphs();
             pages.Invalidate();
+        }
+        // The Settings gear, drawn as the theme glyphs beside it are: filled, in the theme's text color. Eight teeth
+        // around a hub, on the same 32 by 32 grid, at any size.
+        static Bitmap AppSettingsGlyph(Color color, int size)
+        {
+            Bitmap image = new Bitmap(size, size);
+            using (Graphics canvas = Graphics.FromImage(image)) using (Brush brush = new SolidBrush(color)) using (GraphicsPath gear = new GraphicsPath(FillMode.Alternate)) {
+                canvas.Clear(Color.Transparent); canvas.SmoothingMode = SmoothingMode.AntiAlias;
+                canvas.ScaleTransform(size / 32F, size / 32F);
+                const double tip = 12.5, root = 9.25, hole = 4.25;
+                List<PointF> outline = new List<PointF>();
+                for (int tooth = 0; tooth < 8; tooth++) {
+                    double at = tooth * Math.PI / 4;
+                    foreach (double[] corner in new[] { new[] { root, -0.23 }, new[] { tip, -0.14 }, new[] { tip, 0.14 }, new[] { root, 0.23 } })
+                        outline.Add(new PointF(16 + (float)(corner[0] * Math.Cos(at + corner[1])), 16 + (float)(corner[0] * Math.Sin(at + corner[1]))));
+                }
+                gear.AddPolygon(outline.ToArray());
+                gear.AddEllipse((float)(16 - hole), (float)(16 - hole), (float)(hole * 2), (float)(hole * 2));
+                canvas.FillPath(brush, gear);
+            }
+            return image;
         }
         static Bitmap AppThemeGlyph(string mode, Color color)
         {
@@ -1367,6 +1456,7 @@ namespace BetterIcon.Tray
             if (ownedTrayIcon != null) { ownedTrayIcon.Dispose(); ownedTrayIcon = null; }
             if (appIconButton.Image != null) { appIconButton.Image.Dispose(); appIconButton.Image = null; }
             if (appearanceModeButton.Image != null) { appearanceModeButton.Image.Dispose(); appearanceModeButton.Image = null; }
+            foreach (Button gear in new[] { launcherSettings, manageSettings }) if (gear.Image != null) { gear.Image.Dispose(); gear.Image = null; }
             if (!appIconMenu.IsDisposed) {
                 foreach (ToolStripItem item in appIconMenu.Items) if (item.Image != null) { item.Image.Dispose(); item.Image = null; }
                 appIconMenu.Dispose();

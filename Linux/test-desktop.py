@@ -3086,39 +3086,28 @@ def developer_builds_check(app, settle):
         check(script(pop, "el('menu').hidden && selected.apps === 'dev:photocraft'"),
               "a developer build's tile has no icon menu: it has no entry to change")
         app.menu(app.tray, 3, Gtk.get_current_event_time())
-        item = next((i for i in app.tray_menu.get_children() if i.get_label() == "Show dev tag on developer builds"), None)
-        labels = [i.get_label() for i in app.tray_menu.get_children()]
-        check(isinstance(item, Gtk.CheckMenuItem) and item.get_active() and item.get_tooltip_text() and
-              labels.index(item.get_label()) == len(labels) - 2 and labels[-1] == "Exit BetterIcon",
-              "with a developer build installed the tray menu offers the dev tag, checked, above Exit")
-        item.activate()
+        labels = [i.get_label() for i in app.tray_menu.get_children() if not isinstance(i, Gtk.SeparatorMenuItem)]
         app.tray_menu.popdown()
-        check(wait(lambda: script(pop, "document.body.classList.contains('noDevTag') && "
+        offered = script(pop, """!el('launcherSettingsGroup').hidden && el('devBuilds').checked && el('devTag').checked &&
+            !el('devTag').disabled && el('devBuilds').getAttribute('role') === 'switch' && el('devTag').getAttribute('role') === 'switch' &&
+            el('devBuildsHint').textContent.length > 0 && el('devTagHint').textContent.length > 0""")
+        check(offered and not any("developer" in text for text in labels),
+              "with a developer build installed the Settings page offers the dev tag switch, on, and the tray menu has no "
+              f"developer build item: {labels}")
+        script(pop, "el('devTag').click(); true")
+        check(wait(lambda: script(pop, "document.body.classList.contains('noDevTag') && !el('devTag').checked && "
                                        "[...document.querySelectorAll('.devTag')].every(p => getComputedStyle(p).display === 'none')")) and
               Catalog().prefs.get("devTag") is False and app.status == "Developer builds show no dev tag.",
-              "turning the dev tag off in the tray menu hides the pill and is saved")
-        app.menu(app.tray, 3, Gtk.get_current_event_time())
-        item = next(i for i in app.tray_menu.get_children() if i.get_label() == "Show dev tag on developer builds")
-        unchecked = not item.get_active()
-        item.activate()
-        app.tray_menu.popdown()
-        check(unchecked and wait(lambda: script(pop, "!document.body.classList.contains('noDevTag')")) and
+              "turning the dev tag off on the Settings page hides the pill and is saved")
+        script(pop, "el('devTag').click(); true")
+        check(wait(lambda: script(pop, "!document.body.classList.contains('noDevTag') && el('devTag').checked")) and
               Catalog().prefs.get("devTag") is True and app.status == "Developer builds show the dev tag.",
-              "the menu shows the choice, and turning it on again brings the pill back")
+              "the switch shows the choice, and turning it on again brings the pill back")
         # Developer builds can leave the Launcher altogether.
-
-        def dev_items():
-            app.menu(app.tray, 3, Gtk.get_current_event_time())
-            found = {i.get_label(): i for i in app.tray_menu.get_children()}
-            return (found.get("Show developer builds in the Launcher"), found.get("Show dev tag on developer builds"),
-                    [i.get_label() for i in app.tray_menu.get_children()])
-        shown_item, tag_item, labels = dev_items()
-        check(isinstance(shown_item, Gtk.CheckMenuItem) and shown_item.get_active() and shown_item.get_tooltip_text() and
-              labels[-3:] == ["Show developer builds in the Launcher", "Show dev tag on developer builds", "Exit BetterIcon"] and
-              tag_item.get_sensitive(),
-              "the tray menu also offers to show developer builds in the Launcher, checked, above the dev tag")
-        shown_item.activate()
-        app.tray_menu.popdown()
+        check(script(pop, """el('devBuilds').checked && !el('devTag').disabled &&
+                  Boolean(el('devBuildsRow').compareDocumentPosition(el('devTagRow')) & Node.DOCUMENT_POSITION_FOLLOWING)"""),
+              "the Settings page also offers to show developer builds in the Launcher, on, above the dev tag")
+        script(pop, "el('devBuilds').click(); true")
         hidden_names = None
 
         def all_hidden():
@@ -3130,13 +3119,11 @@ def developer_builds_check(app, settle):
               len(app.dev_builds) == 3,
               "turning it off takes every developer build out of the Launcher, the unpacked ones and the nightly package's "
               f"menu entry, and is saved; left {hidden_names}")
-        shown_item, tag_item, labels = dev_items()
-        unshown = not shown_item.get_active() and not tag_item.get_sensitive()
-        shown_item.activate()
-        app.tray_menu.popdown()
+        unshown = script(pop, "!el('devBuilds').checked && el('devTag').disabled && !el('launcherSettingsGroup').hidden")
+        script(pop, "el('devBuilds').click(); true")
         check(unshown and wait(lambda: script(pop, "model.apps.map(a => a.name).join('|')") == "|".join(names)) and
               Catalog().prefs.get("devBuilds") is True and app.status == "Developer builds are shown in the Launcher.",
-              "while they are hidden the menu shows that and the dev tag cannot be chosen, and turning it on again brings "
+              "while they are hidden the switch shows that and the dev tag cannot be chosen, and turning it on again brings "
               "the developer builds back where they were")
         before = sorted(str(p) for p in root.rglob("*"))
         script(pop, "send('launch', {id: 'dev:photocraft'}); true")
@@ -3240,13 +3227,12 @@ def developer_builds_check(app, settle):
         nightly.unlink()
         app.catalog.discover()
         app.menu(app.tray, 3, Gtk.get_current_event_time())
-        gone = all(i.get_label() not in ("Show dev tag on developer builds", "Show developer builds in the Launcher")
-                   for i in app.tray_menu.get_children())
         app.tray_menu.popdown()
-        check(gone and not app.dev_builds and wait(lambda: script(pop, "model.apps.every(a => !a.dev)")) and
+        check(not app.dev_builds and
+              wait(lambda: script(pop, "model.apps.every(a => !a.dev) && !model.settings.devBuilds && el('launcherSettingsGroup').hidden")) and
               Catalog().prefs.get("devTag") is True,
-              "opening the tray menu does too: with no developer build left it no longer offers the two developer build "
-              "items, and the saved choice stays")
+              "opening the tray menu does too: with no developer build left the Settings page no longer offers the two "
+              "developer build switches, and the saved choice stays")
     finally:
         pop.hide()
         nightly.unlink(missing_ok=True)
@@ -5043,7 +5029,7 @@ def offer_session(scenario):
                 fetching = wait(lambda: len(calls) == 1, 15)
                 key = calls[0] if calls else None
                 began = time.monotonic()
-                app.refresh_packs(reveal_manage=False)
+                app.refresh_packs()
                 refreshed = wait(lambda: not app.catalog_busy, 15)
                 took = time.monotonic() - began
                 during = app.downloading and len(calls) == 1 and app.status == "Offline refresh fixture."
@@ -5445,32 +5431,177 @@ def core():
     offer_checks(packs)
 
 
-@group("the tray hover shows a WebP strip without a GdkPixbuf loader")
-def tray_webp(app, mast):
-    """The tray menu's hover preview, with GdkPixbuf's file loaders refusing WebP as on a system without a WebP loader:
-    BetterIcon decodes the preview itself and shows it from a pixbuf. An app pack's preview is its 240 by 240 square,
-    in a window of that size and its border."""
-    real_file, real_scale = GdkPixbuf.Pixbuf.new_from_file, GdkPixbuf.Pixbuf.new_from_file_at_scale
+SETTINGS_TITLES = (
+    "the tray menu holds opening the Launcher, Manage Icons, Settings and Exit, each with a tip",
+    "the tray's Settings item opens the Settings page in place of the tabs, at the size of Manage Icons",
+    "Back returns to the Launcher at its size when the page was opened while the window was closed",
+    "the Launcher's gear opens the Settings page, and Escape returns to the Launcher",
+    "the gear in Manage Icons opens the page without resizing, and Back returns to Manage Icons",
+    "Manage Icons has the version at the left and the appearance button, BetterIcon's icon and the gear at the right, evenly spaced",
+    "the Launcher writes its shortcut out at the lower left and has the Settings gear at the lower right",
+    "the Settings page tells the shortcut, and Change opens the shortcut editor",
+    "Refresh on the installed apps row looks again and tells how many apps there are",
+    "the applications folder row adds a folder and stays on the page",
+    "Restore brings back the built-in packs taken off the lists, and tells how many",
+    "the page waits while an operation runs, and is closed when the window opens again",
+    "choosing Settings in the tray again keeps the tab that Back returns to",
+    "the smallest Launcher keeps the gear inside, beside a line of the shortcut's text",
+)
 
-    def refusing(real):
-        def load(path, *rest):
-            if str(path).lower().endswith(".webp"):
-                raise GLib.Error(f"Couldn’t recognize the image file format for file “{path}”")
-            return real(path, *rest)
-        return staticmethod(load)
-    unreadable = staticmethod(lambda path: Gtk.Image.new_from_icon_name("image-missing", Gtk.IconSize.DIALOG))
-    with patch.object(Gtk.Image, "new_from_file", unreadable), \
-            patch.object(GdkPixbuf.Pixbuf, "new_from_file", refusing(real_file)), \
-            patch.object(GdkPixbuf.Pixbuf, "new_from_file_at_scale", refusing(real_scale)):
-        mast.emit("select")
-        shown = wait(lambda: app.tray_preview is not None and app.tray_preview.get_visible(), 25)
-        image = app.tray_preview.get_child() if shown else None
-        drawn = (image is not None and image.get_storage_type() == Gtk.ImageType.PIXBUF and
-                 (image.get_pixbuf().get_width(), image.get_pixbuf().get_height()) == (240, 240))
-        sized = shown and wait(lambda: app.tray_preview is not None and app.tray_preview.get_size() == (250, 250), 5)
-        mast.emit("deselect")
-    check(drawn, "the tray hover shows an app pack's square WebP preview without a GdkPixbuf loader")
-    check(sized, "the tray preview's window takes the square preview's size")
+
+@group(*SETTINGS_TITLES)
+def settings_page(app, js):
+    """The Settings page holds what the tray menu held beyond opening and leaving. It takes the tabs' place at the size
+    of Manage Icons, from the tray menu or the gear at the lower right of either tab, and Back or Escape returns to the
+    tab it was opened from. The window is closed when this starts, and closed again when it ends."""
+    pop = app.popup
+    sizes = dict(app.catalog.prefs["sizes"])
+    manage, launcher = tuple(sizes["manage"]), tuple(sizes["launcher"])
+    escape = "document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true})); true"
+
+    def page():
+        return js("document.body.dataset.page")
+
+    def shown(tab, size):
+        return wait(lambda: pop.win.get_visible() and pop.bounds()[2:] == size and page() == tab)
+
+    app.menu(app.tray, 3, Gtk.get_current_event_time())
+    items = app.tray_menu.get_children()
+    entries = [item for item in items if not isinstance(item, Gtk.SeparatorMenuItem)]
+    labels = [item.get_label() for item in entries]
+    settings_item = next((item for item in entries if item.get_label() == "Settings…"), None)
+    check(labels == ["Open Launcher", "Manage Icons…", "Settings…", "Exit BetterIcon"] and
+          all(item.get_tooltip_text() for item in entries) and isinstance(items[-2], Gtk.SeparatorMenuItem),
+          f"{SETTINGS_TITLES[0]}: {labels}")
+    app.tray_menu.popdown()
+    settings_item.activate()
+    opened = shown("settings", manage) and js("""getComputedStyle(document.querySelector('nav')).display === 'none' &&
+        !el('settings').hidden && el('manage').hidden && el('launcher').hidden && el('settingsTitle').textContent === 'Settings' &&
+        document.activeElement === el('settingsBack') && el('loginRow').hidden && !el('shortcutRow').hidden &&
+        !el('appsRow').hidden && !el('packsRow').hidden && !el('builtInRow').hidden &&
+        el('settingsVersion').textContent === el('version').textContent""")
+    check(opened, f"{SETTINGS_TITLES[1]}: {pop.bounds()}, {page()}")
+    js("el('settingsBack').click(); true")
+    check(shown("launcher", launcher) and
+          js("el('settings').hidden && !el('launcher').hidden && getComputedStyle(document.querySelector('nav')).display !== 'none'"),
+          f"{SETTINGS_TITLES[2]}: {pop.bounds()}, {page()}")
+    js("el('launcherSettings').click(); true")
+    by_gear = shown("settings", manage)
+    js(escape)
+    check(by_gear and shown("launcher", launcher), f"{SETTINGS_TITLES[3]}: {pop.bounds()}, {page()}")
+    js("el('manageTab').click(); true")
+    at_manage = shown("manage", manage)
+    js("el('manageSettings').click(); true")
+    over = wait(lambda: page() == "settings") and pop.bounds()[2:] == manage
+    js("el('settingsBack').click(); true")
+    check(at_manage and over and shown("manage", manage) and js("document.activeElement === el('packs')"),
+          f"{SETTINGS_TITLES[4]}: {pop.bounds()}, {page()}")
+    check(js("""(() => {
+        const r = (id) => el(id).getBoundingClientRect(), foot = el('version').parentElement.getBoundingClientRect();
+        const v = r('version'), a = r('appearance'), b = r('brand'), g = r('manageSettings');
+        return v.left - foot.left < 30 && v.right < a.left && a.right <= b.left && b.right <= g.left &&
+            Math.abs((b.left - a.left) - (g.left - b.left)) < 1 && a.width === b.width && b.width === g.width &&
+            foot.right - g.right < 30 && el('manageSettings').querySelector('svg') !== null &&
+            el('manageSettings').getAttribute('aria-label') === 'Settings' && el('manageSettings').title.startsWith('Settings: ') &&
+            el('manageSettings').textContent.trim() === '';
+    })()"""), SETTINGS_TITLES[5])
+    js("el('launcherTab').click(); true")
+    at_launcher = shown("launcher", launcher)
+    # Under GTK the grid reaches into the scroll bar's strip, 12 pixels past the foot.
+    foot = js("""(() => {
+        const r = (id) => el(id).getBoundingClientRect(), box = (b) => [b.left, b.top, b.right, b.bottom].map(Math.round);
+        return {shortcut: box(r('launcherShortcut')), gear: box(r('launcherSettings')), grid: box(r('apps')),
+                foot: box(el('launcherShortcut').parentElement.getBoundingClientRect()), inner: [innerWidth, innerHeight],
+                text: el('launcherShortcut').textContent, shortcut_is: model.shortcut};
+    })()""")
+    check(at_launcher and js("""(() => {
+        const r = (id) => el(id).getBoundingClientRect(), s = r('launcherShortcut'), g = r('launcherSettings'), grid = r('apps');
+        const foot = el('launcherShortcut').parentElement.getBoundingClientRect();
+        return el('launcherShortcut').textContent === 'Launcher shortcut · ' + model.shortcut && Math.abs(s.left - grid.left) < 1 &&
+            s.top >= grid.bottom && Math.abs(g.right - foot.right) < 1 && grid.right - foot.right <= 12 && g.left > s.right &&
+            g.top >= grid.bottom &&
+            g.bottom <= innerHeight && Math.abs(g.bottom - s.bottom) <= 2 && el('launcherSettings').querySelector('svg') !== null &&
+            el('launcherSettings').getAttribute('aria-label') === 'Settings' && el('launcherSettings').textContent.trim() === '';
+    })()"""), f"{SETTINGS_TITLES[6]}: {foot}")
+    js("el('launcherSettings').click(); true")
+    told = shown("settings", manage) and js("""el('shortcutName').textContent === 'Launcher shortcut' &&
+        el('shortcutHint').textContent === model.shortcut + ' opens the Launcher.' && el('shortcutChange').textContent === 'Change…'""")
+    js("el('shortcutChange').click(); true")
+    editing = wait(lambda: pop.modal and js("el('hotkey').open"))
+    js("el('hotkey').close(); true")
+    check(told and editing and wait(lambda: not pop.modal) and page() == "settings", SETTINGS_TITLES[7])
+    js("el('refreshApps').click(); true")
+    told = wait(lambda: re.fullmatch(r"\d+ ArtCraft apps? found\.", app.status or "") is not None and
+                js("el('settingsStatus').textContent") == app.status)
+    # The refresh is what counts the apps: an entry that left since the last look is no longer among them.
+    count = js("model.settings.apps")
+    said = "1 ArtCraft app found." if count == 1 else f"{count} ArtCraft apps found."
+    check(told and app.status == said and
+          js("el('appsHint').textContent") == ("1 app found." if count == 1 else f"{count} apps found.") +
+          " Refresh after you install or remove an ArtCraft app." and
+          count == js("model.apps.filter(a => !a.dev).length") and count > 0 and page() == "settings",
+          f"{SETTINGS_TITLES[8]}: {count}, {app.status}")
+    extra = home / "more-applications"
+    extra.mkdir(exist_ok=True)
+    folders = list(app.catalog.prefs["folders"])
+    with patch.object(app, "choose", lambda *args, **kwargs: extra):
+        js("el('addFolder').click(); true")
+        added = wait(lambda: str(extra) in app.catalog.prefs["folders"])
+    named = js("""!el('folderRow').hidden && el('folderName').textContent === 'Another applications folder' &&
+        el('addFolder').textContent === 'Add…' && el('folderHint').textContent.length > 0""")
+    check(added and named and page() == "settings" and pop.win.get_visible(), SETTINGS_TITLES[9])
+    app.catalog.update(folders=folders)
+    app.refresh()
+    extra.rmdir()
+    hidden = list(app.catalog.prefs["hidden"])
+    kept = (app.catalog.prefs["selected"], app.catalog.prefs.get("fileSelected"), app.catalog.prefs.get("appliedPack"))
+    spare = next(pack.id for pack in sorted(app.packs.all.values(), key=lambda pack: pack.order)
+                 if not pack.personal and pack.id != DEFAULT_ID and pack.id not in hidden and pack.id not in kept)
+    app.catalog.update(hidden=hidden + [spare])
+    app.render()
+    listed = js("model.settings.packs")
+    back = len(hidden) + 1
+    said = "1 built-in pack is back on the lists." if back == 1 else f"{back} built-in packs are back on the lists."
+    js("el('restoreBuiltIn').click(); true")
+    restored = wait(lambda: app.catalog.prefs["hidden"] == [] and js("el('settingsStatus').textContent") == said and
+                    js("model.settings.packs") > listed)
+    js("el('restoreBuiltIn').click(); true")
+    check(restored and wait(lambda: js("el('settingsStatus').textContent") == "Every built-in pack is already on the lists.") and
+          page() == "settings", f"{SETTINGS_TITLES[10]}: {app.status}")
+    app.catalog.update(hidden=hidden)
+    app.render()
+    waits = js("(() => { busy('Working…'); const inert = el('settings').inert; busy(''); return inert && !el('settings').inert; })()")
+    pop.hide()
+    closed = wait(lambda: not pop.win.get_visible())
+    pop.open()
+    check(waits and closed and shown("launcher", launcher) and js("el('settings').hidden"), SETTINGS_TITLES[11])
+    js("el('launcherSettings').click(); true")
+    first = shown("settings", manage)
+    pop.open_settings()
+    wait(lambda: False, .2)
+    js("el('settingsBack').click(); true")
+    check(first and shown("launcher", launcher), f"{SETTINGS_TITLES[12]}: {pop.bounds()}, {page()}")
+    pop.hide()
+    app.catalog.update(sizes={"launcher": [300, 240], "manage": list(manage)})
+    pop.open()
+    small = shown("launcher", (300, 240))
+    fits = js("""(() => {
+        showShortcut('Ctrl+Alt+Shift+A (unavailable)');
+        const r = (id) => el(id).getBoundingClientRect(), s = r('launcherShortcut'), g = r('launcherSettings'), grid = r('apps');
+        const foot = el('launcherShortcut').parentElement.getBoundingClientRect(), range = document.createRange();
+        range.selectNodeContents(el('launcherShortcut'));
+        const lines = [...range.getClientRects()].filter((line) => line.width > 0);
+        const beside = lines.filter((line) => line.bottom > g.top + 1 && line.top < g.bottom - 1);
+        const ok = Math.abs(g.right - foot.right) < 1 && g.bottom <= innerHeight && g.top >= grid.bottom - 1 && s.left >= 0 &&
+            s.right <= innerWidth && s.bottom <= innerHeight && grid.bottom <= s.top + 1 && beside.length > 0 &&
+            beside.every((line) => line.right + 4 <= g.left);
+        showShortcut(model.shortcut);
+        return ok;
+    })()""")
+    check(small and fits, f"{SETTINGS_TITLES[13]}: {pop.bounds()}")
+    pop.hide()
+    wait(lambda: not pop.win.get_visible())
+    app.catalog.update(sizes=sizes)
 
 
 @group("the web UI loads WebP")
@@ -5670,8 +5801,9 @@ def scroll_bars(pop, js, choose_icon):
         shot = Gdk.pixbuf_get_from_window(pop.win.get_window(), 0, 0, *pop.win.get_size())
         return [rgba(shot, *pixel)[:3] for pixel in beyond_corners(*bar["edge"])]
     _, x, y = pop.web.get_window().get_origin()
-    # A place in the window where the pointer changes nothing: the footer's empty left end.
-    aside = (x + 60, y + pop.win.get_size()[1] - 40)
+    # A place in the window where the pointer changes nothing: the empty middle of the foot, between the version at its
+    # left and the three buttons at its right.
+    aside = (x + pop.win.get_size()[0] // 2, y + pop.win.get_size()[1] - 40)
     xdo("mousemove", *aside)
     rest = wait(lambda: thumb(clay["scrollThumb"])) and thumb(clay["scrollThumb"])
     ok = ((bar["gtk"], bar["color"], bar["wide"], bar["beside"]) == ("true", "auto", "12px", 12) and
@@ -5963,7 +6095,7 @@ def gui():
           js("el('packUpdateDescription').textContent === '3 new or updated icon packs available.' && !working"),
           "an offline background check keeps the last badge and leaves the picker usable")
     refresh_offline = True
-    app.refresh_packs(reveal_manage=False)
+    app.refresh_packs()
     check(wait(lambda: js("model.status === 'Offline refresh fixture.' && !working")) and
           js("el('refreshPacks').classList.contains('has-pack-updates')"),
           "an unsuccessful manual refresh keeps the badge")
@@ -6013,22 +6145,15 @@ def gui():
     run_scheduled_check()
     check(wait(lambda: js("el('refreshPacks').classList.contains('has-pack-updates')")) and not probe_calls[-1],
           "the next background check establishes a new comparison after a successful refresh")
-    app.menu(app.tray, 3, Gtk.get_current_event_time())
-    submenu = next(i for i in app.tray_menu.get_children() if i.get_label() == "Change icon theme").get_submenu()
-    check(sum(i.get_label().startswith("Modern Flat") for i in submenu.get_children()) == 1 and
-          not any("Komplett" in i.get_label() for i in submenu.get_children()),
-          "one Modern Flat tray choice, and no file type pack among the app icon themes")
-    mast = next(i for i in submenu.get_children() if "Mascots" in i.get_label())
-    mast.emit("select")
-    check(wait(lambda: app.tray_preview is not None and app.tray_preview.get_visible(), 25), "native tray hover displays a preview")
-    mast.emit("deselect")
-    tray_webp(app, mast)
-    refresh_item = next(i for i in app.tray_menu.get_children() if i.get_label() == "Refresh available icon packs")
-    app.tray_menu.popdown()
-    refresh_item.activate()
+    # The Settings page's row for the available packs does what the button beside the file type list does.
+    js("window.betterIcon.settings('manage'); el('settingsRefreshPacks').click(); true")
     check(wait(lambda: js("model.status==='Available icon packs refreshed.' && !working"), 40) and
-          set(base.glob("*")) == prior and not js("el('refreshPacks').classList.contains('has-pack-updates')"),
-          "the tray refresh opens Manage Icons, refreshes metadata and clears the badge")
+          set(base.glob("*")) == prior and not js("el('refreshPacks').classList.contains('has-pack-updates')") and
+          js("""document.body.dataset.page === 'settings' && el('settingsStatus').textContent === 'Available icon packs refreshed.' &&
+                el('packsHint').textContent === (model.settings.packs === 1 ? '1 pack in the list.' : model.settings.packs + ' packs in the list.') +
+                    ' Check for new packs and for updates to the ones you have.'"""),
+          "the Settings page's refresh of the available packs refreshes metadata, clears the badge and tells on the page")
+    js("el('settingsBack').click(); true")
     ready("manage", (836,606))
     js("el('filePacks').click();true")
     check(js("""(() => {
@@ -6472,6 +6597,7 @@ def gui():
     check(ids[0] == DEFAULT_ID and together("Craft-Icons-Zach/") and together("Craft-Icons-Mike22/") and
           ids.index("Craft-Icons-Mains/Stained Glass") < ids.index("Craft-Icons-Mike22/CraftApps AIO November - Dark") <
           ids.index(cardboard) < ids.index("Craft-Icons-Zach/Ink"), "packs are listed by author, then by name")
+    settings_page(app, js)
     entry_watch(app, settle)
     new_app_watch(app, settle)
     backstop_check(app, settle)

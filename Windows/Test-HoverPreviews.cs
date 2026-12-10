@@ -94,25 +94,6 @@ static partial class PackEditionTests
         }
         return shown;
     }
-    static void TrayHover(LauncherForm form, ThemeEntry target)
-    {
-        var tray = Field<ContextMenuStrip>(form, "trayMenu");
-        var menu = tray.Items.OfType<ToolStripMenuItem>().Single(i => i.Text == "Change icon theme");
-        var item = menu.DropDownItems.Cast<ToolStripMenuItem>().Single(i => i.Text == target.ToString());
-        var hover = Field<object>(form, "trayHover");
-        var menuPointer = new FixturePointer();
-        try {
-            tray.Show(form, new Point(20, 40)); menu.ShowDropDown();
-            menuPointer.List = menu.DropDown.Handle; Application.AddMessageFilter(menuPointer);
-            item.Select();
-            var point = new Point(item.Bounds.Left + 8, item.Bounds.Top + item.Bounds.Height / 2);
-            SendMessage(menu.DropDown.Handle, 0x0200, IntPtr.Zero, (IntPtr)((point.Y << 16) | point.X));
-            Check(Object.ReferenceEquals(Field<ThemeEntry>(hover, "current"), target), "The open tray submenu recognizes the hovered item");
-            AwaitPreview(() => VisiblePreview(hover), "tray menu preview");
-            Check(Field<Form>(hover, "popup").AccessibleName == target.DisplayName + " preview", "The tray pack submenu shows the same hovered artwork");
-        } finally { Application.RemoveMessageFilter(menuPointer); menu.HideDropDown(); tray.Close(); }
-        Check(!VisiblePreview(hover), "Closing the tray menu also dismisses its preview");
-    }
     static void PersonalHover(LauncherForm form, string state)
     {
         object store = Field<object>(form, "previewStore");

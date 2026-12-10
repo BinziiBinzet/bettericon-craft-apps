@@ -210,7 +210,7 @@ namespace BetterIcon.Tray
 
     public sealed partial class LauncherForm
     {
-        // The tray menu's switches for developer builds: whether the Launcher shows them, and the pill on their tiles.
+        // The Settings page's switches for developer builds: whether the Launcher shows them, and the pill on their tiles.
         internal const string DevBuildsItem = "Show developer builds in the Launcher";
         internal const string DevTagItem = "Show dev tag on developer builds";
         // What each control and menu item does, shown when the pointer rests on it.
@@ -242,16 +242,8 @@ namespace BetterIcon.Tray
             public static readonly Dictionary<string, string> Menu = new Dictionary<string, string>(StringComparer.Ordinal) {
                 { "Open BetterIcon", "Open the BetterIcon window." },
                 { "Launch an ArtCraft app", "Open one of your installed ArtCraft apps." },
-                { "Change icon theme", "Choose an app icon pack in Manage Icons. Hover a name to see sample icons." },
-                { "Pack actions", "Customize, edit, export or restore icon packs." },
-                { "Refresh installed apps", "Look again for installed ArtCraft apps and their shortcuts." },
-                { "Refresh available icon packs", Refresh },
-                { "Restore original icons...", "Put your apps' original icons back. You see the list before anything changes." },
                 { "Manage Icons...", "Open the Manage Icons tab." },
-                { "Change hotkey...", "Change the keyboard shortcut that opens the Launcher." },
-                { DevBuildsItem, "Show the developer builds ArtCraft Launcher installed, in the Launcher and in this menu's launch list." },
-                { DevTagItem, "Mark developer builds in the Launcher with a small dev tag on their icons." },
-                { "Open at login", "Start BetterIcon in the tray when you sign in to Windows." },
+                { SettingsTexts.MenuItem, "Open BetterIcon's settings: " + SettingsTexts.LinkTip },
                 { "Exit BetterIcon", "Close BetterIcon. Applied icons stay, but they are not put back after app updates until BetterIcon runs again." },
                 { "From ZIP...", "Add a pack from a ZIP file." },
                 { "From folder...", "Add a pack from a folder of artwork." },
@@ -483,7 +475,7 @@ namespace BetterIcon.Tray
         // and keep theirs.
         bool ManageIconSizeWheel(IntPtr window, int delta)
         {
-            if (IsDisposed || Disposing || !IsHandleCreated || !Visible || pages.SelectedTab != settingsPage || !IsChild(Handle, window)) return false;
+            if (IsDisposed || Disposing || !IsHandleCreated || !Visible || AppSettingsOpen || pages.SelectedTab != settingsPage || !IsChild(Handle, window)) return false;
             ChangeIconSizeFromWheel(delta);
             return true;
         }
@@ -538,6 +530,8 @@ namespace BetterIcon.Tray
             }
             finally { canvas.Restore(saved); }
         }
+        // Between the three buttons at the right of the Manage Icons foot.
+        const int FooterGap = 8;
         void BuildSettingsPage(bool testing)
         {
             TableLayoutPanel root = SettingsTable(1); root.Dock = DockStyle.Fill; root.AutoSize = false;
@@ -707,11 +701,16 @@ namespace BetterIcon.Tray
             shortcutsSection = shortcuts;
             settingsContent.Controls.Add(shortcuts, 0, 3);
 
-            TableLayoutPanel footer = SettingsTable(3); footer.Name = "ManageIconsFooter"; footer.Padding = new Padding(24, 6, 24, 12);
-            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize)); footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            // The version on the left. On the right the appearance button, BetterIcon's own icon and the Settings gear,
+            // evenly spaced, as the user laid the foot out on December 9.
+            TableLayoutPanel footer = SettingsTable(4); footer.Name = "ManageIconsFooter"; footer.Padding = new Padding(24, 6, 24, 12);
+            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize)); footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            appearanceModeButton.Margin = Padding.Empty; appIconButton.Margin = new Padding(FooterGap, 0, 0, 0);
+            manageSettings.Anchor = AnchorStyles.Right; manageSettings.Margin = new Padding(FooterGap, 0, 0, 0);
             appVersion.Text = "Better Icon for ArtCraft version " + typeof(LauncherForm).Assembly.GetName().Version.ToString(3);
             ConfigureFooterLink(appVersion, "Open the BetterIcon project on GitHub.");
-            appVersion.Anchor = AnchorStyles.Right; appVersion.Margin = new Padding(0, 0, 10, 0);
+            appVersion.Anchor = AnchorStyles.Left; appVersion.Margin = new Padding(4, 0, 12, 0);
             appVersion.Links[0].LinkData = "https://github.com/BinziiBinzet/bettericon-craft-apps";
             appVersion.LinkClicked += delegate(object sender, LinkLabelLinkClickedEventArgs e) {
                 try {
@@ -721,7 +720,7 @@ namespace BetterIcon.Tray
                 }
                 catch (System.ComponentModel.Win32Exception error) { Report(error); }
             };
-            footer.Controls.Add(appVersion, 0, 0); footer.Controls.Add(appIconButton, 1, 0); footer.Controls.Add(appearanceModeButton, 2, 0);
+            footer.Controls.Add(appVersion, 0, 0); footer.Controls.Add(appearanceModeButton, 1, 0); footer.Controls.Add(appIconButton, 2, 0); footer.Controls.Add(manageSettings, 3, 0);
             root.Controls.Add(footer, 0, 1);
             settingsScroll.ClientSizeChanged += delegate { LayoutManageIcons(); };
             settingsContent.Layout += delegate { LayoutManageIcons(); };
@@ -800,7 +799,9 @@ namespace BetterIcon.Tray
             filePreview.BeginUpdate();
             try {
                 filePreview.Items.Clear(); ClearFileArtwork();
-                foreach (ArtworkRequest tile in FileRequests(theme)) {
+                List<ArtworkRequest> tiles = FileRequests(theme);
+                DecodeAhead(tiles.Select(tile => new KeyValuePair<string, int>(tile.Path, 0)));
+                foreach (ArtworkRequest tile in tiles) {
                     AddArtwork(fileArtwork, fileSources, tile.Path, 0);
                     filePreview.Items.Add(new ListViewItem(tile.Name, fileArtwork.Count - 1) { ToolTipText = tile.Tooltip });
                 }
@@ -839,6 +840,9 @@ namespace BetterIcon.Tray
             packPreview.BeginUpdate();
             try {
                 packPreview.Items.Clear(); ClearPackArtwork();
+                if (theme != null) DecodeAhead(theme.IsDefault
+                    ? catalog.Apps.GroupBy(a => a.Application).Select(g => new KeyValuePair<string, int>(g.First().OriginalIconPath, g.First().OriginalIconIndex))
+                    : theme.Icons.Select(icon => new KeyValuePair<string, int>(PreviewPath(icon), 0)));
                 if (theme != null && theme.IsDefault) foreach (AppEntry app in catalog.Apps.GroupBy(a => a.Application).Select(g => g.First()).OrderBy(a => !AppOrder.Leads(a.Application)).ThenBy(a => a.Application)) {
                     AddArtwork(packArtwork, packSources, app.OriginalIconPath, app.OriginalIconIndex);
                     packPreview.Items.Add(new ListViewItem(app.Application, packArtwork.Count - 1) { Tag = app.Application, ToolTipText = app.Application + " - ArtCraft default" + Environment.NewLine + Tips.PreviewTile });

@@ -439,15 +439,6 @@ namespace BetterIcon.Tray
             catch (Exception error) { Trace.WriteLine("BetterIcon open at login: " + error.Message); }
             BuildTrayMenu();
         }
-        void AddLoginItem()
-        {
-            if (loginItem == null || !loginItem.Available) return;
-            ToolStripMenuItem item = new ToolStripMenuItem("Open at login") { Enabled = !busy };
-            try { item.Checked = loginItem.IsEnabled(); }
-            catch (Exception) { item.Checked = false; }
-            item.Click += delegate { ToggleOpenAtLogin(); };
-            trayMenu.Items.Add(item);
-        }
         void ToggleOpenAtLogin()
         {
             try {
@@ -869,7 +860,7 @@ namespace BetterIcon.Tray
         {
             if (fresh == null || catalog == null) return;
             string before = AppsSignature(catalog.Apps);
-            catalog.Apps = fresh;
+            catalog.Apps = fresh; catalogEpoch++; KeepCatalogSoon();
             if (fixtureLog == null && !IsDisposed) {
                 if (runningTaskbarIcons == null) runningTaskbarIcons = new RunningTaskbarIcons();
                 runningTaskbarIcons.Update(catalog.Apps);
@@ -884,7 +875,8 @@ namespace BetterIcon.Tray
         }
         void RebuildTrayMenu()
         {
-            if (trayMenu.Visible) { trayMenuStale = true; return; }
+            // An open menu is rebuilt when it closes. The Settings page shows the same things and need not wait.
+            if (trayMenu.Visible) { trayMenuStale = true; UpdateAppSettings(); return; }
             BuildTrayMenu();
         }
         async Task RefreshInstalledApps()
@@ -940,21 +932,15 @@ namespace BetterIcon.Tray
             sharedActions.Controls.Add(action); sharedActions.Controls.Add(notNow);
             return sharedActions;
         }
-        void AddSharedReapplyItems()
+        // The tray menu's item for shared shortcuts that wait. True when it was added.
+        bool AddSharedReapplyItem()
         {
-            if (pendingShared.Length > 0 && !AutomaticSharedReapply(false)) {
-                if (shieldImage == null) shieldImage = SystemIcons.Shield.ToBitmap();
-                ToolStripMenuItem item = new ToolStripMenuItem(ReapplyTexts.SharedAction) { Name = "SharedReapplyItem", Enabled = !busy && !sharedRunning, Image = shieldImage, ToolTipText = ReapplyTexts.SharedActionTip };
-                item.Click += async delegate { await ReapplySharedIcons(false); };
-                trayMenu.Items.Add(item);
-            }
-            if (WindowsElevatesWithoutAsking(false)) {
-                // The checkmark shows whether it is on now: after Windows refused, it is off for this session.
-                ToolStripMenuItem automatic = new ToolStripMenuItem(ReapplyTexts.Automatic) { Name = "AutomaticSharedItem", Checked = AutomaticSharedReapply(false), Enabled = !busy };
-                if (autoSharedOff && (preferences.AutoReapplyShared ?? true)) automatic.ToolTipText = ReapplyTexts.AutomaticPaused;
-                automatic.Click += delegate { ToggleAutomaticShared(); };
-                trayMenu.Items.Add(automatic);
-            }
+            if (pendingShared.Length == 0 || AutomaticSharedReapply(false)) return false;
+            if (shieldImage == null) shieldImage = SystemIcons.Shield.ToBitmap();
+            ToolStripMenuItem item = new ToolStripMenuItem(ReapplyTexts.SharedAction) { Name = "SharedReapplyItem", Enabled = !busy && !sharedRunning, Image = shieldImage, ToolTipText = ReapplyTexts.SharedActionTip };
+            item.Click += async delegate { await ReapplySharedIcons(false); };
+            trayMenu.Items.Add(item);
+            return true;
         }
         void ToggleAutomaticShared()
         {

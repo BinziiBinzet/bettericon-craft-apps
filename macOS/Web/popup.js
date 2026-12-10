@@ -13,7 +13,12 @@ let model,
   prefix = "",
   editorFiles = {},
   working = false,
-  viewGeneration = 0;
+  viewGeneration = 0,
+  // While the Settings page is open: the tab Back returns to. The app knows the page as Manage Icons, whose size the
+  // window has.
+  settingsFrom = null,
+  // Asked for from the Launcher: shown once the app has changed to Manage Icons.
+  settingsWanted = null;
 const text = (id, value) => {
   el(id).textContent = value;
 };
@@ -25,20 +30,81 @@ function make(tag, content) {
 }
 function tab(name, focus = true) {
   closePackPicker();
+  // A request the app did not answer at once is forgotten: a later change of tabs is not a request for the page.
+  const wanted = name === "manage" && settingsWanted && Date.now() - settingsWanted.at < 3000 ? settingsWanted.from : null;
+  settingsWanted = settingsFrom = null;
   page = name;
   document.body.dataset.page = name;
+  el("settings").hidden = true;
   for (const id of ["launcher", "manage"]) {
     el(id).hidden = id !== name;
     el(id + "Tab").setAttribute("aria-selected", String(id === name));
   }
   closeMenu();
-  if (focus) (name === "launcher" ? el("apps") : el("packs")).focus();
+  if (wanted) showSettings(wanted);
+  else if (focus) (name === "launcher" ? el("apps") : el("packs")).focus();
+  if (name === "launcher") placeFooter();
+}
+// The Settings page takes the tabs' place. It is shown over Manage Icons, so the window has that tab's size.
+function showSettings(from) {
+  settingsFrom = from === "manage" ? "manage" : "launcher";
+  document.body.dataset.page = "settings";
+  el("manage").hidden = true;
+  el("settings").hidden = false;
+  el("settings").querySelector(".scroll").scrollTop = 0;
+  closeMenu();
+  closePackPicker();
+  el("settingsBack").focus();
+}
+// From either tab's gear. From the Launcher the app first changes to Manage Icons, and tab() then shows the page.
+function openSettings() {
+  if (settingsFrom || working || activeDialog()) return;
+  if (page === "manage") showSettings("manage");
+  else {
+    settingsWanted = { from: page, at: Date.now() };
+    send("tab", { name: "manage" });
+  }
+}
+// Back, and Escape: to the tab the page was opened from.
+function closeSettings() {
+  if (!settingsFrom) return;
+  if (settingsFrom === "launcher") send("tab", { name: "launcher" });
+  else tab("manage");
+}
+// The shortcut at the left of the Launcher's foot and the Settings gear at its right, on one line where both fit. In
+// a narrow window the shortcut's text wraps over the whole width, in as many lines as before the gear was there, and
+// the gear takes the room its last line leaves at the right, or else its first line. Only when neither leaves room
+// is the text made narrower, which can cost a line.
+function placeFooter() {
+  const gear = el("launcherSettings"),
+    shortcut = el("launcherShortcut"),
+    foot = shortcut.parentElement;
+  shortcut.style.maxWidth = "";
+  gear.style.top = "";
+  gear.style.bottom = "";
+  if (el("launcher").hidden || !foot.clientWidth) return;
+  const range = document.createRange();
+  range.selectNodeContents(shortcut);
+  const lines = [...range.getClientRects()].filter((line) => line.width > 0),
+    box = foot.getBoundingClientRect(),
+    size = gear.getBoundingClientRect(),
+    need = size.width + 8;
+  if (!lines.length) return;
+  const first = lines.reduce((a, b) => (b.top < a.top ? b : a)),
+    last = lines.reduce((a, b) => (b.top > a.top ? b : a)),
+    room = (line) => box.right - Math.max(...lines.filter((other) => Math.abs(other.top - line.top) < 2).map((other) => other.right)) >= need;
+  if (room(last)) return;
+  if (room(first)) {
+    gear.style.bottom = "auto";
+    gear.style.top = first.top - box.top - (size.height - first.height) / 2 + "px";
+  } else shortcut.style.maxWidth = "calc(100% - " + Math.ceil(need + 4) + "px)";
 }
 function requestTab(name) {
   if (name !== page) send("tab", { name });
 }
 function reset(pageName) {
   if (activeDialog()) return;
+  settingsWanted = null;
   // Opening the window rebuilds the grids only when a filter or a selection has to go.
   const changed = prefix !== "" || selected.apps !== "" || selected.preview !== "";
   prefix = "";
@@ -310,7 +376,7 @@ function grids() {
     "empty",
     prefix
       ? "No apps match ‘" + prefix + "’. Backspace edits the filter. Escape clears it."
-      : model.emptyMessage || "No ArtCraft apps found. Right-click the menu bar icon to refresh or choose an apps folder.",
+      : model.emptyMessage || "No ArtCraft apps found. Open Settings to look again or to add another apps folder.",
   );
 }
 function size(value) {
@@ -391,13 +457,49 @@ function update(next) {
   el("appearance").innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' + glyphs[p.theme] + "</svg>";
   const nextTheme = appearanceOrder[(appearanceOrder.indexOf(p.theme) + 1) % 3];
   el("appearance").title = p.theme + " appearance. Click to switch to " + nextTheme + ".";
+  text("settingsVersion", el("version").textContent);
+  el("settingsVersion").href = model.projectURL;
   loginItem(model.loginItem);
+  settings(model.settings || {});
   offer(model.downloadOffer, model.downloads);
   grids();
   if (gen === viewGeneration && model.status) text("status", model.status);
 }
 // Mac only: whether macOS opens BetterIcon at login. The box shows what macOS says. While macOS waits for the user to
 // allow it, a note under the tabs says where, in both tabs.
+// What the Settings page shows of the app's state: how many apps and packs it knows, and the rows that apply. The two
+// developer build switches are there while a developer build is installed, and the row for another apps folder where
+// the app offers one.
+const counted = (n, one, many) => (n === 1 ? "1 " + one : n + " " + many);
+function settings(s) {
+  const builds = s.devBuilds;
+  el("launcherSettingsGroup").hidden = !builds;
+  if (builds) {
+    el("devBuilds").checked = builds.shown;
+    el("devTag").checked = builds.tag;
+    el("devTag").disabled = !builds.shown;
+  }
+  text("appsHint", counted(s.apps || 0, "app found.", "apps found.") + " Refresh after you install or remove an ArtCraft app.");
+  el("folderRow").hidden = !s.folder;
+  if (s.folder) {
+    text("folderName", s.folder.name);
+    text("folderHint", s.folder.hint);
+    el("folderRow").title = s.folder.hint;
+    el("addFolder").setAttribute("aria-label", s.folder.name);
+  }
+  packsHint();
+}
+// How many packs the lists hold, and how many new or updated ones the last check found.
+function packsHint() {
+  const waiting = model.packUpdateCount || 0;
+  text(
+    "packsHint",
+    counted((model.settings || {}).packs || 0, "pack in the list.", "packs in the list.") +
+      (waiting
+        ? " " + counted(waiting, "new or updated pack is waiting.", "new or updated packs are waiting.")
+        : " Check for new packs and for updates to the ones you have."),
+  );
+}
 function loginItem(login) {
   el("loginRow").hidden = !login;
   el("loginNotice").hidden = !login || !login.waiting;
@@ -405,7 +507,8 @@ function loginItem(login) {
   if (!login) return;
   const pane = login.pane || "System Settings > General > Login Items";
   el("openAtLogin").checked = login.on;
-  el("loginRow").title = login.waiting ? "Waiting for you to allow BetterIcon in " + pane + "." : "Start BetterIcon in the menu bar when you log in.";
+  text("loginHint", login.waiting ? "Waiting for you to allow BetterIcon in " + pane + "." : "Start BetterIcon in the menu bar when you log in.");
+  el("loginRow").title = el("loginHint").textContent;
   text("loginNoticeText", "BetterIcon opens at login once you allow it in " + pane + ".");
   el("loginNoticeText").title = el("loginNoticeText").textContent;
 }
@@ -463,6 +566,7 @@ function packUpdateCount(count) {
     button.removeAttribute("aria-describedby");
     text("packUpdateDescription", "");
   }
+  if (model) packsHint();
 }
 // The bar appears only once an operation has lasted 150 ms, so a quick pack change finishes without it. It goes in the
 // same frame as the update that usually follows.
@@ -475,7 +579,7 @@ function busy(message) {
     el("busy").firstElementChild.textContent = message;
     if (el("busy").hidden) busyTimer = setTimeout(() => { if (working) el("busy").hidden = false; }, 150);
   } else requestAnimationFrame(() => { if (!working) el("busy").hidden = true; });
-  for (const section of [el("launcher"), el("manage"), document.querySelector("nav"), el("offer"), el("loginNotice")])
+  for (const section of [el("launcher"), el("manage"), el("settings"), document.querySelector("nav"), el("offer"), el("loginNotice")])
     section.inert = working;
   for (const dialog of document.querySelectorAll("dialog[open]")) dialog.inert = working;
   if (!working) for (const dialog of document.querySelectorAll("dialog")) dialog.inert = false;
@@ -516,8 +620,18 @@ function editor(info) {
 function assignment(craft, name) {
   text("file-" + craft, name || "Unassigned");
 }
+// The shortcut as the Launcher's foot writes it out, and what the Settings page says of it.
 function showShortcut(shortcut) {
   text("launcherShortcut", "Launcher shortcut · " + shortcut);
+  text(
+    "shortcutHint",
+    shortcut === "Disabled"
+      ? "The shortcut is turned off."
+      : shortcut.endsWith(" (unavailable)")
+        ? shortcut.slice(0, -14) + " is not available right now. Change it to see why, or to choose another combination."
+        : shortcut + " opens the Launcher.",
+  );
+  placeFooter();
 }
 function hotkey(info) {
   const k = model.prefs.hotkey;
@@ -551,7 +665,19 @@ new ResizeObserver(([bar]) => {
 }).observe(el("launcherTab").parentElement);
 el("launcherTab").onclick = () => requestTab("launcher");
 el("manageTab").onclick = () => requestTab("manage");
-el("launcherShortcut").onclick = () => send("changeHotkey");
+el("launcherShortcut").onclick = el("shortcutChange").onclick = () => send("changeHotkey");
+el("launcherSettings").onclick = el("manageSettings").onclick = openSettings;
+el("settingsBack").onclick = closeSettings;
+el("refreshApps").onclick = () => send("refreshApps");
+el("addFolder").onclick = () => send("addFolder");
+el("settingsRefreshPacks").onclick = () => send("refreshPacks");
+el("restoreBuiltIn").onclick = () => send("unhide");
+el("devBuilds").onchange = () => send("devBuilds", { value: el("devBuilds").checked });
+el("devTag").onchange = () => send("devTag", { value: el("devTag").checked });
+// The page repeats the status line of Manage Icons, which it covers.
+new MutationObserver(() => text("settingsStatus", el("status").textContent)).observe(el("status"), { childList: true, characterData: true, subtree: true });
+text("settingsStatus", el("status").textContent);
+new ResizeObserver(placeFooter).observe(el("launcherShortcut").parentElement);
 el("packs").onclick = () => openPackPicker("apps");
 el("refreshPacks").onclick = () => send("refreshPacks");
 el("filePacks").onclick = () => openPackPicker("files");
@@ -631,8 +757,16 @@ document.addEventListener("keydown", (e) => {
     }
     return;
   }
+  // On the Settings page Escape goes back, and every other key is the page's own.
+  if (settingsFrom) {
+    if (e.key === "Escape") {
+      closeSettings();
+      e.preventDefault();
+    }
+    return;
+  }
   if (["INPUT", "SELECT"].includes(e.target.tagName) && e.key !== "Escape") return;
-  if ((e.target === el("launcherShortcut") || e.target.getAttribute?.("role") === "tab") &&
+  if ((e.target === el("launcherShortcut") || e.target.classList?.contains("gear") || e.target.getAttribute?.("role") === "tab") &&
       (e.key === "Enter" || e.key === " ")) return;
   if (page === "manage" && e.key === "Escape") {
     requestTab("launcher");
@@ -707,6 +841,12 @@ function zoom(e) {
 for (const id of ["launcher", "manage"]) el(id).addEventListener("wheel", zoom, { passive: false });
 window.betterIcon = {
   update,
+  // From the app's menu: the page over Manage Icons, which the app has just shown. Back goes to the tab named.
+  settings: (from) => {
+    if (settingsFrom || working || activeDialog()) return;
+    if (page !== "manage") tab("manage", false);
+    showSettings(from);
+  },
   packUpdateCount,
   packPreview,
   reset,

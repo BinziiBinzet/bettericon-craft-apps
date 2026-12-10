@@ -19,6 +19,8 @@ class Popup:
         # Called before the window shows, for what the app looks at again each time it opens.
         self.before_show = None
         self.tab = "launcher"
+        # The tab the Settings page goes back to, while the tray's Settings item waits for the window to open.
+        self.settings_from = None
         self.ready = self.modal = self.native = False
         self.resize_timer = self.dismisser = 0
         self.desired = self.remember = None
@@ -280,12 +282,13 @@ class Popup:
         probe.show()
         GLib.timeout_add(10, learned)
 
-    def open(self, source="launcher", tray_rect=None, orientation=None):
+    def open(self, source="launcher", tray_rect=None, orientation=None, settings=None):
         if self.modal or self.native:
             self.win.present()
             return
         if self.probe is not None:
             return
+        self.settings_from = settings
         self.flush_resize()
         if source == "tray" and self.win.get_visible():
             self.hide()
@@ -296,6 +299,21 @@ class Popup:
             self.show_at(source, orientation, tray_rect.x + tray_rect.width // 2, tray_rect.y + tray_rect.height // 2)
         else:
             self.locate(lambda x, y: self.show_at(source, orientation, x, y))
+
+    def open_settings(self):
+        """The Settings page, which the page shows in place of the tabs at the size of Manage Icons. Back returns to
+        the tab the window showed, or to the Launcher when the window was closed."""
+        if self.modal or self.native:
+            self.win.present()
+            return
+        if not self.win.get_visible():
+            self.open("manage", settings="launcher")
+            return
+        origin = self.tab
+        if origin != "manage":
+            self.switch("manage")
+        self.win.present_with_time(Gdk.CURRENT_TIME)
+        self.js("settings", origin)
 
     def show_at(self, source, orientation, x, y):
         tab = larger(self.catalog.prefs) if source == "tray" else ("manage" if source == "manage" else "launcher")
@@ -312,6 +330,9 @@ class Popup:
         self.win.present_with_time(Gdk.CURRENT_TIME)
         self.web.grab_focus()
         self.js("reset", tab)
+        if self.settings_from and self.ready:
+            self.js("settings", self.settings_from)
+            self.settings_from = None
 
     def press(self, widget, ev, horizontal, vertical):
         if ev.button != 1 or ev.type != Gdk.EventType.BUTTON_PRESS or self.modal or self.native:

@@ -1,5 +1,12 @@
 # Windows installer changelog
 
+## Unreleased
+
+- **BetterIcon opens ready to use.** Every start used to find your apps and icon packs again before the window could be used, which took about ten seconds on a test PC with 32 downloaded packs. BetterIcon now opens with the apps and packs it showed last, in a little over a second on the same PC, and looks for changes in the background. An app you installed or removed while BetterIcon was closed shows up a few seconds after it opens. The first start after an update still looks before the window can be used.
+- **A Settings page, and a short tray menu.** Open **Settings** with the gear at the bottom right of the Launcher or of Manage Icons, or from the tray menu. It holds what the tray's right-click menu used to: **Open at login**, the **Launcher shortcut**, the two developer build switches, **Refresh** for your installed apps and for the available icon packs, **Restore** for the built-in packs, the shared shortcut choices, and the downloads still to do. A row is there only while it applies. **Back** or Escape returns to the tab you came from. The tray menu now holds **Open BetterIcon**, **Launch an ArtCraft app**, **Manage Icons...**, **Settings...** and **Exit BetterIcon**, and **Apply your icons to shared shortcuts...** while some wait. In Manage Icons the version moves to the bottom left, and the appearance button, BetterIcon's own icon and the gear sit at the bottom right.
+- The tray menu no longer has **Change icon theme**, with its pack preview, **Pack actions** or **Restore original icons...**. Manage Icons does all three: choose a pack in its lists, right-click the app pack list for the pack actions, and use **Restore app defaults**.
+- The Launcher and the previews in Manage Icons fill about twice as fast, because their artwork is now decoded on every processor core at once.
+
 ## 1.33.0 - 2026-12-01
 
 - **Apply icons everywhere in one step.** Apply icons and Restore app defaults now offer **Everywhere**, the choice Enter takes. Your own shortcuts change first, and then Windows asks once for administrator access for the shortcuts everyone on the PC shares. ArtCraft's installers put their shortcuts in the shared Start menu, so **Current user** alone changed few of them. Each choice now says how many shortcuts BetterIcon found there. If you decline Windows' request, your own shortcuts stay changed and the results list the shared ones as not changed. Where no shared shortcut would change, Windows is not asked.

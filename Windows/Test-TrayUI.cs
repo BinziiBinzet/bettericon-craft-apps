@@ -267,10 +267,28 @@ static class TrayTests
                         ResizePopup(form, new Size(110, 90));
                         LinkLabel shortcut = (LinkLabel)typeof(LauncherForm).GetField("launcherShortcut", instance).GetValue(form);
                         ListView grid = (ListView)typeof(LauncherForm).GetField("apps", instance).GetValue(form);
-                        Check(form.Size == new Size(300, 240) && tabs.GetTabRect(1).Right <= tabs.ClientSize.Width &&
+                        Button toSettings = (Button)typeof(LauncherForm).GetField("launcherSettings", instance).GetValue(form);
+                        // How far the shortcut's own text reaches on the lines the Settings gear shares with it.
+                        int reach = -1;
+                        using (Bitmap drawn = new Bitmap(shortcut.Width, shortcut.Height)) {
+                            shortcut.DrawToBitmap(drawn, new Rectangle(Point.Empty, shortcut.Size));
+                            Color paper = shortcut.BackColor;
+                            for (int y = Math.Max(0, toSettings.Top - shortcut.Top); y < Math.Min(shortcut.Height, toSettings.Bottom - shortcut.Top); y++)
+                                for (int x = shortcut.Width - 1; x > reach; x--) {
+                                    Color pixel = drawn.GetPixel(x, y);
+                                    if (Math.Abs(pixel.R - paper.R) + Math.Abs(pixel.G - paper.G) + Math.Abs(pixel.B - paper.B) > 30) reach = x;
+                                }
+                        }
+                        bool settingsFits = toSettings.Visible && toSettings.Image != null && toSettings.AccessibleName == "Settings" && toSettings.Parent == shortcut.Parent &&
+                            toSettings.Parent.ClientRectangle.Contains(toSettings.Bounds) && toSettings.Right == toSettings.Parent.ClientSize.Width && shortcut.Left == 0 && shortcut.Left + reach < toSettings.Left;
+                        Check(settingsFits, "Compact Launcher also fits its Settings gear, at the right of a line the shortcut's text leaves room on" + (settingsFits ? "" :
+                            ": gear " + toSettings.Bounds + " in " + toSettings.Parent.ClientRectangle + ", text reaches " + (shortcut.Left + reach) + " of " + shortcut.Bounds));
+                        bool compactFits = form.Size == new Size(300, 240) && tabs.GetTabRect(1).Right <= tabs.ClientSize.Width &&
                             shortcut.Visible && shortcut.Text.Contains("unavailable") && shortcut.Parent.ClientRectangle.Contains(shortcut.Bounds) &&
-                            shortcut.Height >= shortcut.GetPreferredSize(new Size(shortcut.Width, 0)).Height && grid.Height >= 48,
-                            "Compact Launcher fits both tab headers, the unavailable-shortcut link and the app grid");
+                            shortcut.Height >= shortcut.GetPreferredSize(new Size(shortcut.Width, 0)).Height && grid.Height >= 48;
+                        Check(compactFits, "Compact Launcher fits both tab headers, the unavailable-shortcut link and the app grid" + (compactFits ? "" :
+                            ": window " + form.Size + ", link " + shortcut.Bounds + " in " + shortcut.Parent.ClientRectangle + ", needs " + shortcut.GetPreferredSize(new Size(shortcut.Width, 0)).Height +
+                            ", grid " + grid.Height + ", \"" + shortcut.Text + "\""));
                         ResizePopup(form, compact);
                     }
                     Check(form.Size == compact, "Launcher restores its own odd-sized window, pass " + pass);
@@ -1357,8 +1375,15 @@ static class TrayTests
                         Rectangle linkBounds = launcherPage.RectangleToClient(shortcutLink.RectangleToScreen(shortcutLink.ClientRectangle));
                         Check(!filter.Visible && shortcutLink.Visible && linkBounds.Left == list.Left && linkBounds.Top >= list.Bottom &&
                             launcherPage.ClientSize.Height - linkBounds.Bottom <= launcherPage.Padding.Bottom + 2 &&
-                            linkBounds.Right < launcherPage.ClientSize.Width / 2,
-                            "The shortcut sits at the lower left of the populated Launcher, below the grid");
+                            linkBounds.Right < launcherPage.ClientSize.Width / 2 &&
+                            shortcutLink.Size == shortcutLink.PreferredSize && shortcutLink.Parent.ClientRectangle.Contains(shortcutLink.Bounds),
+                            "The shortcut sits at the lower left of the populated Launcher, below the grid, on one line that its foot shows whole" +
+                            " (" + shortcutLink.Bounds + " of " + shortcutLink.PreferredSize + " in " + shortcutLink.Parent.ClientSize + ")");
+                        Button settingsGear = Descendants(launcherPage).OfType<Button>().Single(button => button.Name == "LauncherSettingsButton");
+                        Rectangle gearBounds = launcherPage.RectangleToClient(settingsGear.RectangleToScreen(settingsGear.ClientRectangle));
+                        Check(settingsGear.Visible && settingsGear.Image != null && gearBounds.Right == list.Right && gearBounds.Top >= list.Bottom && gearBounds.Left > linkBounds.Right &&
+                            launcherPage.ClientSize.Height - gearBounds.Bottom <= launcherPage.Padding.Bottom + 2,
+                            "The Settings gear sits at the lower right of the Launcher, as it does in Manage Icons");
                         Check(shortcutLink.Text.EndsWith("Disabled") && shortcutLink.Enabled && shortcutLink.TabStop &&
                             versionLink.TabStop && shortcutLink.Font.Equals(versionLink.Font) && shortcutLink.LinkBehavior == LinkBehavior.HoverUnderline &&
                             versionLink.LinkBehavior == shortcutLink.LinkBehavior, "The disabled shortcut remains editable and uses the version link's typography and hover style");
@@ -1499,9 +1524,9 @@ static class TrayTests
                         ContextMenuStrip importMenu = (ContextMenuStrip)typeof(LauncherForm).GetField("importPackMenu", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
                         ContextMenuStrip manageMenu = (ContextMenuStrip)typeof(LauncherForm).GetField("managePackMenu", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
                         ContextMenuStrip trayCommands = (ContextMenuStrip)typeof(LauncherForm).GetField("trayMenu", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
-                        ToolStripMenuItem packCommands = trayCommands.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "Pack actions");
-                        Check(new[] { "Customize...", "Edit pack...", "Export ZIP...", "Restore built-in packs" }.All(text => packCommands.DropDownItems.Cast<ToolStripItem>().Any(item => item.Text == text)) && themePicker.ContextMenuStrip == manageMenu,
-                            "Pack editing, customization, ZIP sharing and built-in recovery remain reachable from the tray and pack selector");
+                        Check(new[] { "Customize...", "Edit pack...", "Export ZIP...", "Restore built-in packs" }.All(text => manageMenu.Items.Cast<ToolStripItem>().Any(item => item.Text == text)) && themePicker.ContextMenuStrip == manageMenu
+                            && !trayCommands.Items.OfType<ToolStripMenuItem>().Any(item => item.Text == "Pack actions"),
+                            "Pack editing, customization, ZIP sharing and built-in recovery are on the pack list's own menu, and no longer in the tray menu");
                         ToolStripItem[] manageItems = manageMenu.Items.Cast<ToolStripItem>().ToArray();
                         Check(new[] { "Edit pack...", "Export ZIP..." }.All(text => manageItems.Single(item => item.Text == text).Enabled == false) && manageItems.Single(item => item.Text == "Customize...").Enabled,
                             "Built-in packs offer Customize while personal-only Edit and Export actions stay disabled");
@@ -1520,28 +1545,29 @@ static class TrayTests
                         using (System.Windows.Forms.Timer closeCustomize = new System.Windows.Forms.Timer { Interval = 25 }) {
                             closeCustomize.Tick += delegate {
                                 if (DateTime.UtcNow > customizeDeadline) {
-                                    customizeFailure = new Exception("The tray Customize command did not open the pack editor within ten seconds.");
+                                    customizeFailure = new Exception("Customize did not open the pack editor within ten seconds.");
                                     foreach (Form dialog in form.OwnedForms) { dialog.DialogResult = DialogResult.Cancel; dialog.Close(); }
                                     closeCustomize.Stop(); return;
                                 }
                                 PackEditor editor = form.OwnedForms.OfType<PackEditor>().FirstOrDefault();
                                 if (editor == null) return;
                                 customizeSeen = true;
-                                customizeTrayDisabled = !((ContextMenuStrip)typeof(LauncherForm).GetField("trayMenu", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form)).Enabled;
+                                customizeTrayDisabled = ((ContextMenuStrip)typeof(LauncherForm).GetField("trayMenu", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form)).Items.OfType<ToolStripMenuItem>()
+                                    .Where(item => item.Text == "Manage Icons..." || item.Text == "Settings..." || item.Text == "Exit BetterIcon").Count(item => !item.Enabled) == 3;
                                 customizeHasBasis = Descendants(editor).OfType<TextBox>().Single(box => box.AccessibleName == "Pack name").Text == beforeCustomize.Name + " custom";
                                 closeCustomize.Stop(); ((Button)editor.CancelButton).PerformClick();
                             };
                             closeCustomize.Start();
-                            packCommands.DropDownItems.OfType<ToolStripMenuItem>().Single(item => item.Text == "Customize...").PerformClick();
+                            manageItems.Single(item => item.Text == "Customize...").PerformClick();
                             closeCustomize.Stop();
                         }
                         if (customizeFailure != null) throw customizeFailure;
                         trayCommands = (ContextMenuStrip)typeof(LauncherForm).GetField("trayMenu", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
-                        Check(customizeSeen && customizeHasBasis, "The tray Customize command opens the existing editor with the selected pack as its basis");
-                        Check(customizeTrayDisabled && trayCommands.Enabled, "The pack editor pauses tray commands and restores them after cancellation");
+                        Check(customizeSeen && customizeHasBasis, "Customize opens the existing editor with the selected pack as its basis");
+                        Check(customizeTrayDisabled && trayCommands.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "Exit BetterIcon").Enabled, "The pack editor pauses the tray menu's commands and restores them after cancellation");
                         Check(((ThemeEntry)themePicker.SelectedItem).Id == beforeCustomize.Id && themePicker.Items.Cast<ThemeEntry>().Select(theme => theme.Id).SequenceEqual(beforeCustomizeThemes)
                             && File.ReadAllBytes(preferencesPath).SequenceEqual(beforeCustomizePreferences) && libraryFiles().SequenceEqual(beforeCustomizeFiles) && manifestBytes() == beforeCustomizeManifest,
-                            "Canceling tray customization preserves pack selection, library files and preferences without creating a pack");
+                            "Canceling customization preserves pack selection, library files and preferences without creating a pack");
                         pages.SelectedIndex = 0;
                         PropertyInfo canFilter = typeof(LauncherForm).GetProperty("CanFilter", BindingFlags.Instance | BindingFlags.NonPublic);
                         ContextMenuStrip brandingMenu = (ContextMenuStrip)typeof(LauncherForm).GetField("appIconMenu", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
@@ -1578,10 +1604,12 @@ static class TrayTests
                                 dialog.DialogResult = DialogResult.Cancel; dialog.Close();
                             };
                             closeHotkey.Start();
-                            trayCommands.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "Change hotkey...").PerformClick();
+                            SettingsPage.Open(form);
+                            SettingsPage.Find(form, "LauncherShortcutSetting").PerformClick();
                             closeHotkey.Stop();
+                            SettingsPage.Close(form);
                         }
-                        Check(hotkeyDialogSeen, "The tray Change hotkey command opens the existing configuration and disable dialog");
+                        Check(hotkeyDialogSeen, "Change on the Settings page opens the existing configuration and disable dialog");
                         Check(hotkeyTrayDisabled && trayCommands.Enabled, "The hotkey dialog pauses tray commands and restores them after cancellation");
                         MethodInfo saveHotkey = typeof(LauncherForm).GetMethod("SaveHotkey", BindingFlags.Instance | BindingFlags.NonPublic);
                         string themeBefore = json.Deserialize<Preferences>(File.ReadAllText(preferencesPath)).Theme;
@@ -1621,6 +1649,7 @@ static class TrayTests
                         AppearanceTests.Run(form, preferencesPath, args[1], Check);
                         LoadingTests.Run(form, preferencesPath, Check);
                         CheckAppNames(form, preferencesPath, json);
+                        SettingsTests.Run(form, preferencesPath, Check);
                         stop.Set(); // Exercise normal shutdown through the same message loop.
                     }
                     catch (Exception error) { eventFailure = error; timer.Stop(); context.ExitThread(); }
@@ -1636,6 +1665,8 @@ static class TrayTests
             }
             CheckContextRestore(root, args[1], json);
             DevBuildTests.Run(root, args[1], json, Check);
+            Check(!File.Exists(Path.Combine(root, "state", StartupCatalog.FileName)), "A fixture that does not ask for it keeps no apps and packs for its next start");
+            StartupTests.Run(root, args[1], json, Check);
             ShortcutScopeTests.Run(root, args[1], json, Check);
             ShortcutScopeTests.Everywhere(root, args[1], json, Check);
             CheckButtonRows();

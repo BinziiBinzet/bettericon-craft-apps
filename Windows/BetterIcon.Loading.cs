@@ -6,6 +6,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -54,6 +55,11 @@ namespace BetterIcon.Tray
                 recent.Remove(node); recent.AddFirst(node);
                 return Copy(node.Value.Image);
             }
+        }
+        public bool Holds(string key)
+        {
+            if (key == null) return false;
+            lock (gate) return images.ContainsKey(key);
         }
         public void Keep(string key, Bitmap image)
         {
@@ -279,8 +285,220 @@ namespace BetterIcon.Tray
         }
     }
 
+    // The apps and packs as BetterIcon last showed them, kept in the state folder. Reading them takes the worker several
+    // seconds, and almost every start finds them as the last one left them. So a start shows the kept ones at once and
+    // reads them again in the background: the window is in use meanwhile, and they are drawn again only if the reading
+    // differs. The file belongs to one build of BetterIcon, because an update moves the program and may change what a
+    // reading holds. The first start after an update has no file it can use, and reads before the window can be used.
+    public sealed class StartupCatalog
+    {
+        public const string FileName = "tray-catalog.json";
+        public string Build { get; set; }
+        public string Version { get; set; }
+        public AppEntry[] Apps { get; set; }
+        public ThemeEntry[] Themes { get; set; }
+        public Dictionary<string, string> PackAliases { get; set; }
+
+        static System.Web.Script.Serialization.JavaScriptSerializer Json()
+        {
+            return new System.Web.Script.Serialization.JavaScriptSerializer { MaxJsonLength = 16777216 };
+        }
+        // The build a file belongs to: the program, its worker and the worker's scripts, each by path, length and time.
+        public static string BuildOf(string source)
+        {
+            string[] files = new[] { Application.ExecutablePath }.Concat(new[] { "BetterIcon.TrayWorker.ps1", "BetterIcon.Windows.psm1", "BetterIcon.Catalog.ps1", "BetterIcon.OnDemand.ps1" }
+                .Select(name => Path.Combine(source, name))).ToArray();
+            return String.Join("\n", files.Select(file => ThumbnailCache.Stamp(file) ?? file));
+        }
+        // Apps and packs as the file holds them.
+        // themes are the packs as the worker listed them, which the window's own list (Catalog.Themes) no longer is.
+        public static string Text(string build, Catalog catalog, ThemeEntry[] themes)
+        {
+            return Json().Serialize(new StartupCatalog { Build = build, Version = catalog.Version, Apps = catalog.Apps, Themes = themes, PackAliases = catalog.PackAliases });
+        }
+        // The same apps and packs give the same signature. The serializer's text does not: it names a class's properties
+        // in an order that depends on what the process has asked of that class before. A signature counts what a reading
+        // holds, which are the properties that can be set, by name, and the entries of a table by key.
+        public static string Signature(Catalog catalog, ThemeEntry[] themes)
+        {
+            StringBuilder text = new StringBuilder(262144);
+            Sign(text, catalog.Version); Sign(text, catalog.Apps); Sign(text, themes); Sign(text, catalog.PackAliases);
+            return text.ToString();
+        }
+        static readonly Dictionary<Type, System.Reflection.PropertyInfo[]> signed = new Dictionary<Type, System.Reflection.PropertyInfo[]>();
+        static System.Reflection.PropertyInfo[] Signed(Type type)
+        {
+            lock (signed) {
+                System.Reflection.PropertyInfo[] properties;
+                if (!signed.TryGetValue(type, out properties)) {
+                    properties = type.GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
+                        .Where(property => property.CanRead && property.CanWrite && property.GetIndexParameters().Length == 0)
+                        .OrderBy(property => property.Name, StringComparer.Ordinal).ToArray();
+                    signed[type] = properties;
+                }
+                return properties;
+            }
+        }
+        static void Sign(StringBuilder text, object value)
+        {
+            if (value == null) { text.Append("n;"); return; }
+            string word = value as string;
+            if (word != null) { text.Append('s').Append(word.Length).Append(':').Append(word).Append(';'); return; }
+            if (value is bool) { text.Append((bool)value ? "t;" : "f;"); return; }
+            if (value.GetType().IsValueType) { text.Append('v').Append(Convert.ToString(value, CultureInfo.InvariantCulture)).Append(';'); return; }
+            IDictionary<string, string> table = value as IDictionary<string, string>;
+            if (table != null) {
+                text.Append('{').Append(table.Count).Append(':');
+                foreach (string key in table.Keys.OrderBy(key => key, StringComparer.Ordinal)) { Sign(text, key); Sign(text, table[key]); }
+                text.Append('}'); return;
+            }
+            Array list = value as Array;
+            if (list != null) {
+                text.Append('[').Append(list.Length).Append(':');
+                foreach (object item in list) Sign(text, item);
+                text.Append(']'); return;
+            }
+            text.Append('(');
+            foreach (System.Reflection.PropertyInfo property in Signed(value.GetType())) { text.Append(property.Name).Append('='); Sign(text, property.GetValue(value, null)); }
+            text.Append(')');
+        }
+        // The kept apps and packs, or null: no file, another build's file, or one that cannot be read.
+        public static Catalog Read(string path, string build)
+        {
+            try {
+                if (!File.Exists(path)) return null;
+                string kept = File.ReadAllText(path, System.Text.Encoding.UTF8);
+                StartupCatalog saved = Json().Deserialize<StartupCatalog>(kept);
+                if (saved == null || saved.Build != build || saved.Apps == null || saved.Themes == null ||
+                    saved.Apps.Any(app => app == null) || saved.Themes.Any(theme => theme == null || theme.Id == null || theme.Icons == null)) return null;
+                return new Catalog { Version = saved.Version, Apps = saved.Apps, Themes = saved.Themes, PackAliases = saved.PackAliases };
+            }
+            catch (Exception error) { System.Diagnostics.Trace.WriteLine("BetterIcon kept apps and packs: " + error.Message); return null; }
+        }
+        // Replaces the file as a whole, so that a start never finds half of one. False when it could not be written.
+        public static bool Write(string path, string text)
+        {
+            string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try {
+                File.WriteAllText(temporary, text, new System.Text.UTF8Encoding(false));
+                if (File.Exists(path)) File.Replace(temporary, path, null); else File.Move(temporary, path);
+                return true;
+            }
+            catch (Exception error) { System.Diagnostics.Trace.WriteLine("BetterIcon kept apps and packs: " + error.Message); return false; }
+            finally {
+                try { if (File.Exists(temporary)) File.Delete(temporary); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+    }
+
     public sealed partial class LauncherForm
     {
+        // ---- The apps and packs of the last start --------------------------------------------------------------------
+        // Where they are kept, and the build they belong to. Null in a fixture that does not ask for them.
+        readonly string savedCatalogPath, savedCatalogBuild;
+        // The signature of what the file holds, as far as this process knows.
+        string savedCatalogSignature;
+        // The window shows apps and packs kept from the last start that no reading has confirmed yet.
+        bool catalogUnconfirmed;
+        // Counts whatever may change the apps and packs on screen: an operation's start, a reading that is shown, a reply
+        // that changes them. A reading in the background that began before the count moved is not shown.
+        int catalogEpoch;
+        Task catalogConfirmation = Task.FromResult(0);
+        readonly System.Windows.Forms.Timer catalogSaveTimer = new System.Windows.Forms.Timer { Interval = 2000 };
+
+        // At start: the kept apps and packs go on screen. False without a file this build can use.
+        bool ShowSavedCatalog()
+        {
+            if (savedCatalogPath == null || catalog != null) return false;
+            Catalog saved = StartupCatalog.Read(savedCatalogPath, savedCatalogBuild);
+            if (saved == null) return false;
+            try {
+                string signature = StartupCatalog.Signature(saved, saved.Themes);
+                ShowCatalog(saved, false);
+                savedCatalogSignature = signature;
+                TraceFixture("Kept apps and packs shown");
+                return true;
+            }
+            catch (Exception error) {
+                // Whatever is wrong with the file, this start reads the apps and packs as it would without one.
+                System.Diagnostics.Trace.WriteLine("BetterIcon kept apps and packs: " + error.Message);
+                catalog = null; catalogUnconfirmed = false; bundledThemes = new ThemeEntry[0];
+                return false;
+            }
+        }
+        // The reading that follows a start from the kept apps and packs. Nothing waits for it and nothing is disabled
+        // meanwhile. It is shown only if it differs from what is on screen, and only while nothing else is going on. An
+        // operation that began meanwhile may have changed the apps or packs itself, so the reading starts again once that
+        // is over. A reading the user asks for, or one that ends an operation, confirms them as well, and this one then
+        // has nothing left to do.
+        async Task ConfirmCatalog()
+        {
+            while (catalogUnconfirmed && !IsDisposed && !Disposing) {
+                if (busy) { await Task.Delay(200); continue; }
+                int epoch = catalogEpoch;
+                try {
+                    // ArtCraft may have added an app. The worker this reading starts is told of it.
+                    ArtCraftApps.Use(ArtCraftApps.CatalogNames(ArtCraftCatalogPath()));
+                    WorkerReply reply = await worker.Run(new WorkerRequest { Action = "Catalog", Scope = Scope }, false);
+                    Catalog read = reply.Catalog;
+                    string signature = await Task.Run(() => StartupCatalog.Signature(read, read.Themes));
+                    if (IsDisposed || Disposing || !catalogUnconfirmed) return;
+                    if (busy || epoch != catalogEpoch) { TraceFixture("Kept apps and packs read again"); continue; }
+                    if (signature == StartupCatalog.Signature(catalog, bundledThemes)) {
+                        // As the last start left them: nothing is drawn again.
+                        catalogUnconfirmed = false;
+                        ShowTaskbarIcons();
+                        TraceFixture("Kept apps and packs confirmed");
+                        return;
+                    }
+                    // They differ. The window takes the reading at a moment when nothing is open or held.
+                    while (!CatalogCanChange() && epoch == catalogEpoch) {
+                        await Task.Delay(200);
+                        if (IsDisposed || Disposing || !catalogUnconfirmed) return;
+                    }
+                    if (busy || epoch != catalogEpoch) { TraceFixture("Kept apps and packs read again"); continue; }
+                    ShowCatalog(read, true);
+                    TraceFixture("Kept apps and packs replaced");
+                    return;
+                }
+                catch (Exception error) {
+                    // The kept apps and packs stay on screen. The failure is reported as a start without them reports it.
+                    if (IsDisposed || Disposing || !catalogUnconfirmed) return;
+                    TraceFixture("Kept apps and packs not confirmed");
+                    Report(error);
+                    return;
+                }
+            }
+        }
+        // Nothing the user is in the middle of: no operation or dialog, no open list or menu, no mouse button held.
+        bool CatalogCanChange()
+        {
+            return !busy && Enabled && (!IsHandleCreated || IsWindowEnabled(Handle)) && !OwnedForms.Any(form => form.Visible) && !PackListOpen && !AppearanceMenuOpen &&
+                !trayMenu.Visible && !iconMenu.Visible && !importPackMenu.Visible && !managePackMenu.Visible && !manageFilePackMenu.Visible && Control.MouseButtons == MouseButtons.None;
+        }
+        // What is on screen is kept for the next start: a moment after it last changed, and as BetterIcon closes.
+        void KeepCatalogSoon()
+        {
+            if (savedCatalogPath == null || IsDisposed || Disposing) return;
+            catalogSaveTimer.Stop(); catalogSaveTimer.Start();
+        }
+        void KeepCatalog()
+        {
+            catalogSaveTimer.Stop();
+            // While an operation runs, nothing is kept: its end asks again.
+            if (savedCatalogPath == null || catalog == null || busy) return;
+            try {
+                string signature = StartupCatalog.Signature(catalog, bundledThemes);
+                if (signature == savedCatalogSignature) return;
+                if (!StartupCatalog.Write(savedCatalogPath, StartupCatalog.Text(savedCatalogBuild, catalog, bundledThemes))) return;
+                savedCatalogSignature = signature;
+                TraceFixture("Apps and packs kept for the next start");
+            }
+            catch (Exception error) { System.Diagnostics.Trace.WriteLine("BetterIcon kept apps and packs: " + error.Message); }
+        }
+
         readonly TableLayoutPanel loadingPanel = new TableLayoutPanel();
         readonly Label loadingMessage = new Label();
         readonly ProgressBar loadingProgress = new ThemedProgressBar();
@@ -541,7 +759,8 @@ namespace BetterIcon.Tray
         // reported in a dialog: the choices stay saved, and the next start or pack refresh tries again.
         async Task RestoreChosenPacks()
         {
-            if (busy || catalog == null || IsDisposed || Disposing) return;
+            // Only from apps and packs that have been read: kept ones may name a pack that has since been downloaded.
+            if (busy || catalog == null || catalogUnconfirmed || IsDisposed || Disposing) return;
             var wanted = new List<ThemeEntry>();
             ThemeEntry app = wantedThemeId == null ? null : catalog.Themes.FirstOrDefault(theme => theme.Id == wantedThemeId && theme.NeedsDownload);
             if (app != null) wanted.Add(app);
