@@ -1,6 +1,6 @@
 # Windows validation
 
-## Unreleased: a Settings page, and a short tray menu - 2026-12-09
+## 1.34.0: a Settings page, and a short tray menu - 2026-12-09
 
 **What moved.** The tray's right-click menu had grown to some twenty items. It now holds **Open BetterIcon**, **Launch an ArtCraft app**, **Manage Icons...**, **Settings...** and **Exit BetterIcon**, and **Apply your icons to shared shortcuts...** only while shared shortcuts wait (`BuildTrayMenu`, `AddSharedReapplyItem`). The Settings page (`BuildAppSettings` in `BetterIcon.Window.cs`) holds the rest in five sections: General (Open at login, the Launcher shortcut), Launcher (the two developer build switches), Apps and icon packs (Refresh for the installed apps and for the available packs, Restore for the built-in packs), Shared shortcuts (the automatic choice, and Apply while some wait) and Downloads (WebP support, what was chosen in Setup). Each row runs what its menu item ran: `ToggleOpenAtLogin`, `ChangeHotkey`, `ToggleDeveloperBuilds`, `ToggleDevTag`, `RefreshInstalledApps`, `ReadCatalog(true)` with `RestoreChosenPacks`, `RestoreBundled`, `ToggleAutomaticShared`, `ReapplySharedIcons`, and, after opening Manage Icons as the menu did, `InstallWebPSupport` and `ProcessSetupDownloads`. **Change icon theme** with its pack preview, **Pack actions** and **Restore original icons...** left the tray without a new place: Manage Icons has the two pack lists, the app pack list's own menu and **Restore app defaults**. The user approved this layout and the menu before and after on December 9, before any of it was built.
 
@@ -18,7 +18,7 @@
 
 **Not covered.** macOS and Linux follow in the same working tree, after the user approved the Windows build: the project notes say how they were checked. The page was looked at in pictures drawn off screen from a fixture, in light and dark, at the default size and at the smallest window, and not on this account's own desktop. No check drives the page with the mouse or the keyboard through Windows itself: the checks call the same handlers a click or a key press reaches.
 
-## Unreleased: a start that shows the kept apps and packs - 2026-12-09
+## 1.34.0: a start that shows the kept apps and packs - 2026-12-09
 
 **What was slow.** A start read the apps and packs through the worker before the window could be used: `ReadCatalog` set `busy`, and the Launcher stayed empty meanwhile. On a PC with 32 downloaded packs and 16 app shortcuts the worker's `Catalog` action took about 8 seconds (1.2 s for PowerShell itself, 0.6 s to load the module, 5.5 s to list the packs, 0.9 s for the shortcuts), and drawing the three grids took 1.2 s more. The window could be used 9 to 11 seconds after the process started.
 
