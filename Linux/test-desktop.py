@@ -4964,7 +4964,7 @@ def offer_session(scenario):
                         "Download " + megabytes(both), True]
                 seen = js("[el('offerAppsText').textContent, el('offerFilesText').textContent, "
                           "el('offerDownload').textContent, el('offerApps').checked && el('offerFiles').checked]")
-                check(shown and seen == want and apps["count"] == 31 and files["count"] == 19 and apps["known"] and
+                check(shown and seen == want and apps["count"] == 39 and files["count"] == 19 and apps["known"] and
                       files["known"] and prefs().get("offerPacks") is True,
                       "a new installation offers once in its window to download all app icon packs and all file type "
                       "icon packs, each with its count and size" + ("" if seen == want else f"; {seen} for {want}"))
@@ -5090,7 +5090,7 @@ def offer_checks(packs):
     catalog = hashlib.sha256((payload / "Catalog/packs.tsv").read_bytes().replace(b"\r\n", b"\n")).hexdigest()
     published = [p for key, p in packs.builtin.items() if key != DEFAULT_ID]
     check(sizes.is_file() and f"#catalog\t{catalog}" in sizes.read_text().splitlines() and
-          all(packs.sizes.get(p.id, 0) > 0 for p in published) and len(published) == 47, OFFER_TITLES[0])
+          all(packs.sizes.get(p.id, 0) > 0 for p in published) and len(published) == 55, OFFER_TITLES[0])
     root = home.parent / "offer-homes"
 
     def start(scenario, name, prepare=None):
@@ -5231,14 +5231,14 @@ def core():
     check(piped == [] and linked == [] and not catalog_module.EXTRA_APPS and "PaperInkCraft" not in catalog_module.CRAFT,
           "a catalog that is a pipe or a link to another file gives no apps, and BetterIcon does not wait on it")
     packs = Packs(payload, cat.data)
-    check(len(packs.builtin) == 48 and not (payload / "Packs").exists() and
+    check(len(packs.builtin) == 56 and not (payload / "Packs").exists() and
           all(p.status == "Download" and not p.icons and not p.app_files for key, p in packs.builtin.items() if key != DEFAULT_ID),
-          "the installer lists 47 packs and carries none of their artwork")
+          "the installer lists 55 packs and carries none of their artwork")
     komplett = [p for key, p in packs.builtin.items() if key.startswith("Craft-Icons-Komplett/")]
     mike = [p for key, p in packs.builtin.items() if key.startswith("Craft-Icons-Mike22/")]
     check(len(komplett) == 5 and all(not p.can_apps and p.can_files and not p.icons for p in komplett) and
           len(mike) == 3 and all(p.can_apps and p.can_files for p in mike) and
-          sum(p.can_files for p in packs.builtin.values()) == 20 and sum(p.can_apps for p in packs.builtin.values()) == 32,
+          sum(p.can_files for p in packs.builtin.values()) == 20 and sum(p.can_apps for p in packs.builtin.values()) == 40,
           "Komplett's five packs and Mike22's three file type sets are file type packs")
     both = "Craft-Icons-Mike22/CraftApps AIO November - Dark"
     # Cardboard's PNG files serve as PNG art in the checks below, so it is fetched as a computer that can't read WebP
