@@ -320,14 +320,14 @@ import WebKit
         let published = try PublishedPacks(resources: resources, state: root.appendingPathComponent("test-pack-cache"))
         var packs = try published.list()
         try check(
-            packs.count == 47 && packs.allSatisfy { $0.status == "Download" && $0.icons.isEmpty && $0.appFiles.isEmpty }
+            packs.count == 55 && packs.allSatisfy { $0.status == "Download" && $0.icons.isEmpty && $0.appFiles.isEmpty }
                 && !fm.fileExists(atPath: resources.appendingPathComponent("Packs").path),
-            "the installer lists 47 packs and carries none of their artwork")
+            "the installer lists 55 packs and carries none of their artwork")
         let komplett = packs.filter { $0.id.hasPrefix("Craft-Icons-Komplett/") }
         let mike = packs.filter { $0.id.hasPrefix("Craft-Icons-Mike22/") }
         try check(komplett.count == 5 && komplett.allSatisfy { !$0.canApps && $0.canFiles && $0.icons.isEmpty }
             && mike.count == 3 && mike.allSatisfy { $0.canApps && $0.canFiles }
-            && packs.filter(\.canFiles).count == 19 && packs.filter(\.canApps).count == 31,
+            && packs.filter(\.canFiles).count == 19 && packs.filter(\.canApps).count == 39,
             "Komplett's five packs and Mike22's three file type sets are file type packs")
         // Cardboard's PNG files serve as PNG art in the checks below, so it is fetched without its WebP twins. The others
         // come as the Mac fetches them: an icon's WebP twin alone.

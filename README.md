@@ -122,6 +122,7 @@ Existing `Craft-Icons-Zach` theme IDs remain compatible.
 | VimiummuimiV | [Modern Flat](Craft-Icons-VimiummuimiV/) |
 | Cryogenn | [ArtCraft iconPackage](Craft-Icons-Cryogenn/) |
 | Mike22 | [CraftApps AIO November](Craft-Icons-Mike22/) |
+| Pøziel | [Outline and Solid, eight app packs](Craft-Icons-P%C3%B8ziel/) |
 | Komplett | [Five file type icon packs](Craft-Icons-Komplett/) |
 
 The circleb Origami Animals set is available as an import ZIP. VimiummuimiV’s Modern Flat combines the eight earlier variants into one 13-icon pack.

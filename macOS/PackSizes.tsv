@@ -1,5 +1,5 @@
 # Download size in bytes and file count of each pack in the installer's catalog where the computer reads WebP, then the size where it can't. Written by macOS/pack-sizes.py.
-#catalog	4c9e1faa92a4e80424b0426897a0399ce3fc7ca5d96581760c9064d83987c896
+#catalog	53c99761878bcc68711cb8e3782574c0ebb9f84b9c1aaafdee9f8a2cd8989224
 Craft-Icons-4NovemberKilo/Mascots	1401282	9	56021705
 Craft-Icons-Cryogenn/ArtCraft iconPackage - Dark	351324	8	646862
 Craft-Icons-Cryogenn/ArtCraft iconPackage - Light	286242	8	1044558
@@ -18,6 +18,14 @@ Craft-Icons-Mains/Stained Glass	1359890	12	5134336
 Craft-Icons-Mike22/CraftApps AIO November - Dark	608206	29	624494
 Craft-Icons-Mike22/CraftApps AIO November - Light	606904	29	619111
 Craft-Icons-Mike22/CraftApps AIO November - Monochrome	482275	29	482275
+Craft-Icons-Pøziel/Outline - ArtCraft App - Dark	65198	14	194145
+Craft-Icons-Pøziel/Outline - ArtCraft App - Light	66526	14	202784
+Craft-Icons-Pøziel/Outline - Official App - Dark	65368	14	195832
+Craft-Icons-Pøziel/Outline - Official App - Light	66490	14	203136
+Craft-Icons-Pøziel/Solid - ArtCraft App - Dark	56118	14	165591
+Craft-Icons-Pøziel/Solid - ArtCraft App - Light	57896	14	171887
+Craft-Icons-Pøziel/Solid - Official App - Dark	56090	14	166943
+Craft-Icons-Pøziel/Solid - Official App - Light	57260	14	171236
 Craft-Icons-VimiummuimiV/Modern Flat	166778	13	1282181
 Craft-Icons-Zach/Cardboard	6479962	24	56412492
 Craft-Icons-Zach/Cardboard_filetypes	7430920	104	67114128
