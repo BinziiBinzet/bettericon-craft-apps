@@ -214,6 +214,8 @@ namespace BetterIcon.Tray
         // The further apps of ArtCraft Launcher's catalog (ArtCraftApps.Further), set for every request. The worker gives
         // icons to them too.
         public string[] Apps { get; set; }
+        // The further file types of the published list (ProjectFormat.Further), set for every request in the same way.
+        public string[] FileTypes { get; set; }
         public string ExpectedStateHash { get; set; }
         public string PackDirectory { get; set; }
         public PackUpdateCheck PreviousPackCheck { get; set; }
@@ -373,7 +375,7 @@ namespace BetterIcon.Tray
                 string input = Path.Combine(folder, "request.json"), output = Path.Combine(folder, "response.json");
                 try {
                     JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 16777216 };
-                    request.Apps = ArtCraftApps.Further;
+                    request.Apps = ArtCraftApps.Further; request.FileTypes = ProjectFormat.Further;
                     File.WriteAllText(input, json.Serialize(request), new UTF8Encoding(false));
                     ProcessStartInfo start = new ProcessStartInfo {
                         FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe"),
@@ -822,10 +824,11 @@ namespace BetterIcon.Tray
             apps = new LauncherGridView(appArtwork);
             worker = new WorkerClient(source, fixture); startInTray = hidden; showEvent = show; stopEvent = stop; installStopEvent = installStop;
             fixtureSettings = fixture; sourceDirectory = source;
-            // Before anything lists the apps: the further apps of ArtCraft Launcher's catalog.
-            ArtCraftApps.Use(ArtCraftApps.CatalogNames(ArtCraftCatalogPath()));
             automaticPackChecks = fixture == null || fixture.AutomaticPackChecks;
             string state = fixture == null ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BetterIcon-Craft Apps") : fixture.StateDirectory;
+            // Before anything lists the apps: the further apps of ArtCraft Launcher's catalog and of the published list.
+            stateDirectory = state;
+            UseKnownApps();
             // WebP support, where Windows has no WebP decoder, is installed under the state folder, which updates keep.
             LibWebP.Configure(Path.Combine(source, "LibWebP.ini"), state);
             stateDirectory = state;
@@ -1257,6 +1260,8 @@ namespace BetterIcon.Tray
                 WorkerReply reply = await worker.Run(request, false);
                 // A manual refresh may have acknowledged the same changes while we were checking.
                 if (!IsDisposed && !Disposing && generation == packCheckGeneration) SetPackUpdateCheck(reply.PackCheck);
+                // The check keeps main's lists of apps and file types too. A new app is then found without a refresh.
+                if (!IsDisposed && !Disposing && UseKnownApps() && !busy) await ReadCatalog(false);
             }
             catch (Exception error) { Trace.WriteLine("BetterIcon pack update check: " + error.Message); }
             finally { checkingPackUpdates = false; }
@@ -1277,11 +1282,21 @@ namespace BetterIcon.Tray
         {
             return fixtureSettings != null ? fixtureSettings.ArtCraftCatalog : ArtCraftApps.DefaultCatalog();
         }
+        // The apps and file types beyond BetterIcon's own lists: the apps of ArtCraft Launcher's catalog on this
+        // computer, then what main's lists had at the last refresh or background check (PublishedLists), which is how a
+        // new ArtCraft app or file type arrives without a new BetterIcon. True when either changed. Every worker started
+        // from then on is told of them.
+        bool UseKnownApps()
+        {
+            PublishedLists published = PublishedLists.Read(PublishedLists.Folder(stateDirectory));
+            bool apps = ArtCraftApps.Use(ArtCraftApps.CatalogNames(ArtCraftCatalogPath()).Concat(published.Names));
+            return ProjectFormat.Use(published.Formats) || apps;
+        }
         async Task<bool> ReadCatalog(bool online)
         {
             if (busy) return false;
             // ArtCraft may have added an app. The workers this read starts are told of it.
-            ArtCraftApps.Use(ArtCraftApps.CatalogNames(ArtCraftCatalogPath()));
+            UseKnownApps();
             if (online && !Enabled) { ActivateDialog(); return false; }
             var previous = new HashSet<string>(bundledThemes.Select(t => t.Id), StringComparer.OrdinalIgnoreCase);
             // A WebP decoder Windows lacked until now, such as the Store's WebP Image Extensions, is looked for again.
@@ -1290,6 +1305,12 @@ namespace BetterIcon.Tray
             try {
                 WorkerReply reply = await worker.Run(new WorkerRequest { Action = online ? "RefreshPackCatalog" : "Catalog", Scope = Scope }, false);
                 if (IsDisposed || Disposing) return false;
+                // The refresh may have brought main's newer lists of apps and file types. The worker read the pack list
+                // without them, so it reads it once more, now told of them.
+                if (online && UseKnownApps()) {
+                    reply = await worker.Run(new WorkerRequest { Action = "RefreshPackCatalog", Scope = Scope }, false);
+                    if (IsDisposed || Disposing) return false;
+                }
                 string leftOut = ShowCatalog(reply.Catalog, true);
                 if (online) {
                     packCheckGeneration++;

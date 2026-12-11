@@ -18,6 +18,8 @@ def prepare(resources, source):
     previews = ROOT / "PackPreviews/catalog.tsv"
     shutil.copyfile(ROOT / "Windows/PackCatalog.tsv", catalog / "packs.tsv")
     shutil.copyfile(ROOT / "Windows/ProjectFileTypes.json", catalog / "ProjectFileTypes.json")
+    # The apps BetterIcon knows, with their identifiers: the list every platform's build carries.
+    shutil.copyfile(ROOT / "Windows/ArtCraftApps.json", catalog / "ArtCraftApps.json")
     # One color scheme per BetterIcon app icon, exported from the Windows app.
     shutil.copyfile(ROOT / "Shared/themes.json", catalog / "themes.json")
     preview_revision = (ROOT / "Windows/PreviewArtworkRevision.txt").read_bytes().strip()

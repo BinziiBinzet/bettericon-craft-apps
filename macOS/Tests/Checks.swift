@@ -3673,6 +3673,43 @@ import WebKit
             "a name of the wrong form, without Craft or already an app is left out, and the longer of two matching names wins")
         Craft.use((0..<(Craft.moreApps + 10)).map { "Craft\($0)" })
         try check(Craft.furtherNames.count == Craft.moreApps, "no more than \(Craft.moreApps) further apps are taken")
+        // BetterIcon's own apps are the names of the app's Catalog/ArtCraftApps.json. Main's lists of apps and file types,
+        // as the pack helper keeps them, add what BetterIcon lacks and change nothing it has.
+        let appList = URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent("Contents/Resources/Catalog/ArtCraftApps.json")
+        let listed = Lists.appEntries(appList).compactMap { $0["Name"] as? String }.sorted()
+        let listState = root.appendingPathComponent("lists-state"), lists = Lists.folder(root.appendingPathComponent("lists-state"))
+        try fm.createDirectory(at: lists, withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: [
+            ["Name": "PhotoCraft"], ["Name": "WidgetCraft", "Id": "widgetcraft", "MacBundleId": "com.example.widgetcraft"],
+            ["Name": "Setup Craft"], ["Name": 5], ["Id": "nameless"],
+        ]).write(to: lists.appendingPathComponent("ArtCraftApps.json"))
+        let published: [[String: Any]] = [
+            ["Key": ".pcraft", "Application": "WidgetCraft"],
+            ["Key": ".widget", "Application": "WidgetCraft", "ProgIds": ["Widgetcraft.Document"]],
+            ["Key": ".command", "Application": "WidgetCraft"], ["Key": ".app", "Application": "WidgetCraft"],
+            ["Key": ".exe", "Application": "WidgetCraft"], ["Key": ".class", "Application": "WidgetCraft", "ProgIds": ["txtfile"]],
+            ["Key": ".stranger", "Application": "OtherCraft"], ["Key": ".nofall", "Application": "WidgetCraft", "Fallback": ".nowhere"],
+            ["Key": ".alias", "Application": "WidgetCraft", "Aliases": [".pcraft"]], ["Key": "WIDE", "Application": "WidgetCraft"],
+            ["Key": ".widgetx", "Application": "WidgetCraft", "Fallback": ".widget", "Aliases": [".wdx"]],
+        ]
+        try JSONSerialization.data(withJSONObject: published).write(to: lists.appendingPathComponent("ProjectFileTypes.json"))
+        Craft.use([])
+        let added = Craft.useKnown(state: listState, catalog: nil), addedAgain = Craft.useKnown(state: listState, catalog: nil)
+        let own = [ProjectFormat(Key: ".pcraft", Application: "PhotoCraft", Aliases: nil, Fallback: nil)]
+        let further = Lists.further(own, Lists.entries(lists.appendingPathComponent("ProjectFileTypes.json")))
+        try check(
+            Craft.builtin == listed && listed.count >= 24 && added && !addedAgain && Craft.furtherNames == ["WidgetCraft"]
+                && further.map(\.Key) == [".widget", ".widgetx"] && further[1].Fallback == ".widget" && further[1].Aliases == [".wdx"]
+                && Craft.nightlyBundleIDs("widgetcraft") == ["ai.storyteller.widgetcraft.nightly", "com.example.widgetcraft.nightly"]
+                && Craft.nightlyBundleIDs("photocraft") == ["ai.storyteller.photocraft.nightly"],
+            "BetterIcon's apps are those of its list, and main's lists add an app with its bundle ID and the file types for it "
+                + "that no system runs; further apps \(Craft.furtherNames), file types \(further.map(\.Key))")
+        try fm.removeItem(at: lists)
+        let gone = Craft.useKnown(state: listState, catalog: nil)
+        try check(
+            gone && Craft.furtherNames.isEmpty && Craft.nightlyBundleIDs("widgetcraft") == ["ai.storyteller.widgetcraft.nightly"]
+                && Lists.further(own, Lists.entries(lists.appendingPathComponent("ProjectFileTypes.json"))).isEmpty,
+            "without main's lists, BetterIcon has its own apps and file types again")
         let piped = root.appendingPathComponent("piped.json"), linked = root.appendingPathComponent("linked.json")
         guard mkfifo(piped.path, 0o600) == 0 else { throw Problem("the ArtCraft app checks could not make a pipe") }
         try fm.createSymbolicLink(at: linked, withDestinationURL: file)

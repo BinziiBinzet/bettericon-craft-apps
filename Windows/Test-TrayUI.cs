@@ -1727,6 +1727,7 @@ static class TrayTests
             ShortcutScopeTests.Run(root, args[1], json, Check);
             ShortcutScopeTests.Everywhere(root, args[1], json, Check);
             CheckButtonRows();
+            FileTypeTests.RunLists(root, Check);
             FileTypeTests.Run(root, args[1], json, Check);
             ReapplyTests.Run(root, args[1], json, Check);
             LoginItemTests.Run(root, args[1], json, Check);

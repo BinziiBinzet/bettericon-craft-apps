@@ -1,5 +1,11 @@
 # Windows installer changelog
 
+## 1.36.0 - 2026-12-11
+
+- **New ArtCraft apps and file types arrive by themselves.** BetterIcon now takes its lists of apps and file types from two files in its repository, and fetches newer copies with the pack list: at **Refresh** and at its background check. When ArtCraft brings out an app or a file type, an entry in those files is enough; no new BetterIcon is needed. BetterIcon only adds to its own lists. It never changes an entry it has, and never takes a file type that a system runs when opened, such as `.exe`, `.js`, `.app` or `.desktop`. The Mac and Linux apps take the same entries, and find a developer build of an app ArtCraft does not make by the app's own ID.
+- **Downloading a pack is about twice as fast.** A pack's files now arrive over connections that stay open, several at a time, instead of one new connection per file. Skewd took 11 seconds and takes under 5; a 104-file pack takes under 7.
+- **The update check no longer uses GitHub's API**, which allows 60 requests an hour for each network address. Several computers behind one address can no longer use that up between them. The pack list itself is asked for compressed: 0.2 MB instead of 1.4 MB.
+
 ## 1.35.1 - 2026-12-11
 
 - **Dragging apps in the Launcher works.** In 1.35.0 a drag ended as soon as the pointer moved, so letting go moved nothing. An app now stays carried until you let go, and goes where the bar shows.

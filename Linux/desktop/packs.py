@@ -15,8 +15,8 @@ from xml.etree import ElementTree
 from gi.repository import GdkPixbuf, GLib
 
 import webp
-from catalog import (APP_NAMES, CRAFT, DEFAULT_ID, EXTRA_APPS, LEAD, atomic, canonical, digest, load_json, save_json,
-                     spelling)
+from catalog import (APP_NAMES, CRAFT, DEFAULT_ID, EXTRA_APPS, LEAD, atomic, canonical, digest, further_formats, list_entries,
+                     load_json, save_json, spelling)
 
 FORMATS = (".png", ".svg", ".ico", ".icns", ".jpg", ".jpeg", ".webp")
 # The order a personal import tries one item's files in: WebP before a PNG of the same icon, then as before.
@@ -186,13 +186,26 @@ class Packs:
         self.cache = data / "pack-cache"
         arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine(), platform.machine())
         self.helper = resources / ("packstore-" + arch)
-        self.formats = {f["Key"]: f for f in json.loads((resources / "Catalog/ProjectFileTypes.json").read_text())}
+        # BetterIcon's own file types, then those main's list adds (use_published_formats).
+        self.own_formats = {f["Key"]: f for f in json.loads((resources / "Catalog/ProjectFileTypes.json").read_text())}
+        self.formats = dict(self.own_formats)
+        self.use_published_formats()
         # Each published pack's download size, for the offer a new installation makes.
         self.sizes = pack_sizes(resources / "Catalog/pack-sizes.tsv", webp.available())
         # The packs being downloaded now, each with an event set when its download ends (see acquire).
         self._acquiring, self._acquiring_lock = {}, threading.Lock()
         self.rows = []
         self.use_catalog(self.run("list"))
+
+    def use_published_formats(self):
+        """The file types: BetterIcon's own, then those main's list adds, as the catalog helper last kept it
+        (further_formats). The dictionary changes in place, since ProjectIcons holds it too. Returns whether it changed."""
+        formats = {**self.own_formats, **further_formats(self.own_formats, list_entries(self.cache / "published" / "ProjectFileTypes.json"))}
+        if formats == self.formats:
+            return False
+        self.formats.clear()
+        self.formats.update(formats)
+        return True
 
     def run(self, action, *args, readable=None):
         """The helper's answer. It is told whether this computer reads WebP (or readable says): a download then fetches

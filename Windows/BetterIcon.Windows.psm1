@@ -1,6 +1,6 @@
 # BetterIcon-Craft Apps Windows support.
 Set-StrictMode -Version Latest
-$script:Version = '1.35.1'
+$script:Version = '1.36.0'
 $script:SvgArtworkType = $null
 # The worker's own copy of BetterIcon.WebP.cs, compiled on first use (Get-WebpArtworkType).
 $script:WebpArtworkType = $null
@@ -12,17 +12,30 @@ $script:DownloadCatalog = $null
 $script:AvailableCatalog = $null
 # Why the last read of the Windows Installer log found nothing, if it failed. Empty after a good read.
 $script:InstallerLogError = $null
-$script:ProjectExtensions = @((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ProjectFileTypes.json') -Raw | ConvertFrom-Json).Key)
+# The file types of BetterIcon's own list, in its order. Use-BetterIconFileTypes adds the published list's further ones.
+$script:BuiltinProjectExtensions = [string[]]@((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ProjectFileTypes.json') -Raw | ConvertFrom-Json).Key)
+$script:ProjectExtensions = $script:BuiltinProjectExtensions
+# File types a system runs, installs or follows when one is opened, on Windows, macOS or Linux. A published list never adds
+# one: a pack's art on such a file would make it look like a document. Every app has the same list (PublishedLists.Blocked,
+# blockedTypes in the pack helper, BLOCKED_TYPES on Linux, Lists.blocked on the Mac).
+$script:BlockedFileTypes = @('.exe','.com','.scr','.pif','.cpl','.msi','.msp','.msc','.bat','.cmd','.ps1','.psm1',
+    '.psd1','.vbs','.vbe','.js','.jse','.wsf','.wsh','.hta','.reg','.inf','.lnk','.url','.appref-ms','.application',
+    '.gadget','.jar','.dll','.sys','.ocx','.drv','.efi','.appx','.appxbundle','.msix','.msixbundle','.app','.command',
+    '.tool','.pkg','.mpkg','.dmg','.workflow','.scpt','.scptd','.applescript','.terminal','.kext','.plugin',
+    '.prefpane','.webloc','.inetloc','.fileloc','.sh','.bash','.zsh','.csh','.ksh','.fish','.desktop','.run',
+    '.appimage','.flatpakref','.flatpakrepo','.snap','.deb','.rpm','.service','.py','.pyw','.pl','.rb')
 . (Join-Path $PSScriptRoot 'BetterIcon.Catalog.ps1')
 . (Join-Path $PSScriptRoot 'BetterIcon.OnDemand.ps1')
 $script:RepositoryRoot = Split-Path -Parent $PSScriptRoot
 # The apps BetterIcon gives icons to, by the names lists show: the apps of ArtCraft Launcher's catalog, ArtCraft Launcher
-# itself, and FontCraft, which is no ArtCraft app but which BetterIcon also knows. Further apps come from BETTERICON_APPS,
-# one name per line, which the tray sets from ArtCraft Launcher's own catalog. An app's key is its name without spaces.
-$script:BuiltinApplications = @('PhotoCraft','VectorCraft','FilmCraft','LightCraft','PdfCraft',
-    'EffectCraft','AniCraft','DesignCraft','FigCraft','TextureCraft','MaterialCraft',
-    'SoundCraft','WordCraft','DeckCraft','CADCraft','GridCraft','Craft Anything','SolidCraft','MailCraft','ArtCraft Launcher',
-    'StencilCraft','FontCraft','LoopCraft','NoteCraft')
+# itself, and FontCraft, which is no ArtCraft app but which BetterIcon also knows. They are the names in ArtCraftApps.json,
+# in its order: the one list every platform's build carries, and the one a newer copy on main adds apps to. Further apps
+# come from BETTERICON_APPS, one name per line, which the tray sets from ArtCraft Launcher's own catalog and from that
+# newer copy. An app's key is its name without spaces.
+$script:BuiltinApplications = [string[]]@(foreach ($app in (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ArtCraftApps.json') -Raw | ConvertFrom-Json)) {
+    if ($app.Name -is [string] -and $app.Name.Length -le 40 -and $app.Name -cmatch '^[A-Za-z][A-Za-z0-9]*(?: [A-Za-z0-9]+){0,3}\z') { $app.Name }
+})
+if ($script:BuiltinApplications.Count -lt 1 -or $script:BuiltinApplications.Count -gt 256) { throw 'The list of ArtCraft apps (ArtCraftApps.json) is missing or damaged.' }
 
 function Use-BetterIconApplications([string]$Further) {
     # The built-in apps, then each further name. A name of the wrong form (up to four words of ASCII letters and digits,
@@ -44,11 +57,36 @@ function Use-BetterIconApplications([string]$Further) {
     # Each app's name as artists and shortcuts write it, folded: its words with any spaces, underscores or hyphens between
     # them, as in ArtCraft_Launcher. The longest key comes first, so that the first name to match is the longest.
     $script:ApplicationSpellings = [ordered]@{}
+    # The answers of Get-AppName for this list of apps (see there), and what the pack lists were read as with it
+    # (Get-CatalogAsset, Read-PackSnapshot).
+    $script:ApplicationOfName = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+    $script:CatalogAssets = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+    $script:PackSnapshots = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
     foreach ($app in @($script:Applications | Sort-Object -Property @{ Expression = { $_.Length }; Descending = $true }, @{ Expression = { $_ } })) {
         $script:ApplicationSpellings[$app] = (@(foreach ($word in $script:ApplicationNames[$app].Split(' ')) { [regex]::Escape($word.ToLowerInvariant()) })) -join '[ _-]*'
     }
 }
 Use-BetterIconApplications $env:BETTERICON_APPS
+
+function Use-BetterIconFileTypes([string]$Further) {
+    # BetterIcon's own file types, then each further one of the published list as the tray names them
+    # (BETTERICON_FILETYPES, one extension per line; WorkerRequest.FileTypes). One of the wrong form, one already listed,
+    # one Windows runs when it is opened (BlockedFileTypes) and any past the 256th is left out. The tray checks the same
+    # before it names one (PublishedLists). What was read with the earlier list is forgotten.
+    $keys = [Collections.Generic.List[string]]::new()
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($key in $script:BuiltinProjectExtensions) { $keys.Add($key); $null = $seen.Add($key) }
+    $more = 0
+    foreach ($key in @(([string]$Further).Replace([string][char]13, '').Split([char]10))) {
+        if ($more -ge 256 -or $key -cnotmatch '^\.[a-z0-9][a-z0-9_+-]{0,23}\z' -or $key -in $script:BlockedFileTypes -or !$seen.Add($key)) { continue }
+        $keys.Add($key); $more++
+    }
+    $script:ProjectExtensions = [string[]]$keys.ToArray()
+    $script:CatalogAssets = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+    $script:PackSnapshots = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+    $script:DownloadCatalog = $null; $script:AvailableCatalog = $null
+}
+Use-BetterIconFileTypes $env:BETTERICON_FILETYPES
 
 function Get-BetterIconVersion { $script:Version }
 function Get-BetterIconRepository { $script:RepositoryRoot }
@@ -165,12 +203,19 @@ function Get-AppName([string]$Name, [switch]$Icon) {
     # Unicode spaces), letters match as Go folds them (so a dotted capital I is not an i, as culture-aware .NET matching
     # would have it), and only an ASCII letter or digit is part of a word next to the excluded words.
     if (!$Name) { return }
+    # The pack list names a few hundred stems some thousands of times, and each answer costs a pattern per app. An answer
+    # depends on the name and the list of apps alone, so it is kept until the list is set again
+    # (Use-BetterIconApplications). A name that is no app's is kept as null, and still gives no output.
+    $known = $null
+    if ($script:ApplicationOfName.TryGetValue($Name, [ref]$known)) { if ($null -ne $known) { return $known }; return }
+    if ($script:ApplicationOfName.Count -ge 8192) { $script:ApplicationOfName.Clear() }
+    $script:ApplicationOfName[$Name] = $null
     $folded = Get-FoldedName $Name
     if ($folded -cmatch '(^|[^0-9a-z])(uninstall|uninstaller|remove|setup|help|documentation)([^0-9a-z]|\z)') { return }
     # When two apps' names match, as a name of one word would within a longer one, the longer name wins: the longest come
     # first.
     foreach ($app in $script:ApplicationSpellings.GetEnumerator()) {
-        if ($folded -cmatch ('^' + $app.Value + '(?:[ _.-].*)?\z')) { return $app.Key }
+        if ($folded -cmatch ('^' + $app.Value + '(?:[ _.-].*)?\z')) { $script:ApplicationOfName[$Name] = [string]$app.Key; return $app.Key }
     }
 }
 

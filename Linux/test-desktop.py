@@ -5230,6 +5230,43 @@ def core():
     catalog_module.use_apps()
     check(piped == [] and linked == [] and not catalog_module.EXTRA_APPS and "PaperInkCraft" not in catalog_module.CRAFT,
           "a catalog that is a pipe or a link to another file gives no apps, and BetterIcon does not wait on it")
+    # BetterIcon's own apps are the names of Catalog/ArtCraftApps.json. Main's lists of apps and file types, as the catalog
+    # helper keeps them, add what BetterIcon lacks and change nothing it has.
+    listed = sorted(entry["Name"] for entry in json.loads((payload / "Catalog/ArtCraftApps.json").read_text()))
+    folder = catalog_module.published_folder(cat.data)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "ArtCraftApps.json").write_text(json.dumps([
+        {"Name": "PhotoCraft"}, {"Name": "WidgetCraft", "Id": "widgetcraft", "FlatpakId": "com.example.widgetcraft"},
+        {"Name": "Setup Craft"}, {"Name": 5}, {"Id": "nameless"}]))
+    (folder / "ProjectFileTypes.json").write_text(json.dumps([
+        {"Key": ".pcraft", "Application": "WidgetCraft"},
+        {"Key": ".widget", "Application": "WidgetCraft", "Native": True, "ProgIds": ["Widgetcraft.Document"]},
+        {"Key": ".desktop", "Application": "WidgetCraft"}, {"Key": ".command", "Application": "WidgetCraft"},
+        {"Key": ".exe", "Application": "WidgetCraft"}, {"Key": ".class", "Application": "WidgetCraft", "ProgIds": ["txtfile"]},
+        {"Key": ".stranger", "Application": "OtherCraft"}, {"Key": ".nofall", "Application": "WidgetCraft", "Fallback": ".nowhere"},
+        {"Key": ".alias", "Application": "WidgetCraft", "Aliases": [".pcraft"]}, {"Key": "WIDE", "Application": "WidgetCraft"},
+        {"Key": ".widgetx", "Application": "WidgetCraft", "Fallback": ".widget", "Aliases": [".wdx"]}]))
+    changed, again = catalog_module.use_known_apps(cat.data), catalog_module.use_known_apps(cat.data)
+    lists = packs_module.Packs(payload, cat.data)
+    further = [key for key in lists.formats if key not in lists.own_formats]
+    nightly = (catalog_module.nightly_entry("com.example.widgetcraft.nightly.desktop") and
+               catalog_module.nightly_entry("ai.storyteller.photocraft.nightly.desktop") and
+               not catalog_module.nightly_entry("com.example.other.nightly.desktop"))
+    record = {"version": "1.0.0-nightly.1", "kind": "Flatpak", "path": "com.example.widgetcraft.nightly", "needs_root": False}
+    packages = catalog_module.developer_packages(cat.data / "dev-lists", records={"widgetcraft": record}, find=lambda name: "/usr/bin/flatpak")
+    check(list(catalog_module.BUILTIN) == listed and len(listed) >= 24 and changed and not again and
+          catalog_module.EXTRA_APPS == ["WidgetCraft"] and "WidgetCraft" in catalog_module.CRAFT and
+          catalog_module.APP_IDS["widgetcraft"]["FlatpakId"] == "com.example.widgetcraft" and
+          further == [".widget", ".widgetx"] and lists.formats[".pcraft"]["Application"] == "PhotoCraft" and
+          lists.formats[".widget"]["Native"] and nightly and list(packages) == ["com.example.widgetcraft.nightly.desktop"] and
+          "com.example.widgetcraft.nightly" in packages["com.example.widgetcraft.nightly.desktop"].command,
+          "BetterIcon's apps are those of its list, and main's lists add an app with its Flatpak ID and the file types for it "
+          f"that no system runs; further apps {catalog_module.EXTRA_APPS}, file types {further}, developer builds {list(packages)}")
+    shutil.rmtree(folder)
+    lists_gone = catalog_module.use_known_apps(cat.data) and lists.use_published_formats()
+    check(lists_gone and not catalog_module.EXTRA_APPS and "WidgetCraft" not in catalog_module.CRAFT and
+          list(lists.formats) == list(lists.own_formats) and not catalog_module.nightly_entry("com.example.widgetcraft.nightly.desktop"),
+          "without main's lists, BetterIcon has its own apps and file types again")
     packs = Packs(payload, cat.data)
     check(len(packs.builtin) == 56 and not (payload / "Packs").exists() and
           all(p.status == "Download" and not p.icons and not p.app_files for key, p in packs.builtin.items() if key != DEFAULT_ID),

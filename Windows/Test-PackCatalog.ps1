@@ -5,7 +5,7 @@ $ErrorActionPreference='Stop'
 $root=Join-Path $ArtifactDirectory ('refresh-qa-'+[guid]::NewGuid().ToString('N'))
 $win=Join-Path $root 'Windows'; $state=Join-Path $root 'state'
 [void][IO.Directory]::CreateDirectory($win)
-foreach ($file in 'BetterIcon.Windows.psm1','BetterIcon.ShellLink.cs','BetterIcon.OnDemand.ps1','BetterIcon.Catalog.ps1','ProjectFileTypes.json','PreviewArtworkRevision.txt',
+foreach ($file in 'BetterIcon.Windows.psm1','BetterIcon.ShellLink.cs','BetterIcon.OnDemand.ps1','BetterIcon.Catalog.ps1','ProjectFileTypes.json','ArtCraftApps.json','PreviewArtworkRevision.txt',
     'BetterIcon.WebP.cs','LibWebP.ini','BetterIcon.TrayWorker.ps1') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $win
 }
@@ -836,6 +836,147 @@ try {
     if ($afterRefresh -cne 'PhotoCraft|download |download PhotoCraft|downloaded |downloaded PhotoCraft|download') { Write-Output ('  After the refresh: ' + $afterRefresh) }
     Check ($afterRefresh -ceq 'PhotoCraft|download |download PhotoCraft|downloaded |downloaded PhotoCraft|download' -and $laterRecord[0] -ceq ('d' * 40) -and
         $laterRecord[1].Split([char]9)[2] -ceq ($rf + 'Later/FileTypes/PhotoCraft-files.png') -and $afterDownload -ceq 'PhotoCraft|downloaded' -and $afterUpdate -ceq 'PhotoCraft|update') 'After a pack-list refresh, a pack whose files only changed their published names answers with the refreshed names, opting in or out, before and after a download, and a download made after the refresh keeps those names for its later update'
+
+    # ---- What a run keeps instead of working it out again ---------------------------------------------------------
+    $names = & $module {
+        $first = @(Get-AppName 'PhotoCraft'), @(Get-AppName 'photocraft-old'), @(Get-AppName 'Readme'), @(Get-AppName 'WidgetCraft')
+        $again = @(Get-AppName 'PhotoCraft'), @(Get-AppName 'photocraft-old'), @(Get-AppName 'Readme'), @(Get-AppName 'WidgetCraft')
+        Use-BetterIconApplications 'WidgetCraft'
+        $more = @(Get-AppName 'WidgetCraft'), @(Get-AppName 'Readme')
+        Use-BetterIconApplications $env:BETTERICON_APPS
+        $back = @(Get-AppName 'WidgetCraft')
+        [pscustomobject]@{ First = (($first | ForEach-Object { $_ -join ',' }) -join '|'); Again = (($again | ForEach-Object { $_ -join ',' }) -join '|');
+            More = (($more | ForEach-Object { $_ -join ',' }) -join '|'); Back = $back.Count }
+    }
+    if ($names.First -cne 'PhotoCraft|PhotoCraft||') { Write-Output ('  Names: ' + $names.First + ' / ' + $names.Again + ' / ' + $names.More + ' / ' + $names.Back) }
+    Check ($names.First -ceq 'PhotoCraft|PhotoCraft||' -and $names.Again -ceq $names.First -and $names.More -ceq 'WidgetCraft|' -and $names.Back -eq 0) 'A name asked about twice gets the same app, or nothing, and a new list of apps is asked afresh'
+    $many = @(foreach ($index in 1..300) { Item ('Craft-Icons-Bulk/Pack ' + $index + '/PhotoCraft.png') ('art ' + $index); Item ('Craft-Icons-Bulk/Pack ' + $index + '/VectorCraft.png') ('more ' + $index) })
+    $longLines = [string[]](@('7' * 40) + @(& $module { param($items) ConvertTo-PackCatalogRows $items } $many))
+    $twice = & $module {
+        param($lines, $state, $other)
+        $one = Read-PackSnapshot $lines $state
+        $one['Craft-Icons-Bulk/Pack 7'].Status = 'Changed by the first reader'
+        $one.Remove('Craft-Icons-Bulk/Pack 8')
+        $two = Read-PackSnapshot $lines $state
+        $elsewhere = Read-PackSnapshot $lines $other
+        [pscustomobject]@{ Count = $two.Count; Status = $two['Craft-Icons-Bulk/Pack 7'].Status; Kept = $two.Contains('Craft-Icons-Bulk/Pack 8');
+            Same = [object]::ReferenceEquals($one['Craft-Icons-Bulk/Pack 9'], $two['Craft-Icons-Bulk/Pack 9']);
+            Signature = $one['Craft-Icons-Bulk/Pack 9'].Signature -ceq $two['Craft-Icons-Bulk/Pack 9'].Signature -and $two['Craft-Icons-Bulk/Pack 9'].Signature.Length -eq 64;
+            Icons = $two['Craft-Icons-Bulk/Pack 9'].IconCount; Here = $two['Craft-Icons-Bulk/Pack 9'].Path.StartsWith($state, [StringComparison]::OrdinalIgnoreCase);
+            There = $elsewhere['Craft-Icons-Bulk/Pack 9'].Path.StartsWith($other, [StringComparison]::OrdinalIgnoreCase) }
+    } $longLines $state (Join-Path $root 'another state')
+    Check ($longLines.Count -gt 500 -and $twice.Count -eq 300 -and $twice.Status -ceq 'Download' -and $twice.Kept -and !$twice.Same -and $twice.Signature -and $twice.Icons -eq 2 -and $twice.Here -and $twice.There) 'A long pack list read twice gives each reader packs of its own, under the state folder it asked for'
+    $fetchFolder = Join-Path $root 'fetch refused'; [void][IO.Directory]::CreateDirectory($fetchFolder)
+    $refused = & $module {
+        param($folder)
+        $good = 'https://raw.githubusercontent.com/BinziiBinzet/bettericon-craft-apps/' + ('a' * 40) + '/Craft-Icons-Example/Ink/PhotoCraft.png'
+        @(foreach ($file in @(
+            [pscustomobject]@{ Url = $good; File = '..\PhotoCraft.png' }, [pscustomobject]@{ Url = $good; File = 'Deeper/FileTypes/psd.png' },
+            [pscustomobject]@{ Url = $good; File = 'Photo"Craft.png' }, [pscustomobject]@{ Url = $good; File = '.hidden.png' },
+            [pscustomobject]@{ Url = 'https://example.com/PhotoCraft.png'; File = 'PhotoCraft.png' },
+            [pscustomobject]@{ Url = $good + '" --output "C:\Windows\x.png'; File = 'PhotoCraft.png' },
+            [pscustomobject]@{ Url = 'http://raw.githubusercontent.com/a/b/c.png'; File = 'PhotoCraft.png' })) { [bool](Invoke-PackFetch $folder @($file)) })
+    } $fetchFolder
+    Check (@($refused | Where-Object { $_ }).Count -eq 0 -and $refused.Count -eq 7 -and @([IO.Directory]::GetFileSystemEntries($fetchFolder)).Count -eq 0) 'One run of curl is not asked for a file or an address its list cannot carry safely, and leaves nothing behind'
+
+    # ---- The lists of apps and file types: BetterIcon's own, and main's newer ones ------------------------------------
+    $listed = @((Get-Content -LiteralPath (Join-Path $win 'ArtCraftApps.json') -Raw | ConvertFrom-Json) | ForEach-Object { $_.Name })
+    $own = & $module { [pscustomobject]@{ Apps = ($script:BuiltinApplications -join '|'); Types = $script:BuiltinProjectExtensions.Count; Known = $script:ProjectExtensions.Count } }
+    Check ($listed.Count -ge 24 -and $own.Apps -ceq ($listed -join '|') -and $listed[0] -ceq 'PhotoCraft' -and 'ArtCraft Launcher' -in $listed -and $own.Types -ge 104 -and $own.Known -eq $own.Types) 'The apps are the ones ArtCraftApps.json names, in its order, and the file types those of ProjectFileTypes.json'
+    $widget = Item 'Craft-Icons-Lists/Pack/FileTypes/widget.png' 'widget art'
+    $widgetApp = Item 'Craft-Icons-Lists/Pack/WidgetCraft.png' 'widget app'
+    $photo = Item 'Craft-Icons-Lists/Pack/PhotoCraft.png' 'photo app'
+    $types = & $module {
+        param($paths)
+        $read = { param($further) Use-BetterIconFileTypes $further; (@($script:ProjectExtensions | Select-Object -Skip $script:BuiltinProjectExtensions.Count) -join ',') + ' ' + [bool](Get-CatalogAsset $paths[0]) }
+        $before = & $read ''
+        $taken = & $read ((@('.widget', '.exe', '.js', '.lnk', 'widget', '.WIDE', '.psd', '.widget', '.wi dget', ('.' + ('a' * 25)), '.w+x-y_z') -join "`n"))
+        $asset = Get-CatalogAsset $paths[0]
+        $kind = [string]$asset.Document + '/' + [string]$asset.AppFiles + '/' + $asset.File
+        $after = & $read ''
+        [pscustomobject]@{ Before = $before; Taken = $taken; Kind = $kind; After = $after }
+    } @($widget.path)
+    if ($types.Taken -cne '.widget,.w+x-y_z True') { Write-Output ('  File types: ' + $types.Before + ' / ' + $types.Taken + ' / ' + $types.Kind + ' / ' + $types.After) }
+    Check ($types.Before -ceq ' False' -and $types.Taken -ceq '.widget,.w+x-y_z True' -and $types.Kind -ceq 'True/False/FileTypes/widget.png' -and $types.After -ceq ' False') 'A further file type the tray names is one a pack can draw; one Windows runs, one of the wrong form and one already listed are not taken'
+    $publishedApps = '[{"Name":"PhotoCraft"},{"Name":"WidgetCraft","Id":"widgetcraft"}]'
+    $publishedTypes = '[{"Key":".pcraft","Application":"PhotoCraft"},{"Key":".widget","Application":"WidgetCraft","Native":true,"ProgIds":["Widgetcraft.Document"]}]'
+    & $module {
+        param($apps, $types)
+        $script:TestLists = @{ 'ArtCraftApps.json' = $apps; 'ProjectFileTypes.json' = $types }; $script:TestListReads = 0; $script:TestOffline = $false
+        function script:Get-PublishedPackText([string]$Url) {
+            if ($script:TestOffline) { throw 'Fixture is offline.' }
+            if ($Url.EndsWith('/ref/heads/main')) { return (@{object=@{type='commit';sha=$script:TestRef}} | ConvertTo-Json) }
+            if ($Url -like '*/trees/*') { $script:TestTreeReads++; return $script:TestTree }
+            foreach ($name in @($script:TestLists.Keys)) {
+                if ($Url -ceq ('https://raw.githubusercontent.com/BinziiBinzet/bettericon-craft-apps/' + $script:TestRef + '/Windows/' + $name)) { $script:TestListReads++; return $script:TestLists[$name] }
+            }
+            throw 'No preview index in this fixture.'
+        }
+    } $publishedApps $publishedTypes
+    # The state folder the module uses now: the sections above each set their own.
+    $listState = & $module { Get-PackState }
+    $kept = Join-Path $listState 'pack-catalog\published'
+    if ([IO.Directory]::Exists($kept)) { [IO.Directory]::Delete($kept, $true) }
+    $keptText = { param($name) $file = Join-Path $kept $name; if ([IO.File]::Exists($file)) { ([IO.File]::ReadAllText($file)).Trim() } else { '' } }
+    SetTree ('a' * 40) @($photo, $widgetApp, $widget)
+    $null = Get-BetterIconPackUpdates
+    $firstReads = & $module { $script:TestListReads }
+    $checked = (& $keptText 'ArtCraftApps.json') + '|' + (& $keptText 'ProjectFileTypes.json') + '|' + (& $keptText 'revision.txt')
+    $null = Get-BetterIconPackUpdates
+    $secondReads = & $module { $script:TestListReads }
+    if ($checked -cne ($publishedApps + '|' + $publishedTypes + '|' + ('a' * 40)) -or $secondReads -ne 2) { Write-Output ('  Kept: ' + $checked + '; reads ' + $firstReads + ', ' + $secondReads) }
+    Check ($checked -ceq ($publishedApps + '|' + $publishedTypes + '|' + ('a' * 40)) -and $firstReads -eq 2 -and $secondReads -eq 2) 'A background check keeps the lists of apps and file types main has, and asks for them once per revision'
+    # A list that is no list, one too long, and no connection: what was kept stays, and nothing fails.
+    $unchanged = @(foreach ($case in @(@('b', '{"Name":"WidgetCraft"}', $false), @('c', ('[' + ((1..5000 | ForEach-Object { '{"Name":"PhotoCraft"}' }) -join ',') + ']'), $false), @('d', '[1,2]', $false), @('e', $publishedApps, $true))) {
+        & $module { param($rev, $apps, $offline) $script:TestRef = $rev * 40; $script:TestLists['ArtCraftApps.json'] = $apps; $script:TestOffline = $offline } $case[0] $case[1] $case[2]
+        & $module { param($folder) Update-PublishedLists $script:TestRef $folder } (Join-Path $listState 'pack-catalog')
+        (& $keptText 'ArtCraftApps.json') + '|' + (& $keptText 'revision.txt')
+    })
+    Check (@($unchanged | Where-Object { $_ -cne ($publishedApps + '|' + ('a' * 40)) }).Count -eq 0 -and $unchanged.Count -eq 4) 'Lists that are damaged, too long or out of reach leave the kept ones as they were'
+    & $module { param($apps) $script:TestOffline = $false; $script:TestLists['ArtCraftApps.json'] = $apps } $publishedApps
+    # The pack list is read with the apps and file types the worker knows. Once it is told of main's new ones, a refresh
+    # at the same revision reads it again, and the new app's artwork is in it.
+    $listPack = { $pack = @(Get-BetterIconTheme | Where-Object Id -eq 'Craft-Icons-Lists/Pack')[0]; if ($pack) { [string]$pack.IconCount + ' apps, ' + [string]$pack.FileIconCount + ' file types' } else { 'missing' } }
+    SetTree ('f' * 40) @($photo, $widgetApp, $widget)
+    Update-BetterIconPackCatalog
+    $plain = & $listPack; $plainReads = & $module { $script:TestTreeReads }
+    Update-BetterIconPackCatalog
+    $sameReads = & $module { $script:TestTreeReads }
+    & $module { Use-BetterIconApplications 'WidgetCraft'; Use-BetterIconFileTypes '.widget' }
+    Update-BetterIconPackCatalog
+    $told = & $listPack; $toldReads = & $module { $script:TestTreeReads }
+    & $module { Use-BetterIconApplications $env:BETTERICON_APPS; Use-BetterIconFileTypes $env:BETTERICON_FILETYPES }
+    Update-BetterIconPackCatalog
+    $back = & $listPack
+    if ($plain -cne '1 apps, 0 file types' -or $told -cne '2 apps, 1 file types') { Write-Output ('  Pack: ' + $plain + ' / ' + $told + ' / ' + $back + '; tree reads ' + $plainReads + ', ' + $sameReads + ', ' + $toldReads) }
+    Check ($plain -ceq '1 apps, 0 file types' -and $sameReads -eq $plainReads -and $told -ceq '2 apps, 1 file types' -and $toldReads -eq ($sameReads + 1) -and $back -ceq $plain) 'A refresh reads the pack list again once the worker is told of a new app and file type, and their artwork is then listed'
+
+    # ---- The published revision without GitHub's API ---------------------------------------------------------------
+    $asked = & $module {
+        $script:TestAsked = [Collections.Generic.List[string]]::new(); $script:TestRefs = $null; $script:TestRef = '9' * 40
+        function script:Get-PublishedPackText([string]$Url) {
+            if ($Url -ceq $script:PublishedPackRefs) { $script:TestAsked.Add('listing'); if ($null -eq $script:TestRefs) { throw 'No listing in this fixture.' }; return $script:TestRefs }
+            if ($Url.StartsWith($script:PublishedPackApi + '/ref/heads/')) { $script:TestAsked.Add('api ' + $Url.Substring(($script:PublishedPackApi + '/ref/heads/').Length)); return (@{object=@{type='commit';sha=$script:TestRef}} | ConvertTo-Json) }
+            throw 'No such address in this fixture.'
+        }
+        $forget = { $script:PublishedRefsText = $null; $script:PublishedRefsRead = [DateTime]::MinValue; $script:TestAsked.Clear() }
+        $nul = [string][char]0
+        $script:TestRefs = "001e# service=git-upload-pack`n00000159" + ('1' * 40) + " HEAD" + $nul + "multi_ack symref=HEAD:refs/heads/main`n003f" + ('1' * 40) + " refs/heads/main`n" +
+            "0052" + ('2' * 40) + " refs/heads/artwork/pack-hover-previews-v1`n0044" + ('3' * 40) + " refs/heads/main-old`n003e" + ('4' * 40) + " refs/pull/9/head`n0000"
+        & $forget
+        $listed = (Get-PublishedPackRevision) + ' ' + (Get-PublishedBranchRevision 'artwork/pack-hover-previews-v1') + ' | ' + ($script:TestAsked -join ',')
+        & $forget
+        $unnamed = (Get-PublishedBranchRevision 'no-such-branch') + ' | ' + ($script:TestAsked -join ',')
+        $script:TestRefs = '<html>Not the listing</html>'; & $forget
+        $other = (Get-PublishedPackRevision) + ' | ' + ($script:TestAsked -join ',')
+        $script:TestRefs = $null; & $forget
+        $none = (Get-PublishedPackRevision) + ' | ' + ($script:TestAsked -join ',')
+        & $forget
+        [pscustomobject]@{ Listed = $listed; Unnamed = $unnamed; Other = $other; None = $none }
+    }
+    if ($asked.Listed -cne (('1' * 40) + ' ' + ('2' * 40) + ' | listing')) { Write-Output ('  Asked: ' + $asked.Listed + ' / ' + $asked.Unnamed + ' / ' + $asked.Other + ' / ' + $asked.None) }
+    Check ($asked.Listed -ceq (('1' * 40) + ' ' + ('2' * 40) + ' | listing') -and $asked.Unnamed -ceq (('9' * 40) + ' | listing,api no-such-branch') -and
+        $asked.Other -ceq (('9' * 40) + ' | listing,api main') -and $asked.None -ceq (('9' * 40) + ' | listing,api main')) 'The published revision comes from one listing of the branches, without GitHub''s API, which is asked only when the listing cannot be had or does not name the branch'
 } finally {
     if ($module) { Remove-Module $module -ErrorAction SilentlyContinue }
     $env:BETTERICON_DOWNLOAD_STATE=$priorState

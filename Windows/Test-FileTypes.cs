@@ -60,6 +60,65 @@ static class FileTypeTests
             if (review != null && reviews != 1) throw new Exception("A file icon operation must show one review.");
         }
     }
+    // The lists of apps and file types: BetterIcon's own, and what it takes of the ones main publishes.
+    public static void RunLists(string root, Action<bool, string> check)
+    {
+        string folder = Path.Combine(root, "published lists");
+        Directory.CreateDirectory(folder);
+        string appsFile = Path.Combine(folder, "ArtCraftApps.json"), typesFile = Path.Combine(folder, "ProjectFileTypes.json");
+        string[] kept = ArtCraftApps.Further;
+        int own = ProjectFormat.All.Length - ProjectFormat.Further.Length;
+        try {
+            ArtCraftApps.Use(null); ProjectFormat.Use(null);
+            string[] keys = ArtCraftApps.Keys;
+            check(keys.Take(3).SequenceEqual(new[] { "PhotoCraft", "VectorCraft", "FilmCraft" }) && keys.Contains("ArtCraftLauncher") && keys.Contains("CraftAnything") && keys.Contains("NoteCraft") &&
+                keys.Length >= 24 && ProjectFormat.All.Length == own && own >= 104 && ProjectFormat.Further.Length == 0,
+                "BetterIcon's own apps are the ones its list of apps names, in its order, and its file types those of its list of file types");
+            File.WriteAllText(appsFile, "[{\"Name\":\"PhotoCraft\",\"Id\":\"photocraft\"},{\"Name\":\"WidgetCraft\",\"Id\":\"widgetcraft\",\"MacBundleId\":\"com.example.widgetcraft\"},{\"Name\":\"Setup Craft\"}," +
+                "{\"Name\":\"Plain\"},{\"Name\":5},{\"Id\":\"nameless\"},\"text\",{\"Name\":\"Gadget Craft\"}]");
+            File.WriteAllText(typesFile, "[{\"Key\":\".pcraft\",\"Application\":\"WidgetCraft\",\"ProgIds\":[\"Widgetcraft.Stolen\"]}," +
+                "{\"Key\":\".widget\",\"Application\":\"WidgetCraft\",\"Native\":true,\"ProgIds\":[\"Widgetcraft.Document\"]}," +
+                "{\"Key\":\".widgetx\",\"Application\":\"WidgetCraft\",\"Fallback\":\".widget\",\"Aliases\":[\".wdx\"]}," +
+                "{\"Key\":\".exe\",\"Application\":\"WidgetCraft\"},{\"Key\":\".js\",\"Application\":\"WidgetCraft\"},{\"Key\":\".WIDE\",\"Application\":\"WidgetCraft\"},{\"Key\":\"widget\",\"Application\":\"WidgetCraft\"}," +
+                "{\"Key\":\".class\",\"Application\":\"WidgetCraft\",\"ProgIds\":[\"txtfile\"]},{\"Key\":\".class2\",\"Application\":\"WidgetCraft\",\"Shared\":{\"exefile\":\"PhotoCraft\"}}," +
+                "{\"Key\":\".stranger\",\"Application\":\"OtherCraft\"},{\"Key\":\".nofall\",\"Application\":\"WidgetCraft\",\"Fallback\":\".nowhere\"}," +
+                "{\"Key\":\".alias\",\"Application\":\"WidgetCraft\",\"Aliases\":[\".psd\"]},{\"Key\":\".alias2\",\"Application\":\"WidgetCraft\",\"Aliases\":[\".lnk\"]}," +
+                "{\"Key\":\".widget\",\"Application\":\"PhotoCraft\"},null," +
+                "{\"Key\":\".gadget2\",\"Application\":\"GadgetCraft\",\"Shared\":{\"Photocraft.Image\":\"PhotoCraft\"}}]");
+            PublishedLists lists = PublishedLists.Read(folder);
+            bool apps = ArtCraftApps.Use(lists.Names), types = ProjectFormat.Use(lists.Formats);
+            ProjectFormat photo = ProjectFormat.All.First(f => f.Key == ".pcraft"), widget = ProjectFormat.All.FirstOrDefault(f => f.Key == ".widget");
+            if (!ProjectFormat.Further.SequenceEqual(new[] { ".widget", ".widgetx", ".gadget2" }))
+                Console.WriteLine("  Further apps: " + String.Join(", ", ArtCraftApps.Further) + "; further file types: " + String.Join(", ", ProjectFormat.Further));
+            check(apps && ArtCraftApps.Further.SequenceEqual(new[] { "WidgetCraft", "Gadget Craft" }) && ArtCraftApps.Keys.Contains("GadgetCraft") && ArtCraftApps.Keys.Length == keys.Length + 2,
+                "A published app BetterIcon does not have is added; one it has, one with a word of an installer, one without Craft and an entry that names none are not");
+            check(types && ProjectFormat.Further.SequenceEqual(new[] { ".widget", ".widgetx", ".gadget2" }) && ProjectFormat.All.Length == own + 3 && widget != null && widget.Native &&
+                widget.Application == "WidgetCraft" && ProjectFormat.IsListed(".widget") && ProjectFormat.IsListed(".wdx") && ProjectFormat.Classes.ContainsKey("Widgetcraft.Document") &&
+                ProjectFormat.Classes["Widgetcraft.Document"] == "WidgetCraft" && ProjectFormat.ClassNames.Contains("Widgetcraft.Document"),
+                "A published file type BetterIcon does not list is added for an app it knows, with its file classes, aliases and fallback");
+            check(photo.Application == "PhotoCraft" && !photo.ProgIds.Contains("Widgetcraft.Stolen") && !ProjectFormat.Classes.ContainsKey("Widgetcraft.Stolen") &&
+                ProjectFormat.All.Count(f => f.Key == ".widget") == 1, "A published entry never changes a file type BetterIcon lists, and the first of two for one file type is the one taken");
+            check(new[] { ".exe", ".js", ".wide", "widget", ".class", ".class2", ".stranger", ".nofall", ".alias", ".alias2", ".lnk" }.All(key => !ProjectFormat.IsListed(key)) &&
+                !ProjectFormat.Classes.ContainsKey("txtfile") && !ProjectFormat.Classes.ContainsKey("exefile"),
+                "A published file type is refused when Windows runs it, when its name has the wrong form, when its file class is not an ArtCraft app's own, when its app is unknown and when its fallback or alias is not free");
+            check(!ArtCraftApps.Use(lists.Names) && !ProjectFormat.Use(lists.Formats), "The same published lists again change nothing");
+            // An app that is no longer known takes its file types with it.
+            bool fewer = ArtCraftApps.Use(new[] { "Gadget Craft" }), gone = ProjectFormat.Use(lists.Formats);
+            // The list's later entry for .widget, PhotoCraft's, is then the first that can be taken.
+            check(fewer && gone && ProjectFormat.Further.SequenceEqual(new[] { ".widget", ".gadget2" }) && ProjectFormat.All.First(f => f.Key == ".widget").Application == "PhotoCraft" &&
+                !ProjectFormat.IsListed(".widgetx") && !ProjectFormat.IsListed(".wdx") && !ProjectFormat.Classes.ContainsKey("Widgetcraft.Document"),
+                "File types follow their app: once it is no longer known, its published file types are no longer listed");
+            // Files that are not lists give nothing, and never an error.
+            File.WriteAllText(appsFile, "{\"Name\":\"WidgetCraft\"}"); File.WriteAllText(typesFile, "[{\"Key\":");
+            PublishedLists damaged = PublishedLists.Read(folder);
+            File.Delete(typesFile); Directory.CreateDirectory(typesFile); File.WriteAllText(appsFile, new string(' ', 2 * 1024 * 1024));
+            PublishedLists unreadable = PublishedLists.Read(folder), missing = PublishedLists.Read(Path.Combine(folder, "none")), unnamed = PublishedLists.Read(null);
+            check(damaged.Names.Count == 0 && damaged.Formats.Count == 0 && unreadable.Names.Count == 0 && unreadable.Formats.Count == 0 && missing.Names.Count == 0 && missing.Formats.Count == 0 &&
+                unnamed.Names.Count == 0 && PublishedLists.Folder(null) == null && PublishedLists.Folder(root) == Path.Combine(root, "pack-catalog", "published"),
+                "Published lists that are damaged, too long, a folder or missing give no apps and no file types");
+        }
+        finally { ArtCraftApps.Use(kept); ProjectFormat.Use(null); }
+    }
     public static void Run(string root, string source, JavaScriptSerializer json, Action<bool, string> check)
     {
         string links = Path.Combine(root, "file-type-links"), state = Path.Combine(root, "file-type-state");

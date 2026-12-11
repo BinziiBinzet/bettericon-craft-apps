@@ -4,7 +4,7 @@ Launch your installed ArtCraft apps from the Windows or Linux system tray or the
 
 **[Download BetterIcon for Windows, macOS, or Linux](https://github.com/BinziiBinzet/bettericon-craft-apps/releases/latest)**
 
-The features below are from **BetterIcon 1.35.1**, and the screenshots from 1.30.0. To make your own icons, read the [Community Guide (PDF)](docs/community/making-icons-for-artcraft.pdf) and try the [Daybreak starter pack](docs/community/daybreak-starter-pack.zip?raw=true).
+The features below are from **BetterIcon 1.36.0**, and the screenshots from 1.30.0. To make your own icons, read the [Community Guide (PDF)](docs/community/making-icons-for-artcraft.pdf) and try the [Daybreak starter pack](docs/community/daybreak-starter-pack.zip?raw=true).
 
 ## BetterIcon in action
 
@@ -18,7 +18,7 @@ Open **Manage Icons** and choose an **App icon pack** and a **File type icon pac
 
 ### Customize the icons for your files
 
-BetterIcon 1.35.1 recognizes **104 file extensions, each with its own optional design**, from native ArtCraft projects to common formats. A pack can give GLB, glTF, and OBJ models separate icons, or use one design for a group of related formats, as packs made for earlier versions do. Pack authors can also provide artwork for unlisted types that open by default in an ArtCraft app. The source catalog adds four LoopCraft formats for song projects, mixer states, channel states and scripts. Applying icons keeps your default apps in place.
+BetterIcon 1.36.0 recognizes **104 file extensions, each with its own optional design**, from native ArtCraft projects to common formats. A pack can give GLB, glTF, and OBJ models separate icons, or use one design for a group of related formats, as packs made for earlier versions do. Pack authors can also provide artwork for unlisted types that open by default in an ArtCraft app. The source catalog adds four LoopCraft formats for song projects, mixer states, channel states and scripts. Applying icons keeps your default apps in place.
 
 - **Windows** applies one icon per file class in File Explorer. Formats that an app registers together, such as the images PhotoCraft opens, change as a group. A class that opens just one listed extension uses that extension’s design. An ArtCraft app’s class qualifies for catch-all artwork when it is the default for at least one unlisted extension and no listed extension. If the class also opens a listed type by default, that type’s icon rules apply to the whole class.
 - **Linux** applies icons per MIME type for your account. Artwork for other file types applies to eligible MIME types that no listed extension uses. BetterIcon removes the icon when the default opener moves away from the ArtCraft app and brings it back if the app becomes the default again. Press **F5** to refresh an open GNOME Files window. File managers may still show content thumbnails.

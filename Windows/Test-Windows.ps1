@@ -483,7 +483,7 @@ $result | ConvertTo-Json -Compress -Depth 4
             # An elevated BetterIcon follows its pins and runs its code, so it loads WebP support only from an installation
             # only administrators can change: here a protected copy of the module.
             $trustedCode = Join-Path $sharedParent 'BetterIcon'; Protect-TestFolder $trustedCode
-            foreach ($file in 'BetterIcon.Windows.psm1', 'BetterIcon.Catalog.ps1', 'BetterIcon.OnDemand.ps1', 'BetterIcon.ShellLink.cs', 'BetterIcon.WebP.cs', 'LibWebP.ini', 'ProjectFileTypes.json') {
+            foreach ($file in 'BetterIcon.Windows.psm1', 'BetterIcon.Catalog.ps1', 'BetterIcon.OnDemand.ps1', 'BetterIcon.ShellLink.cs', 'BetterIcon.WebP.cs', 'LibWebP.ini', 'ProjectFileTypes.json', 'ArtCraftApps.json') {
                 [IO.File]::Copy((Join-Path $PSScriptRoot $file), (Join-Path $trustedCode $file))
             }
             $unprotected = Invoke-LibWebPChild $ps64 $libState @{ BETTERICON_WEBP_ELEVATED = '1'; BETTERICON_LIBWEBP_SHARED = (Join-Path $testRoot 'shared missing'); BETTERICON_LIBWEBP_TRUST = $sid } -Code $trustedCode

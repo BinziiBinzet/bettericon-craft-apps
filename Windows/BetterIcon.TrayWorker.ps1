@@ -133,6 +133,8 @@ try {
     # The further apps of ArtCraft Launcher's catalog, which the module reads as it loads. An elevated worker does not
     # inherit the tray's environment, so the request names them. The module checks each name.
     if ($request.PSObject.Properties['Apps']) { $env:BETTERICON_APPS = @(foreach ($app in @($request.Apps)) { if ($app -is [string]) { $app } }) -join "`n" }
+    # The published list's further file types, named the same way and for the same reason.
+    if ($request.PSObject.Properties['FileTypes']) { $env:BETTERICON_FILETYPES = @(foreach ($type in @($request.FileTypes)) { if ($type -is [string]) { $type } }) -join "`n" }
     $module = Import-Module (Join-Path $PSScriptRoot 'BetterIcon.Windows.psm1') -Force -PassThru
     # The tray's fixture mode names a file that stands for a running installer and a file of installer
     # sessions. Nothing inherited from the environment takes their place.
@@ -178,7 +180,7 @@ try {
             $state = if ($request.StateDirectory) { $options.StateDirectory } else { Get-BetterIconStateDirectory }
             $cache = Join-Path $state 'project-file-icons\images'
             $null = [IO.Directory]::CreateDirectory($cache)
-            $known = @(Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ProjectFileTypes.json') -Raw | ConvertFrom-Json | ForEach-Object { $_.Key })
+            $known = @(& $module { $script:ProjectExtensions })
             $applications = @(& $module { $script:Applications })
             $result = @{}; $shared = @{}
             # Artwork that can't be converted leaves only its own item out, with the reason; the others still change.
