@@ -1,5 +1,21 @@
 # Windows validation
 
+## 1.35.0: hidden apps, the user's order, and one gear - 2026-12-10
+
+**What is kept.** `Preferences.HiddenApps` and `Preferences.AppOrder`, lists of `LauncherForm.EntryKey`: an entry's name in the Launcher, with `dev:` in front for a developer build, compared without regard to case. A name, not a shortcut's path: the Launcher's entry for an app can move between its Start menu and desktop shortcuts. `LauncherEntries` leaves the hidden out and sorts the rest by their place in the order; an entry the order does not name follows, in its usual place among such. The tray menu's launch list is built from the same entries.
+
+**Nothing is read again.** Hiding takes the app's tile out of `appTiles`, and a move changes its place there; `FilterApps` then puts the tiles back in the grid with the artwork they have (`HideApp`, `ReorderApps`). Showing an app again and resetting the order do render the apps, since a tile that was not there needs its artwork. Neither is on the path of a tab switch: `D:\tmp\bi-dev\tabprobe` gives the same medians as for 1.34.1 (to Manage Icons 46 ms against 50, to the Launcher 23 against 26, in runs minutes apart).
+
+**The drag.** The native list reports a press that became a drag (`OnItemDrag`). `LauncherGridView` then takes the mouse, shows a bar where the app would go (`DropIndex`, `DropMark`: in front of the first app whose middle is right of the pointer on its row), and raises `Reordered` when the button comes up. The carried app is drawn pressed. Letting go is not a click: `OnItemActivate` is skipped for a quarter second. Off while a filter is typed (`CanReorder`) and while an operation runs. Not done: the grid does not scroll by itself when an app is carried to its edge.
+
+**The Settings rows.** `HiddenAppsSetting` with **Show all**, the list `HiddenAppsList` under it with one **Show** per app (rebuilt only when the hidden apps change), and `AppOrderSetting` with **Reset**. They are part of the page that is built when it is first opened. The Launcher's section is therefore always shown.
+
+**The gears.** Both are 44 x 44 with a 32 pixel picture. The Launcher's foot is as tall as the gear, the shortcut shares its middle and wraps beside it, and the tab's lower padding is 12 as Manage Icons' foot has, so the two gears are equally far from the window's corner (a check compares them).
+
+**Checks.** `LauncherChoiceTests` (12), the gear check in `SettingsTests`, and `CheckLauncherFeedback`, whose press that turns into a drag now moves the third app in front of the first with real mouse messages. Changed with the behavior: a developer build's menu, the compact Launcher's size, the rows that are always offered. Test-TrayUI: 963.
+
+**macOS and Linux** have the same three changes in their shared page (`macOS/Web`): the menu item, a drag by pointer events with a bar (`#dropMark`), the two Settings rows, and a gear of the size and place of the one in Manage Icons. The apps keep `hiddenApps` and `appOrder` in their preferences by the same names as here, and the menu bar's launch list follows on the Mac. The Mac's Launcher also shrinks to 300 x 260 now; Linux keeps 300 x 240. Their suites: macOS 614, Linux 394 and 16.
+
 ## 1.34.1: a tab switch that is drawn once - 2026-12-10
 
 **What was wrong.** With different saved sizes for the two tabs, a click on **Manage Icons** showed the tab at the Launcher's size, then resized the window, then set the tab headers' width. `TabControl.ItemSize` applies a width by resizing the whole control twice. The tab's contents were laid out about seven times, twice at the Launcher's size, and the window stood at its new size with old pixels in it until that was over.

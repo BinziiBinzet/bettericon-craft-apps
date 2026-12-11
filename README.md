@@ -4,7 +4,7 @@ Launch your installed ArtCraft apps from the Windows or Linux system tray or the
 
 **[Download BetterIcon for Windows, macOS, or Linux](https://github.com/BinziiBinzet/bettericon-craft-apps/releases/latest)**
 
-The features below are from **BetterIcon 1.34.1**, and the screenshots from 1.30.0. To make your own icons, read the [Community Guide (PDF)](docs/community/making-icons-for-artcraft.pdf) and try the [Daybreak starter pack](docs/community/daybreak-starter-pack.zip?raw=true).
+The features below are from **BetterIcon 1.35.0**, and the screenshots from 1.30.0. To make your own icons, read the [Community Guide (PDF)](docs/community/making-icons-for-artcraft.pdf) and try the [Daybreak starter pack](docs/community/daybreak-starter-pack.zip?raw=true).
 
 ## BetterIcon in action
 
@@ -18,7 +18,7 @@ Open **Manage Icons** and choose an **App icon pack** and a **File type icon pac
 
 ### Customize the icons for your files
 
-BetterIcon 1.34.0 recognizes **96 file extensions, each with its own optional design**, from native ArtCraft projects to common formats. A pack can give GLB, glTF, and OBJ models separate icons, or use one design for a group of related formats, as packs made for earlier versions do. Pack authors can also provide artwork for unlisted types that open by default in an ArtCraft app. The source catalog adds four LoopCraft formats for song projects, mixer states, channel states and scripts. Applying icons keeps your default apps in place.
+BetterIcon 1.35.0 recognizes **104 file extensions, each with its own optional design**, from native ArtCraft projects to common formats. A pack can give GLB, glTF, and OBJ models separate icons, or use one design for a group of related formats, as packs made for earlier versions do. Pack authors can also provide artwork for unlisted types that open by default in an ArtCraft app. The source catalog adds four LoopCraft formats for song projects, mixer states, channel states and scripts. Applying icons keeps your default apps in place.
 
 - **Windows** applies one icon per file class in File Explorer. Formats that an app registers together, such as the images PhotoCraft opens, change as a group. A class that opens just one listed extension uses that extension’s design. An ArtCraft app’s class qualifies for catch-all artwork when it is the default for at least one unlisted extension and no listed extension. If the class also opens a listed type by default, that type’s icon rules apply to the whole class.
 - **Linux** applies icons per MIME type for your account. Artwork for other file types applies to eligible MIME types that no listed extension uses. BetterIcon removes the icon when the default opener moves away from the ArtCraft app and brings it back if the app becomes the default again. Press **F5** to refresh an open GNOME Files window. File managers may still show content thumbnails.
@@ -37,6 +37,8 @@ Hover over a published app pack to see its full icon set in a 240 × 240 preview
 ### Launch apps with one click
 
 Open **Launcher** from the tray or menu bar, or use the configurable keyboard shortcut. Click an app to open it, or type part of its name and press **Enter** or **Return**. Each app appears once, even when its installer adds a copy of its shortcut to the desktop. Developer builds (nightly versions) that ArtCraft Launcher installs appear beside your stable apps with a small **dev** tag and start with the settings ArtCraft Launcher keeps for them. **Settings** can hide the tag or keep developer builds out of Launcher. The icon brightens when you hover over it or select it with the keyboard. Launcher shows the last applied app pack, with ArtCraft Launcher first when installed. The two tabs remember their window sizes separately. You can also change icon size, show or hide app names, and choose BetterIcon’s own icon and light or dark appearance. Click the gear at the lower right of either tab, or choose **Settings…** in the tray or menu bar menu, for the Launcher shortcut, opening at login, refreshing your apps and icon packs, and more. Hold **Ctrl** (Control or Command on a Mac) and turn the wheel over the Launcher or anywhere in Manage Icons to change the icon size.
+
+**Hide and arrange.** Right-click an app in the Launcher and choose **Hide from Launcher** to take it off the Launcher and the launch list of the tray or menu bar menu. Its icons and shortcuts stay as they are. Drag an app to put the apps in your own order; a bar shows where it will go. **Settings** lists the hidden apps under **Launcher**, with **Show** for each and **Show all**, and **Reset** returns to the usual order. An app you install later goes after the ones you arranged.
 
 <img src="docs/screenshots/1.30.0/launcher-macos.png" width="600" alt="BetterIcon’s macOS Launcher in light appearance showing 19 installed apps with OmegaDarling’s Cardboard artwork.">
 

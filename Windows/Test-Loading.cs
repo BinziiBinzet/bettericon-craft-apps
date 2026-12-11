@@ -398,6 +398,12 @@ static class SettingsTests
             // The gears that lead to the page, at the lower right of both tabs.
             form.ShowManager(); pages.SelectedIndex = 1; Size manage = form.Size;
             Control foot = fromManage.Parent;
+            // How far a gear is from the window's right and lower edges.
+            Func<Button, Size> corner = button => {
+                Rectangle place = form.RectangleToClient(button.RectangleToScreen(button.ClientRectangle));
+                return new Size(form.ClientSize.Width - place.Right, form.ClientSize.Height - place.Bottom);
+            };
+            Size manageCorner = corner(fromManage);
             bool manageGear = fromManage.Visible && fromManage.Image != null && fromManage.Text == "" && fromManage.AccessibleName == "Settings" && foot == versionLink.Parent &&
                 versionLink.Left <= foot.Padding.Left + 8 && versionLink.Right <= modeButton.Left && modeButton.Right <= iconButton.Left && iconButton.Right <= fromManage.Left &&
                 fromManage.Right == foot.ClientSize.Width - foot.Padding.Right && !String.IsNullOrEmpty(tips.GetToolTip(fromManage));
@@ -408,11 +414,17 @@ static class SettingsTests
             pages.SelectedIndex = 0; Size launcher = form.Size;
             // After the shortcut on one line, or at the right of a line of its wrapped text (the compact Launcher's check).
             check(manageGear && fromLauncher.Visible && fromLauncher.Image != null && fromLauncher.AccessibleName == "Settings" && fromLauncher.Parent == shortcutLink.Parent && shortcutLink.Left == 0 &&
-                (fromLauncher.Left >= shortcutLink.Right || shortcutLink.Height > fromLauncher.Height) && fromLauncher.Right == fromLauncher.Parent.ClientSize.Width &&
+                (fromLauncher.Left >= shortcutLink.Right || shortcutLink.Height > fromLauncher.Height) && fromLauncher.Right == fromLauncher.Parent.ClientSize.Width - 6 &&
                 fromLauncher.Parent.ClientRectangle.Contains(fromLauncher.Bounds) && !String.IsNullOrEmpty(tips.GetToolTip(fromLauncher)),
                 "Both tabs have a Settings gear at the lower right: after the written-out shortcut in the Launcher, and after the version, the appearance button and BetterIcon's icon in Manage Icons");
             check(even, "In Manage Icons the appearance button, BetterIcon's icon and the gear are the same size and evenly spaced, each with its picture in the middle (" +
                 modeButton.Left + ", " + iconButton.Left + ", " + fromManage.Left + ")");
+            int[] launcherGear = Ink(fromLauncher);
+            bool oneGear = fromLauncher.Size == fromManage.Size && fromLauncher.Image.Size == fromManage.Image.Size && corner(fromLauncher) == manageCorner &&
+                launcherGear[1] - launcherGear[0] == gear[1] - gear[0];
+            check(oneGear, "The Launcher's Settings gear is as large as the one in Manage Icons and as far from the window's corner" + (oneGear ? "" :
+                ": " + fromLauncher.Size + " and " + fromManage.Size + ", pictures " + fromLauncher.Image.Size + " and " + fromManage.Image.Size +
+                ", from the corner " + corner(fromLauncher) + " and " + manageCorner));
 
             // From the Launcher: the page takes the tabs' place, at the size of Manage Icons.
             Click(fromLauncher); Application.DoEvents();
@@ -427,7 +439,7 @@ static class SettingsTests
             check(!(bool)Call(form, "ManageIconSizeWheel", back.Handle, 120) && live.IconSize == size, "Ctrl and the mouse wheel change no icon size on the Settings page");
 
             // What the page offers follows what applies. These states are set by hand, and nothing runs while they are.
-            string[] always = { "LauncherShortcutSetting", "InstalledAppsSetting", "AvailablePacksSetting", "BuiltInPacksSetting" };
+            string[] always = { "LauncherShortcutSetting", "HiddenAppsSetting", "AppOrderSetting", "InstalledAppsSetting", "AvailablePacksSetting", "BuiltInPacksSetting" };
             string[] sometimes = { "DeveloperBuildsSetting", "DevTagSetting", "SharedShortcutsSetting", "WebPSupportSetting", "SetupDownloadsSetting" };
             string[] every = always.Concat(sometimes).Concat(new[] { "OpenAtLoginSetting", "AutomaticSharedSetting" }).ToArray();
             Func<string, bool> shown = name => SettingsPage.Offered(form, name) && SettingsPage.Any(form, name).Panel.Visible;
@@ -440,7 +452,8 @@ static class SettingsTests
                 Set(form, "pendingShared", new ResultItem[0]); Set(form, "developerBuilds", new AppEntry[0]); Set(form, "webpOffered", false); Set(form, "setupOffered", false);
                 Call(form, "BuildTrayMenu");
                 bool automatic = SettingsPage.Offered(form, "AutomaticSharedSetting");
-                bare = always.All(shown) && sometimes.All(gone) && section("GeneralSettingsSection") && section("AppsAndPacksSettingsSection") && !section("LauncherSettingsSection") &&
+                bare = always.All(shown) && sometimes.All(gone) && // The Launcher's section always has its hidden apps and its order.
+                    section("GeneralSettingsSection") && section("AppsAndPacksSettingsSection") && section("LauncherSettingsSection") &&
                     section("SharedShortcutsSettingsSection") == automatic && !section("DownloadsSettingsSection");
                 plainMenu = Menu(form).SequenceEqual(usual);
                 Set(form, "pendingShared", new[] { new ResultItem { Shortcut = Path.Combine(Path.GetTempPath(), "PhotoCraft.lnk"), Hash = "a" } });
@@ -519,7 +532,9 @@ static class SettingsTests
             Click(fromLauncher);
             bool held = !SettingsPage.IsOpen(form);
             Call(form, "SetBusy", false, null);
-            check(paused && leaves && held && always.All(name => SettingsPage.Any(form, name).Enabled) && MenuItem(form, "Settings...").Enabled && fromLauncher.Enabled && fromManage.Enabled,
+            // Show all and Reset have work only while an app is hidden or the apps are in the user's order.
+            string[] idleToo = always.Except(new[] { "HiddenAppsSetting", "AppOrderSetting" }).ToArray();
+            check(paused && leaves && held && idleToo.All(name => SettingsPage.Any(form, name).Enabled) && MenuItem(form, "Settings...").Enabled && fromLauncher.Enabled && fromManage.Enabled,
                 "While an operation runs, the page's buttons, the two Settings gears and the tray's Settings item wait for it, and Escape still leaves the page");
             check(File.ReadAllBytes(preferencesPath).SequenceEqual(preferences), "Opening and leaving the Settings page, from both tabs and from the tray menu, changes no preference");
             Click(fromLauncher); Application.DoEvents();
@@ -552,6 +567,174 @@ static class SettingsTests
         }
         finally {
             if (SettingsPage.IsOpen(form)) SettingsPage.Close(form);
+            pages.SelectedIndex = previousPage;
+            if (!wasVisible) form.Hide();
+        }
+    }
+}
+
+// Hiding apps from the Launcher, arranging them by dragging, and the Settings rows for both.
+static class LauncherChoiceTests
+{
+    const BindingFlags Instance = BindingFlags.Instance | BindingFlags.NonPublic;
+    static object Field(LauncherForm form, string name) { return typeof(LauncherForm).GetField(name, Instance).GetValue(form); }
+    static object Call(LauncherForm form, string name, params object[] arguments) { return typeof(LauncherForm).GetMethod(name, Instance).Invoke(form, arguments); }
+    static void Click(Control control) { typeof(Control).GetMethod("OnClick", Instance).Invoke(control, new object[] { EventArgs.Empty }); }
+    static string[] Tiles(ListView apps) { return apps.Items.Cast<ListViewItem>().Select(item => item.Text).ToArray(); }
+    static string[] Keys(ListView apps) { return apps.Items.Cast<ListViewItem>().Select(item => LauncherForm.EntryKey((AppEntry)item.Tag)).ToArray(); }
+    static string[] LaunchList(LauncherForm form)
+    {
+        ToolStripMenuItem launch = ((ContextMenuStrip)Field(form, "trayMenu")).Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "Launch an ArtCraft app");
+        return launch.DropDownItems.Cast<ToolStripItem>().Select(item => item.Text).ToArray();
+    }
+    static Preferences Saved(string path) { return new JavaScriptSerializer().Deserialize<Preferences>(File.ReadAllText(path)); }
+    static Point Middle(ListView grid, ListViewItem item) { Rectangle icon = item.GetBounds(ItemBoundsPortion.Icon); return new Point(icon.Left + icon.Width / 2, icon.Top + icon.Height / 2); }
+    public static void Run(LauncherForm form, string preferencesPath, Action<bool, string> check)
+    {
+        TabControl pages = (TabControl)Field(form, "pages");
+        ListView apps = (ListView)Field(form, "apps"), packPreview = (ListView)Field(form, "packPreview");
+        Label status = (Label)Field(form, "status");
+        Preferences live = (Preferences)Field(form, "preferences");
+        ContextMenuStrip iconMenu = (ContextMenuStrip)Field(form, "iconMenu");
+        ToolStripMenuItem hide = (ToolStripMenuItem)Field(form, "hideApp");
+        ToolTip tips = (ToolTip)Field(form, "appearanceTips");
+        IList<Bitmap> artwork = (IList<Bitmap>)Field(form, "appArtwork");
+        int previousPage = pages.SelectedIndex;
+        bool wasVisible = form.Visible;
+        ReapplyTests.WaitFor(() => !ReapplyTests.Running(form), 60);
+        byte[] preferences = File.ReadAllBytes(preferencesPath);
+        string[] hiddenBefore = live.HiddenApps, orderBefore = live.AppOrder;
+        string statusBefore = status.Text;
+        try {
+            live.HiddenApps = new string[0]; live.AppOrder = new string[0];
+            form.ShowManager(); pages.SelectedIndex = 0; Call(form, "SetFilter", ""); Call(form, "RenderApps"); Application.DoEvents();
+            string[] usual = Tiles(apps), usualKeys = Keys(apps);
+            if (usual.Length < 2) { check(false, "The Launcher's checks of hiding and arranging need two apps, and it shows " + usual.Length); return; }
+
+            // Hide from Launcher, in an app's menu.
+            Bitmap[] drawn = artwork.ToArray();
+            ListViewItem last = apps.Items[apps.Items.Count - 1];
+            string name = last.Text, key = LauncherForm.EntryKey((AppEntry)last.Tag);
+            ReapplyTests.WaitFor(() => !(bool)Field(form, "busy"), 60);
+            last.EnsureVisible(); Application.DoEvents();
+            Point at = Middle(apps, last);
+            string state = "busy " + Field(form, "busy") + ", enabled " + form.Enabled + ", item at " + at + " " + (apps.GetItemAt(at.X, at.Y) == null ? "none" : apps.GetItemAt(at.X, at.Y).Text);
+            Call(form, "ShowIconMenu", apps, (Point?)at);
+            bool offered = hide.Available && hide.Enabled && hide.Text == LauncherForm.LauncherTexts.Hide && !String.IsNullOrEmpty(hide.ToolTipText);
+            state += ", menu " + iconMenu.Visible + ", hide " + hide.Available + "/" + hide.Enabled;
+            hide.PerformClick(); iconMenu.Close(); Application.DoEvents();
+            bool hidden = !Tiles(apps).Contains(name) && Tiles(apps).SequenceEqual(usual.Take(usual.Length - 1)) && live.HiddenApps.SequenceEqual(new[] { key }) &&
+                Saved(preferencesPath).HiddenApps.SequenceEqual(new[] { key }) && !LaunchList(form).Contains(name) &&
+                status.Text == String.Format(LauncherForm.LauncherTexts.Hidden, LauncherForm.EntryTitle(key));
+            check(offered && hidden, "Hide from Launcher in an app's right-click menu takes the app off the Launcher and the tray menu's launch list, and is saved" +
+                (offered && hidden ? "" : ": offered " + offered + " (" + state + "), tiles " + String.Join(", ", Tiles(apps)) + ", status \"" + status.Text + "\""));
+            check(artwork.Count == drawn.Length && artwork.Zip(drawn, (now, then) => ReferenceEquals(now, then)).All(same => same),
+                "Hiding an app keeps the artwork the other apps are drawn with: nothing is read again");
+            if (packPreview.Items.Count > 0) {
+                pages.SelectedIndex = 1; Application.DoEvents();
+                Call(form, "ShowIconMenu", packPreview, (Point?)Middle(packPreview, packPreview.Items[0]));
+                bool none = !hide.Available && ((ToolStripMenuItem)Field(form, "chooseAppIcon")).Enabled;
+                iconMenu.Close(); pages.SelectedIndex = 0; Application.DoEvents();
+                check(none, "The menu of an icon in a pack's preview does not offer to hide the app: hiding is the Launcher's");
+            }
+
+            // The Settings page lists what is hidden.
+            Call(form, "ShowAppSettings"); Application.DoEvents();
+            Control list = (Control)Field(form, "hiddenAppsList");
+            Button showAll = (Button)Field(form, "showAllAppsSetting"), reset = (Button)Field(form, "resetOrderSetting");
+            Func<string, string> hint = row => SettingsPage.Any(form, row).Hint.Text;
+            Button[] shows = list.Controls.OfType<Button>().ToArray();
+            Label[] names = list.Controls.OfType<Label>().ToArray();
+            bool listed = list.Visible && names.Length == 1 && names[0].Text == LauncherForm.EntryTitle(key) && shows.Length == 1 && shows[0].Enabled &&
+                shows[0].Text == LauncherForm.SettingsTexts.ShowOne && !String.IsNullOrEmpty(tips.GetToolTip(shows[0])) && showAll.Enabled &&
+                hint("HiddenAppsSetting") == LauncherForm.SettingsTexts.HiddenOne;
+            check(listed, "The Settings page lists the hidden app with a Show button of its own, and offers Show all" +
+                (listed ? "" : ": " + names.Length + " names, " + shows.Length + " buttons, hint \"" + hint("HiddenAppsSetting") + "\""));
+            if (shows.Length == 1) Click(shows[0]);
+            Application.DoEvents();
+            bool back = Tiles(apps).SequenceEqual(usual) && live.HiddenApps.Length == 0 && Saved(preferencesPath).HiddenApps.Length == 0 && LaunchList(form).Contains(name) &&
+                !list.Controls.OfType<Button>().Any() && !showAll.Enabled && hint("HiddenAppsSetting") == LauncherForm.SettingsTexts.HiddenNone &&
+                status.Text == String.Format(LauncherForm.LauncherTexts.Shown, LauncherForm.EntryTitle(key)) && SettingsPage.IsOpen(form);
+            check(back, "Show puts the app back at its usual place in the Launcher, and the page then says that no app is hidden" +
+                (back ? "" : ": tiles " + String.Join(", ", Tiles(apps)) + ", status \"" + status.Text + "\""));
+            Call(form, "HideApp", apps.Items[0].Tag); Call(form, "HideApp", apps.Items[0].Tag); Call(form, "UpdateAppSettings"); Application.DoEvents();
+            bool two = Tiles(apps).SequenceEqual(usual.Skip(2)) && list.Controls.OfType<Button>().Count() == 2 &&
+                hint("HiddenAppsSetting") == String.Format(LauncherForm.SettingsTexts.HiddenMany, 2);
+            Click(showAll); Application.DoEvents();
+            check(two && Tiles(apps).SequenceEqual(usual) && live.HiddenApps.Length == 0 && status.Text == LauncherForm.LauncherTexts.ShownAll && !showAll.Enabled,
+                "Show all puts every hidden app back in the Launcher");
+
+            // Arranging. The Launcher's own order holds until an app is moved.
+            bool usualOrder = !reset.Enabled && hint("AppOrderSetting") == LauncherForm.SettingsTexts.OrderUsual;
+            SettingsPage.Close(form); pages.SelectedIndex = 0; Application.DoEvents();
+            drawn = artwork.ToArray();
+            string[] moved = new[] { usual[usual.Length - 1] }.Concat(usual.Take(usual.Length - 1)).ToArray();
+            string[] movedKeys = new[] { usualKeys[usualKeys.Length - 1] }.Concat(usualKeys.Take(usualKeys.Length - 1)).ToArray();
+            Call(form, "ReorderApps", apps.Items[apps.Items.Count - 1], 0); Application.DoEvents();
+            bool reordered = Tiles(apps).SequenceEqual(moved) && live.AppOrder.SequenceEqual(movedKeys) && Saved(preferencesPath).AppOrder.SequenceEqual(movedKeys) &&
+                LaunchList(form).SequenceEqual(moved) && status.Text == LauncherForm.LauncherTexts.Ordered &&
+                artwork.Count == drawn.Length && artwork.Zip(drawn, (now, then) => ReferenceEquals(now, then)).All(same => same);
+            Call(form, "RenderApps"); Application.DoEvents();
+            check(reordered && Tiles(apps).SequenceEqual(moved), "An app moved in front of the first is first in the Launcher and in the tray menu's launch list, with the artwork it had, and stays there when the apps are read again" +
+                (reordered ? "" : ": tiles " + String.Join(", ", Tiles(apps)) + ", launch list " + String.Join(", ", LaunchList(form)) + ", status \"" + status.Text + "\""));
+            live.AppOrder = new[] { usualKeys[1] }; Call(form, "RenderApps"); Application.DoEvents();
+            check(Tiles(apps).SequenceEqual(new[] { usual[1] }.Concat(usual.Where((text, index) => index != 1))),
+                "An app the saved order does not name, such as one installed since, follows those it names");
+            live.AppOrder = movedKeys; Call(form, "RenderApps");
+            Call(form, "ShowAppSettings"); Application.DoEvents();
+            bool yours = reset.Enabled && hint("AppOrderSetting") == LauncherForm.SettingsTexts.OrderYours;
+            Click(reset); Application.DoEvents();
+            check(usualOrder && yours && Tiles(apps).SequenceEqual(usual) && live.AppOrder.Length == 0 && Saved(preferencesPath).AppOrder.Length == 0 && !reset.Enabled &&
+                hint("AppOrderSetting") == LauncherForm.SettingsTexts.OrderUsual && status.Text == LauncherForm.LauncherTexts.OrderReset,
+                "Reset on the Settings page puts the apps back in their usual order, and is offered only while they are in the user's");
+            SettingsPage.Close(form); pages.SelectedIndex = 0; Application.DoEvents();
+
+            // Where a dragged app goes, and the mark that shows it.
+            Type grid = apps.GetType();
+            Func<Point, int> dropIndex = point => (int)grid.GetMethod("DropIndex").Invoke(apps, new object[] { point });
+            Func<int, Rectangle> dropMark = index => (Rectangle)grid.GetMethod("DropMark").Invoke(apps, new object[] { index });
+            Rectangle first = apps.Items[0].GetBounds(ItemBoundsPortion.Icon), second = apps.Items[1].GetBounds(ItemBoundsPortion.Icon);
+            Rectangle lastIcon = apps.Items[apps.Items.Count - 1].GetBounds(ItemBoundsPortion.Icon);
+            int middle = first.Top + first.Height / 2;
+            bool places = dropIndex(new Point(first.Left + first.Width / 4, middle)) == 0 && dropIndex(new Point(first.Left + first.Width * 3 / 4, middle)) == 1 &&
+                dropIndex(new Point(lastIcon.Right + 2, lastIcon.Top + lastIcon.Height / 2)) == apps.Items.Count &&
+                dropIndex(new Point(apps.ClientSize.Width - 1, apps.ClientSize.Height + 500)) == apps.Items.Count;
+            Rectangle before = dropMark(0), between = dropMark(1), end = dropMark(apps.Items.Count);
+            // Icons can be as wide as the grid, one to a row: the mark then stands at the row's edge, inside the grid.
+            Func<Rectangle, bool> inside = mark => !mark.IsEmpty && mark.Left >= 0 && mark.Right <= apps.ClientSize.Width && Math.Abs(mark.Height - first.Height) <= 8;
+            bool marks = inside(before) && inside(between) && inside(end) && before != between && between != end && before.Left <= first.Left + first.Width / 2 &&
+                (second.Top != first.Top || (between.Left >= first.Left + first.Width / 2 && between.Right <= second.Left + second.Width / 2)) && end.Left >= lastIcon.Left + lastIcon.Width / 2;
+            check(places && marks, "An app let go left of another's middle goes in front of it, and past the last one to the end; the mark stands between the apps, as tall as an icon" +
+                (places && marks ? "" : ": places " + places + ", marks " + before + ", " + between + ", " + end + " for " + first + ", " + second));
+
+            // A drag, as the list reports it: the app goes where it is let go.
+            Func<bool> can = () => (bool)grid.GetProperty("CanReorder").GetValue(apps, null), dragging = () => (bool)grid.GetProperty("Reordering").GetValue(apps, null);
+            ListViewItem carried = apps.Items[apps.Items.Count - 1];
+            Point target = new Point(first.Left + first.Width / 4, middle);
+            typeof(ListView).GetMethod("OnItemDrag", Instance).Invoke(apps, new object[] { new ItemDragEventArgs(MouseButtons.Left, carried) });
+            bool began = dragging();
+            typeof(Control).GetMethod("OnMouseMove", Instance).Invoke(apps, new object[] { new MouseEventArgs(MouseButtons.Left, 0, target.X, target.Y, 0) });
+            typeof(Control).GetMethod("OnMouseUp", Instance).Invoke(apps, new object[] { new MouseEventArgs(MouseButtons.Left, 1, target.X, target.Y, 0) });
+            Application.DoEvents();
+            bool dropped = began && !dragging() && Tiles(apps).SequenceEqual(moved) && live.AppOrder.SequenceEqual(movedKeys);
+            check(can() && dropped, "Dragging the last app and letting it go in front of the first puts it first" +
+                (dropped ? "" : ": began " + began + ", tiles " + String.Join(", ", Tiles(apps))));
+
+            // Filtered, the Launcher shows only some of the apps: they are not arranged then.
+            Call(form, "SetFilter", usual[0].Substring(0, 1));
+            bool filtered = !can();
+            string[] shownFiltered = Tiles(apps);
+            if (apps.Items.Count > 0) Call(form, "ReorderApps", apps.Items[apps.Items.Count - 1], 0);
+            bool untouched = Tiles(apps).SequenceEqual(shownFiltered) && live.AppOrder.SequenceEqual(movedKeys);
+            Call(form, "SetFilter", "");
+            check(filtered && untouched && can() && Tiles(apps).SequenceEqual(moved), "While a typed filter narrows the Launcher its apps cannot be arranged, and can again once it is cleared");
+        }
+        finally {
+            if (SettingsPage.IsOpen(form)) SettingsPage.Close(form);
+            live.HiddenApps = hiddenBefore; live.AppOrder = orderBefore;
+            File.WriteAllBytes(preferencesPath, preferences);
+            Call(form, "SetFilter", ""); Call(form, "RenderApps"); Call(form, "BuildTrayMenu");
+            status.Text = statusBefore;
             pages.SelectedIndex = previousPage;
             if (!wasVisible) form.Hide();
         }

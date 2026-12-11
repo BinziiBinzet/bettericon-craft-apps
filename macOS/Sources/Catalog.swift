@@ -26,8 +26,9 @@ enum Craft {
     /// name it.
     static let builtin = [
         "AniCraft", "ArtCraft Launcher", "CADCraft", "Craft Anything", "DeckCraft", "DesignCraft", "EffectCraft",
-        "FigCraft", "FilmCraft", "FontCraft", "GridCraft", "LightCraft", "MailCraft", "MaterialCraft", "PdfCraft",
-        "PhotoCraft", "SolidCraft", "SoundCraft", "StencilCraft", "TextureCraft", "VectorCraft", "WordCraft",
+        "FigCraft", "FilmCraft", "FontCraft", "GridCraft", "LightCraft", "LoopCraft", "MailCraft", "MaterialCraft",
+        "NoteCraft", "PdfCraft", "PhotoCraft", "SolidCraft", "SoundCraft", "StencilCraft", "TextureCraft", "VectorCraft",
+        "WordCraft",
     ]
     /// The most further apps BetterIcon takes.
     static let moreApps = 64
@@ -486,6 +487,11 @@ struct Preferences: Codable {
     /// Developer builds in the Launcher and the menu's launch list. Shown until they are hidden in the menu bar menu, so
     /// nil is shown.
     var devBuilds: Bool?
+    /// The apps hidden from the Launcher and the menu's launch list, and the order the user gave the others. An app is
+    /// known by its name in the Launcher, with "dev:" in front for a developer build. Nil or empty: none is hidden, and
+    /// the apps are in their usual order.
+    var hiddenApps: [String]?
+    var appOrder: [String]?
     /// The pack a build that carried every pack opened with. A saved choice of it may never have been made by the user.
     static let openingPack = "Craft-Icons-Zach/Cardboard"
     var selected = Preferences.openingPack

@@ -147,7 +147,7 @@
                 <button type="button" id="shortcutChange" aria-label="Change the Launcher shortcut" aria-describedby="shortcutHint" aria-haspopup="dialog" aria-controls="hotkey" title="Change the keyboard shortcut that opens the Launcher.">Change…</button>
               </div>
             </section>
-            <section id="launcherSettingsGroup" aria-labelledby="launcherGroupTitle" hidden>
+            <section id="launcherSettingsGroup" aria-labelledby="launcherGroupTitle">
               <h2 id="launcherGroupTitle">Launcher</h2>
               <div class="option" id="devBuildsRow" title="Show the developer builds that ArtCraft Launcher installed among your apps in the Launcher.">
                 <label for="devBuilds"><span class="option-name">Show developer builds in the Launcher</span><span class="option-hint" id="devBuildsHint">The nightly versions that ArtCraft Launcher installed, among your apps.</span></label>
@@ -156,6 +156,15 @@
               <div class="option" id="devTagRow" title="Mark developer builds in the Launcher with a small dev tag on their icons.">
                 <label for="devTag"><span class="option-name">Show dev tag on developer builds</span><span class="option-hint" id="devTagHint">A small dev tag at the corner of their icons in the Launcher.</span></label>
                 <input id="devTag" type="checkbox" role="switch" aria-describedby="devTagHint" />
+              </div>
+              <div class="option" id="hiddenRow" title="The apps you hid from the Launcher.">
+                <div><span class="option-name" id="hiddenName">Hidden apps</span><span class="option-hint" id="hiddenHint"></span></div>
+                <button type="button" id="showAllApps" aria-label="Show all hidden apps" aria-describedby="hiddenHint" title="Put every hidden app back in the Launcher.">Show all</button>
+              </div>
+              <div id="hiddenApps" role="list" aria-labelledby="hiddenName" hidden></div>
+              <div class="option" id="orderRow" title="The order of the apps in the Launcher.">
+                <div><span class="option-name" id="orderName">App order</span><span class="option-hint" id="orderHint"></span></div>
+                <button type="button" id="resetOrder" aria-label="Reset the app order" aria-describedby="orderHint" title="Put the Launcher's apps back in their usual order.">Reset</button>
               </div>
             </section>
             <section id="appsSettings" aria-labelledby="appsGroupTitle">

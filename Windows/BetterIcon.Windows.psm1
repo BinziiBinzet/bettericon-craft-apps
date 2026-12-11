@@ -1,6 +1,6 @@
 # BetterIcon-Craft Apps Windows support.
 Set-StrictMode -Version Latest
-$script:Version = '1.34.1'
+$script:Version = '1.35.0'
 $script:SvgArtworkType = $null
 # The worker's own copy of BetterIcon.WebP.cs, compiled on first use (Get-WebpArtworkType).
 $script:WebpArtworkType = $null
@@ -22,7 +22,7 @@ $script:RepositoryRoot = Split-Path -Parent $PSScriptRoot
 $script:BuiltinApplications = @('PhotoCraft','VectorCraft','FilmCraft','LightCraft','PdfCraft',
     'EffectCraft','AniCraft','DesignCraft','FigCraft','TextureCraft','MaterialCraft',
     'SoundCraft','WordCraft','DeckCraft','CADCraft','GridCraft','Craft Anything','SolidCraft','MailCraft','ArtCraft Launcher',
-    'StencilCraft','FontCraft')
+    'StencilCraft','FontCraft','LoopCraft','NoteCraft')
 
 function Use-BetterIconApplications([string]$Further) {
     # The built-in apps, then each further name. A name of the wrong form (up to four words of ASCII letters and digits,

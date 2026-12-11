@@ -27,8 +27,9 @@ PROJECT = "https://github.com/BinziiBinzet/bettericon-craft-apps"
 # apps ArtCraft Launcher's own catalog names. An app's key is its name without spaces, as packs, records and
 # preferences name it.
 BUILTIN = ("AniCraft", "ArtCraft Launcher", "CADCraft", "Craft Anything", "DeckCraft", "DesignCraft", "EffectCraft",
-           "FigCraft", "FilmCraft", "FontCraft", "GridCraft", "LightCraft", "MailCraft", "MaterialCraft", "PdfCraft",
-           "PhotoCraft", "SolidCraft", "SoundCraft", "StencilCraft", "TextureCraft", "VectorCraft", "WordCraft")
+           "FigCraft", "FilmCraft", "FontCraft", "GridCraft", "LightCraft", "LoopCraft", "MailCraft", "MaterialCraft",
+           "NoteCraft", "PdfCraft", "PhotoCraft", "SolidCraft", "SoundCraft", "StencilCraft", "TextureCraft", "VectorCraft",
+           "WordCraft")
 # The keys of the apps, and each key's name. use_apps changes them in place, so every module that imported them sees it.
 CRAFT = []
 APP_NAMES = {}
