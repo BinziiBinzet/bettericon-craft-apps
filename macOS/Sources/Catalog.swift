@@ -20,16 +20,20 @@ func save<T: Encodable>(_ value: T, at url: URL) throws {
 }
 
 enum Craft {
+    /// BetterIcon's own entry for each app: Catalog/ArtCraftApps.json in the resources, the one list every platform's
+    /// build carries, and the one a newer copy on main adds apps to (`useKnown`).
+    static let own: [[String: Any]] = {
+        let list = Bundle.main.resourceURL.map { Lists.appEntries($0.appendingPathComponent("Catalog/ArtCraftApps.json")) } ?? []
+        guard !list.isEmpty, list.count <= 256 else {
+            fatalError("The list of ArtCraft apps (Catalog/ArtCraftApps.json) is missing or damaged.")
+        }
+        return list
+    }()
     /// The apps BetterIcon gives icons to, by the names lists show: the apps of ArtCraft Launcher's catalog, ArtCraft
-    /// Launcher itself, and FontCraft, which is no ArtCraft app but which BetterIcon also knows. `use` adds the further apps
-    /// ArtCraft Launcher's own catalog names. An app's key is its name without spaces, as packs, records and preferences
-    /// name it.
-    static let builtin = [
-        "AniCraft", "ArtCraft Launcher", "CADCraft", "Craft Anything", "DeckCraft", "DesignCraft", "EffectCraft",
-        "FigCraft", "FilmCraft", "FontCraft", "GridCraft", "LightCraft", "LoopCraft", "MailCraft", "MaterialCraft",
-        "NoteCraft", "PdfCraft", "PhotoCraft", "SolidCraft", "SoundCraft", "StencilCraft", "TextureCraft", "VectorCraft",
-        "WordCraft",
-    ]
+    /// Launcher itself, and FontCraft, which is no ArtCraft app but which BetterIcon also knows: the names of its list,
+    /// sorted. `use` adds the further apps ArtCraft Launcher's own catalog and main's list name. An app's key is its name
+    /// without spaces, as packs, records and preferences name it.
+    static let builtin = own.compactMap { $0["Name"] as? String }.sorted()
     /// The most further apps BetterIcon takes.
     static let moreApps = 64
     private struct App {
@@ -92,6 +96,42 @@ enum Craft {
         apps = make(builtin + chosen)
         return true
     }
+    /// Each app's own bundle ID in the lists, by ArtCraft Launcher's ID of the app: BetterIcon's own entry first, then the
+    /// published one. "" where the entry gives none.
+    private static var bundleIDs = ids([own])
+    private static func ids(_ lists: [[[String: Any]]]) -> [String: String] {
+        var found: [String: String] = [:]
+        for list in lists {
+            for entry in list {
+                guard let id = entry["Id"] as? String, id.range(of: #"^[a-z0-9][a-z0-9._-]{0,63}$"#, options: .regularExpression) != nil,
+                    found[id] == nil
+                else { continue }
+                let given = entry["MacBundleId"] as? String ?? ""
+                found[id] = given.utf8.count <= 255 && given.range(of: #"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$"#, options: .regularExpression) != nil ? given : ""
+            }
+        }
+        return found
+    }
+    /// The bundle IDs a developer build of an app may carry: ArtCraft's own, ai.storyteller.<id>.nightly, and the app's own
+    /// bundle ID from the lists with .nightly, which an app ArtCraft does not make carries.
+    static func nightlyBundleIDs(_ id: String) -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        let artcraft = "ai.storyteller.\(id).nightly"
+        guard let given = bundleIDs[id], !given.isEmpty, (given + ".nightly").lowercased() != artcraft.lowercased() else { return [artcraft] }
+        return [artcraft, given + ".nightly"]
+    }
+    /// Sets the apps beyond BetterIcon's own: those of ArtCraft Launcher's catalog on this computer, then those of main's
+    /// list as the pack helper last kept it in the state folder, which is how a new ArtCraft app arrives without a new
+    /// BetterIcon. Returns whether they changed.
+    @discardableResult static func useKnown(state: URL, catalog: URL?) -> Bool {
+        let published = Lists.appEntries(Lists.folder(state).appendingPathComponent("ArtCraftApps.json"))
+        let found = ids([own, published])
+        lock.lock()
+        bundleIDs = found
+        lock.unlock()
+        return use(ArtCraftCatalog.names(catalog) + published.compactMap { $0["Name"] as? String })
+    }
     /// The key of the app a name names, or nil. When two apps' names match, as a name of one word would within a longer
     /// one, the longer name wins.
     static func canonical(_ name: String) -> String? {
@@ -111,6 +151,73 @@ enum Craft {
     /// How lists name an app, such as ArtCraft Launcher and Craft Anything with their space.
     static func displayName(_ craft: String) -> String {
         current.first { $0.key == craft }?.name ?? craft
+    }
+}
+
+/// The lists of apps and file types: BetterIcon's own, in its resources, and main's at the last refresh or update check,
+/// which the pack helper keeps in its state folder (`folder`). BetterIcon adds what its own lists lack, so an app or a file
+/// type ArtCraft brings out needs an entry on main and no new BetterIcon. Every app takes the same entries.
+enum Lists {
+    static let largest = 1024 * 1024
+    static let moreFormats = 256
+    /// Where the pack helper keeps main's lists: its state folder, published.
+    static func folder(_ state: URL) -> URL { state.appendingPathComponent("pack-cache/published", isDirectory: true) }
+    /// The entries of a list: a JSON array of objects, in a file of its own of at most 1 MB. None for anything else.
+    static func entries(_ url: URL) -> [[String: Any]] {
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+            values.isRegularFile == true, values.isSymbolicLink != true, (values.fileSize ?? .max) <= largest,
+            let data = try? Data(contentsOf: url),
+            let list = (try? JSONSerialization.jsonObject(with: data)) as? [Any], !list.isEmpty, list.count <= 4096
+        else { return [] }
+        let objects = list.compactMap { $0 as? [String: Any] }
+        return objects.count == list.count ? objects : []
+    }
+    /// The entries of a list of apps whose name has the form of an app's.
+    static func appEntries(_ url: URL) -> [[String: Any]] {
+        entries(url).filter { entry in
+            guard let name = entry["Name"] as? String else { return false }
+            return name.utf8.count <= 40 && name.range(of: #"^[A-Za-z][A-Za-z0-9]*(?: [A-Za-z0-9]+){0,3}$"#, options: .regularExpression) != nil
+        }
+    }
+    /// File types a system runs, installs or follows when one is opened. A published list never adds one: a pack's art on
+    /// such a file would make it look like a document.
+    static let blocked = Set(
+        (".exe .com .scr .pif .cpl .msi .msp .msc .bat .cmd .ps1 .psm1 .psd1 .vbs .vbe .js .jse .wsf .wsh .hta .reg .inf .lnk .url "
+            + ".appref-ms .application .gadget .jar .dll .sys .ocx .drv .efi .appx .appxbundle .msix .msixbundle .app .command .tool "
+            + ".pkg .mpkg .dmg .workflow .scpt .scptd .applescript .terminal .kext .plugin .prefpane .webloc .inetloc .fileloc .sh "
+            + ".bash .zsh .csh .ksh .fish .desktop .run .appimage .flatpakref .flatpakrepo .snap .deb .rpm .service .py .pyw .pl .rb")
+            .split(separator: " ").map(String.init))
+    /// The file types of a published list that BetterIcon takes, in its order, up to 256: one it does not list yet and that
+    /// no system runs, for an app it knows, with file classes of an ArtCraft app's own and a fallback it already lists. An
+    /// entry for a listed file type is ignored whole, so nothing of BetterIcon's own changes.
+    static func further(_ own: [ProjectFormat], _ entries: [[String: Any]]) -> [ProjectFormat] {
+        var seen = Set(own.flatMap { $0.extensions.map { $0.lowercased() } })
+        let known = Set(Craft.names)
+        func allowed(_ key: String) -> Bool {
+            key.range(of: #"^\.[a-z0-9][a-z0-9_+-]{0,23}$"#, options: .regularExpression) != nil && !blocked.contains(key) && !seen.contains(key)
+        }
+        func owned(_ name: String) -> Bool {
+            name.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$"#, options: .regularExpression) != nil && name.lowercased().contains("craft")
+        }
+        var taken: [ProjectFormat] = []
+        for entry in entries where taken.count < moreFormats {
+            func value(_ name: String) -> Any? { entry[name] is NSNull ? nil : entry[name] }
+            guard let key = value("Key") as? String, allowed(key), let app = value("Application") as? String, known.contains(app),
+                let ids = (value("ProgIds") ?? [String]()) as? [String], let aliases = (value("Aliases") ?? [String]()) as? [String],
+                let shared = (value("Shared") ?? [String: String]()) as? [String: String],
+                ids.count <= 16, aliases.count <= 16, shared.count <= 16, ids.allSatisfy(owned),
+                shared.allSatisfy({ owned($0.key) && known.contains($0.value) })
+            else { continue }
+            let fallback = value("Fallback")
+            if let fallback {
+                guard let text = fallback as? String, seen.contains(text.lowercased()) else { continue }
+            }
+            guard Set(aliases).count == aliases.count, !aliases.contains(key), aliases.allSatisfy(allowed) else { continue }
+            seen.insert(key)
+            aliases.forEach { seen.insert($0) }
+            taken.append(ProjectFormat(Key: key, Application: app, Aliases: aliases, Fallback: fallback as? String))
+        }
+        return taken
     }
 }
 

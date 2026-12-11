@@ -3,7 +3,6 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -50,11 +49,14 @@ type snapshot struct {
 type library struct {
 	resources, state string
 	formats          []format
-	seed, latest     snapshot
-	previewRev       string
-	previews         map[string]preview
-	largeRev         string
-	large            map[string]largePreview
+	// What the published lists added (useLists): the keys of the apps and the file types.
+	addedApps    []string
+	addedTypes   []format
+	seed, latest snapshot
+	previewRev   string
+	previews     map[string]preview
+	largeRev     string
+	large        map[string]largePreview
 }
 type view struct {
 	ID, Name, Author, Status       string
@@ -99,8 +101,11 @@ var previewName = regexp.MustCompile("^[A-Za-z0-9-]+[.]webp$")
 var badPart = regexp.MustCompile("[<>:\"/\\\\|?*\\x00-\\x1f]|[. ]$")
 var excluded = regexp.MustCompile("(?i)(^|[\\W_])(uninstall|uninstaller|remove|setup|help|documentation)([\\W_]|$)")
 // builtinApps are the apps BetterIcon gives icons to, by the names lists show: the apps of ArtCraft Launcher's catalog,
-// ArtCraft Launcher itself, and FontCraft, which is no ArtCraft app but which BetterIcon also knows.
-var builtinApps = []string{"AniCraft", "ArtCraft Launcher", "CADCraft", "Craft Anything", "DeckCraft", "DesignCraft",
+// ArtCraft Launcher itself, and FontCraft, which is no ArtCraft app but which BetterIcon also knows. They are the names in
+// the resources' ArtCraftApps.json, sorted (useLists), the one list every platform's build carries. compiledApps stands
+// in where the resources have no such list, and a test keeps it equal to the list.
+var builtinApps = compiledApps
+var compiledApps = []string{"AniCraft", "ArtCraft Launcher", "CADCraft", "Craft Anything", "DeckCraft", "DesignCraft",
 	"EffectCraft", "FigCraft", "FilmCraft", "FontCraft", "GridCraft", "LightCraft", "LoopCraft", "MailCraft", "MaterialCraft",
 	"NoteCraft", "PdfCraft", "PhotoCraft", "SolidCraft", "SoundCraft", "StencilCraft", "TextureCraft", "VectorCraft", "WordCraft"}
 
@@ -352,14 +357,10 @@ func readLargePreviews(b []byte) (string, map[string]largePreview, error) {
 func openLibrary(resources, state string) (*library, error) {
 	l := &library{resources: resources, state: state}
 	folder := filepath.Join(resources, "Catalog")
-	b, err := os.ReadFile(filepath.Join(folder, "ProjectFileTypes.json"))
-	if err != nil {
+	if err := l.useLists(); err != nil {
 		return nil, err
 	}
-	if err = json.Unmarshal(b, &l.formats); err != nil {
-		return nil, err
-	}
-	b, err = os.ReadFile(filepath.Join(folder, "packs.tsv"))
+	b, err := os.ReadFile(filepath.Join(folder, "packs.tsv"))
 	if err != nil {
 		return nil, err
 	}

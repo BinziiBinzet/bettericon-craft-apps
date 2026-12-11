@@ -103,7 +103,8 @@ enum DeveloperBuilds {
         guard own(folder, folder: true), own(bundle, folder: true), own(binary, folder: false),
             fm.isExecutableFile(atPath: binary.path), recorded == binary.path || recorded == realPath(binary.path),
             // The app must be the nightly of this app, and the program the one it names as its own.
-            let info = AppCatalog.bundleInfo(bundle), info["CFBundleIdentifier"] as? String == "ai.storyteller.\(id).nightly",
+            let info = AppCatalog.bundleInfo(bundle), let bundleID = info["CFBundleIdentifier"] as? String,
+            Craft.nightlyBundleIDs(id).contains(bundleID),
             info["CFBundleExecutable"] as? String == program
         else { return nil }
         let letters = id.filter { $0.isLetter || $0.isNumber }

@@ -51,17 +51,129 @@ namespace BetterIcon.Tray
     // which is no ArtCraft app but which BetterIcon also knows. Use adds the further apps ArtCraft Launcher's own catalog
     // names. An app's key is its name without spaces, as packs, records and preferences name it. The tray tells its
     // workers the further apps (BETTERICON_APPS, one name per line), as the Mac and Linux apps tell the pack helper.
+    // The lists of apps and file types main had at the last refresh or background check, which the worker keeps beside
+    // the pack list (Update-PublishedLists): Windows/ArtCraftApps.json and Windows/ProjectFileTypes.json as published.
+    // BetterIcon adds what its own lists lack, so an app or a file type ArtCraft brings out needs an entry on main and
+    // no new BetterIcon. Nothing here changes an entry BetterIcon has: its own lists come first, and a published entry
+    // is taken only in the form below. They are another process's files and are read as such.
+    public sealed class PublishedLists
+    {
+        public readonly List<string> Names = new List<string>();
+        public readonly List<ProjectFormat> Formats = new List<ProjectFormat>();
+        public const int MoreFormats = 256;
+        const long Largest = 1024 * 1024;
+        // File types a system runs, installs or follows when one is opened, on Windows, macOS or Linux. A published list
+        // never adds one: a pack's art on such a file would make it look like a document. Every app has the same list
+        // (BlockedFileTypes in the module, blockedTypes in the pack helper, BLOCKED_TYPES on Linux, Lists.blocked on the Mac).
+        public static readonly HashSet<string> Blocked = new HashSet<string>(new[] { ".exe", ".com", ".scr", ".pif", ".cpl", ".msi", ".msp", ".msc", ".bat",
+            ".cmd", ".ps1", ".psm1", ".psd1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".hta", ".reg", ".inf", ".lnk", ".url", ".appref-ms",
+            ".application", ".gadget", ".jar", ".dll", ".sys", ".ocx", ".drv", ".efi", ".appx", ".appxbundle", ".msix", ".msixbundle", ".app", ".command",
+            ".tool", ".pkg", ".mpkg", ".dmg", ".workflow", ".scpt", ".scptd", ".applescript", ".terminal", ".kext", ".plugin", ".prefpane", ".webloc",
+            ".inetloc", ".fileloc", ".sh", ".bash", ".zsh", ".csh", ".ksh", ".fish", ".desktop", ".run", ".appimage", ".flatpakref", ".flatpakrepo", ".snap",
+            ".deb", ".rpm", ".service", ".py", ".pyw", ".pl", ".rb" }, StringComparer.OrdinalIgnoreCase);
+        static readonly Regex Extension = new Regex(@"^\.[a-z0-9][a-z0-9_+-]{0,23}\z", RegexOptions.CultureInvariant);
+        // A file class a published entry may name: one of an ArtCraft app's own, which all carry "craft" in their name, as
+        // Photocraft.Image does. No class of Windows or of another program's is ever one.
+        static readonly Regex ClassName = new Regex(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\z", RegexOptions.CultureInvariant);
+        public static string Folder(string state) { return String.IsNullOrEmpty(state) ? null : Path.Combine(state, "pack-catalog", "published"); }
+        static bool Class(string name) { return name != null && ClassName.IsMatch(name) && name.IndexOf("craft", StringComparison.OrdinalIgnoreCase) >= 0; }
+        static bool Type(string key) { return key != null && Extension.IsMatch(key) && !Blocked.Contains(key); }
+        // The name of each entry of a list of apps, in its order. Text that is no such list has none.
+        public static List<string> AppNames(string text)
+        {
+            var names = new List<string>();
+            object[] entries;
+            try { entries = new JavaScriptSerializer { MaxJsonLength = (int)Largest * 2 }.DeserializeObject(text ?? "") as object[]; }
+            catch (ArgumentException) { return names; }
+            catch (InvalidOperationException) { return names; }
+            foreach (object entry in entries ?? new object[0]) {
+                var fields = entry as Dictionary<string, object>;
+                object name;
+                if (fields != null && fields.TryGetValue("Name", out name) && name is string && names.Count < 4096) names.Add((string)name);
+            }
+            return names;
+        }
+        // The text of a file the worker wrote: a file of its own, no link, and no longer than a list can be.
+        static string Text(string path)
+        {
+            try {
+                FileInfo file = new FileInfo(path);
+                if (!file.Exists || (file.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0 || file.Length > Largest) return null;
+                using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
+                    if (stream.Length > Largest) return null;
+                    using (StreamReader reader = new StreamReader(stream, Encoding.UTF8)) return reader.ReadToEnd();
+                }
+            }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+            catch (ArgumentException) { return null; }
+            catch (NotSupportedException) { return null; }
+            catch (System.Security.SecurityException) { return null; }
+        }
+        // What the folder holds, as it is published. ArtCraftApps.Use and ProjectFormat.Use decide what of it is taken.
+        public static PublishedLists Read(string folder)
+        {
+            var lists = new PublishedLists();
+            if (String.IsNullOrEmpty(folder)) return lists;
+            string apps = Text(Path.Combine(folder, "ArtCraftApps.json"));
+            if (apps != null) lists.Names.AddRange(AppNames(apps));
+            string types = Text(Path.Combine(folder, "ProjectFileTypes.json"));
+            if (types == null) return lists;
+            try {
+                ProjectFormat[] formats = new JavaScriptSerializer { MaxJsonLength = (int)Largest * 2 }.Deserialize<ProjectFormat[]>(types);
+                if (formats != null && formats.Length <= 4096) lists.Formats.AddRange(formats.Where(format => format != null));
+            }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            return lists;
+        }
+        // A published format as BetterIcon takes it, or null: a file type of the right form that it does not list yet and
+        // that Windows does not run, for an app it knows, with file classes that are an ArtCraft app's own and a fallback
+        // it already lists. Its extensions join the ones seen.
+        public static ProjectFormat Accept(ProjectFormat format, HashSet<string> seen)
+        {
+            if (format == null || !Type(format.Key) || seen.Contains(format.Key) || format.Application == null || !ArtCraftApps.Keys.Contains(format.Application)) return null;
+            string[] classes = format.ProgIds ?? new string[0], aliases = format.Aliases ?? new string[0];
+            Dictionary<string, string> shared = format.Shared ?? new Dictionary<string, string>();
+            if (classes.Length > 16 || aliases.Length > 16 || shared.Count > 16 || !classes.All(Class) || !shared.Keys.All(Class) ||
+                !shared.Values.All(app => app != null && ArtCraftApps.Keys.Contains(app))) return null;
+            if (aliases.Any(alias => !Type(alias) || seen.Contains(alias)) || aliases.Distinct(StringComparer.OrdinalIgnoreCase).Count() != aliases.Length ||
+                aliases.Contains(format.Key, StringComparer.OrdinalIgnoreCase)) return null;
+            if (format.Fallback != null && !seen.Contains(format.Fallback)) return null;
+            seen.Add(format.Key);
+            foreach (string alias in aliases) seen.Add(alias);
+            return new ProjectFormat { Key = format.Key, Application = format.Application, ProgIds = classes.ToArray(), Aliases = aliases.ToArray(),
+                Fallback = format.Fallback, Native = format.Native, Shared = new Dictionary<string, string>(shared) };
+        }
+        // Everything of a format that BetterIcon uses, to tell whether the further formats changed.
+        public static string Describe(ProjectFormat format)
+        {
+            return String.Join("|", new[] { format.Key, format.Application, format.Native ? "native" : "", format.Fallback ?? "", String.Join(",", format.ProgIds),
+                String.Join(",", format.Aliases), String.Join(",", format.Shared.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => pair.Key + "=" + pair.Value)) });
+        }
+    }
     public static class ArtCraftApps
     {
         // The apps BetterIcon 1.31.0 and earlier know.
         public static readonly string[] Legacy = { "PhotoCraft", "VectorCraft", "FilmCraft", "LightCraft", "PdfCraft", "EffectCraft", "AniCraft", "DesignCraft", "FigCraft", "TextureCraft", "MaterialCraft", "SoundCraft", "WordCraft", "DeckCraft", "CADCraft", "GridCraft", "CraftAnything", "SolidCraft", "MailCraft", "ArtCraftLauncher" };
-        static readonly string[] Builtin = { "PhotoCraft", "VectorCraft", "FilmCraft", "LightCraft", "PdfCraft", "EffectCraft", "AniCraft", "DesignCraft", "FigCraft", "TextureCraft", "MaterialCraft", "SoundCraft", "WordCraft", "DeckCraft", "CADCraft", "GridCraft", "Craft Anything", "SolidCraft", "MailCraft", "ArtCraft Launcher", "StencilCraft", "FontCraft", "LoopCraft", "NoteCraft" };
         public const int MoreApps = 64;
         public const string Variable = "BETTERICON_APPS";
         // The form a further app's name must have: up to four words of ASCII letters and digits, the first starting with
         // a letter, with "Craft" in it, as ArtCraft names its apps. The pack helper checks the same.
         static readonly Regex Form = new Regex(@"^[A-Za-z][A-Za-z0-9]*(?: [A-Za-z0-9]+){0,3}\z", RegexOptions.CultureInvariant);
         static readonly Regex Excluded = new Regex(@"(^|[^0-9a-z])(uninstall|uninstaller|remove|setup|help|documentation)([^0-9a-z]|\z)", RegexOptions.CultureInvariant);
+        // BetterIcon's own apps: the names in ArtCraftApps.json, which the build embeds, in its order. It is the one list
+        // every platform's build carries, and the one a newer copy on main adds apps to (PublishedLists).
+        static readonly string[] Builtin = LoadBuiltin();
+        static string[] LoadBuiltin()
+        {
+            using (Stream stream = typeof(ArtCraftApps).Assembly.GetManifestResourceStream("BetterIcon.ArtCraftApps.json"))
+            using (StreamReader reader = new StreamReader(stream)) {
+                string[] names = PublishedLists.AppNames(reader.ReadToEnd()).Where(name => name.Length <= 40 && Form.IsMatch(name)).ToArray();
+                if (names.Length == 0 || names.Length > 256) throw new InvalidDataException("The list of ArtCraft apps is missing or damaged.");
+                return names;
+            }
+        }
         sealed class App
         {
             public string Key, Name;

@@ -17,7 +17,8 @@ $source = '[assembly: System.Reflection.AssemblyTitle("BetterIcon for ArtCraft")
     '[assembly: System.Reflection.AssemblyFileVersion("' + $version + '.0")]'
 [IO.File]::WriteAllText($metadata, $source)
 $icon = Join-Path $output 'BetterIcon-Tray.ico'
-$resources = @("/resource:$(Join-Path $PSScriptRoot 'ProjectFileTypes.json'),BetterIcon.ProjectFileTypes.json")
+$resources = @("/resource:$(Join-Path $PSScriptRoot 'ProjectFileTypes.json'),BetterIcon.ProjectFileTypes.json",
+    "/resource:$(Join-Path $PSScriptRoot 'ArtCraftApps.json'),BetterIcon.ArtCraftApps.json")
 $projectSources = @((Join-Path $PSScriptRoot 'BetterIcon.ProjectFiles.cs'),(Join-Path $PSScriptRoot 'BetterIcon.ProjectFiles.UI.cs'))
 foreach ($dependency in $svgDependencies) { $resources += "/resource:$($dependency.Path),BetterIcon.Dependencies.$($dependency.Name).dll" }
 $svgReference = ($svgDependencies | Where-Object Name -EQ 'Svg').Path

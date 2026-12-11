@@ -47,6 +47,8 @@ func startBetterIcon() throws {
         throw Problem("Run BetterIcon inside its application bundle.")
     }
     let install = try Installation(resources: resources, fixture: fixture)
+    // The apps beyond BetterIcon's own: ArtCraft Launcher's catalog's and main's list's.
+    Craft.useKnown(state: install.state, catalog: install.artcraftCatalog)
     if listApps || listPacks || restore || packName != nil {
         let p = try saved(
             Preferences.self, at: install.state.appendingPathComponent("preferences.json"), fallback: Preferences()

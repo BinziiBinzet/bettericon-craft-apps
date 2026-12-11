@@ -440,6 +440,57 @@ function Get-PackDownloadSizes {
     return $sizes
 }
 
+# The list of a download's files that curl reads, kept in the download's own folder while curl runs.
+$script:PackFetchList = '.fetch-list'
+$script:PackFetchParallel = $null
+
+function Test-PackFetchParallel([string]$Curl) {
+    # Whether this curl fetches several files at once (--parallel, curl 7.66 of 2019). Windows 10 first came with 7.55.
+    if ($null -ne $script:PackFetchParallel) { return $script:PackFetchParallel }
+    $script:PackFetchParallel = $false
+    try {
+        $first = [string](& $Curl --disable --version | Select-Object -First 1)
+        if ($first -match '^curl (\d+)\.(\d+)') { $script:PackFetchParallel = ([int]$Matches[1] -gt 7) -or ([int]$Matches[1] -eq 7 -and [int]$Matches[2] -ge 66) }
+    } catch { Write-Verbose "curl did not give its version: $($_.Exception.Message)" }
+    return $script:PackFetchParallel
+}
+
+function Invoke-PackFetch([string]$Stage, [object[]]$Files) {
+    # Fetches files (Url, File: a name under the folder) into the folder in one run of Windows' curl, over connections it
+    # keeps open, several at once where this curl can. False when that did not happen: no curl, a name its list cannot
+    # carry, or a run that failed. The caller then fetches by itself each file that is not there. Nothing is checked here:
+    # every file gets the caller's checksum test.
+    $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+    if (![IO.File]::Exists($curl)) { return $false }
+    foreach ($file in $Files) {
+        # The list is plain ASCII, read by curl from the folder itself, so no path of this account is written into it.
+        if ($file.File -cnotmatch '^(?:FileTypes/)?[A-Za-z0-9][A-Za-z0-9 ._-]{0,119}\z' -or $file.Url -cnotmatch '^https://raw\.githubusercontent\.com/[A-Za-z0-9._~%/!*''()-]+\z') { return $false }
+    }
+    $list = Join-Path $Stage $script:PackFetchList
+    $lines = [Collections.Generic.List[string]]::new()
+    foreach ($file in $Files) {
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName((Join-Path $Stage $file.File)))
+        $lines.Add('url = "' + $file.Url + '"'); $lines.Add('output = "' + $file.File + '"')
+    }
+    $arguments = '--disable --fail --fail-early --silent --show-error --location --proto =https --proto-redir =https --connect-timeout 10 --max-time 60 --retry 1 --max-filesize 16777216'
+    if (Test-PackFetchParallel $curl) { $arguments += ' --parallel --parallel-max 8' }
+    $start = [Diagnostics.ProcessStartInfo]::new($curl, $arguments + ' --config ' + $script:PackFetchList)
+    $start.WorkingDirectory = $Stage; $start.UseShellExecute = $false; $start.CreateNoWindow = $true; $start.RedirectStandardError = $true
+    $done = $false
+    try {
+        [IO.File]::WriteAllLines($list, $lines, [Text.ASCIIEncoding]::new())
+        $process = [Diagnostics.Process]::Start($start)
+        try {
+            # curl ends each file by itself (--max-time). The wait is for a curl that hangs all the same.
+            $reading = $process.StandardError.ReadToEndAsync()
+            if (!$process.WaitForExit(1000 * [Math]::Min(1800, 120 + 60 * $Files.Count))) { try { $process.Kill() } catch { Write-Verbose $_.Exception.Message } }
+            elseif ($process.ExitCode -eq 0) { $done = $true }
+            else { Write-Verbose ("curl ended with " + $process.ExitCode + ': ' + $reading.Result) }
+        } finally { $process.Dispose() }
+    } finally { [IO.File]::Delete($list) }
+    return $done
+}
+
 function Install-BetterIconDownloadedPack {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Theme)
@@ -480,10 +531,15 @@ function Install-BetterIconDownloadedPack {
         # of them holds is taken from there when it passes the check a fetched file must pass, so an update fetches only the
         # files that changed, and none where the files it needs are the ones it has.
         $copies = @(if ([IO.Directory]::Exists($pack.Path)) { $pack.Path }) + @(Get-PackCopies $pack $state)
-        $fetch = {
+        $unreachable = "Could not download " + $pack.Name + ". Check your connection and choose the pack again."
+        $address = {
             param($asset)
             $relative = ($asset.Source.Split('/') | ForEach-Object { [Uri]::EscapeDataString($_) }) -join '/'
-            $url = 'https://raw.githubusercontent.com/BinziiBinzet/bettericon-craft-apps/'+$pack.Revision+'/'+$relative
+            'https://raw.githubusercontent.com/BinziiBinzet/bettericon-craft-apps/'+$pack.Revision+'/'+$relative
+        }
+        # Whether a copy of this pack on this computer gave the file, checked as a fetched file is.
+        $take = {
+            param($asset)
             $file = Join-Path $stage $asset.File
             [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file))
             foreach ($copy in $copies) {
@@ -493,27 +549,57 @@ function Install-BetterIconDownloadedPack {
                     [IO.File]::Copy($held, $file, $true)
                     # A copy keeps the attributes of its source. A read-only file could not be replaced or removed here.
                     [IO.File]::SetAttributes($file, [IO.FileAttributes]::Normal)
-                    if (Test-PackAsset $file $asset) { return }
+                    if (Test-PackAsset $file $asset) { return $true }
                 } catch { Write-Verbose "Cannot take $($asset.File) from ${copy}: $($_.Exception.Message)" }
             }
             if ([IO.File]::Exists($file)) { [IO.File]::SetAttributes($file, [IO.FileAttributes]::Normal); [IO.File]::Delete($file) }
+            return $false
+        }
+        # One file with a request of its own: the way without curl, and for a file curl's list cannot name.
+        $single = {
+            param($asset)
+            $file = Join-Path $stage $asset.File
+            $url = & $address $asset
             $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
-            if ($localSource) {
-                $local = Join-Path $localSource $asset.Source.Replace('/', '\')
-                if (![IO.File]::Exists($local)) { throw ("Could not download " + $pack.Name + ". Check your connection and choose the pack again.") }
-                [IO.File]::Copy($local, $file, $true)
-            }
-            elseif (Test-Path -LiteralPath $curl -PathType Leaf) {
+            if (Test-Path -LiteralPath $curl -PathType Leaf) {
                 & $curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 60 --retry 1 --max-filesize 16777216 --output $file $url
-                if ($LASTEXITCODE -ne 0) { throw ("Could not download " + $pack.Name + ". Check your connection and choose the pack again.") }
+                if ($LASTEXITCODE -ne 0) { throw $unreachable }
             } else {
                 $client = [Net.WebClient]::new()
                 try { $client.DownloadFile($url,$file) } finally { $client.Dispose() }
             }
-            if (!(Test-PackAsset $file $asset)) { throw 'The downloaded artwork did not match its published checksum. Choose the pack again.' }
+        }
+        $fetch = {
+            param([object[]]$assets)
+            $missing = @(foreach ($asset in $assets) { if (!(& $take $asset)) { $asset } })
+            if (!$missing.Count) { return }
+            if ($localSource) {
+                foreach ($asset in $missing) {
+                    $local = Join-Path $localSource $asset.Source.Replace('/', '\')
+                    if (![IO.File]::Exists($local)) { throw $unreachable }
+                    [IO.File]::Copy($local, (Join-Path $stage $asset.File), $true)
+                }
+            }
+            # Every file in one run of curl, where it can: the files then share connections instead of opening one each,
+            # which took most of a download's time, and several arrive at once.
+            elseif (!(Invoke-PackFetch $stage @(foreach ($asset in $missing) { [pscustomobject]@{ Url = (& $address $asset); File = [string]$asset.File } }))) {
+                # What that run left whole stays. A file cut short goes, and is asked for again.
+                foreach ($asset in $missing) {
+                    $file = Join-Path $stage $asset.File
+                    if (Test-PackAsset $file $asset) { continue }
+                    if ([IO.File]::Exists($file)) { [IO.File]::Delete($file) }
+                    & $single $asset
+                }
+            }
+            foreach ($asset in $missing) {
+                if (!(Test-PackAsset (Join-Path $stage $asset.File) $asset)) {
+                    if (![IO.File]::Exists((Join-Path $stage $asset.File))) { throw $unreachable }
+                    throw 'The downloaded artwork did not match its published checksum. Choose the pack again.'
+                }
+            }
         }
         $fetched = @(Get-PackDownloadAssets $pack $webp)
-        foreach ($asset in $fetched) { & $fetch $asset }
+        & $fetch $fetched
         # Each WebP gets one full decode now. A WebP that fails is recorded with its cause, and the other files of its icon,
         # left out for it, are fetched now, so its PNG twin is used and the reason can be shown. Without a decoder a WebP
         # can't be checked yet: it is named in .webp-unchecked, and gets its full decode once a decoder exists, before
@@ -527,7 +613,7 @@ function Install-BetterIconDownloadedPack {
             $problems.Add($asset.File + [char]9 + $cause)
             $key = Get-PackItemKey $asset.File
             foreach ($other in @($pack.Assets.Values | Where-Object { (Get-PackItemKey $_.File) -eq $key -and [IO.Path]::GetExtension($_.File) -ine '.webp' })) {
-                if (![IO.File]::Exists((Join-Path $stage $other.File))) { & $fetch $other }
+                if (![IO.File]::Exists((Join-Path $stage $other.File))) { & $fetch @($other) }
             }
         }
         if ($problems.Count) { [IO.File]::WriteAllLines((Join-Path $stage '.webp-problems'), [string[]]$problems.ToArray(), [Text.UTF8Encoding]::new($false)) }
@@ -553,6 +639,7 @@ function Install-BetterIconDownloadedPack {
                 }
                 if ([IO.Directory]::Exists((Join-Path $stage 'FileTypes'))) { [IO.Directory]::Delete((Join-Path $stage 'FileTypes')) }
                 [IO.File]::Delete((Join-Path $stage '.webp-problems')); [IO.File]::Delete((Join-Path $stage '.webp-unchecked'))
+                [IO.File]::Delete((Join-Path $stage $script:PackFetchList))
                 [IO.File]::Delete((Join-Path $stage '.complete')); [IO.Directory]::Delete($stage)
             }
         } catch { Write-Verbose "Cannot remove the download folder ${stage}: $($_.Exception.Message)" }

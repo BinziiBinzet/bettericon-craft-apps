@@ -125,8 +125,11 @@ struct PublishedPacks {
     init(resources: URL, state: URL) throws {
         self.resources = resources
         self.state = state.appendingPathComponent("pack-cache")
-        formats = try JSONDecoder().decode([ProjectFormat].self, from: Data(contentsOf:
+        // BetterIcon's own file types, then those main's list adds, as the pack helper last kept it. They take effect
+        // as BetterIcon starts.
+        let own = try JSONDecoder().decode([ProjectFormat].self, from: Data(contentsOf:
             resources.appendingPathComponent("Catalog/ProjectFileTypes.json")))
+        formats = own + Lists.further(own, Lists.entries(Lists.folder(state).appendingPathComponent("ProjectFileTypes.json")))
     }
     /// The helper's answer. macOS reads WebP (ImageIO, macOS 11 and later), so a download fetches the WebP of an icon's
     /// twins and leaves out its PNG; readsWebP false fetches the PNG twins instead.

@@ -22,24 +22,53 @@ import webp
 
 VERSION = Path(__file__).with_name("VERSION").read_text().strip()
 PROJECT = "https://github.com/BinziiBinzet/bettericon-craft-apps"
-# The apps BetterIcon gives icons to, by the names lists show: the apps of ArtCraft Launcher's catalog, ArtCraft
-# Launcher itself, and FontCraft, which is no ArtCraft app but which BetterIcon also knows. use_apps adds the further
-# apps ArtCraft Launcher's own catalog names. An app's key is its name without spaces, as packs, records and
-# preferences name it.
-BUILTIN = ("AniCraft", "ArtCraft Launcher", "CADCraft", "Craft Anything", "DeckCraft", "DesignCraft", "EffectCraft",
-           "FigCraft", "FilmCraft", "FontCraft", "GridCraft", "LightCraft", "LoopCraft", "MailCraft", "MaterialCraft",
-           "NoteCraft", "PdfCraft", "PhotoCraft", "SolidCraft", "SoundCraft", "StencilCraft", "TextureCraft", "VectorCraft",
-           "WordCraft")
-# The keys of the apps, and each key's name. use_apps changes them in place, so every module that imported them sees it.
-CRAFT = []
-APP_NAMES = {}
-# The further apps' names, for the catalog helper (BETTERICON_APPS).
-EXTRA_APPS = []
 # The form a further app's name must have: up to four words of ASCII letters and digits, the first starting with a
 # letter, with "Craft" in it, as ArtCraft names its apps. The catalog helper checks the same.
 APP_NAME = re.compile(r"[A-Za-z][A-Za-z0-9]*(?: [A-Za-z0-9]+){0,3}")
 EXCLUDED = re.compile(r"(?:^|[\W_])(?:uninstall|uninstaller|remove|setup|help|documentation)(?:[\W_]|$)", re.I)
 MORE_APPS = 64
+# How large a list of apps or of file types may be, and how many entries it may have.
+LIST_LIMIT, LIST_ENTRIES = 1024 * 1024, 4096
+
+
+def list_entries(path):
+    """The entries of a list of apps or of file types: a JSON array of objects, in a file of its own of at most 1 MB.
+    [] for a missing file, a link, a file too large and one that is no such list."""
+    try:
+        path = Path(path)
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > LIST_LIMIT:
+            return []
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, list) or not data or len(data) > LIST_ENTRIES or not all(isinstance(e, dict) for e in data):
+        return []
+    return data
+
+
+def app_entries(path):
+    """The entries of a list of apps whose name has the form of an app's."""
+    return [e for e in list_entries(path)
+            if isinstance(e.get("Name"), str) and len(e["Name"]) <= 40 and APP_NAME.fullmatch(e["Name"])]
+
+
+# The apps BetterIcon gives icons to, by the names lists show: the apps of ArtCraft Launcher's catalog, ArtCraft
+# Launcher itself, and FontCraft, which is no ArtCraft app but which BetterIcon also knows. They are the names in
+# Catalog/ArtCraftApps.json, sorted: the one list every platform's build carries, and the one a newer copy on main adds
+# apps to. use_apps adds the further apps of ArtCraft Launcher's own catalog and of that copy. An app's key is its name
+# without spaces, as packs, records and preferences name it.
+OWN_APPS = app_entries(Path(__file__).resolve().parent.parent / "Catalog" / "ArtCraftApps.json")
+if not OWN_APPS or len(OWN_APPS) > 256:
+    raise RuntimeError("The list of ArtCraft apps (Catalog/ArtCraftApps.json) is missing or damaged.")
+BUILTIN = tuple(sorted(e["Name"] for e in OWN_APPS))
+# The keys of the apps, and each key's name. use_apps changes them in place, so every module that imported them sees it.
+CRAFT = []
+APP_NAMES = {}
+# The further apps' names, for the catalog helper (BETTERICON_APPS).
+EXTRA_APPS = []
+# Each app's identifiers in the lists, by ArtCraft Launcher's ID of the app: BetterIcon's own entry first, then the
+# published one (use_known_apps). Developer builds are told by them (flatpak_ids).
+APP_IDS = {}
 # The app whose icon leads every grid of app icons.
 LEAD = "ArtCraftLauncher"
 DEFAULT_ID = "ArtCraft/Default"
@@ -234,6 +263,80 @@ def use_apps(extra=()):
 use_apps()
 
 
+def use_ids(*lists):
+    """Sets APP_IDS from lists of apps, the first list's entry for an ID first."""
+    APP_IDS.clear()
+    for entries in lists:
+        for entry in entries:
+            if isinstance(entry.get("Id"), str) and DEV_ID.fullmatch(entry["Id"]):
+                APP_IDS.setdefault(entry["Id"], entry)
+
+
+def published_folder(data):
+    """Where the catalog helper keeps main's lists of apps and file types: its state folder (Packs.cache), published.
+    The helper fetches them at a refresh and at the update check; the Windows app keeps the same files."""
+    return Path(data) / "pack-cache" / "published"
+
+
+def use_known_apps(data):
+    """Sets the apps beyond BetterIcon's own: those of ArtCraft Launcher's catalog on this computer, then those of
+    main's list as the catalog helper last kept it, which is how a new ArtCraft app arrives without a new BetterIcon.
+    Returns whether they changed."""
+    published = app_entries(published_folder(data) / "ArtCraftApps.json")
+    before = list(EXTRA_APPS)
+    use_apps(artcraft_apps() + [entry["Name"] for entry in published])
+    use_ids(OWN_APPS, published)
+    return EXTRA_APPS != before
+
+
+# What a published file type must be to be taken (further_formats): a name of the right form, and file classes of an
+# ArtCraft app's own, which all carry "craft" in their name. File types a system runs, installs or follows when one is
+# opened are never taken: a pack's art on such a file would make it look like a document. Every app has the same rules.
+FILE_TYPE = re.compile(r"\.[a-z0-9][a-z0-9_+-]{0,23}")
+CLASS_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
+BLOCKED_TYPES = frozenset((
+    ".exe .com .scr .pif .cpl .msi .msp .msc .bat .cmd .ps1 .psm1 .psd1 .vbs .vbe .js .jse .wsf .wsh .hta .reg .inf .lnk .url "
+    ".appref-ms .application .gadget .jar .dll .sys .ocx .drv .efi .appx .appxbundle .msix .msixbundle .app .command .tool "
+    ".pkg .mpkg .dmg .workflow .scpt .scptd .applescript .terminal .kext .plugin .prefpane .webloc .inetloc .fileloc .sh "
+    ".bash .zsh .csh .ksh .fish .desktop .run .appimage .flatpakref .flatpakrepo .snap .deb .rpm .service .py .pyw .pl .rb"
+).split())
+MORE_FORMATS = 256
+
+
+def further_formats(own, entries):
+    """{key: format} of a published list's file types that BetterIcon takes, in its order, up to 256: a file type it
+    does not list yet and that no system runs, for an app it knows, with file classes of an ArtCraft app's own and a
+    fallback it already lists. An entry for a listed file type is ignored whole, so nothing of BetterIcon's own changes."""
+    seen = {key.lower() for key in own} | {alias.lower() for f in own.values() for alias in (f.get("Aliases") or [])}
+
+    def allowed(key):
+        return isinstance(key, str) and FILE_TYPE.fullmatch(key) is not None and key not in BLOCKED_TYPES and key not in seen
+
+    def owned(name):
+        return isinstance(name, str) and CLASS_NAME.fullmatch(name) is not None and "craft" in name.lower()
+
+    taken = {}
+    for f in entries:
+        if len(taken) >= MORE_FORMATS:
+            break
+        key, app, fallback = f.get("Key"), f.get("Application"), f.get("Fallback")
+        ids, aliases, shared = f.get("ProgIds") or [], f.get("Aliases") or [], f.get("Shared") or {}
+        if (not allowed(key) or app not in CRAFT or not isinstance(ids, list) or not isinstance(aliases, list) or
+                not isinstance(shared, dict) or len(ids) > 16 or len(aliases) > 16 or len(shared) > 16):
+            continue
+        if not all(map(owned, ids)) or not all(owned(name) and owner in CRAFT for name, owner in shared.items()):
+            continue
+        if fallback is not None and (not isinstance(fallback, str) or fallback.lower() not in seen):
+            continue
+        if len(set(map(str, aliases))) != len(aliases) or key in aliases or not all(map(allowed, aliases)):
+            continue
+        seen.add(key)
+        seen.update(aliases)
+        taken[key] = {"Key": key, "Application": app, "Native": f.get("Native") is True, "Fallback": fallback,
+                      "Aliases": list(aliases), "ProgIds": list(ids), "Shared": dict(shared)}
+    return taken
+
+
 def spelling(craft, between=r"[\s_-]*"):
     """The pattern of an app's name as artists and menu entries write it: its words, with any spaces, underscores or
     hyphens between them, as in ArtCraft_Launcher."""
@@ -423,8 +526,7 @@ def discover(apps_dir, folders=()):
             if not craft:
                 continue
             target = path if personal else apps_dir / appid
-            entries[appid] = Entry(appid, name, craft, path, target, info, standard,
-                                   dev=NIGHTLY_ENTRY.fullmatch(path.name) is not None)
+            entries[appid] = Entry(appid, name, craft, path, target, info, standard, dev=nightly_entry(path.name))
     # ArtCraft Launcher leads the grid. The other apps follow by name.
     return dict(sorted(entries.items(), key=lambda pair: (pair[1].craft != LEAD, pair[1].name.casefold())))
 
@@ -466,6 +568,28 @@ def launch_entries(entries):
 # ai.storyteller.<app>.nightly.desktop, which discover finds like any other entry and marks as a developer build. That
 # entry would start the build with other settings, so developer_packages gives the launcher's way to start it.
 NIGHTLY_ENTRY = re.compile(r"ai\.storyteller\.[a-z0-9_.-]+\.nightly\.desktop", re.I)
+# The form of a Flatpak ID that the lists give an app (FlatpakId), such as com.alientechsoftware.notecraft.
+FLATPAK_ID = re.compile(r"[A-Za-z0-9_]+(?:\.[A-Za-z0-9_-]+){2,7}")
+
+
+def flatpak_ids(key):
+    """The IDs an app's developer build may carry before .nightly: ArtCraft's own, ai.storyteller.<app>, and the one the
+    lists of apps give the app, which an app ArtCraft does not make carries. Flatpak allows a hyphen only in an ID's
+    last part, so the launcher writes the app's as underscores."""
+    ids = ["ai.storyteller." + key.replace("-", "_")]
+    given = (APP_IDS.get(key) or {}).get("FlatpakId")
+    if isinstance(given, str) and len(given) <= 255 and FLATPAK_ID.fullmatch(given) and given.lower() != ids[0].lower():
+        ids.append(given)
+    return ids
+
+
+def nightly_entry(name):
+    """Whether a menu entry's file is a developer build's: <ID>.nightly.desktop for an ID flatpak_ids gives."""
+    if NIGHTLY_ENTRY.fullmatch(name):
+        return True
+    lowered = name.lower()
+    return any(lowered == (entry["FlatpakId"] + ".nightly.desktop").lower() for entry in APP_IDS.values()
+               if isinstance(entry.get("FlatpakId"), str) and FLATPAK_ID.fullmatch(entry["FlatpakId"]))
 DEV_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 DEV_VERSION = re.compile(r"\d+\.\d+\.\d+-nightly(?:[.+][0-9A-Za-z.+-]*)?")
 DEV_LIST_LIMIT = 8 * 1024 * 1024
@@ -636,24 +760,27 @@ def developer_packages(root, records=None, programs=None, find=None):
                     continue
                 if not os.path.isfile(program) or not os.access(program, os.X_OK):
                     continue
-                package = DevPackage(key, f"ai.storyteller.{key}.nightly.desktop", [str(program), *arguments],
-                                     program.parent, profile, False, version)
+                # Its menu entry is named for the app's ID: ArtCraft's own form, or the one the lists give the app.
+                entries = [f"ai.storyteller.{key}.nightly.desktop"] + [own + ".nightly.desktop" for own in flatpak_ids(key)[1:]]
+                packages = [DevPackage(key, entry, [str(program), *arguments], program.parent, profile, False, version)
+                            for entry in entries]
             elif kind == "Flatpak":
-                # Flatpak allows a hyphen only in an ID's last part, so the launcher writes the app's as underscores.
-                name = "ai.storyteller." + key.replace("-", "_") + ".nightly"
-                if recorded != name or record.get("needs_root") is not False:
+                names = [own + ".nightly" for own in flatpak_ids(key)]
+                if recorded not in names or record.get("needs_root") is not False:
                     continue
+                name = recorded
                 if not looked:
                     flatpak, looked = find("flatpak"), True
                 if not flatpak:
                     continue
                 # The launcher gives the Flatpak its profile folder, unless the folder's name would end the option early.
                 reach = [] if ":" in str(profile) else ["--filesystem=" + str(profile)]
-                package = DevPackage(key, name + ".desktop", [str(flatpak), "run", "--user", *reach, name, *arguments],
-                                     None, profile, True, version)
+                packages = [DevPackage(key, name + ".desktop", [str(flatpak), "run", "--user", *reach, name, *arguments],
+                                       None, profile, True, version)]
             else:
                 continue
-            found.setdefault(package.entry, package)
+            for package in packages:
+                found.setdefault(package.entry, package)
     except Exception as exc:  # noqa: BLE001 - another program's files never stop BetterIcon's own apps from showing
         log("developer builds:", reason(exc))
     return found

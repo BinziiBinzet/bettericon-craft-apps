@@ -24,20 +24,46 @@ namespace BetterIcon.Tray
         public bool Native { get; set; }
         // File classes of other ArtCraft apps that open the same extensions.
         public Dictionary<string, string> Shared { get; set; }
-        public static readonly ProjectFormat[] All = Load();
+        // BetterIcon's own formats: the list the build embeds.
+        static readonly ProjectFormat[] Builtin = Load();
+        // Every format: BetterIcon's own, then the further ones of the published list (Use). Each table below is replaced
+        // whole when the formats change, so whoever reads one keeps a table that agrees with itself.
+        public static ProjectFormat[] All { get; private set; }
         // Every extension the index lists, as a design's key or one of its aliases. Any other extension is unlisted.
-        public static readonly HashSet<string> Listed = new HashSet<string>(All.SelectMany(f => f.Extensions), IgnoreCase);
+        public static HashSet<string> Listed { get; private set; }
         // Each Windows file class with the app that registers it, in table order.
-        public static readonly string[] ClassNames;
-        public static readonly Dictionary<string, string> Classes = new Dictionary<string, string>(IgnoreCase);
-        static ProjectFormat()
+        public static string[] ClassNames { get; private set; }
+        public static Dictionary<string, string> Classes { get; private set; }
+        // The keys of the further formats, which every worker request names (WorkerRequest.FileTypes).
+        public static string[] Further { get; private set; }
+        static ProjectFormat() { Set(new ProjectFormat[0]); }
+        static void Set(ProjectFormat[] further)
         {
+            ProjectFormat[] all = Builtin.Concat(further).ToArray();
+            var classes = new Dictionary<string, string>(IgnoreCase);
             var names = new List<string>();
-            foreach (var format in All) foreach (string id in format.ProgIds)
-                if (!Classes.ContainsKey(id)) { Classes.Add(id, format.Application); names.Add(id); }
-            foreach (var format in All) foreach (var other in format.Shared)
-                if (!Classes.ContainsKey(other.Key)) { Classes.Add(other.Key, other.Value); names.Add(other.Key); }
-            ClassNames = names.ToArray();
+            foreach (var format in all) foreach (string id in format.ProgIds)
+                if (!classes.ContainsKey(id)) { classes.Add(id, format.Application); names.Add(id); }
+            foreach (var format in all) foreach (var other in format.Shared)
+                if (!classes.ContainsKey(other.Key)) { classes.Add(other.Key, other.Value); names.Add(other.Key); }
+            Listed = new HashSet<string>(all.SelectMany(f => f.Extensions), IgnoreCase);
+            ClassNames = names.ToArray(); Classes = classes; Further = further.Select(f => f.Key).ToArray(); All = all;
+        }
+        // Sets the further formats: those of the published list that BetterIcon takes (PublishedLists.Accept), in its
+        // order, up to 256. Call it after ArtCraftApps.Use, since a format is taken only for an app BetterIcon knows.
+        // Returns whether the formats changed.
+        public static bool Use(IEnumerable<ProjectFormat> published)
+        {
+            var seen = new HashSet<string>(Builtin.SelectMany(f => f.Extensions), IgnoreCase);
+            var chosen = new List<ProjectFormat>();
+            foreach (ProjectFormat format in published ?? new ProjectFormat[0]) {
+                if (chosen.Count >= PublishedLists.MoreFormats) break;
+                ProjectFormat accepted = PublishedLists.Accept(format, seen);
+                if (accepted != null) chosen.Add(accepted);
+            }
+            if (chosen.Select(PublishedLists.Describe).SequenceEqual(All.Skip(Builtin.Length).Select(PublishedLists.Describe))) return false;
+            Set(chosen.ToArray());
+            return true;
         }
         static ProjectFormat[] Load()
         {

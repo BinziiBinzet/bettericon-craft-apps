@@ -12,15 +12,33 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
 type serve func(*http.Request) (*http.Response, error)
 
-func (f serve) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+// A download fetches several files at once. The stand-ins count what they are asked, one request at a time.
+var serving sync.Mutex
+
+func (f serve) RoundTrip(r *http.Request) (*http.Response, error) {
+	serving.Lock()
+	defer serving.Unlock()
+	return f(r)
+}
+
+// unpublished answers what a stand-in for GitHub does not publish: Git's listing of the branches, and main's lists of
+// apps and file types. The helper then asks GitHub's API and keeps its own lists, as before they were published.
+func unpublished(r *http.Request) *http.Response {
+	if strings.HasSuffix(r.URL.Path, "/info/refs") || strings.Contains(r.URL.Path, "/Windows/") {
+		return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header)}
+	}
+	return nil
+}
 func blob(b string) string {
 	return fmt.Sprintf("%x", sha1.Sum([]byte(fmt.Sprintf("blob %d%c%s", len(b), 0, b))))
 }
@@ -59,6 +77,9 @@ func TestExplicitPackLifecycle(t *testing.T) {
 	old := client.Transport
 	t.Cleanup(func() { client.Transport = old })
 	client.Transport = serve(func(r *http.Request) (*http.Response, error) {
+		if missing := unpublished(r); missing != nil {
+			return missing, nil
+		}
 		p := r.URL.Path
 		requests[p]++
 		if offline {
@@ -1102,6 +1123,9 @@ func TestPackUpdateCheck(t *testing.T) {
 	transport := client.Transport
 	t.Cleanup(func() { client.Transport = transport })
 	client.Transport = serve(func(r *http.Request) (*http.Response, error) {
+		if missing := unpublished(r); missing != nil {
+			return missing, nil
+		}
 		var b []byte
 		switch p := r.URL.Path; {
 		case strings.HasSuffix(p, "/heads/main"):
@@ -1895,6 +1919,9 @@ func TestLargePreviews(t *testing.T) {
 	old := client.Transport
 	t.Cleanup(func() { client.Transport = old })
 	client.Transport = serve(func(r *http.Request) (*http.Response, error) {
+		if missing := unpublished(r); missing != nil {
+			return missing, nil
+		}
 		p := r.URL.Path
 		requests[p]++
 		if offline {
@@ -2037,5 +2064,163 @@ func TestLargePreviews(t *testing.T) {
 	}
 	if got := read(kept); got != later+"\n"+strings.Join([]string{squareRow(inApp, strip(inApp)), squareRow(plain, strip(plain))}, "\n") {
 		t.Fatalf("an unreadable published index replaced the kept one: %q", got)
+	}
+}
+
+// BetterIcon's own apps are the names of the resources' ArtCraftApps.json, and the compiled list is the same names.
+func TestBuiltinAppList(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "Windows", "ArtCraftApps.json"))
+	if os.IsNotExist(err) {
+		t.Skip("Windows/ArtCraftApps.json is not in this copy of the source")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := entries(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := appNames(list)
+	sort.Strings(names)
+	if !slices.Equal(names, compiledApps) || len(names) < 24 {
+		t.Fatalf("ArtCraftApps.json names %v, the helper %v", names, compiledApps)
+	}
+	defer func() { builtinApps = compiledApps; useApps("") }()
+	res := t.TempDir()
+	catalog := filepath.Join(res, "Catalog")
+	for name, text := range map[string]string{
+		"ArtCraftApps.json":     `[{"Name":"PhotoCraft"},{"Name":"WidgetCraft","Id":"widgetcraft"},{"Name":"Not An App!"},{"Name":5}]`,
+		"ProjectFileTypes.json": `[{"Key":".pcraft","Application":"PhotoCraft"}]`,
+	} {
+		if err := atomic(filepath.Join(catalog, name), []byte(text)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l := &library{resources: res, state: t.TempDir()}
+	if err := l.useLists(); err != nil || !slices.Equal(builtinApps, []string{"PhotoCraft", "WidgetCraft"}) || len(apps) != 2 {
+		t.Fatalf("apps %v: %v", builtinApps, err)
+	}
+	if err := atomic(filepath.Join(catalog, "ArtCraftApps.json"), []byte(`{"Name":"PhotoCraft"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.useLists(); err == nil {
+		t.Fatal("a damaged list of apps was taken")
+	}
+}
+
+// Main's lists of apps and file types are kept at the update check and at a refresh, and add what BetterIcon lacks.
+// The revision comes from Git's listing of the branches, without GitHub's API.
+func TestPublishedLists(t *testing.T) {
+	defer func() { builtinApps = compiledApps; useApps("") }()
+	t.Cleanup(func() { listed.text, listed.read = "", time.Time{} })
+	res, state := t.TempDir(), filepath.Join(t.TempDir(), "state")
+	catalog := filepath.Join(res, "Catalog")
+	seed, next := strings.Repeat("1", 40), strings.Repeat("2", 40)
+	photo, widget := "Craft-Icons-Artist/Lists/PhotoCraft.png", "Craft-Icons-Artist/Lists/WidgetCraft.png"
+	widgetFile := "Craft-Icons-Artist/Lists/FileTypes/widget.png"
+	row := func(path, body string) string {
+		return strings.Join([]string{blob(body), path, path, checksum([]byte(body))}, "\t")
+	}
+	for name, text := range map[string]string{
+		"ProjectFileTypes.json": `[{"Key":".pcraft","Application":"PhotoCraft"}]`,
+		"packs.tsv":             strings.Join([]string{seed, row(photo, "photo")}, "\n"),
+		"previews.tsv":          fmt.Sprintf("%s\nCraft-Icons-Artist/Lists\tthumb.webp\t%s\t12\tPhotoCraft", seed, checksum([]byte("RIFFxxxxWEBP"))),
+	} {
+		if err := atomic(filepath.Join(catalog, name), []byte(text)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apps := `[{"Name":"PhotoCraft"},{"Name":"WidgetCraft","Id":"widgetcraft","MacBundleId":"com.example.widgetcraft"}]`
+	types := `[{"Key":".pcraft","Application":"WidgetCraft"},{"Key":".widget","Application":"WidgetCraft","Native":true,"ProgIds":["Widgetcraft.Document"]},` +
+		`{"Key":".exe","Application":"WidgetCraft"},{"Key":".desktop","Application":"WidgetCraft"},{"Key":".command","Application":"WidgetCraft"},` +
+		`{"Key":".class","Application":"WidgetCraft","ProgIds":["txtfile"]},{"Key":".stranger","Application":"OtherCraft"},` +
+		`{"Key":".nofall","Application":"WidgetCraft","Fallback":".nowhere"},{"Key":".alias","Application":"WidgetCraft","Aliases":[".pcraft"]},` +
+		`{"Key":"WIDE","Application":"WidgetCraft"},{"Key":".widgetx","Application":"WidgetCraft","Fallback":".widget","Aliases":[".wdx"]}]`
+	nul := string(rune(0))
+	refs := "001e# service=git-upload-pack\n00000159" + next + " HEAD" + nul + "multi_ack\n003f" + next + " refs/heads/main\n" +
+		"0052" + seed + " refs/heads/artwork/pack-hover-previews-v1\n0044" + strings.Repeat("3", 40) + " refs/heads/main-old\n0000"
+	api, trees, listRequests := 0, 0, 0
+	published := map[string]string{photo: "photo", widget: "widget", widgetFile: "widget file"}
+	old := client.Transport
+	t.Cleanup(func() { client.Transport = old })
+	client.Transport = serve(func(r *http.Request) (*http.Response, error) {
+		p, b, status := r.URL.Path, "", 200
+		switch {
+		case strings.HasSuffix(p, "/info/refs"):
+			b = refs
+		case strings.Contains(p, "/git/ref"):
+			api++
+			status = 404
+		case strings.HasSuffix(p, "/trees/"+next) && r.URL.RawQuery == "recursive=1":
+			trees++
+			var list []map[string]any
+			for path, body := range published {
+				list = append(list, map[string]any{"type": "blob", "mode": "100644", "path": path, "sha": blob(body), "size": len(body)})
+			}
+			raw, _ := json.Marshal(map[string]any{"truncated": false, "tree": list})
+			b = string(raw)
+		case strings.HasSuffix(p, "/"+next+"/Windows/ArtCraftApps.json"):
+			listRequests++
+			b = apps
+		case strings.HasSuffix(p, "/"+next+"/Windows/ProjectFileTypes.json"):
+			listRequests++
+			b = types
+		case strings.HasSuffix(p, "/PackPreviews/catalog.tsv"):
+			b = ""
+		default:
+			status = 404
+		}
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(b)), Header: make(http.Header)}, nil
+	})
+	if _, err := run([]string{res, state, "check-updates"}); err != nil {
+		t.Fatal(err)
+	}
+	kept, _ := os.ReadFile(filepath.Join(state, "published", "revision.txt"))
+	if strings.TrimSpace(string(kept)) != next || api != 0 || listRequests != 2 {
+		t.Fatalf("kept %q, %d requests to the API, %d for the lists", kept, api, listRequests)
+	}
+	if _, err := run([]string{res, state, "check-updates"}); err != nil || listRequests != 2 || api != 0 {
+		t.Fatalf("a second check asked for the lists again: %d, %v", listRequests, err)
+	}
+	l, err := openLibrary(res, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for _, f := range l.formats {
+		keys = append(keys, f.Key)
+	}
+	if _, ok := appsByKey["WidgetCraft"]; !ok || !slices.Equal(keys, []string{".pcraft", ".widget", ".widgetx"}) || l.formats[0].Application != "PhotoCraft" {
+		t.Fatalf("apps %v, file types %v", appsByKey, keys)
+	}
+	// A refresh reads the file list with them: WidgetCraft's art is listed, its file type too.
+	before := trees
+	if _, err := run([]string{res, state, "refresh"}); err != nil || trees != before+1 || api != 0 {
+		t.Fatalf("refresh: %d trees, %d requests to the API, %v", trees, api, err)
+	}
+	l, err = openLibrary(res, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := l.latest.Packs["Craft-Icons-Artist/Lists"]
+	if l.latest.Revision != next || len(p.Assets) != 3 {
+		t.Fatalf("revision %s, pack %+v", l.latest.Revision, p)
+	}
+	if _, err := run([]string{res, state, "refresh"}); err != nil || trees != before+1 {
+		t.Fatalf("a refresh with the same lists read the file list again: %d, %v", trees, err)
+	}
+	// Lists that are damaged leave the kept ones as they were.
+	for _, damaged := range []string{`{"Name":"WidgetCraft"}`, `[1,2]`, `[]`, "<html>"} {
+		apps = damaged
+		third := strings.Repeat("4", 40)
+		refs = strings.Replace(refs, next+" refs/heads/main\n", third+" refs/heads/main\n", 1)
+		next = third
+		listed.text = ""
+		if _, err := run([]string{res, state, "check-updates"}); err != nil {
+			t.Fatal(err)
+		}
+		if kept, _ := os.ReadFile(filepath.Join(state, "published", "ArtCraftApps.json")); !strings.Contains(string(kept), "WidgetCraft") || !strings.HasPrefix(string(kept), "[") {
+			t.Fatalf("%s replaced the kept list: %s", damaged, kept)
+		}
 	}
 }

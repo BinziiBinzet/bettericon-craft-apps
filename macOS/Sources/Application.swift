@@ -253,8 +253,9 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             || (startedBefore ?? fm.fileExists(atPath: install.state.appendingPathComponent("launcher.lock").path))
         prefs = try saved(Preferences.self, at: preferencesFile, fallback: Preferences())
         openAtLogin = Choices.load(install.state)?.openAtLogin
-        // Before anything reads the apps: the further apps of ArtCraft Launcher's catalog, which the helper is told too.
-        Craft.use(ArtCraftCatalog.names(install.artcraftCatalog))
+        // Before anything reads the apps: the further apps of ArtCraft Launcher's catalog and of main's list, which the
+        // helper is told too.
+        Craft.useKnown(state: install.state, catalog: install.artcraftCatalog)
         library = try PackLibrary(install.state.appendingPathComponent("Packs"))
         icons = AppIcons(install.state.appendingPathComponent("App Icons"))
         keeper = IconKeeper(icons: icons, catalog: install.catalog)
@@ -923,7 +924,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     }
     private func refresh(tell: Bool = false) {
         // ArtCraft may have added an app. The pack list reads it as soon as its art is in a pack.
-        if Craft.use(ArtCraftCatalog.names(install.artcraftCatalog)), let rows = try? published.list() { builtins = rows }
+        if Craft.useKnown(state: install.state, catalog: install.artcraftCatalog), let rows = try? published.list() { builtins = rows }
         let folders = prefs.folders
         let discover = discoverApps
         background("Finding installed apps…", work: { discover(folders) }) {
@@ -1676,11 +1677,21 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 guard generation == self.packRefreshGeneration, case .success(let updates) = result else { return }
                 self.packUpdates = updates
                 self.call("packUpdateCount", ["count": updates.count])
+                // The check keeps main's lists of apps and file types too. A new app is then found without a refresh.
+                if Craft.useKnown(state: self.install.state, catalog: self.install.artcraftCatalog) {
+                    if let rows = try? self.published.list() { self.builtins = rows }
+                    self.refresh()
+                }
             }
         }
     }
     private func refreshPacks() {
-        background("Refreshing available icon packs…", work: { try self.published.list("refresh") }) { rows in
+        let install = self.install
+        background("Refreshing available icon packs…", work: {
+            // The refresh keeps main's lists of apps and file types. Told of them, the helper lists their art.
+            let rows = try self.published.list("refresh")
+            return Craft.useKnown(state: install.state, catalog: install.artcraftCatalog) ? try self.published.list() : rows
+        }) { rows in
             self.packRefreshGeneration += 1
             self.packUpdates = nil
             self.builtins = rows

@@ -69,6 +69,9 @@ func atomic(file string, b []byte) error {
 	return os.Rename(tmp.Name(), file)
 }
 func head(branch string) (string, error) {
+	if revision := listedHead(branch); revision != "" {
+		return revision, nil
+	}
 	var r struct{ Object struct{ SHA, Type string } }
 	b, e := fetch(api+"/ref/heads/"+branch, 65536)
 	if e != nil {
@@ -155,6 +158,8 @@ func (l *library) checkUpdates(previous updateCheck) (updateCheck, error) {
 	if err != nil {
 		return updateCheck{}, err
 	}
+	// A new app or file type on main reaches this computer with the update check, without a refresh by hand.
+	l.updatePublishedLists(revision)
 	known := make(map[string]string, len(l.latest.Packs))
 	rows := make([]string, 0, len(l.latest.Packs))
 	for id, p := range l.latest.Packs {
@@ -188,12 +193,27 @@ func (l *library) refresh() error {
 	if err != nil {
 		return err
 	}
-	if rev != l.latest.Revision {
+	// Main's lists first: the file list is then read with the apps and file types they add.
+	l.updatePublishedLists(rev)
+	if err = l.useLists(); err != nil {
+		return err
+	}
+	lists := filepath.Join(l.state, "catalog-"+l.seed.Revision+".lists")
+	kept, _ := os.ReadFile(lists)
+	if rev != l.latest.Revision || strings.TrimSpace(string(kept)) != l.listsFingerprint() {
 		_, data, e := l.fetchPublishedSnapshot(rev)
 		if e != nil {
 			return e
 		}
 		if e = atomic(filepath.Join(l.state, "catalog-"+l.seed.Revision), data); e != nil {
+			return e
+		}
+		// The lists the file list was read with, where the published ones added any.
+		if added := l.listsFingerprint(); added != "" {
+			if e = atomic(lists, []byte(added+"\n")); e != nil {
+				return e
+			}
+		} else if e = os.Remove(lists); e != nil && !os.IsNotExist(e) {
 			return e
 		}
 	}
@@ -294,23 +314,22 @@ func (l *library) acquire(id string) error {
 	// prune removes them once the app has taken the new one into use.
 	wanted := p.downloadAssets(webpReadable())
 	folders := l.signatureFolders()
+	var missing []asset
 	for _, a := range wanted {
 		if b, e := os.ReadFile(filepath.Join(final, a.File)); e == nil && sameBlob(b, a) {
 			continue
 		}
-		b, found := l.held(p, a, folders, final)
-		if !found {
-			var e error
-			if b, e = fetchArtwork(p.Revision, a.Source); e != nil {
+		if b, found := l.held(p, a, folders, final); found {
+			if e := atomic(filepath.Join(stage, a.File), b); e != nil {
 				return e
 			}
-			if !sameBlob(b, a) {
-				return fmt.Errorf("Artwork checksum differs: %s", a.File)
-			}
+			continue
 		}
-		if e := atomic(filepath.Join(stage, a.File), b); e != nil {
-			return e
-		}
+		missing = append(missing, a)
+	}
+	// What no copy here holds is fetched, several files at once.
+	if err = fetchAll(p.Revision, missing, stage); err != nil {
+		return err
 	}
 	if err = os.Rename(stage, final); err != nil {
 		// Reuse a concurrent complete download, or repair missing files from the verified staging directory.

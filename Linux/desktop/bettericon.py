@@ -27,7 +27,7 @@ gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, GdkX11, Gio, GLib, Gtk
 
 from catalog import (CRAFT, DEFAULT_ID, DEFAULT_KEY, EXTRA_APPS, LEAD, OPENING_PACK, PROJECT, VERSION, Catalog,
-                     DesktopIcons, artcraft_apps, use_apps,
+                     DesktopIcons, artcraft_apps, use_apps, use_known_apps,
                      developer_builds, developer_list, developer_packages, developer_root, developer_stamp,
                      launch_entries, load_json, log, reason, with_developer_builds)
 from project_icons import ProjectIcons, ReviewChanged
@@ -219,8 +219,9 @@ class BetterIcon(Gtk.Application):
         self.hold()
         GLib.set_application_name("BetterIcon for ArtCraft")
         self.catalog = Catalog()
-        # Before anything reads the apps: the further apps of ArtCraft Launcher's catalog, which the helper is told too.
-        use_apps(artcraft_apps())
+        # Before anything reads the apps: the further apps of ArtCraft Launcher's catalog and of main's list, which the
+        # helper is told too.
+        use_known_apps(self.catalog.data)
         # Asked before this start saves anything: no earlier BetterIcon left preferences, data or an installation.
         new = self.catalog.new_installation()
         self.packs = Packs(RES, self.catalog.data)
@@ -1147,6 +1148,11 @@ class BetterIcon(Gtk.Application):
             else:
                 self.pack_check = result
                 self.popup.js("packUpdateCount", result["count"])
+                # The check keeps main's lists of apps and file types too. A new app is then found without a refresh.
+                if self.use_lists() and not self.catalog_busy:
+                    self.relist()
+                    self.catalog.discover()
+                    self.render()
             return GLib.SOURCE_REMOVE
 
         def check(previous):
@@ -1175,6 +1181,9 @@ class BetterIcon(Gtk.Application):
                                lambda rows: self.finish_catalog(rows, "Available icon packs refreshed."))
 
     def finish_catalog(self, rows, message):
+        # A refresh keeps main's lists of apps and file types: the pack list it read already has their art.
+        if self.use_lists():
+            self.catalog.discover()
         self.packs.use_catalog(rows)
         self.migrate_pack_selections()
         self.pack_refresh_generation += 1
@@ -1526,12 +1535,23 @@ class BetterIcon(Gtk.Application):
         else:
             self.quit()
 
+    def use_lists(self):
+        """The apps and file types beyond BetterIcon's own: those of ArtCraft Launcher's catalog, and those main's lists
+        add as the helper last kept them, at a refresh or the update check. True when either changed."""
+        apps = use_known_apps(self.catalog.data)
+        return self.packs.use_published_formats() or apps
+
+    def relist(self):
+        """The helper's pack list again, now told of the apps and file types: their art is in it."""
+        try:
+            self.packs.use_catalog(self.packs.run("list"))
+        except (OSError, ValueError) as exc:
+            log("BetterIcon pack list:", exc)
+
     def refresh(self, tell=False):
         # ArtCraft may have added an app. The pack list reads it as soon as its art is in a pack.
-        before = list(EXTRA_APPS)
-        use_apps(artcraft_apps())
-        if EXTRA_APPS != before:
-            self.packs.reload()
+        if self.use_lists():
+            self.relist()
         self.catalog.discover()
         self.read_dev_builds()
         if tell:

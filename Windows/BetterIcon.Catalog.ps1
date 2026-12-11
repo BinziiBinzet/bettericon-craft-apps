@@ -1,6 +1,10 @@
 # The install snapshot and the last explicit online refresh share the same format.
 # Each row identifies a Git blob, its installed filename, its source, and an optional SHA-256.
 $script:PublishedPackApi = 'https://api.github.com/repos/BinziiBinzet/bettericon-craft-apps/git'
+# Git's own listing of the repository's branches, as "git ls-remote" asks for it (Get-PublishedBranchRevision).
+$script:PublishedPackRefs = 'https://github.com/BinziiBinzet/bettericon-craft-apps.git/info/refs?service=git-upload-pack'
+$script:PublishedRefsText = $null
+$script:PublishedRefsRead = [DateTime]::MinValue
 
 function Get-BetterIconPackAliases {
     $flat = 'Craft-Icons-VimiummuimiV/Modern Flat'
@@ -52,6 +56,18 @@ function Get-UnlistedFileIconApps($Assets, [bool]$Documents) {
 }
 
 function Get-CatalogAsset([string]$Path) {
+    # What a published path is, kept for this run: the installed list, the refreshed one and the record of each download
+    # name the same few thousand paths, and the answer depends on the path, the apps and the file types alone. Nothing
+    # changes the object it gives. A path that is no artwork is kept as null, and still gives no output.
+    $known = $null
+    if ($script:CatalogAssets.TryGetValue($Path, [ref]$known)) { if ($null -ne $known) { return $known }; return }
+    if ($script:CatalogAssets.Count -ge 50000) { $script:CatalogAssets.Clear() }
+    $known = Read-CatalogAsset $Path
+    $script:CatalogAssets[$Path] = $known
+    if ($null -ne $known) { return $known }
+}
+
+function Read-CatalogAsset([string]$Path) {
     $p = $Path.Split('/')
     if ($p.Length -lt 2 -or $p.Length -gt 4 -or !$p[0].StartsWith('Craft-Icons-') -or $p[0].Length -le 12) { return }
     foreach ($part in $p) { if (!(Test-PackPathPart $part)) { return } }
@@ -97,6 +113,24 @@ function ConvertTo-PackCatalogRows($Entries) {
 }
 
 function Read-PackSnapshot([string[]]$Lines, [string]$State) {
+    # A long list is read once in a run, by its text and the state folder its packs' paths are under: a download asks for
+    # the whole list before and after, and each reading took over a second. Each caller gets pack objects of its own,
+    # since Get-DownloadCatalog marks them; the tables inside a pack are shared, and nothing changes those.
+    if ($Lines.Count -lt 500) { return Read-PackSnapshotLines $Lines $State }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $key = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($State + [char]10 + [string]::Join([string][char]10, $Lines)))) } finally { $sha.Dispose() }
+    $read = $null
+    if (!$script:PackSnapshots.TryGetValue($key, [ref]$read)) {
+        $read = Read-PackSnapshotLines $Lines $State
+        if ($script:PackSnapshots.Count -ge 6) { $script:PackSnapshots.Clear() }
+        $script:PackSnapshots[$key] = $read
+    }
+    $packs = [ordered]@{}
+    foreach ($id in $read.Keys) { $packs[$id] = $read[$id].PSObject.Copy() }
+    return $packs
+}
+
+function Read-PackSnapshotLines([string[]]$Lines, [string]$State) {
     if ($Lines.Count -lt 2 -or $Lines.Count -gt 20000 -or $Lines[0] -cnotmatch '^[a-f0-9]{40}(\t[a-f0-9]{40})?$') { throw 'Invalid pack catalog.' }
     $revision = $Lines[0].Split([char]9)[0]
     $packs = [ordered]@{}
@@ -192,7 +226,12 @@ function Get-PublishedPackText([string]$Url) {
     if ([IO.File]::Exists($curl)) {
         $temp = [IO.Path]::GetTempFileName()
         try {
-            & $curl --disable --silent --fail --proto '=https' --user-agent 'BetterIcon' --connect-timeout 6 --max-time 25 --max-filesize 8388608 --output $temp $Url
+            # Compressed where this curl can: the list of every published file is 1.4 MB as it is and 0.2 MB compressed.
+            # The curl Windows 10 first came with cannot, and says so by ending with 2. It is then asked plainly.
+            & $curl --disable --silent --fail --compressed --proto '=https' --user-agent 'BetterIcon' --connect-timeout 6 --max-time 25 --max-filesize 8388608 --output $temp $Url
+            if ($LASTEXITCODE -eq 2) {
+                & $curl --disable --silent --fail --proto '=https' --user-agent 'BetterIcon' --connect-timeout 6 --max-time 25 --max-filesize 8388608 --output $temp $Url
+            }
             if ($LASTEXITCODE) { throw 'Could not reach the published pack list. Try refreshing again.' }
             return [IO.File]::ReadAllText($temp,[Text.Encoding]::UTF8)
         } finally { [IO.File]::Delete($temp) }
@@ -213,11 +252,28 @@ function Get-PublishedPackText([string]$Url) {
     } finally { $response.Dispose() }
 }
 
-function Get-PublishedPackRevision {
-    $ref = (Get-PublishedPackText ($script:PublishedPackApi + '/ref/heads/main') | ConvertFrom-Json).object
+function Get-PublishedBranchRevision([string]$Branch) {
+    # The commit a branch of the published repository is at. Git's own listing of the branches is asked first: one small
+    # request that is none to GitHub's API, which answers 60 an hour for a network address, and BetterIcon's checks on a
+    # few computers behind one address would use those up between them. One listing serves the branches asked about
+    # within a minute. GitHub's API is asked when the listing cannot be had or does not name the branch.
+    try {
+        if ($null -eq $script:PublishedRefsText -or ([DateTime]::UtcNow - $script:PublishedRefsRead).TotalSeconds -gt 60) {
+            $script:PublishedRefsText = $null
+            $text = [string](Get-PublishedPackText $script:PublishedPackRefs)
+            if ($text.Length -lt 4MB) { $script:PublishedRefsText = $text; $script:PublishedRefsRead = [DateTime]::UtcNow }
+        }
+        # A line of the listing: four digits of its length, the commit, a space and the branch's full name.
+        # The first line after the listing's header starts with its flush, 0000.
+        $found = [regex]::Match([string]$script:PublishedRefsText, '(?m)^(?:0000)?[0-9a-f]{4}([0-9a-f]{40}) refs/heads/' + [regex]::Escape($Branch) + '\r?$')
+        if ($found.Success) { return $found.Groups[1].Value }
+    } catch { Write-Verbose ('The listing of the published branches was not read: ' + $_.Exception.Message) }
+    $ref = (Get-PublishedPackText ($script:PublishedPackApi + '/ref/heads/' + $Branch) | ConvertFrom-Json).object
     if ($ref.type -ne 'commit' -or $ref.sha -cnotmatch '^[a-f0-9]{40}$') { throw 'Invalid published artwork revision.' }
     [string]$ref.sha
 }
+
+function Get-PublishedPackRevision { Get-PublishedBranchRevision 'main' }
 
 function Get-PublishedPackSnapshot([string]$Revision, [string]$Seed, [string]$State) {
     $tree = Get-PublishedPackText ($script:PublishedPackApi + '/trees/' + $Revision + '?recursive=1') | ConvertFrom-Json
@@ -232,6 +288,8 @@ function Get-BetterIconPackUpdates {
     param([object]$Previous)
     $revision = Get-PublishedPackRevision
     $state = Get-PackState
+    # A new app or file type on main reaches this computer with the background check, without a refresh by hand.
+    Update-PublishedLists $revision (Join-Path $state 'pack-catalog')
     $seed = [IO.File]::ReadAllLines((Get-SeedCatalogPath))
     $path = Join-Path $state 'pack-catalog/latest.tsv'
     $baseline = Read-RefreshedPackSnapshot $path $state $seed[0]
@@ -263,9 +321,42 @@ function Get-BetterIconPackUpdates {
     return $result
 }
 
+function Get-KnownListsFingerprint {
+    # The apps and file types this worker reads pack lists with, as one value.
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($script:Applications -join [char]10) + [char]9 + ($script:ProjectExtensions -join [char]10)))).Replace('-','').ToLowerInvariant() }
+    finally { $sha.Dispose() }
+}
+
+function Update-PublishedLists([string]$Revision, [string]$Folder) {
+    # Main's lists of apps and file types at this revision (Windows/ArtCraftApps.json and Windows/ProjectFileTypes.json),
+    # kept beside the pack list. The tray adds what its own lists lack (PublishedLists in BetterIcon.Packs.cs), so an app
+    # or a file type ArtCraft brings out needs an entry on main and no new BetterIcon. Fetched once per revision, by the
+    # raw files, which is no request to GitHub's API. A list that is missing, too long or no list of entries changes
+    # nothing, and neither does a failure: the pack list does not wait on these.
+    $target = Join-Path $Folder 'published'
+    $mark = Join-Path $target 'revision.txt'
+    try {
+        if ($Revision -cnotmatch '^[a-f0-9]{40}$') { return }
+        if ([IO.File]::Exists($mark) -and ([IO.File]::ReadAllText($mark)).Trim() -ceq $Revision) { return }
+        $root = 'https://raw.githubusercontent.com/BinziiBinzet/bettericon-craft-apps/' + $Revision + '/Windows/'
+        $texts = [ordered]@{}
+        foreach ($name in 'ArtCraftApps.json','ProjectFileTypes.json') {
+            $text = [string](Get-PublishedPackText ($root + $name))
+            if (!$text -or $text.Length -gt 1MB) { throw ('The published ' + $name + ' is empty or too long.') }
+            # A list of entries, each with fields of its own: text that is one entry, or a list of plain values, is none.
+            $entries = @(if ($text.TrimStart().StartsWith('[')) { foreach ($entry in ($text | ConvertFrom-Json)) { $entry } })
+            $plain = 0; foreach ($entry in $entries) { if ($entry -isnot [System.Management.Automation.PSCustomObject]) { $plain++ } }
+            if (!$entries.Count -or $entries.Count -gt 4096 -or $plain) { throw ('The published ' + $name + ' is no list of entries.') }
+            $texts[$name] = $text
+        }
+        foreach ($name in @($texts.Keys)) { Write-PackSnapshot (Join-Path $target $name) ([string[]]@($texts[$name])) }
+        Write-PackSnapshot $mark ([string[]]@($Revision))
+    } catch { Write-Verbose ('The published lists of apps and file types were not updated: ' + $_.Exception.Message) }
+}
+
 function Update-PackPreviewIndex([string]$Api,[string]$Folder) {
-    $ref = (Get-PublishedPackText ($Api + '/ref/heads/artwork/pack-hover-previews-v1') | ConvertFrom-Json).object
-    if ($ref.type -ne 'commit' -or $ref.sha -cnotmatch '^[a-f0-9]{40}$') { throw 'Invalid preview revision.' }
+    $ref = [pscustomobject]@{ sha = (Get-PublishedBranchRevision 'artwork/pack-hover-previews-v1') }
     $path = Join-Path $Folder 'previews.tsv'
     if ($ref.sha -ceq ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'PreviewArtworkRevision.txt'))).Trim()) { return }
     $root = 'https://raw.githubusercontent.com/BinziiBinzet/bettericon-craft-apps/' + $ref.sha + '/PackPreviews/'
@@ -313,11 +404,18 @@ function Update-BetterIconPackCatalog {
 
 function Update-PackSnapshot([string]$State,[string]$Folder) {
     $revision = Get-PublishedPackRevision
+    Update-PublishedLists $revision $Folder
     $seed = [IO.File]::ReadAllLines((Get-SeedCatalogPath))[0]
     $path = Join-Path $folder 'latest.tsv'
-    if (!(Read-RefreshedPackSnapshot $path $State $seed $revision)) {
+    # The list holds the artwork of the apps and file types this worker knows. Read with other ones, as after main's lists
+    # added an app, it is made again even at the same revision: the new app's artwork is then in it.
+    $readWith = Join-Path $folder 'latest-lists.txt'
+    $lists = Get-KnownListsFingerprint
+    $kept = if ([IO.File]::Exists($readWith)) { ([IO.File]::ReadAllText($readWith)).Trim() } else { '' }
+    if ($kept -cne $lists -or !(Read-RefreshedPackSnapshot $path $State $seed $revision)) {
         $published = Get-PublishedPackSnapshot $revision $seed $State
         Write-PackSnapshot $path $published.Lines
+        Write-PackSnapshot $readWith ([string[]]@($lists))
     }
     $script:DownloadCatalog = $null; $script:AvailableCatalog = $null
     # Some authors publish thumbnails after publishing the pack. Its icons can already be selected.

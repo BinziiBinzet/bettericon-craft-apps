@@ -440,7 +440,7 @@ namespace BetterIcon.Tray
                 int epoch = catalogEpoch;
                 try {
                     // ArtCraft may have added an app. The worker this reading starts is told of it.
-                    ArtCraftApps.Use(ArtCraftApps.CatalogNames(ArtCraftCatalogPath()));
+                    UseKnownApps();
                     WorkerReply reply = await worker.Run(new WorkerRequest { Action = "Catalog", Scope = Scope }, false);
                     Catalog read = reply.Catalog;
                     string signature = await Task.Run(() => StartupCatalog.Signature(read, read.Themes));
