@@ -1,5 +1,13 @@
 # Windows validation
 
+## 1.35.1: a drag that holds - 2026-12-11
+
+**What was wrong.** WinForms' `ListView.WndProc` (.NET Framework 4.8) sets `CaptureInternal = false` as it handles messages, among them `WM_MOUSEMOVE`. `LauncherGridView` took the mouse in `OnItemDrag`, and the first move of a real drag released it: `OnMouseCaptureChanged` ended the drag, and the button coming up found nothing carried. The checks passed because none sent a move through the window after the drag began.
+
+**What changed.** While an app is carried, `LauncherGridView.WndProc` handles `WM_MOUSEMOVE` itself, without the base handler, and `WM_LBUTTONUP` before it. The drag check in `CheckLauncherFeedback` now sends two moves through the window after the drag began, the first to a wrong place, and requires the app to stay carried with the mouse held; before the fix it failed. The user confirmed the fix on the test PC.
+
+**The pack list** also gained eight Pøziel packs (pull request 90), 14 app icons each: 55 packs, 39 of them app packs, 626 app icons. `Test-Packs.cs` and the catalog check in `Test-TrayUI.cs` follow.
+
 ## 1.35.0: hidden apps, the user's order, and one gear - 2026-12-10
 
 **What is kept.** `Preferences.HiddenApps` and `Preferences.AppOrder`, lists of `LauncherForm.EntryKey`: an entry's name in the Launcher, with `dev:` in front for a developer build, compared without regard to case. A name, not a shortcut's path: the Launcher's entry for an app can move between its Start menu and desktop shortcuts. `LauncherEntries` leaves the hidden out and sorts the rest by their place in the order; an entry the order does not name follows, in its usual place among such. The tray menu's launch list is built from the same entries.
