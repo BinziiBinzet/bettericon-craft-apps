@@ -1,5 +1,10 @@
 # Windows installer changelog
 
+## 1.35.1 - 2026-12-11
+
+- **Dragging apps in the Launcher works.** In 1.35.0 a drag ended as soon as the pointer moved, so letting go moved nothing. An app now stays carried until you let go, and goes where the bar shows.
+- **Eight packs by Pøziel** are in the pack list: Outline and Solid, each in the ArtCraft App and Official App palettes, Dark and Light. The list now has 55 packs.
+
 ## 1.35.0 - 2026-12-10
 
 - **Hide apps you don't launch.** Right-click an app in the Launcher and choose **Hide from Launcher**. It leaves the Launcher and the tray menu's launch list; its icons and shortcuts are untouched. **Settings** lists the hidden apps under **Launcher**, with **Show** for each and **Show all**.

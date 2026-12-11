@@ -203,8 +203,21 @@ static class TrayTests
             whileDown.Start();
             SendMessage(window, 0x0201, new IntPtr(1), point);
         }
-        PostMessage(window, 0x0202, IntPtr.Zero, away);
+        // The native list's own loop ends once the press became a drag. A real drag then sends the window a stream of
+        // moves with the button held, each through its message handler, wherever the pointer goes: here over the last
+        // app first, then back over the first. The app follows them, not where the pointer was when the drag began.
+        Rectangle lastIcon = grid.GetItemRect(grid.Items.Count - 1, ItemBoundsPortion.Icon);
+        Type gridType = grid.GetType();
+        Func<bool> carrying = () => (bool)gridType.GetProperty("Reordering").GetValue(grid, null);
+        bool began = carrying();
+        SendMessage(window, 0x0200, new IntPtr(1), MousePoint(new Rectangle(lastIcon.Right - 4, lastIcon.Top, 2, lastIcon.Height)));
+        SendMessage(window, 0x0200, new IntPtr(1), away);
+        Application.DoEvents();
+        bool kept = carrying() && grid.Capture;
+        SendMessage(window, 0x0202, IntPtr.Zero, away);
         for (int elapsed = 0; elapsed < 300; elapsed += 20) { Application.DoEvents(); Thread.Sleep(20); }
+        Check(began && kept && !carrying() && !grid.Capture, "A dragged app stays carried, with the mouse held by the Launcher, while the pointer moves with the button down, and is let go when the button comes up" +
+            " (began " + began + ", held " + kept + ")");
         // The pointer is still over the app, which draws it lighter: measured as at rest, with the pointer gone.
         SendMessage(window, 0x02A3, IntPtr.Zero, IntPtr.Zero); Application.DoEvents();
         bool first = grid.Items.Count == usualOrder.Length && grid.Items[0] == carried;
@@ -1326,7 +1339,7 @@ static class TrayTests
             File.WriteAllText(Path.Combine(workerState, "manifest.json"), "{\"Product\":\"BetterIcon-Craft Apps Windows\",\"SchemaVersion\":1,\"Version\":\"1.1.0\",\"Scope\":\"CurrentUser\",\"Entries\":[]}");
             WorkerClient client = new WorkerClient(args[1], new FixtureConfig { ShortcutDirectory = new[] { root }, StateDirectory = workerState });
             WorkerReply catalog = client.Run(new WorkerRequest { Action = "Catalog", Scope = "CurrentUser" }, false).GetAwaiter().GetResult();
-            Check(catalog.Success && catalog.Catalog.Themes.Length == 47 && catalog.Catalog.Apps.Length == 1 && catalog.Catalog.Apps[0].Application == "PhotoCraft", "Native process invokes the catalog worker with a real fixture shortcut");
+            Check(catalog.Success && catalog.Catalog.Themes.Length == 55 && catalog.Catalog.Apps.Length == 1 && catalog.Catalog.Apps[0].Application == "PhotoCraft", "Native process invokes the catalog worker with a real fixture shortcut");
             WorkerReply preview = client.Run(new WorkerRequest { Action = "RestorePreview", Scope = "CurrentUser" }, false).GetAwaiter().GetResult();
             Check(preview.Success && preview.StateHash.Length == 64 && preview.Results.Length == 0, "Native restore worker hashes an existing manifest with inherited module paths");
             PackTests.Run(root, args[1], catalog.Catalog, Check);
