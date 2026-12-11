@@ -667,6 +667,27 @@ namespace BetterIcon.Tray
         bool painting;
         protected override void WndProc(ref Message message)
         {
+            // While an app is carried, the moves and the button coming up are the drag's. WinForms' ListView lets go of
+            // the mouse at every WM_MOUSEMOVE it handles, which ended the drag at the first move.
+            if (dragged != null && (message.Msg == 0x0200 || message.Msg == 0x0202)) {
+                long position = message.LParam.ToInt64();
+                Point point = new Point(unchecked((short)(position & 0xFFFF)), unchecked((short)((position >> 16) & 0xFFFF)));
+                if (message.Msg == 0x0200) {
+                    SetHovered(null);
+                    SetDrop(DropIndex(point));
+                    message.Result = IntPtr.Zero;
+                    return;
+                }
+                SetDrop(DropIndex(point));
+                ListViewItem item = dragged;
+                int at = dropAt;
+                droppedAt = Environment.TickCount;
+                EndDrag();
+                SetPressed(null);
+                if (at >= 0 && item.ListView == this && Reordered != null) Reordered(item, at);
+                base.WndProc(ref message);
+                return;
+            }
             // The native list handles a left press in its own loop. It returns once the button
             // is up or the press became a drag, so the press is over either way.
             if (message.Msg == 0x0201 || message.Msg == 0x0203) {

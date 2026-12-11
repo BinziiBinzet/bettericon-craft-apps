@@ -278,7 +278,8 @@ static class StartupTests
             check(Flag(form, "catalogUnconfirmed") && !Flag(form, "busy") && Tiles(form).SequenceEqual(one), "An app installed while BetterIcon was closed is not among the kept apps");
             check(ReapplyTests.WaitFor(() => !Confirming(form), 180) && !Flag(form, "catalogUnconfirmed") && events(Replaced) == 1 && events(Confirmed) == 1 && Tiles(form).SequenceEqual(two)
                 && !ReferenceEquals(Field(form, "catalog"), shown) && (int)Field(form, "catalogEpoch") == epoch + 1 && !Flag(form, "busy"),
-                "The reading in the background shows it once it is done, without an operation");
+                "The reading in the background shows it once it is done, without an operation (replaced " + events(Replaced) + ", confirmed " + events(Confirmed) +
+                ", tiles " + String.Join("|", Tiles(form)) + ", epoch " + (int)Field(form, "catalogEpoch") + " from " + epoch + ", busy " + Flag(form, "busy") + ")");
             check(ReapplyTests.WaitFor(() => events(Kept) == 2, 20) && File.ReadAllText(kept).Contains("VectorCraft.lnk"), "What the reading found is kept a moment later, while the tray runs");
         });
 
