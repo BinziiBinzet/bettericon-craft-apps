@@ -200,9 +200,9 @@ static partial class PackEditionTests
                 ThemeEntry[] incomplete = packs.Where(t => !t.NeedsDownload && t.Icons.Length != t.IconCount).ToArray();
                 Check(incomplete.Length == 0, "Every pack already on this computer holds an icon for each app it lists" + (incomplete.Length == 0 ? "" : ": " + String.Join(", ", incomplete.Select(t => t.Id + " " + t.Icons.Length + "/" + t.IconCount))));
                 var filePacks = fileCombo.Items.OfType<ThemeEntry>().ToArray();
-                // Komplett's five and Mike22's three packs (14 file icons each), OmegaDarling's nine packs with 96 each, and 20
+                // Komplett's five and Mike22's three packs (14 file icons each), OmegaDarling's nine packs with 104 each, and 22
                 // each for Skewd and DomiSkew.
-                Check(fileCombo.SelectedIndex == 0 && filePacks.Length == 19 && filePacks.Sum(t => t.FileIconCount) == 1016 && filePacks.All(t => t.HasFileIcons && t.NeedsDownload == lean) && !packs.Any(t => t.Pack == "Craft-Icons-Komplett")
+                Check(fileCombo.SelectedIndex == 0 && filePacks.Length == 19 && filePacks.Sum(t => t.FileIconCount) == 1092 && filePacks.All(t => t.HasFileIcons && t.NeedsDownload == lean) && !packs.Any(t => t.Pack == "Craft-Icons-Komplett")
                     && filePacks.All(t => t.ToString().EndsWith(lean ? " (Download)" : " (Included)")),
                     "First launch lists the nineteen file type packs separately, starting from the original file icons" +
                     (filePacks.Length == 19 ? "" : ": " + filePacks.Length + " packs, " + filePacks.Sum(t => t.FileIconCount) + " file icons"));
