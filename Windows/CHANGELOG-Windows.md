@@ -1,5 +1,9 @@
 # Windows installer changelog
 
+## 1.36.1 - 2026-12-15
+
+- **The window's round corners are smooth.** They used to show jagged steps. Their edges now blend into whatever is behind the window, as on the Mac and Linux. The shape and size are the same.
+
 ## 1.36.0 - 2026-12-11
 
 - **New ArtCraft apps and file types arrive by themselves.** BetterIcon now takes its lists of apps and file types from two files in its repository, and fetches newer copies with the pack list: at **Refresh** and at its background check. When ArtCraft brings out an app or a file type, an entry in those files is enough; no new BetterIcon is needed. BetterIcon only adds to its own lists. It never changes an entry it has, and never takes a file type that a system runs when opened, such as `.exe`, `.js`, `.app` or `.desktop`. The Mac and Linux apps take the same entries, and find a developer build of an app ArtCraft does not make by the app's own ID.

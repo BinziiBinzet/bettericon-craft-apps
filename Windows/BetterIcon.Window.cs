@@ -431,11 +431,12 @@ namespace BetterIcon.Tray
         readonly Dictionary<Control, ResizeHitWindow> resizeWindows = new Dictionary<Control, ResizeHitWindow>();
         bool roundedWindowReady, outlinedSquare;
         Size outlinedSize;
+        WindowCorners corners;
 
         int CornerRadius { get { return Math.Min(WindowCornerRadius, Math.Min(ClientSize.Width, ClientSize.Height) / 2); } }
         void InitializeRoundedWindow()
         {
-            roundedWindowReady = true;
+            roundedWindowReady = true; corners = new WindowCorners(this);
             ControlAdded += RoundedControlAdded;
             foreach (Control child in Controls) HookResizeControl(child);
             UpdateWindowOutline();
@@ -454,23 +455,13 @@ namespace BetterIcon.Tray
             if (outlinedSize == ClientSize && outlinedSquare == square) return;
             // Set the cache before assigning Region: SetWindowRgn may cause layout.
             outlinedSize = ClientSize; outlinedSquare = square;
-            Region replacement = null;
-            if (!square) using (GraphicsPath path = new GraphicsPath()) {
-                int diameter = CornerRadius * 2, width = ClientSize.Width, height = ClientSize.Height;
-                if (diameter == 0) path.AddRectangle(ClientRectangle);
-                else {
-                    path.AddArc(0, 0, diameter, diameter, 180, 90);
-                    path.AddArc(width - diameter, 0, diameter, diameter, 270, 90);
-                    path.AddArc(width - diameter, height - diameter, diameter, diameter, 0, 90);
-                    path.AddArc(0, height - diameter, diameter, diameter, 90, 90);
-                    path.CloseFigure();
-                }
-                replacement = new Region(path);
-            }
             Region previous = Region;
-            Region = replacement;
+            Region = square ? null : WindowCorners.Inside(ClientSize, CornerRadius);
             if (previous != null) previous.Dispose();
+            SmoothCorners();
         }
+        void SmoothCorners() { if (roundedWindowReady && IsHandleCreated && !IsDisposed && !Disposing) corners.Follow(CornerRadius, WindowState == FormWindowState.Normal); }
+        protected override void OnBackColorChanged(EventArgs e) { base.OnBackColorChanged(e); SmoothCorners(); }
         protected override void OnSizeChanged(EventArgs e) { base.OnSizeChanged(e); UpdateWindowOutline(); }
         protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); outlinedSize = Size.Empty; UpdateWindowOutline(); }
         static Point HitTestPoint(IntPtr value)
@@ -517,12 +508,14 @@ namespace BetterIcon.Tray
                 if (message.Msg == 0x0086) message.LParam = new IntPtr(-1); // WM_NCACTIVATE.
             }
             base.WndProc(ref message);
+            if (message.Msg == 0x0047) SmoothCorners(); // WM_WINDOWPOSCHANGED: moved, resized, shown or hidden.
         }
         void DisposeRoundedWindow()
         {
             roundedWindowReady = false; ControlAdded -= RoundedControlAdded;
             foreach (ResizeHitWindow hook in resizeWindows.Values) hook.Dispose();
             resizeWindows.Clear();
+            if (corners != null) corners.Dispose();
             Region previous = Region; Region = null;
             if (previous != null) previous.Dispose();
         }
@@ -564,6 +557,142 @@ namespace BetterIcon.Tray
                 control.HandleCreated -= HandleCreated;
                 control.ControlAdded -= owner.RoundedControlAdded;
                 WindowHooks.LetGo(this, procedure);
+            }
+        }
+    }
+
+    // The popup's round corners. Windows cuts a window along a region, which takes or leaves whole pixels, so a curve comes
+    // out as steps; the corners it rounds smoothly itself are 8 pixels, not 32. So the window's region keeps only the
+    // pixels that lie wholly within the curve. The pixels the curve crosses are drawn by four small windows, one for each
+    // corner, which Windows blends with whatever is behind them. They belong to the popup, so they stay just above it and
+    // under its dialogs, and they take neither clicks nor the focus.
+    public sealed class WindowCorners : IDisposable
+    {
+        [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left, Top, Right, Bottom; }
+        [StructLayout(LayoutKind.Sequential, Pack = 1)] struct Blend { public byte Operation, Flags, Alpha, Format; }
+        [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect area);
+        [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+        [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int command);
+        [DllImport("user32.dll")] static extern IntPtr BeginDeferWindowPos(int count);
+        [DllImport("user32.dll")] static extern IntPtr DeferWindowPos(IntPtr batch, IntPtr window, IntPtr after, int x, int y, int width, int height, int flags);
+        [DllImport("user32.dll")] static extern bool EndDeferWindowPos(IntPtr batch);
+        [DllImport("user32.dll")] static extern bool UpdateLayeredWindow(IntPtr window, IntPtr screen, IntPtr position, ref Size size, IntPtr source, ref Point origin, int key, ref Blend blend, int flags);
+        [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr device);
+        [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr device);
+        [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr device, IntPtr item);
+        [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr item);
+
+        readonly Form owner;
+        // Top left, top right, bottom left, bottom right: bit 0 is right, bit 1 is bottom.
+        readonly Edge[] edges = { new Edge(), new Edge(), new Edge(), new Edge() };
+        bool shown, disposed; Rectangle placed; int drawnRadius; Color drawnColor;
+        public WindowCorners(Form owner) { this.owner = owner; }
+
+        static byte[] coverage; static int coverageRadius = -1;
+        // How much of each pixel in the top left corner lies within the curve, row by row: 0 is outside, 255 is all of it.
+        public static byte[] Coverage(int radius)
+        {
+            if (coverageRadius == radius) return coverage;
+            const int Lines = 32;
+            double[] part = new double[radius * radius];
+            for (int line = 0; line < radius * Lines; line++) {
+                double up = radius - (line + 0.5) / Lines, left = radius - Math.Sqrt((double)radius * radius - up * up);
+                for (int x = (int)left; x < radius; x++) part[line / Lines * radius + x] += Math.Min(1, x + 1 - left) / Lines;
+            }
+            byte[] result = new byte[radius * radius];
+            // The curve is the same both ways across the diagonal.
+            for (int y = 0; y < radius; y++) for (int x = 0; x < radius; x++)
+                result[y * radius + x] = (byte)Math.Round(255 * (part[y * radius + x] + part[x * radius + y]) / 2);
+            coverage = result; coverageRadius = radius;
+            return result;
+        }
+        // The pixels of a window this size that lie wholly within its round corners.
+        public static Region Inside(Size size, int radius)
+        {
+            byte[] covered = Coverage(radius);
+            List<Rectangle> rows = new List<Rectangle>();
+            if (size.Height > radius * 2) rows.Add(new Rectangle(0, radius, size.Width, size.Height - radius * 2));
+            for (int y = 0; y < radius; y++) {
+                int inset = 0;
+                while (inset < radius && covered[y * radius + inset] < 255) inset++;
+                if (size.Width <= inset * 2) continue;
+                rows.Add(new Rectangle(inset, y, size.Width - inset * 2, 1));
+                rows.Add(new Rectangle(inset, size.Height - 1 - y, size.Width - inset * 2, 1));
+            }
+            using (GraphicsPath path = new GraphicsPath()) {
+                if (rows.Count > 0) path.AddRectangles(rows.ToArray());
+                return new Region(path);
+            }
+        }
+        // The pixels the curve crosses in one corner, as opaque as it covers them. The window itself has the rest.
+        public static Bitmap Draw(int radius, int corner, Color color)
+        {
+            byte[] covered = Coverage(radius);
+            int[] pixels = new int[radius * radius];
+            for (int y = 0; y < radius; y++) for (int x = 0; x < radius; x++) {
+                int alpha = covered[y * radius + x];
+                if (alpha == 0 || alpha == 255) continue;
+                int column = (corner & 1) == 0 ? x : radius - 1 - x, row = (corner & 2) == 0 ? y : radius - 1 - y;
+                pixels[row * radius + column] = alpha << 24 | (color.R * alpha + 127) / 255 << 16 | (color.G * alpha + 127) / 255 << 8 | (color.B * alpha + 127) / 255;
+            }
+            Bitmap bitmap = new Bitmap(radius, radius, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            System.Drawing.Imaging.BitmapData data = bitmap.LockBits(new Rectangle(0, 0, radius, radius), System.Drawing.Imaging.ImageLockMode.WriteOnly, bitmap.PixelFormat);
+            try { Marshal.Copy(pixels, 0, data.Scan0, pixels.Length); } // Four bytes a pixel: the rows have no gaps.
+            finally { bitmap.UnlockBits(data); }
+            return bitmap;
+        }
+
+        // Puts the corners where the window is now, in its color, or hides them with it.
+        public void Follow(int radius, bool round)
+        {
+            if (disposed || !owner.IsHandleCreated) return;
+            // Made with the window, before any dialog: a window that comes later lies above them.
+            foreach (Edge edge in edges) if (edge.Handle == IntPtr.Zero) { edge.Create(owner.Handle); shown = false; drawnRadius = 0; }
+            Rect area;
+            if (!round || radius < 1 || !IsWindowVisible(owner.Handle) || !GetWindowRect(owner.Handle, out area)) {
+                if (shown) foreach (Edge edge in edges) ShowWindow(edge.Handle, 0);
+                shown = false; return;
+            }
+            Color color = owner.BackColor;
+            if (drawnRadius != radius || drawnColor != color) {
+                for (int corner = 0; corner < edges.Length; corner++) Paint(edges[corner].Handle, radius, corner, color);
+                drawnRadius = radius; drawnColor = color; shown = false;
+            }
+            Rectangle at = Rectangle.FromLTRB(area.Left, area.Top, area.Right, area.Bottom);
+            if (shown && at == placed) return;
+            // All four in one step, so that none is seen apart from the others.
+            IntPtr batch = BeginDeferWindowPos(edges.Length);
+            for (int corner = 0; corner < edges.Length && batch != IntPtr.Zero; corner++)
+                batch = DeferWindowPos(batch, edges[corner].Handle, IntPtr.Zero, (corner & 1) == 0 ? at.Left : at.Right - radius, (corner & 2) == 0 ? at.Top : at.Bottom - radius,
+                    0, 0, 0x0001 | 0x0004 | 0x0010 | 0x0040 | 0x0200); // NOSIZE, NOZORDER, NOACTIVATE, SHOWWINDOW, NOOWNERZORDER
+            shown = batch != IntPtr.Zero && EndDeferWindowPos(batch); placed = at;
+        }
+        static void Paint(IntPtr window, int radius, int corner, Color color)
+        {
+            using (Bitmap picture = Draw(radius, corner, color)) {
+                IntPtr bitmap = picture.GetHbitmap(Color.FromArgb(0)), device = CreateCompatibleDC(IntPtr.Zero), before = SelectObject(device, bitmap);
+                try {
+                    Size size = picture.Size; Point origin = Point.Empty;
+                    Blend blend = new Blend { Alpha = 255, Format = 1 }; // AC_SRC_OVER, AC_SRC_ALPHA
+                    UpdateLayeredWindow(window, IntPtr.Zero, IntPtr.Zero, ref size, device, ref origin, 0, ref blend, 2); // ULW_ALPHA
+                }
+                finally { SelectObject(device, before); DeleteDC(device); DeleteObject(bitmap); }
+            }
+        }
+        public void Dispose() { disposed = true; foreach (Edge edge in edges) edge.DestroyHandle(); }
+
+        // Windows destroys these with the window they belong to, and NativeWindow then lets go of them.
+        sealed class Edge : NativeWindow
+        {
+            internal void Create(IntPtr owner)
+            {
+                CreateHandle(new CreateParams { Parent = owner, Style = unchecked((int)0x80000000), // WS_POPUP
+                    ExStyle = 0x80000 | 0x20 | 0x80 | 0x08000000 }); // WS_EX_LAYERED, TRANSPARENT, TOOLWINDOW, NOACTIVATE
+            }
+            protected override void WndProc(ref Message message)
+            {
+                if (message.Msg == 0x0084) { message.Result = new IntPtr(-1); return; } // WM_NCHITTEST: HTTRANSPARENT
+                base.WndProc(ref message);
             }
         }
     }

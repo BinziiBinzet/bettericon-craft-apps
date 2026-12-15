@@ -1,5 +1,13 @@
 # Windows validation
 
+## 1.36.1: smooth round corners - 2026-12-15
+
+**What was wrong.** The window's outline was a window region. A region takes or leaves whole pixels, so the 32-pixel curve came out as steps. The corners Windows rounds smoothly by itself are 8 pixels, and it leaves a window with a region alone.
+
+**What changed.** `WindowCorners` works out how much of each corner pixel the curve covers (`Coverage`). The region keeps the pixels covered whole (`Inside`). The 59 pixels the curve crosses in each corner are drawn by a 32-pixel layered window of their own, in the window's color and as opaque as they are covered (`Draw`), which Windows blends with what is behind. The four belong to the popup: they lie just above it and under its dialogs, take neither clicks nor the focus, stay off the taskbar, and follow it when it moves, changes size, hides, or changes theme (`Follow`, called at `WM_WINDOWPOSCHANGED` and `OnBackColorChanged`).
+
+**Checks.** Eight in `Test-TrayUI.cs` (`CheckSmoothCorners`): the curve's area, every corner pixel drawn once by the window or its corner at three sizes, hiding, minimizing and returning, the place under dialogs, a window made again, and the color in each theme. Those run on a private desktop and do not read the blended screen. A separate probe showed a plain window with these corners on the real desktop and read it back: no pixel of the curve was more than 1 of 255 from a smooth one, over a dark and a light backdrop, before and after a move and a resize, and nothing was left behind when it hid.
+
 ## 1.36.0: lists that grow by themselves, and faster downloads - 2026-12-11
 
 **Apps and file types from two files.** `ArtCraftApps.json` names BetterIcon's apps, with the identifiers ArtCraft Launcher's catalog gives each, and `ProjectFileTypes.json` its file types. The module reads both beside itself and the tray carries both inside its program, so the five written-out lists of apps are one. A refresh and the background check fetch main's copies of the two files at the revision they found (`Update-PublishedLists`), by the raw files, and keep them under `pack-catalog\published`. The tray adds what its own lists lack (`PublishedLists`, `ArtCraftApps.Use`, `ProjectFormat.Use`) and tells every worker (`WorkerRequest.Apps` and `FileTypes`).
