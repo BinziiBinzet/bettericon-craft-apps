@@ -63,6 +63,15 @@ import WebKit
         }
         return Array(UnsafeBufferPointer(start: bytes, count: rep.bytesPerRow * rep.pixelsHigh))
     }
+    /// Where an app's icon shows on its canvas, as macOS gives it to Finder, the Dock and Spotlight.
+    static func iconShape(_ url: URL) -> NSRect? { Artwork.shape(NSWorkspace.shared.icon(forFile: url.path)) }
+    /// Whether a shape's longer side is the system's app icon size and the shape is in the middle, to 4 of 1024 points.
+    static func systemSized(_ shape: NSRect?) -> Bool {
+        guard let shape else { return false }
+        let near: CGFloat = 4.0 / 1024
+        return abs(max(shape.width, shape.height) - Artwork.appIconFill) <= near && abs(shape.midX - 0.5) <= near
+            && abs(shape.midY - 0.5) <= near
+    }
     static func distance(_ a: [UInt8], _ b: [UInt8]) -> Double {
         guard a.count == b.count else { return 1 }
         let total = zip(a, b).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
@@ -133,7 +142,7 @@ import WebKit
         guard var json = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any] else {
             throw Problem("Unreadable fixture record.")
         }
-        for key in ["path", "bundleID", "version", "art", "iconFile", "gaveWay", "intent"] { json.removeValue(forKey: key) }
+        for key in ["path", "bundleID", "version", "art", "iconFile", "gaveWay", "intent", "sized"] { json.removeValue(forKey: key) }
         try JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys]).write(to: url, options: .atomic)
     }
     /// BetterIcon's identity of an app: device, inode, bundle ID and Info.plist digest.
@@ -1287,6 +1296,86 @@ import WebKit
                 softFailures += 1
             }
         }
+        try scenario("icon sizes") {
+            // Icons the system draws itself.
+            for name in ["Calculator", "TextEdit"] {
+                let shape = iconShape(URL(fileURLWithPath: "/System/Applications/\(name).app"))
+                try check(systemSized(shape), "\(name)'s own icon has the size BetterIcon gives artwork (\(String(describing: shape)))")
+            }
+            /// Artwork of a given canvas with one oval or rectangle, and a faint glow around it when asked for.
+            func art(_ width: CGFloat, _ height: CGFloat, _ box: NSRect, oval: Bool = false, glow: Bool = false) -> NSImage {
+                NSImage(size: NSSize(width: width, height: height), flipped: false) { all in
+                    if glow { NSColor(white: 0, alpha: 0.3).setFill(); all.fill() }
+                    NSColor.systemTeal.setFill()
+                    (oval ? NSBezierPath(ovalIn: box) : NSBezierPath(rect: box)).fill()
+                    return true
+                }
+            }
+            func shape(_ image: NSImage, pixels: Int = 1024) throws -> NSRect? {
+                try NSImage(data: Artwork.png(image, pixels: pixels, fill: Artwork.appIconFill)).flatMap(Artwork.shape)
+            }
+            let whole = try shape(art(512, 512, NSRect(x: 0, y: 0, width: 512, height: 512)))
+            let glowing = try shape(art(512, 512, NSRect(x: 40, y: 60, width: 420, height: 400), glow: true))
+            let aside = try shape(art(512, 512, NSRect(x: 10, y: 120, width: 480, height: 240), oval: true))
+            let wide = try shape(art(1000, 500, NSRect(x: 100, y: 0, width: 800, height: 500)))
+            let little = try shape(art(1000, 1000, NSRect(x: 110, y: 130, width: 775, height: 700)))
+            let small = try shape(art(512, 512, NSRect(x: 0, y: 0, width: 512, height: 512)), pixels: 256)
+            try check(
+                [whole, glowing, aside, wide, little, small].allSatisfy(systemSized),
+                "artwork to the edge, off the middle, wide, small or with a glow takes the system's icon size")
+            try check(
+                aside.map { abs($0.height / $0.width - 0.5) < 0.01 } == true && wide.map { abs($0.height / $0.width - 0.625) < 0.01 } == true,
+                "artwork keeps its proportions at that size")
+            let dot = try shape(art(1000, 1000, NSRect(x: 450, y: 450, width: 100, height: 100)))
+            let empty = NSImage(size: NSSize(width: 64, height: 64), flipped: false) { _ in true }
+            try check(
+                dot.map { abs($0.width - 0.125) < 0.004 } == true && Artwork.shape(empty) == nil
+                    && (try? Artwork.png(empty, pixels: 64, fill: Artwork.appIconFill)) != nil,
+                "artwork that is meant to be small grows by a quarter at most, and artwork with nothing on it still draws")
+
+            let s = try scene(root, "0-sizes")
+            let film = try fixtureApp(s.all, "FilmCraft", id: "local.bettericon.size.film", icon: icon)
+            let photo = try fixtureApp(s.all, "PhotoCraft", id: "local.bettericon.size.photo", icon: icon)
+            let original = try systemImage(film), path = try s.path("FilmCraft"), photoPath = try s.path("PhotoCraft")
+            // As a version up to 1.36.1 applied it.
+            s.store.sizesArtwork = false
+            try s.apply(tealPack)
+            let before = eventually { iconShape(film).map { $0.width > 0.86 } == true } && record(s.state, path)?["sized"] == nil
+            // The user pasted another icon over one of them since.
+            guard let other = NSImage(contentsOf: orange), setFinderIcon(other, photo.path) else { throw Problem("could not paste an icon") }
+            let pasted = try forkBytes(photo)
+            s.store.sizesArtwork = true
+            let after = try s.store.reconcile(s.apps(), appliedPack: tealPack.id, defaultPaths: [], appliedArt: nil)
+            try check(
+                before && after.resized.map(\.url.path) == [path] && after.restored.isEmpty && after.errors.isEmpty
+                    && after.yielded == [photoPath] && record(s.state, path)?["sized"] as? Bool == true
+                    && eventually { systemSized(iconShape(film)) },
+                "an icon an earlier version applied too large goes on again at the system's size (\(String(describing: iconShape(film))))")
+            let later = try s.store.reconcile(s.apps(), appliedPack: tealPack.id, defaultPaths: [], appliedArt: nil)
+            try check(
+                later.resized.isEmpty && later.yielded.isEmpty && later.errors.isEmpty && (try forkBytes(photo)) == pasted,
+                "that happens once, and an icon of the user's own stays as it is")
+            try s.apply(.defaults, restore: true, only: "FilmCraft")
+            try check(clean(film) && eventually { try distance(systemImage(film), original) < 0.01 }, "Restore still brings back the original icon after that")
+            try s.apply(orangePack, only: "FilmCraft")
+            try check(eventually { systemSized(iconShape(film)) }, "Apply puts artwork on at the system's icon size")
+        }
+        try scenario("declined icon size") {
+            let s = try scene(root, "0-sizes-declined")
+            let film = try fixtureApp(s.all, "FilmCraft", id: "local.bettericon.size.film2", icon: icon)
+            let path = try s.path("FilmCraft")
+            s.store.sizesArtwork = false
+            try s.apply(tealPack)
+            let was = try forkBytes(film)
+            s.store.sizesArtwork = true
+            s.store.writeIcon = { _, _ in false }
+            let refused = try s.store.reconcile(s.apps(), appliedPack: tealPack.id, defaultPaths: [], appliedArt: nil)
+            s.store.writeIcon = { setFinderIcon($0, $1) }
+            try check(
+                refused.resized.isEmpty && refused.errors.isEmpty && refused.failed.isEmpty && refused.declined[path] != nil
+                    && (try forkBytes(film)) == was,
+                "when macOS refuses the new size the app keeps its icon, and BetterIcon reports the refusal")
+        }
         try scenario("update") {
             let s = try scene(root, "1-update")
             let film = try fixtureApp(s.all, "FilmCraft", id: "local.bettericon.keep.film1", icon: icon)
@@ -1502,7 +1591,10 @@ import WebKit
             let s = try scene(root, "9-older")
             let film = try fixtureApp(s.all, "FilmCraft", id: "local.bettericon.keep.film9", icon: icon)
             _ = try fixtureApp(s.user, "PhotoCraft", id: "local.bettericon.keep.photo9", icon: icon)
+            // The versions that wrote such records drew artwork to the edge of the icon.
+            s.store.sizesArtwork = false
             try s.apply(tealPack)
+            s.store.sizesArtwork = true
             let apps = s.apps()
             let filmPath = try s.path("FilmCraft"), photoPath = try s.path("PhotoCraft")
             for app in apps { try strip(s.state, app.url.path) }
@@ -1521,6 +1613,12 @@ import WebKit
             try check(
                 kept.restored.map(\.url.path) == [filmPath] && !clean(film) && record(s.state, filmPath)?["art"] as? String == tealHash,
                 "an app with a record from before this version gets its icon back after an update")
+            let next = try s.store.reconcile(apps, appliedPack: tealPack.id, defaultPaths: [], appliedArt: tealArt)
+            try check(
+                next.resized.map(\.url.path) == [photoPath] && next.restored.isEmpty && next.errors.isEmpty
+                    && record(s.state, photoPath)?["art"] as? String == tealHash
+                    && eventually { systemSized(iconShape(URL(fileURLWithPath: photoPath))) && systemSized(iconShape(film)) },
+                "an icon with such a record is put on at the system's icon size at the next look")
         }
         try scenario("refused") {
             let s = try scene(root, "11-refused")

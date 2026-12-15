@@ -1180,7 +1180,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         // Copies that got their icon, or keep another icon from now on, leave the standing note. Copies that macOS
         // refused, or that could not get their icon, join it.
         for path in result.restored.map(\.url.path) + result.finished.map(\.url.path) + result.adopted.map(\.url.path)
-            + original + result.yielded
+            + result.resized.map(\.url.path) + original + result.yielded
         {
             outstanding[path] = nil
         }
@@ -1211,6 +1211,10 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         if !result.finished.isEmpty {
             let done = list(result.finished.map(\.url.path))
             lines.append("Finished applying your \(done.one ? "icon" : "icons") to \(done.text).")
+        }
+        if !result.resized.isEmpty {
+            let done = list(result.resized.map(\.url.path))
+            lines.append("Made your \(done.one ? "icon" : "icons") for \(done.text) the same size as the other app icons on this Mac.")
         }
         if news && !recentlyAdopted.isEmpty {
             // New apps in a location the last Apply covered get the applied pack.

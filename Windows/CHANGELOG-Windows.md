@@ -1,5 +1,10 @@
 # Windows installer changelog
 
+## 1.36.2 - 2026-12-15
+
+- **On the Mac, icons are the size of the other app icons.** macOS leaves a margin around every app icon, and BetterIcon put artwork on without it, so its icons looked up to a quarter larger than the rest in Spotlight, the Dock and Finder. Artwork now takes the system's size, in the middle of the icon. Icons that are already applied are put on again at that size when the new version starts. Windows and Linux icons stay as they are: the ArtCraft apps' own icons fill the whole icon there, as the packs do.
+- **The Windows window has a shadow**, like the one on the Mac. It follows **Show shadows under windows** in Windows' performance options, and stays off in high contrast.
+
 ## 1.36.1 - 2026-12-15
 
 - **The window's round corners are smooth.** They used to show jagged steps. Their edges now blend into whatever is behind the window, as on the Mac and Linux. The shape and size are the same.

@@ -229,6 +229,9 @@ private struct IconRecord: Codable {
     /// for its original icon and the Restore could not happen. Its icon is never put back by itself, now or after an
     /// update.
     var gaveWay: String?
+    /// Whether the artwork was put on at the size of the system's app icons. Versions up to 1.36.1 drew it to the edge of
+    /// the icon, and their records do not have this.
+    var sized: Bool?
     /// What the pending change does: apply, reapply (after an update) or restore.
     var intent: String?
 }
@@ -263,6 +266,8 @@ struct Reconciled {
     var failed = [String: String]()
     /// Those of `declined` and `failed` whose change was an Apply that never reached the app, not an update.
     var applying = Set<String>()
+    /// Apps whose icon an earlier version had drawn larger than the system's app icons, now at their size.
+    var resized = [AppEntry]()
     /// New apps that got the applied pack by themselves.
     var adopted = [AppEntry]()
     /// New apps that keep their own icon from now on: they arrived with a custom icon BetterIcon did not set, or they are
@@ -348,6 +353,9 @@ final class AppIcons {
     /// Writes an icon on the app itself. The checks replace it to stand in for macOS refusing the change, as
     /// it does when BetterIcon is not allowed under App Management.
     var writeIcon: (NSImage?, String) -> Bool = { setFinderIcon($0, $1) }
+    /// Whether artwork goes on apps at the size of the system's app icons. The checks turn it off to stand in for a
+    /// version up to 1.36.1.
+    var sizesArtwork = true
     init(_ root: URL) { self.root = root }
     private var lockURL: URL { root.appendingPathComponent("operations.lock") }
     private func key(_ app: AppEntry) -> String { digest(Data(app.url.path.utf8)) }
@@ -641,8 +649,10 @@ final class AppIcons {
         return IconRecord(
             identity: identity, original: snapshot.signature, current: snapshot.signature, preview: preview)
     }
-    private func stagedIcon(_ data: Data, before: FinderIcon, app: AppEntry) throws -> (NSImage, FinderIcon) {
-        guard let source = NSImage(data: data), let image = try NSImage(data: Artwork.png(source, pixels: 1024))
+    /// The icon macOS makes of an image, as it is or, with `sized`, as large as the system's app icons.
+    private func stagedIcon(_ data: Data, before: FinderIcon, app: AppEntry, sized: Bool = false) throws -> (NSImage, FinderIcon) {
+        guard let source = NSImage(data: data),
+            let image = try NSImage(data: Artwork.png(source, pixels: 1024, fill: sized ? Artwork.appIconFill : nil))
         else { throw Problem("Could not render the chosen artwork.") }
         let stage = fm.temporaryDirectory.appendingPathComponent("BetterIcon-" + UUID().uuidString)
         if app.isDocument {
@@ -752,7 +762,7 @@ final class AppIcons {
                     guard let art = row.art else { throw Problem("Missing reviewed artwork.") }
                     let data = try Artwork.load(art)
                     guard digest(data) == row.artHash else { throw Problem("Artwork changed after review.") }
-                    (image, desired) = try stagedIcon(data, before: before, app: app)
+                    (image, desired) = try stagedIcon(data, before: before, app: app, sized: sizesArtwork && !app.isDocument)
                     // The app keeps this artwork after an update, whatever happens to the pack.
                     if !app.isDocument { _ = try keepArtwork(data, ext: art.pathExtension) }
                 }
@@ -768,6 +778,7 @@ final class AppIcons {
                     if !plan.restore {
                         // Recorded with the prepared write, so a change macOS refuses can be tried again later.
                         rec.art = row.artHash
+                        rec.sized = sizesArtwork ? true : nil
                         // An icon applied on purpose is BetterIcon's to keep up again.
                         rec.gaveWay = nil
                     }
@@ -847,12 +858,19 @@ final class AppIcons {
         case settle(String, String)
         /// An update replaced the app: put this artwork on the new copy.
         case reapply(URL)
+        /// An earlier version drew this artwork larger than the system's app icons: put it on again at their size.
+        case resize(URL)
         /// A change BetterIcon prepared never reached the app, or was cut short: finish it with this artwork.
         case finish(URL)
     }
     private static let lostArtwork = "Its artwork is no longer on this Mac. Apply icons to give it one again."
     private func incomplete(_ rec: IconRecord, _ app: AppEntry) -> Bool {
         rec.path != app.url.path || rec.bundleID == nil || rec.version == nil
+    }
+    /// What an app that carries BetterIcon's icon, with a record that is up to date, still needs.
+    private func settled(_ rec: IconRecord) -> Need {
+        guard sizesArtwork, rec.sized != true, rec.gaveWay == nil, let art = rec.art.flatMap(keptArtwork) else { return .none }
+        return .resize(art)
     }
     private func need(_ app: AppEntry, _ rec: IconRecord, appliedArt: [String: String]?, refused: Set<String>) -> Need {
         let id: String
@@ -864,7 +882,7 @@ final class AppIcons {
         if !app.isAlias, id == rec.identity, rec.pending == nil, let seen = rec.iconFile, hasCustomIcon(app),
             iconFileStamp(app) == seen
         {
-            if !incomplete(rec, app) { return .none }
+            if !incomplete(rec, app) { return settled(rec) }
             // A record that names no artwork reads the icon below, so the artwork the copy carries can be kept.
             if rec.art != nil || rec.gaveWay != nil { return .complete(id, nil) }
         }
@@ -893,7 +911,7 @@ final class AppIcons {
             if incomplete(rec, app) || ours && rec.iconFile != iconFileStamp(app) {
                 return .complete(id, ours ? snapshot : nil)
             }
-            return .none
+            return ours ? settled(rec) : .none
         case .moved: return .complete(id, snapshot)
         case .changed:
             // Another icon is in place, chosen by the user or another tool. BetterIcon gives way, and keeps doing so
@@ -957,6 +975,8 @@ final class AppIcons {
     ///   an app restored on its own. The record is dropped, unless it backs up a custom icon from before BetterIcon;
     /// - another custom icon in place: left alone, and BetterIcon gives way after later updates too;
     /// - a change BetterIcon prepared that never arrived or was cut short: finished, or recorded as done;
+    /// - its icon drawn larger than the system's app icons by an earlier version: put on again at their size, and reported
+    ///   in `resized`;
     /// - missing, unreadable or being updated: reported in `waiting`.
     /// With `adopt`, a new app that BetterIcon holds no record of gets the applied pack's artwork the way Apply gives
     /// it, with a backup of its own icon and a record, so Restore works on it. It is reported in `adopted`. Only an app
@@ -1067,6 +1087,14 @@ final class AppIcons {
                     reapply(app, art, intent: .reapply, into: &result)
                 case .finish(let art):
                     reapply(app, art, intent: .apply, into: &result)
+                case .resize(let art):
+                    // The app has its icon already. Only a refusal by macOS is reported, which also keeps the next
+                    // passes from asking again; anything else is tried again later without a word.
+                    var done = Reconciled()
+                    reapply(app, art, intent: .reapply, into: &done)
+                    result.resized += done.restored
+                    result.waiting += done.waiting
+                    result.declined.merge(done.declined) { first, _ in first }
                 }
             }
             for (app, art) in newcomers {

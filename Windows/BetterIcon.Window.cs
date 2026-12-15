@@ -460,7 +460,13 @@ namespace BetterIcon.Tray
             if (previous != null) previous.Dispose();
             SmoothCorners();
         }
-        void SmoothCorners() { if (roundedWindowReady && IsHandleCreated && !IsDisposed && !Disposing) corners.Follow(CornerRadius, WindowState == FormWindowState.Normal); }
+        bool SystemColorsOnly { get { return appearancePalette == null ? SystemInformation.HighContrast : appearancePalette.HighContrast; } }
+        // Windows draws no shadow for a window with a region. "Show shadows under windows" in its settings decides about this one too.
+        void SmoothCorners()
+        {
+            if (roundedWindowReady && IsHandleCreated && !IsDisposed && !Disposing)
+                corners.Follow(CornerRadius, WindowState == FormWindowState.Normal, SystemInformation.IsDropShadowEnabled && !SystemColorsOnly);
+        }
         protected override void OnBackColorChanged(EventArgs e) { base.OnBackColorChanged(e); SmoothCorners(); }
         protected override void OnSizeChanged(EventArgs e) { base.OnSizeChanged(e); UpdateWindowOutline(); }
         protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); outlinedSize = Size.Empty; UpdateWindowOutline(); }
@@ -498,7 +504,7 @@ namespace BetterIcon.Tray
             if (message.Msg == 0x0084 && WindowState == FormWindowState.Normal) {
                 message.Result = new IntPtr(ResizeHitTest(HitTestPoint(message.LParam))); return;
             }
-            if (WindowState == FormWindowState.Normal && !(appearancePalette == null ? SystemInformation.HighContrast : appearancePalette.HighContrast)) {
+            if (WindowState == FormWindowState.Normal && !SystemColorsOnly) {
                 // WS_THICKFRAME keeps native edge resizing, but Windows can still
                 // paint its frame during activation/redraw even with no client inset.
                 // The popup paints the entire surface; retain the system frame only
@@ -561,11 +567,12 @@ namespace BetterIcon.Tray
         }
     }
 
-    // The popup's round corners. Windows cuts a window along a region, which takes or leaves whole pixels, so a curve comes
-    // out as steps; the corners it rounds smoothly itself are 8 pixels, not 32. So the window's region keeps only the
-    // pixels that lie wholly within the curve. The pixels the curve crosses are drawn by four small windows, one for each
-    // corner, which Windows blends with whatever is behind them. They belong to the popup, so they stay just above it and
-    // under its dialogs, and they take neither clicks nor the focus.
+    // The popup's round corners and its shadow. Windows cuts a window along a region, which takes or leaves whole pixels, so
+    // a curve comes out as steps; the corners it rounds smoothly itself are 8 pixels, not 32. So the window's region keeps
+    // only the pixels that lie wholly within the curve. The pixels the curve crosses are drawn by four small windows, one for
+    // each corner, which Windows blends with whatever is behind them. The shadow around the window, which Windows leaves out
+    // for a window with a region, is drawn by the same four and by four more along the sides. They belong to the popup, so
+    // they stay just above it and under its dialogs, and they take neither clicks nor the focus.
     public sealed class WindowCorners : IDisposable
     {
         [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left, Top, Right, Bottom; }
@@ -576,16 +583,17 @@ namespace BetterIcon.Tray
         [DllImport("user32.dll")] static extern IntPtr BeginDeferWindowPos(int count);
         [DllImport("user32.dll")] static extern IntPtr DeferWindowPos(IntPtr batch, IntPtr window, IntPtr after, int x, int y, int width, int height, int flags);
         [DllImport("user32.dll")] static extern bool EndDeferWindowPos(IntPtr batch);
-        [DllImport("user32.dll")] static extern bool UpdateLayeredWindow(IntPtr window, IntPtr screen, IntPtr position, ref Size size, IntPtr source, ref Point origin, int key, ref Blend blend, int flags);
+        [DllImport("user32.dll")] static extern bool UpdateLayeredWindow(IntPtr window, IntPtr screen, ref Point position, ref Size size, IntPtr source, ref Point origin, int key, ref Blend blend, int flags);
         [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr device);
         [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr device);
         [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr device, IntPtr item);
         [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr item);
 
         readonly Form owner;
-        // Top left, top right, bottom left, bottom right: bit 0 is right, bit 1 is bottom.
-        readonly Edge[] edges = { new Edge(), new Edge(), new Edge(), new Edge() };
-        bool shown, disposed; Rectangle placed; int drawnRadius; Color drawnColor;
+        // The corners: top left, top right, bottom left, bottom right. Then the shadow between them: left, right, top, bottom.
+        readonly Edge[] edges = { new Edge(), new Edge(), new Edge(), new Edge(), new Edge(), new Edge(), new Edge(), new Edge() };
+        readonly Size[] drawn = new Size[8];
+        bool shown, disposed; Rectangle placed; int drawnRadius; Color drawnColor; Shadow drawnShadow;
         public WindowCorners(Form owner) { this.owner = owner; }
 
         static byte[] coverage; static int coverageRadius = -1;
@@ -624,26 +632,85 @@ namespace BetterIcon.Tray
                 return new Region(path);
             }
         }
-        // The pixels the curve crosses in one corner, as opaque as it covers them. The window itself has the rest.
-        public static Bitmap Draw(int radius, int corner, Color color)
+        // A shadow like the Mac's: black, reaching 56 pixels out from the window's shape at 100% scaling, 16 pixels lower.
+        public sealed class Shadow
+        {
+            const double Strength = 0.4;
+            public static readonly Shadow None = new Shadow();
+            static Shadow last = None;
+            public readonly int Reach, Drop;
+            readonly int radius, size; readonly byte[] alpha;
+            Shadow() { }
+            Shadow(int radius, int reach, int drop)
+            {
+                Reach = reach; Drop = drop; this.radius = radius; size = radius + reach * 2; alpha = new byte[size * size];
+                // A Gaussian blur of one corner and the sides beside it, out to where neither changes any more. A square
+                // corner's blur is the one across times the one down; what the curve cuts off is blurred and taken away.
+                double spread = reach / 2.8, sum = 0;
+                double[] weight = new double[reach * 2 + 1], side = new double[size], cut = new double[radius * size];
+                for (int i = 0; i < weight.Length; i++) sum += weight[i] = Math.Exp(-(i - reach) * (i - reach) / (2 * spread * spread));
+                for (int i = 0; i < weight.Length; i++) weight[i] /= sum;
+                for (int i = 0; i < size; i++) side[i] = (i == 0 ? 0 : side[i - 1]) + (i < weight.Length ? weight[i] : 0);
+                byte[] covered = Coverage(radius);
+                for (int y = 0; y < radius; y++) for (int x = 0; x < radius; x++) {
+                    double missing = 1 - covered[y * radius + x] / 255.0;
+                    if (missing > 0) for (int i = 0; i < weight.Length; i++) cut[y * size + x + i] += missing * weight[i];
+                }
+                for (int down = 0; down < size; down++) for (int across = 0; across < size; across++) {
+                    double part = side[across] * side[down];
+                    for (int y = Math.Max(0, down - reach * 2); y < radius && y <= down; y++) part -= cut[y * size + across] * weight[down - y];
+                    alpha[down * size + across] = (byte)Math.Round(255 * Strength * Math.Max(0, part));
+                }
+            }
+            // The same one while the window's corners and the scaling stay as they are.
+            public static Shadow For(int radius, int dpi)
+            {
+                int reach = (int)Math.Round(56 * dpi / 96.0), drop = (int)Math.Round(16 * dpi / 96.0);
+                if (last.radius != radius || last.Reach != reach) last = new Shadow(radius, reach, drop);
+                return last;
+            }
+            // How dark it is this far into its shape from the nearest side and from the nearest of top and bottom.
+            public int At(int across, int down)
+            {
+                across = Math.Min(across + Reach, size - 1); down = Math.Min(down + Reach, size - 1);
+                return alpha == null || across < 0 || down < 0 ? 0 : alpha[down * size + across];
+            }
+        }
+        // Where each of the eight lies around a window. Without a shadow the corners are the curve's own and the sides are empty.
+        public static Rectangle Place(int edge, Rectangle window, int radius, Shadow shadow)
+        {
+            int corner = radius + shadow.Reach * 2;
+            Rectangle outer = new Rectangle(window.Left - shadow.Reach, window.Top - shadow.Reach + shadow.Drop, window.Width + shadow.Reach * 2, window.Height + shadow.Reach * 2);
+            if (edge < 4) return new Rectangle((edge & 1) == 0 ? outer.Left : outer.Right - corner, (edge & 2) == 0 ? outer.Top : outer.Bottom - corner, corner, corner);
+            if (edge < 6) return new Rectangle(edge == 4 ? outer.Left : window.Right, outer.Top + corner, shadow.Reach, outer.Height - corner * 2);
+            return edge == 6 ? Rectangle.FromLTRB(outer.Left + corner, outer.Top, outer.Right - corner, window.Top)
+                : Rectangle.FromLTRB(outer.Left + corner, window.Bottom, outer.Right - corner, outer.Bottom);
+        }
+        // What one of them shows: the pixels the curve crosses, as opaque as it covers them, over the shadow. The pixels
+        // wholly within the curve are the window's own and stay clear.
+        public static Bitmap Draw(int edge, Size window, int radius, Color color, Shadow shadow)
         {
             byte[] covered = Coverage(radius);
-            int[] pixels = new int[radius * radius];
-            for (int y = 0; y < radius; y++) for (int x = 0; x < radius; x++) {
-                int alpha = covered[y * radius + x];
-                if (alpha == 0 || alpha == 255) continue;
-                int column = (corner & 1) == 0 ? x : radius - 1 - x, row = (corner & 2) == 0 ? y : radius - 1 - y;
-                pixels[row * radius + column] = alpha << 24 | (color.R * alpha + 127) / 255 << 16 | (color.G * alpha + 127) / 255 << 8 | (color.B * alpha + 127) / 255;
+            Rectangle area = Place(edge, new Rectangle(Point.Empty, window), radius, shadow);
+            int[] pixels = new int[area.Width * area.Height];
+            for (int row = 0; row < area.Height; row++) for (int column = 0; column < area.Width; column++) {
+                int left = area.Left + column, top = area.Top + row;
+                int x = Math.Min(left, window.Width - 1 - left), y = Math.Min(top, window.Height - 1 - top);
+                int own = x < 0 || y < 0 ? 0 : x < radius && y < radius ? covered[y * radius + x] : 255;
+                if (own == 255) continue;
+                int dark = shadow.At(x, Math.Min(top - shadow.Drop, window.Height - 1 + shadow.Drop - top));
+                int alpha = own + (dark * (255 - own) + 127) / 255;
+                pixels[row * area.Width + column] = alpha << 24 | (color.R * own + 127) / 255 << 16 | (color.G * own + 127) / 255 << 8 | (color.B * own + 127) / 255;
             }
-            Bitmap bitmap = new Bitmap(radius, radius, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
-            System.Drawing.Imaging.BitmapData data = bitmap.LockBits(new Rectangle(0, 0, radius, radius), System.Drawing.Imaging.ImageLockMode.WriteOnly, bitmap.PixelFormat);
+            Bitmap bitmap = new Bitmap(area.Width, area.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            System.Drawing.Imaging.BitmapData data = bitmap.LockBits(new Rectangle(Point.Empty, area.Size), System.Drawing.Imaging.ImageLockMode.WriteOnly, bitmap.PixelFormat);
             try { Marshal.Copy(pixels, 0, data.Scan0, pixels.Length); } // Four bytes a pixel: the rows have no gaps.
             finally { bitmap.UnlockBits(data); }
             return bitmap;
         }
 
-        // Puts the corners where the window is now, in its color, or hides them with it.
-        public void Follow(int radius, bool round)
+        // Puts the corners and the shadow where the window is now, in its color, or hides them with it.
+        public void Follow(int radius, bool round, bool shade)
         {
             if (disposed || !owner.IsHandleCreated) return;
             // Made with the window, before any dialog: a window that comes later lies above them.
@@ -653,31 +720,40 @@ namespace BetterIcon.Tray
                 if (shown) foreach (Edge edge in edges) ShowWindow(edge.Handle, 0);
                 shown = false; return;
             }
-            Color color = owner.BackColor;
-            if (drawnRadius != radius || drawnColor != color) {
-                for (int corner = 0; corner < edges.Length; corner++) Paint(edges[corner].Handle, radius, corner, color);
-                drawnRadius = radius; drawnColor = color; shown = false;
-            }
             Rectangle at = Rectangle.FromLTRB(area.Left, area.Top, area.Right, area.Bottom);
+            Shadow shadow = shade ? Shadow.For(radius, owner.DeviceDpi) : Shadow.None;
+            // Opposite corners of a smaller window would meet. The popup never gets that small.
+            if (Math.Min(at.Width, at.Height) < (radius + shadow.Reach) * 2) shadow = Shadow.None;
+            Color color = owner.BackColor;
+            if (drawnRadius != radius || drawnColor != color || drawnShadow != shadow) {
+                Array.Clear(drawn, 0, drawn.Length);
+                drawnRadius = radius; drawnColor = color; drawnShadow = shadow; shown = false;
+            }
             if (shown && at == placed) return;
-            // All four in one step, so that none is seen apart from the others.
+            // All in one step, so that none is seen apart from the others.
             IntPtr batch = BeginDeferWindowPos(edges.Length);
-            for (int corner = 0; corner < edges.Length && batch != IntPtr.Zero; corner++)
-                batch = DeferWindowPos(batch, edges[corner].Handle, IntPtr.Zero, (corner & 1) == 0 ? at.Left : at.Right - radius, (corner & 2) == 0 ? at.Top : at.Bottom - radius,
-                    0, 0, 0x0001 | 0x0004 | 0x0010 | 0x0040 | 0x0200); // NOSIZE, NOZORDER, NOACTIVATE, SHOWWINDOW, NOOWNERZORDER
+            for (int edge = 0; edge < edges.Length; edge++) {
+                Rectangle place = Place(edge, at, radius, shadow);
+                bool empty = place.Width < 1 || place.Height < 1;
+                // A corner always looks the same. A side changes with the window's size.
+                if (!empty && drawn[edge] != place.Size) {
+                    using (Bitmap picture = Draw(edge, at.Size, radius, color, shadow)) Paint(edges[edge].Handle, picture, place.Location);
+                    drawn[edge] = place.Size;
+                }
+                if (batch != IntPtr.Zero) batch = DeferWindowPos(batch, edges[edge].Handle, IntPtr.Zero, place.X, place.Y, 0, 0,
+                    0x0001 | 0x0004 | 0x0010 | 0x0200 | (empty ? 0x0080 : 0x0040)); // NOSIZE, NOZORDER, NOACTIVATE, NOOWNERZORDER, HIDEWINDOW or SHOWWINDOW
+            }
             shown = batch != IntPtr.Zero && EndDeferWindowPos(batch); placed = at;
         }
-        static void Paint(IntPtr window, int radius, int corner, Color color)
+        static void Paint(IntPtr window, Bitmap picture, Point place)
         {
-            using (Bitmap picture = Draw(radius, corner, color)) {
-                IntPtr bitmap = picture.GetHbitmap(Color.FromArgb(0)), device = CreateCompatibleDC(IntPtr.Zero), before = SelectObject(device, bitmap);
-                try {
-                    Size size = picture.Size; Point origin = Point.Empty;
-                    Blend blend = new Blend { Alpha = 255, Format = 1 }; // AC_SRC_OVER, AC_SRC_ALPHA
-                    UpdateLayeredWindow(window, IntPtr.Zero, IntPtr.Zero, ref size, device, ref origin, 0, ref blend, 2); // ULW_ALPHA
-                }
-                finally { SelectObject(device, before); DeleteDC(device); DeleteObject(bitmap); }
+            IntPtr bitmap = picture.GetHbitmap(Color.FromArgb(0)), device = CreateCompatibleDC(IntPtr.Zero), before = SelectObject(device, bitmap);
+            try {
+                Size size = picture.Size; Point origin = Point.Empty;
+                Blend blend = new Blend { Alpha = 255, Format = 1 }; // AC_SRC_OVER, AC_SRC_ALPHA
+                UpdateLayeredWindow(window, IntPtr.Zero, ref place, ref size, device, ref origin, 0, ref blend, 2); // ULW_ALPHA
             }
+            finally { SelectObject(device, before); DeleteDC(device); DeleteObject(bitmap); }
         }
         public void Dispose() { disposed = true; foreach (Edge edge in edges) edge.DestroyHandle(); }
 

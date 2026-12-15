@@ -1,5 +1,21 @@
 # Windows validation
 
+## 1.36.2: the window's shadow, and icon sizes - 2026-12-15
+
+**The shadow.** Windows draws none for a window with a region, so `WindowCorners` draws it. The four corner windows grew to hold the shadow around their corner, and four more lie along the sides. `WindowCorners.Shadow` is a Gaussian blur of the window's shape: black at 40%, reaching 56 pixels at 100% scaling and 16 pixels lower than the window, the known extent of a Mac window's shadow. It grows with the display scaling. The window's own pixels stay clear, and the pixels the curve crosses lie over the shadow. It is left out when **Show shadows under windows** is off, in high contrast, and for a window too small for its corners to stay apart.
+
+**Checks.** `CheckSmoothCorners` in `Test-TrayUI.cs` has four new ones: the eight pictures together against a plain blur of the whole shape at 96 and 144 dpi, with no gap and no overlap; leaving the shadow out; a window too small for it; high contrast. The earlier ones now look at all eight windows. A probe showed a plain window with the shadow on the real desktop over two backdrops and read it back: at most 1 of 255 from the intended shadow, before and after a move and a resize, and nothing left behind when it hid. A resize takes about 4 ms. Not checked: the popup itself on the screen, and a second monitor with another scaling.
+
+**Icon sizes, reported for the Mac.** Measured as the longer side of what shows of an icon, as a share of its canvas:
+
+| | System's app icons | ArtCraft's own icons | App packs |
+|---|---|---|---|
+| macOS | 0.805, every one | 0.805 | 0.774 to 1.000 |
+| Windows | no common size, half of them 0.91 to 1.00 | 0.855 to 1.000 | the same |
+| Linux (Yaru) | 0.875 | 0.854 to 1.000 | the same |
+
+On Windows and Linux BetterIcon puts artwork on as it is drawn, and it matches the icons it replaces. On the Mac those have the system's margin and the artwork did not get one. `Artwork.png(fill:)` now gives it one for apps. All 851 app images of the packs come out between 0.803 and 0.806 there, centered to 0.001. File type icons stay as drawn: most fill 0.83 to 0.94 of the height, and the Mac's own document icons 0.857 to 0.925.
+
 ## 1.36.1: smooth round corners - 2026-12-15
 
 **What was wrong.** The window's outline was a window region. A region takes or leaves whole pixels, so the 32-pixel curve came out as steps. The corners Windows rounds smoothly by itself are 8 pixels, and it leaves a window with a region alone.
