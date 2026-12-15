@@ -153,8 +153,55 @@ enum Artwork {
                 p?[kCGImagePropertyPixelHeight as String] as? Int ?? 0)
         }.max() ?? 0
     }
-    static func png(_ image: NSImage, pixels: Int) throws -> Data {
+    /// How much of its canvas the longer side of an app icon's shape fills on macOS: 824 of 1024 points, for every icon the
+    /// system draws. Artwork made for other systems runs to the edge, and looks larger than the icons around it.
+    static let appIconFill: CGFloat = 824.0 / 1024
+    /// Artwork far smaller than its canvas is meant to be small. It grows by this much at most.
+    static let mostGrowth: CGFloat = 1.25
+    /// The box around what shows of an image, the pixels at least half opaque, when it is drawn whole on a square canvas
+    /// whose sides are 1, from the bottom left. A soft shadow or glow does not count. Nil when nothing shows.
+    static func shape(_ image: NSImage) -> NSRect? {
+        let size = 1024
+        guard let bitmap = try? drawn(image, size: size, in: whole(image, size)), let pixels = bitmap.bitmapData else { return nil }
+        var left = size, right = -1, top = size, bottom = -1
+        for y in 0..<size {
+            let row = pixels + y * bitmap.bytesPerRow
+            guard let first = (0..<size).first(where: { row[$0 * 4 + 3] >= 128 }),
+                let last = (0..<size).last(where: { row[$0 * 4 + 3] >= 128 })
+            else { continue }
+            (left, right) = (min(left, first), max(right, last))
+            (top, bottom) = (min(top, y), y)
+        }
+        guard right >= left else { return nil }
+        let unit = CGFloat(size)
+        return NSRect(
+            x: CGFloat(left) / unit, y: CGFloat(size - 1 - bottom) / unit, width: CGFloat(right - left + 1) / unit,
+            height: CGFloat(bottom - top + 1) / unit)
+    }
+    /// The image as large as a square canvas takes it, in the middle.
+    private static func whole(_ image: NSImage, _ size: Int) -> NSRect {
+        let side = CGFloat(size), scale = min(side / image.size.width, side / image.size.height)
+        let w = image.size.width * scale, h = image.size.height * scale
+        return NSRect(x: (side - w) / 2, y: (side - h) / 2, width: w, height: h)
+    }
+    /// A square PNG of the image, drawn whole. With `fill`, what shows of it is moved to the middle and sized so that its
+    /// longer side fills that share of the canvas.
+    static func png(_ image: NSImage, pixels: Int, fill: CGFloat? = nil) throws -> Data {
         let size = min(4096, max(16, pixels))
+        guard image.size.width > 0, image.size.height > 0 else { throw Problem("Could not render artwork.") }
+        var frame = whole(image, size)
+        if let fill, let shape = shape(image) {
+            let side = CGFloat(size), scale = min(fill / max(shape.width, shape.height), mostGrowth)
+            frame = NSRect(
+                x: side / 2 + (frame.minX - shape.midX * side) * scale, y: side / 2 + (frame.minY - shape.midY * side) * scale,
+                width: frame.width * scale, height: frame.height * scale)
+        }
+        guard let data = try drawn(image, size: size, in: frame).representation(using: .png, properties: [:]) else {
+            throw Problem("Could not encode artwork.")
+        }
+        return data
+    }
+    private static func drawn(_ image: NSImage, size: Int, in frame: NSRect) throws -> NSBitmapImageRep {
         guard image.size.width > 0, image.size.height > 0,
             let bitmap = NSBitmapImageRep(
                 bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size, bitsPerSample: 8,
@@ -162,22 +209,14 @@ enum Artwork {
                 bitsPerPixel: 0),
             let ctx = NSGraphicsContext(bitmapImageRep: bitmap)
         else { throw Problem("Could not render artwork.") }
-        let scale = min(CGFloat(size) / image.size.width, CGFloat(size) / image.size.height)
-        let w = image.size.width * scale
-        let h = image.size.height * scale
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = ctx
         NSColor.clear.setFill()
         NSRect(x: 0, y: 0, width: size, height: size).fill(using: .copy)
         ctx.imageInterpolation = .high
-        image.draw(
-            in: NSRect(x: (CGFloat(size) - w) / 2, y: (CGFloat(size) - h) / 2, width: w, height: h),
-            from: .zero, operation: .sourceOver, fraction: 1)
+        image.draw(in: frame, from: .zero, operation: .sourceOver, fraction: 1)
         NSGraphicsContext.restoreGraphicsState()
-        guard let data = bitmap.representation(using: .png, properties: [:]) else {
-            throw Problem("Could not encode artwork.")
-        }
-        return data
+        return bitmap
     }
 }
 

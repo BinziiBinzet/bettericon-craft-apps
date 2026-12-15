@@ -449,7 +449,7 @@ static class TrayTests
         IntPtr region = CreateRectRgn(0, 0, 0, 0);
         try {
             if (GetWindowRgn(form.Handle, region) == 0) return "no region";
-            for (int corner = 0; corner < 4; corner++) using (Bitmap edge = WindowCorners.Draw(radius, corner, color))
+            for (int corner = 0; corner < 4; corner++) using (Bitmap edge = WindowCorners.Draw(corner, form.Size, radius, color, WindowCorners.Shadow.None))
                 for (int y = 0; y < radius; y++) for (int x = 0; x < radius; x++) {
                     int alpha = covered[y * radius + x], column = (corner & 1) == 0 ? x : radius - 1 - x, row = (corner & 2) == 0 ? y : radius - 1 - y;
                     bool own = PtInRegion(region, (corner & 1) == 0 ? x : form.Width - 1 - x, (corner & 2) == 0 ? y : form.Height - 1 - y);
@@ -471,15 +471,50 @@ static class TrayTests
         }, IntPtr.Zero);
         return found;
     }
-    static bool CornersPlaced(Form form)
+    static WindowCorners.Shadow SystemShadow(Form form) { return SystemInformation.IsDropShadowEnabled ? WindowCorners.Shadow.For(32, form.DeviceDpi) : WindowCorners.Shadow.None; }
+    // The four corners and the four sides of the shadow that show are where they belong, and no others do.
+    static bool CornersPlaced(Form form, WindowCorners.Shadow shadow)
     {
         NativeRect at;
-        List<Point> places = new List<Point>();
-        foreach (IntPtr window in CornerWindows(form)) {
-            if (!IsWindowVisible(window) || !GetWindowRect(window, out at) || at.Right - at.Left != 32 || at.Bottom - at.Top != 32) return false;
-            places.Add(new Point(at.Left, at.Top));
+        List<Rectangle> places = new List<Rectangle>(), expected = new List<Rectangle>();
+        foreach (IntPtr window in CornerWindows(form))
+            if (IsWindowVisible(window) && GetWindowRect(window, out at)) places.Add(Rectangle.FromLTRB(at.Left, at.Top, at.Right, at.Bottom));
+        for (int edge = 0; edge < 8; edge++) { Rectangle place = WindowCorners.Place(edge, form.Bounds, 32, shadow); if (place.Width > 0 && place.Height > 0) expected.Add(place); }
+        return places.Count == expected.Count && expected.All(places.Contains);
+    }
+    // The eight pictures together against a plain blur of the window's whole shape: how dark each pixel outside it is.
+    static string ShadowProblem(Size window, WindowCorners.Shadow shadow)
+    {
+        const int radius = 32; Color ink = Color.FromArgb(200, 100, 50);
+        byte[] covered = WindowCorners.Coverage(radius);
+        int reach = shadow.Reach, width = window.Width + reach * 2, height = window.Height + reach * 2;
+        Func<int, int, double> shape = (x, y) => {
+            int across = Math.Min(x, window.Width - 1 - x), down = Math.Min(y, window.Height - 1 - y);
+            return across < 0 || down < 0 ? 0 : across < radius && down < radius ? covered[down * radius + across] / 255.0 : 1;
+        };
+        double[] weight = new double[reach * 2 + 1], rows = new double[width * height];
+        for (int i = 0; i < weight.Length; i++) weight[i] = Math.Exp(-Math.Pow((i - reach) / (reach / 2.8), 2) / 2);
+        double sum = weight.Sum();
+        for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) for (int i = 0; i < weight.Length; i++)
+            rows[y * width + x] += weight[i] / sum * shape(x - reach + i - reach, y - reach);
+        bool[] drawn = new bool[width * (height + shadow.Drop)];
+        for (int edge = 0; edge < 8; edge++) {
+            Rectangle place = WindowCorners.Place(edge, new Rectangle(Point.Empty, window), radius, shadow);
+            using (Bitmap picture = WindowCorners.Draw(edge, window, radius, ink, shadow)) for (int row = 0; row < place.Height; row++) for (int column = 0; column < place.Width; column++) {
+                int x = place.X + column, y = place.Y + row, at = (y + reach) * width + x + reach;
+                if (drawn[at]) return "two pictures share " + x + "," + y;
+                drawn[at] = true;
+                double own = shape(x, y), dark = 0;
+                for (int i = 0; i < weight.Length; i++) { int line = y - shadow.Drop + i; if (line >= 0 && line < height) dark += weight[i] / sum * rows[line * width + x + reach]; }
+                double wanted = own == 1 ? 0 : 255 * (own + 0.4 * dark * (1 - own));
+                Color got = picture.GetPixel(column, row);
+                if (Math.Abs(got.A - wanted) > 1.5) return "edge " + edge + " pixel " + x + "," + y + " is " + got.A + ", not " + wanted.ToString("0.0");
+                if (own == 0 && (got.R | got.G | got.B) != 0) return "the shadow at " + x + "," + y + " is " + got;
+            }
         }
-        return places.Count == 4 && new[] { form.Location, new Point(form.Right - 32, form.Top), new Point(form.Left, form.Bottom - 32), new Point(form.Right - 32, form.Bottom - 32) }.All(places.Contains);
+        for (int y = -reach + shadow.Drop; y < window.Height + reach + shadow.Drop; y++) for (int x = -reach; x < window.Width + reach; x++)
+            if (shape(x, y) < 1 && !drawn[(y + reach) * width + x + reach]) return "nothing draws " + x + "," + y;
+        return null;
     }
     static bool CornersHidden(Form form) { return CornerWindows(form).All(window => !IsWindowVisible(window)); }
     static void CheckSmoothCorners(LauncherForm form)
@@ -492,30 +527,36 @@ static class TrayTests
         foreach (Rectangle bounds in new[] { previous, new Rectangle(previous.X + 13, previous.Y + 7, 791, 573), new Rectangle(previous.X + 40, previous.Y + 20, 1100, 800) }) {
             form.Bounds = bounds; Application.DoEvents();
             string problem = CornerPixelProblem(form, form.BackColor);
-            Check(problem == null && CornersPlaced(form), "The window and its four smooth corners share every pixel of the curve at " + bounds + (problem == null ? "" : ": " + problem));
+            Check(problem == null && CornersPlaced(form, SystemShadow(form)), "The window and its four smooth corners share every pixel of the curve at " + bounds + (problem == null ? "" : ": " + problem));
         }
         form.Bounds = previous;
         form.Hide(); bool hidden = CornersHidden(form);
-        form.Show(); bool back = CornersPlaced(form);
+        form.Show(); bool back = CornersPlaced(form, SystemShadow(form));
         form.WindowState = FormWindowState.Minimized; Application.DoEvents(); bool minimized = CornersHidden(form);
         form.WindowState = FormWindowState.Normal; Application.DoEvents();
-        Check(hidden && back && minimized && CornersPlaced(form), "The smooth corners hide, minimize and come back with the window (" + hidden + ", " + back + ", " + minimized + ")");
+        Check(hidden && back && minimized && CornersPlaced(form, SystemShadow(form)), "The smooth corners and the shadow hide, minimize and come back with the window (" + hidden + ", " + back + ", " + minimized + ")");
         using (Form dialog = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(form.Location, new Size(200, 120)) }) {
             dialog.Show(form); Application.DoEvents(); form.Activate(); Application.DoEvents();
             List<IntPtr> below = new List<IntPtr>();
             for (IntPtr window = GetWindow(dialog.Handle, 2); window != IntPtr.Zero; window = GetWindow(window, 2)) below.Add(window);
             int own = below.IndexOf(form.Handle);
-            Check(own > 0 && CornerWindows(form).All(window => below.IndexOf(window) >= 0 && below.IndexOf(window) < own), "The smooth corners lie above the window and under its dialogs");
+            Check(own > 0 && CornerWindows(form).All(window => below.IndexOf(window) >= 0 && below.IndexOf(window) < own), "The smooth corners and the shadow lie above the window and under its dialogs");
         }
         // A window made again, and one that changes color, as with the theme.
-        using (Form plain = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(previous.Location, new Size(200, 140)), BackColor = Color.White })
+        using (Form plain = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(previous.Location, new Size(640, 600)), BackColor = Color.White })
         using (WindowCorners corners = new WindowCorners(plain)) {
             FieldInfo drawn = typeof(WindowCorners).GetField("drawnColor", BindingFlags.Instance | BindingFlags.NonPublic);
-            plain.Show(); corners.Follow(32, true); bool first = CornersPlaced(plain);
-            plain.BackColor = Color.FromArgb(20, 30, 40); corners.Follow(32, true); bool recolored = (Color)drawn.GetValue(corners) == plain.BackColor;
+            WindowCorners.Shadow shadow = WindowCorners.Shadow.For(32, plain.DeviceDpi), none = WindowCorners.Shadow.None;
+            plain.Show(); corners.Follow(32, true, true); bool first = CornersPlaced(plain, shadow);
+            plain.BackColor = Color.FromArgb(20, 30, 40); corners.Follow(32, true, true); bool recolored = (Color)drawn.GetValue(corners) == plain.BackColor;
             typeof(Control).GetMethod("RecreateHandle", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(plain, null);
-            corners.Follow(32, true); bool again = CornersPlaced(plain);
-            corners.Follow(32, false); bool square = CornersHidden(plain);
+            corners.Follow(32, true, true); bool again = CornersPlaced(plain, shadow);
+            corners.Follow(32, false, true); bool square = CornersHidden(plain);
+            corners.Follow(32, true, false); bool off = CornersPlaced(plain, none);
+            corners.Follow(32, true, true); bool on = CornersPlaced(plain, shadow);
+            plain.Size = new Size(500, 64 + shadow.Reach * 2 - 1); corners.Follow(32, true, true); bool small = CornersPlaced(plain, none);
+            plain.Size = new Size(500, 64 + shadow.Reach * 2); corners.Follow(32, true, true); bool enough = CornersPlaced(plain, shadow);
+            Check(off && on && small && enough, "The shadow can be left out, and a window too small for it keeps its corners (" + off + ", " + on + ", " + small + ", " + enough + ")");
             corners.Dispose();
             Check(first && recolored && again && square && CornerWindows(plain).Count == 0, "Smooth corners follow a new color and a window made again, and leave with it (" + first + ", " + recolored + ", " + again + ", " + square + ")");
         }
@@ -529,6 +570,16 @@ static class TrayTests
             colors.Add(color); same &= color == form.BackColor;
         }
         Check(same && colors[0] != colors[1], "The smooth corners take the window's color in each theme");
+        foreach (int dpi in new[] { 96, 144 }) {
+            WindowCorners.Shadow shadow = WindowCorners.Shadow.For(32, dpi);
+            string problem = ShadowProblem(new Size(64 + shadow.Reach * 2 + 37, 64 + shadow.Reach * 2 + 11), shadow);
+            Check(problem == null && shadow.Reach == 56 * dpi / 96 && shadow.Drop == 16 * dpi / 96, "The shadow at " + dpi + " dpi is one even blur of the window's shape, with no gap or overlap" + (problem == null ? "" : ": " + problem));
+        }
+        FieldInfo palette = typeof(LauncherForm).GetField("appearancePalette", BindingFlags.Instance | BindingFlags.NonPublic);
+        object theme = palette.GetValue(form); MethodInfo follow = typeof(LauncherForm).GetMethod("SmoothCorners", BindingFlags.Instance | BindingFlags.NonPublic);
+        palette.SetValue(form, new AppearancePalette { HighContrast = true }); follow.Invoke(form, null); bool plainer = CornersPlaced(form, WindowCorners.Shadow.None);
+        palette.SetValue(form, theme); follow.Invoke(form, null);
+        Check(plainer && CornersPlaced(form, SystemShadow(form)), "High contrast leaves the shadow out (" + plainer + ")");
     }
     static void CheckRoundedWindow(LauncherForm form)
     {

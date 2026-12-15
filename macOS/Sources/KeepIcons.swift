@@ -407,7 +407,7 @@ final class IconKeeper {
         guard
             !result.restored.isEmpty || !result.finished.isEmpty || !result.optedOut.isEmpty
                 || !result.yielded.isEmpty || !result.declined.isEmpty || !result.errors.isEmpty
-                || !result.adopted.isEmpty || !result.leftAlone.isEmpty
+                || !result.adopted.isEmpty || !result.leftAlone.isEmpty || !result.resized.isEmpty
         else { return }
         DispatchQueue.main.async { self.finished?(result) }
     }
