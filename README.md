@@ -76,7 +76,7 @@ Windows Setup’s **Optional downloads** page lets you request all app icon pack
 
 ## Make an icon pack
 
-The **BetterIcon Community Guide** covers small-icon design, artwork names, WebP, app-level file artwork, ZIP packaging, and testing. It maps the 96 listed extensions to the 37 group designs that packs made for earlier versions use. [Read the Community Guide PDF](docs/community/making-icons-for-artcraft.pdf)
+The **BetterIcon Community Guide** covers small-icon design, artwork names, WebP, app-level file artwork, ZIP packaging, and testing. It shows the 24 built-in app icon names and lists artwork filenames for all 104 recognized extensions, including their shared group fallbacks. [Read the Community Guide PDF](docs/community/making-icons-for-artcraft.pdf)
 
 Try a working example with a PhotoCraft app icon and a matching project-file icon. In **Manage Icons**, choose **Import…** and pick the ZIP. [Download the Daybreak starter pack](docs/community/daybreak-starter-pack.zip?raw=true)
 
