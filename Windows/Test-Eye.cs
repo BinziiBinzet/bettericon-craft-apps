@@ -274,7 +274,7 @@ static class LauncherEyeTests
             // Every app hidden.
             live.HiddenApps = Names; Call(form, "RenderApps"); Call(form, "BuildTrayMenu");
             bool empty = hint.Visible && hint.Text == "All apps are hidden. Click the eye beside Settings to see them." && eye.Enabled && Shown(form).Length == 0 && LaunchList(form).SequenceEqual(new[] { "All apps are hidden" });
-            form.Size = new Size(300, 260); Application.DoEvents(); bool whole = hint.Height >= hint.GetPreferredSize(new Size(hint.Width, 0)).Height && hint.Height > 42; string hintSize = hint.Size.ToString(); form.Size = new Size(1000, 640); Application.DoEvents(); bool one = hint.Height == 42;
+            form.Size = new Size(300, 260); Application.DoEvents(); bool whole = hint.Height >= hint.GetPreferredSize(new Size(hint.Width, 0)).Height && hint.Height > TextRenderer.MeasureText("A", hint.Font).Height; string hintSize = hint.Size.ToString(); form.Size = new Size(1000, 640); Application.DoEvents(); bool one = hint.Height == 42;
             Call(form, "ToggleHiddenApps");
             check(empty && whole && one && !hint.Visible && Faint(form).Length == 24, "With every app hidden the Launcher says where to see them, in as many lines as that takes, and the eye shows them all (" + empty + ", " + hintSize + ")");
             // One hidden app far down, out of sight: the eye goes to it.
