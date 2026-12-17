@@ -3049,6 +3049,614 @@ import WebKit
         try check(small && fits, "the smallest Launcher keeps the gear inside, beside a line of the shortcut's text")
         retire([host])
     }
+    /// The Launcher's eye: the hidden apps faintly at their places while it is open, Show in Launcher, and that a hidden app
+    /// does not open. It changes only what the Launcher shows.
+    @MainActor static func launcherEyeChecks(resources: URL, root: URL) async throws {
+        let icon = resources.appendingPathComponent("BetterIcon.icns")
+        let user = root.appendingPathComponent("Applications")
+        for folder in [user, root.appendingPathComponent("Shared")] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        for name in ["FilmCraft", "GridCraft", "PhotoCraft"] {
+            _ = try fixtureApp(user, name, id: "local.bettericon.eye." + name.lowercased(), icon: icon)
+        }
+        let install = try Installation(resources: resources, fixture: root)
+        let host = try startHost(install)
+        let ready = await settled(host)
+        let names = "[...el('apps').children].map((tile) => tile.dataset.name)"
+        func tiles() async -> [String] { await js(host, names) as? [String] ?? [] }
+        func tilesBecome(_ wanted: [String]) async -> Bool {
+            let end = Date().addingTimeInterval(10)
+            while Date() < end {
+                if await tiles() == wanted { return true }
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            return false
+        }
+        func faint() async -> [String] {
+            await js(host, "[...el('apps').children].filter((tile) => tile.classList.contains('faint')).map((tile) => tile.dataset.name)") as? [String] ?? []
+        }
+        func eye() async -> [String] {
+            await js(host, "[String(el('launcherEye').disabled), el('launcherEye').getAttribute('aria-pressed'), el('launcherEye').title]") as? [String] ?? []
+        }
+        func launchList() -> [String] {
+            var shown: NSMenu?
+            host.statusMenu { menu, _ in shown = menu }
+            return (shown?.items.first { $0.title == "Launch an ArtCraft app" }?.submenu?.items ?? []).map(\.title)
+        }
+        func menuOf(_ name: String) async -> [String] {
+            _ = await js(host, """
+                (() => { const tile = [...el('apps').children].find((one) => one.dataset.name === '\(name)'), box = tile.getBoundingClientRect();
+                  el('menu').hidden = true;
+                  tile.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX: box.left + 8, clientY: box.top + 8}));
+                  return true; })()
+                """)
+            return await js(host, "el('menu').hidden ? [] : [...el('menu').querySelectorAll('button')].map((item) => item.textContent.trim())") as? [String] ?? []
+        }
+        func choose(_ label: String) async {
+            _ = await js(host, "[...el('menu').querySelectorAll('button')].find((item) => item.textContent.trim() === '\(label)').click(); true")
+        }
+        func idOf(_ name: String) async -> String { await js(host, "model.apps.find((app) => app.key === '\(name)').id") as? String ?? "" }
+        host.show()
+        let opened = await jsUntil(host, "document.body.dataset.page === 'launcher'", 10)
+        let none = await eye()
+        try check(ready && opened && none == ["true", "false", "No hidden apps"],
+            "with no hidden app the eye beside the gear is closed and can't be pressed: \(none)")
+
+        _ = await js(host, "send('hideApp', {key: 'PhotoCraft'}); true")
+        let gone = await tilesBecome(["FilmCraft", "GridCraft"])
+        let flags = await js(host, "model.apps.map((app) => app.key + ':' + app.hidden)") as? [String] ?? []
+        let closed = await eye()
+        try check(gone && flags == ["FilmCraft:false", "GridCraft:false", "PhotoCraft:true"] && closed == ["false", "false", "Show hidden apps"]
+            && launchList() == ["FilmCraft", "GridCraft"],
+            "a hidden app leaves the Launcher and the menu's launch list, and the eye can show it: \(flags), \(closed), \(launchList())")
+        let savedBefore = (storedPrefs(install)?.hiddenApps, storedPrefs(install)?.appOrder)
+        _ = await js(host, "el('launcherEye').click(); true")
+        let all = await tilesBecome(["FilmCraft", "GridCraft", "PhotoCraft"])
+        let fainted = await faint()
+        let open = await eye()
+        let described = await js(host, "[...el('apps').children].find((tile) => tile.dataset.name === 'PhotoCraft').getAttribute('aria-label')") as? String ?? ""
+        try check(all && fainted == ["PhotoCraft"] && open == ["false", "true", "Hide hidden apps again"] && described == "PhotoCraft, hidden"
+            && launchList() == ["FilmCraft", "GridCraft"] && storedPrefs(install)?.hiddenApps == savedBefore.0 && storedPrefs(install)?.appOrder == savedBefore.1,
+            "the open eye shows the hidden app faintly at its place, and changes nothing saved nor the menu's launch list: \(fainted), \(open), \(described)")
+
+        // A faint tile is selected by a click, for its menu. It does not open, by a click, by Return or by a message.
+        let statusBefore = await statusText(host)
+        _ = await js(host, "[...el('apps').children].find((tile) => tile.dataset.name === 'PhotoCraft').click(); true")
+        let chosen = await js(host, "selected.apps === model.apps.find((app) => app.key === 'PhotoCraft').id") as? Bool == true
+        _ = await js(host, "document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true})); true")
+        let hiddenID = await idOf("PhotoCraft")
+        _ = await js(host, "send('launch', {id: '\(hiddenID)'}); true")
+        try await Task.sleep(nanoseconds: 800_000_000)
+        let statusAfter = await statusText(host)
+        try check(chosen && host.window.isVisible && statusAfter == statusBefore,
+            "a hidden app does not open, by a click, by Return or when the page asks for it: \(chosen), \(host.window.isVisible), \(statusAfter)")
+
+        let hiddenMenu = await menuOf("PhotoCraft")
+        _ = await js(host, "el('menu').hidden = true; true")
+        let shownMenu = await menuOf("GridCraft")
+        await choose("Hide from Launcher")
+        let both = await waitUntil(10) { storedPrefs(install)?.hiddenApps == ["PhotoCraft", "GridCraft"] }
+        let twoFaint = await faint()
+        let stillThree = await tiles()
+        try check(hiddenMenu.last == "Show in Launcher" && !hiddenMenu.contains("Hide from Launcher") && shownMenu.last == "Hide from Launcher"
+            && both && twoFaint == ["GridCraft", "PhotoCraft"] && stillThree == ["FilmCraft", "GridCraft", "PhotoCraft"],
+            "a hidden app's menu offers Show in Launcher, and an app hidden while the eye is open stays at its place, faint: \(hiddenMenu), \(shownMenu), \(twoFaint)")
+        _ = await menuOf("PhotoCraft")
+        await choose("Show in Launcher")
+        let back = await waitUntil(10) { storedPrefs(install)?.hiddenApps == ["GridCraft"] }
+        let afterShow = await faint()
+        let stillOpen = await eye()
+        let shownStatus = await statusText(host)
+        try check(back && afterShow == ["GridCraft"] && stillOpen[1] == "true" && shownStatus == "PhotoCraft is back in the Launcher."
+            && launchList() == ["FilmCraft", "PhotoCraft"],
+            "Show in Launcher puts the app back for good, and the eye stays open for the others: \(afterShow), \(stillOpen), \(shownStatus)")
+
+        // No arranging while the eye is open. Closed, the apps shown change places, and the hidden one keeps its own.
+        func drag(_ from: String, before to: String) async {
+            _ = await js(host, """
+                (() => { const tiles = [...el('apps').children], tile = tiles.find((one) => one.dataset.name === '\(from)'),
+                  target = tiles.find((one) => one.dataset.name === '\(to)'), a = tile.getBoundingClientRect(), b = target.getBoundingClientRect(),
+                  at = {clientX: b.left + b.width * 0.25, clientY: b.top + b.height * 0.5};
+                  const event = (type, where) => new PointerEvent(type, {bubbles: true, cancelable: true, pointerId: 7, button: 0, ...where});
+                  tile.dispatchEvent(event('pointerdown', {clientX: a.left + a.width / 2, clientY: a.top + a.height / 2}));
+                  el('apps').dispatchEvent(event('pointermove', at));
+                  el('apps').dispatchEvent(event('pointermove', at));
+                  window.dispatchEvent(event('pointerup', at));
+                  return true; })()
+                """)
+        }
+        await drag("PhotoCraft", before: "FilmCraft")
+        try await Task.sleep(nanoseconds: 400_000_000)
+        let unarranged = await tiles()
+        try check((storedPrefs(install)?.appOrder ?? []).isEmpty && unarranged == ["FilmCraft", "GridCraft", "PhotoCraft"],
+            "while the eye is open the apps can't be arranged")
+        _ = await js(host, "el('launcherEye').click(); true")
+        _ = await tilesBecome(["FilmCraft", "PhotoCraft"])
+        await drag("PhotoCraft", before: "FilmCraft")
+        let ordered = await waitUntil(10) { storedPrefs(install)?.appOrder == ["PhotoCraft", "GridCraft", "FilmCraft"] }
+        let closedOrder = await tiles()
+        _ = await js(host, "el('launcherEye').click(); true")
+        let openOrder = await tilesBecome(["PhotoCraft", "GridCraft", "FilmCraft"])
+        try check(ordered && closedOrder == ["PhotoCraft", "FilmCraft"] && openOrder && launchList() == ["PhotoCraft", "FilmCraft"],
+            "an app moved among those shown leaves the hidden one its place: \(storedPrefs(install)?.appOrder ?? []), \(closedOrder)")
+        _ = await js(host, "reset('launcher'); true")
+        let reopened = await eye()
+        let tucked = await tilesBecome(["PhotoCraft", "FilmCraft"])
+        try check(reopened[1] == "false" && tucked,
+            "the eye is closed each time the window opens: \(reopened)")
+
+        // Typed letters: the hidden app is found only while the eye is open, and Return still doesn't open it.
+        _ = await js(host, "el('launcherEye').click(); document.dispatchEvent(new KeyboardEvent('keydown', {key: 'g', bubbles: true})); true")
+        let found = await tilesBecome(["GridCraft"])
+        _ = await js(host, "document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true})); true")
+        try await Task.sleep(nanoseconds: 600_000_000)
+        let stays = host.window.isVisible
+        _ = await js(host, "document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); el('launcherEye').click(); document.dispatchEvent(new KeyboardEvent('keydown', {key: 'g', bubbles: true})); true")
+        let missing = await tilesBecome([])
+        let nothing = await js(host, "el('empty').textContent") as? String ?? ""
+        _ = await js(host, "document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); true")
+        try check(found && stays && missing && nothing == "No apps match ‘g’. Backspace edits the filter. Escape clears it.",
+            "typed letters find a hidden app only while the eye is open, and Return does not open it: \(nothing)")
+
+        // Every app hidden.
+        _ = await js(host, "send('hideApp', {key: 'PhotoCraft'}); send('hideApp', {key: 'FilmCraft'}); true")
+        let empty = await tilesBecome([])
+        let told = await js(host, "el('empty').hidden ? '' : el('empty').textContent") as? String ?? ""
+        let able = await eye()
+        try check(empty && told == "All apps are hidden. Click the eye beside Settings to see them." && able[0] == "false" && launchList() == ["All apps are hidden"],
+            "with every app hidden the Launcher says how the eye shows them: \(told), \(launchList())")
+        _ = await js(host, "send('showApp', {}); true")
+        let allBack = await tilesBecome(["PhotoCraft", "GridCraft", "FilmCraft"])
+        let off = await eye()
+        try check(allBack && off == ["true", "false", "No hidden apps"], "after Show all the eye is closed again, with nothing to show: \(off)")
+        retire([host])
+
+        // An order 1.36 saved leaves out the apps hidden at the time. Each takes its place after the app before it.
+        var stored = storedPrefs(install) ?? Preferences()
+        stored.hiddenApps = ["GridCraft"]
+        stored.appOrder = ["PhotoCraft", "FilmCraft"]
+        try save(stored, at: install.state.appendingPathComponent("preferences.json"))
+        let later = try startHost(install)
+        _ = await settled(later)
+        later.show()
+        _ = await jsUntil(later, "document.body.dataset.page === 'launcher'", 10)
+        _ = await js(later, "el('launcherEye').click(); true")
+        var placed: [String] = []
+        let end = Date().addingTimeInterval(10)
+        while Date() < end {
+            placed = await js(later, names) as? [String] ?? []
+            if placed.count == 3 { break }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        try check(placed == ["PhotoCraft", "FilmCraft", "GridCraft"],
+            "an order saved without the hidden apps gives each its place after the app that usually comes before it: \(placed)")
+        _ = await js(later, "send('showApp', {key: 'GridCraft'}); true")
+        let kept = await waitUntil(10) { storedPrefs(install)?.hiddenApps == [] }
+        try check(kept && storedPrefs(install)?.appOrder == ["PhotoCraft", "FilmCraft", "GridCraft"],
+            "Show in Launcher keeps the place that such an order gives the app: \(storedPrefs(install)?.appOrder ?? [])")
+        retire([later])
+    }
+
+    /// BetterIcon's own updates, from a release source of the checks' own: the note beside the version, the Settings rows,
+    /// the dialog, and how an update goes, up to the point where the new version takes this one's place.
+    @MainActor static func appUpdateChecks(resources: URL, root: URL) async throws {
+        try check(ReleaseVersion("v1.37.0")?.description == "1.37.0" && ReleaseVersion("1.37.0.2")! > ReleaseVersion("1.37.0")!
+            && ReleaseVersion("1.37.0") == ReleaseVersion("v1.37.0.0") && ReleaseVersion("v1.37") == nil && ReleaseVersion("mac-1.0.0") == nil,
+            "release versions are read from tags, file names and Info.plist")
+        let page = """
+            <p>BetterIcon 1.37.0 is here.</p><h2>What&#39;s new</h2><ul><li><strong>On the Mac, icons fit.</strong> More.</li>\
+            <li><strong>Updates in place.</strong> Click <em>Update available</em> &amp; go.<ul><li>Nested <code>--no-start</code></li></ul></li>\
+            <li>The Windows window has a shadow.</li><li>Linux gets the eye. Also Windows.</li></ul><h3>Linux</h3><p>Only Linux things.</p>\
+            <h2>Downloads</h2><p>Files</p><script>alert(1)</script><img src="x" onerror="alert(2)">
+            """
+        let mac = ReleaseNotes.hereFirst(ReleaseNotes.whatsNew(ReleaseNotes.read(page)), here: "mac")
+        try check(mac.map(\.text) == ["On the Mac, icons fit. More.", "Updates in place. Click Update available & go.", "Nested --no-start",
+            "The Windows window has a shadow.", "Linux gets the eye. Also Windows."] && mac[2].level == 2 && mac[1].runs.first?.bold == true,
+            "the notes are what is new, the Mac's points first and another system's part left out: \(mac.map(\.text))")
+        let feed = Data("""
+            <?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><entry><id>tag:github.com,2008:Repository/1/v1.37.0</id>\
+            <content type="html">&lt;h2&gt;What's new&lt;/h2&gt;&lt;ul&gt;&lt;li&gt;One&lt;/li&gt;&lt;/ul&gt;</content></entry>\
+            <entry><id>tag:github.com,2008:Repository/1/v1.36.2</id><content type="html">x</content></entry></feed>
+            """.utf8)
+        let entries = try AtomEntries.read(feed).map { $0.tag + "|" + $0.html }
+        try check(entries == ["v1.37.0|<h2>What's new</h2><ul><li>One</li></ul>", "v1.36.2|x"]
+            && (try? AtomEntries.read(Data("<?xml version=\"1.0\"?><!DOCTYPE x [<!ENTITY a \"b\">]><feed xmlns=\"http://www.w3.org/2005/Atom\"/>".utf8))) == nil,
+            "GitHub's release feed is read by tag and notes, and one with a document type is not read: \(entries)")
+        try check(Preferences.afterDamage.checkForUpdates == false, "after damaged settings the checks stay off until they are turned on")
+        // Releases far beyond this one, so the checks hold whatever version is built.
+        let running = Bundle(url: resources.deletingLastPathComponent().deletingLastPathComponent())?.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+
+        for folder in ["Applications", "Shared"] { try fm.createDirectory(at: root.appendingPathComponent(folder), withIntermediateDirectories: true) }
+        let install = try Installation(resources: resources, fixture: root)
+        let fake = FakeReleases()
+        fake.notesByTag = [("v9.1.0", page), ("v\(running)", "<h2>What's new</h2><ul><li>Old</li></ul>")]
+        fake.sumsByFile = [ReleaseFeed.diskImage(ReleaseVersion("9.1.0")!): "0".padding(toLength: 64, withPad: "0", startingAt: 0)]
+        var installed: [(URL, String, Data?)] = [], installFailure: Error?
+        var opened: [URL] = []
+        func host(_ replaces: Bool) throws -> Application {
+            let inPlace: ((URL, AppUpdate) async throws -> Void)? = replaces ? { image, update in
+                installed.append((image, update.version.description, try? Data(contentsOf: image)))
+                if let installFailure { throw installFailure }
+            } : nil
+            let made = try Application(install, hidden: true, presentWindow: { window in
+                window.alphaValue = 0
+                window.ignoresMouseEvents = true
+                window.orderBack(nil)
+            }, openProjectURL: { opened.append($0); return true }, loginItem: .some(nil), releases: .some(fake), updateInPlace: inPlace)
+            made.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+            return made
+        }
+        let stale = install.state.appendingPathComponent("updates/stale")
+        try fm.createDirectory(at: stale, withIntermediateDirectories: true)
+        let app = try host(true)
+        let cleared = await waitUntil(10) { !fm.fileExists(atPath: stale.path) }
+        try check(cleared, "a start with no update under way removes the downloads an earlier one left")
+        let ready = await settled(app)
+        app.show()
+        _ = await js(app, "el('manageTab').click(); true")
+        let offered = await jsUntil(app, "!el('updateNote').hidden && document.body.dataset.page === 'manage'", 15)
+        let note = await js(app, "[el('updateNote').title, el('updateNote').textContent, el('version').textContent]") as? [String] ?? []
+        let rows = await js(app, "[model.settings.updates.on, model.settings.updates.hint, model.settings.updates.version, model.settings.updates.versionHint]") as? [Any] ?? []
+        try check(ready && offered && note == ["BetterIcon 9.1.0 is available. Click to see what's new and to update.", "Update available", "Better Icon for ArtCraft version \(running)"]
+            && rows.count == 4 && rows[1] as? String == "Look for a newer version when BetterIcon starts and every few hours. Nothing is installed until you choose it. BetterIcon 9.1.0 is available."
+            && rows[2] as? String == "BetterIcon 9.1.0" && rows[3] as? String == "You have \(running). See what's new, and update when you like.",
+            "a newer release puts Update available beside the version, and the Settings page offers it: \(note), \(rows)")
+
+        func dialog() async -> [String: Any] {
+            await js(app, """
+                ({ open: el('update').open, heading: el('updateHeading').textContent, since: el('updateSince').textContent,
+                   notes: [...el('updateNotes').querySelectorAll('h2, h3, p, li')].map((n) => n.textContent),
+                   markup: el('updateNotes').querySelectorAll('script, img').length,
+                   now: el('updateNow').hidden ? '' : el('updateNow').textContent, later: el('updateLater').textContent,
+                   skip: el('updateSkip').hidden ? '' : el('updateSkip').textContent, message: el('updateMessage').hidden ? '' : el('updateMessage').textContent,
+                   working: !el('updateWork').hidden, step: el('updateStep').textContent, focus: document.activeElement.id })
+                """) as? [String: Any] ?? [:]
+        }
+        _ = await js(app, "el('updateNote').click(); true")
+        let shown = await jsUntil(app, "el('update').open && el('updateNotes').querySelector('li') !== null", 15)
+        let first = await dialog()
+        let listed = (first["notes"] as? [String] ?? [])
+        try check(shown && first["heading"] as? String == "BetterIcon 9.1.0 is available" && first["since"] as? String == "You have \(running). What's new since your version:"
+            && listed.first == "On the Mac, icons fit. More." && !listed.contains("Only Linux things.") && first["markup"] as? Int == 0
+            && first["now"] as? String == "Update now" && first["later"] as? String == "Later" && first["skip"] as? String == "Skip this update"
+            && first["focus"] as? String == "updateNow",
+            "Update available opens what is new since this version, as text, with Update now, Later and Skip this update: \(first)")
+        _ = await js(app, "el('updateLater').click(); true")
+        let later = await jsUntil(app, "!el('update').open && !el('updateNote').hidden", 10)
+        try check(later, "Later closes it, and Update available stays")
+
+        _ = await js(app, "el('updateNote').click(); true")
+        _ = await jsUntil(app, "el('update').open", 10)
+        _ = await js(app, "el('updateSkip').click(); true")
+        let skipped = await jsUntil(app, "!el('update').open && el('updateNote').hidden", 10)
+        let skipStatus = await statusText(app)
+        let skipRows = await js(app, "[model.settings.updates.hint, model.settings.updates.versionHint]") as? [String] ?? []
+        try check(skipped && storedPrefs(install)?.skippedUpdate == "9.1.0" && skipStatus == "Skipped BetterIcon 9.1.0. Settings still offers it."
+            && skipRows == ["Look for a newer version when BetterIcon starts and every few hours. Nothing is installed until you choose it. You skipped BetterIcon 9.1.0.",
+                "You skipped this one. See what's new, and update when you like."],
+            "Skip this update hides Update available, is saved, and Settings still offers the version: \(skipStatus), \(skipRows)")
+        _ = await js(app, "el('whatsNew').click(); true")
+        _ = await jsUntil(app, "el('update').open", 10)
+        let again = await dialog()
+        _ = await js(app, "el('updateSkip').click(); true")
+        let unskipped = await jsUntil(app, "!el('update').open && !el('updateNote').hidden", 10)
+        try check(again["skip"] as? String == "Stop skipping" && again["later"] as? String == "Close" && unskipped && storedPrefs(install)?.skippedUpdate == nil,
+            "the version that was skipped opens from Settings with Stop skipping, which offers it again: \(again["skip"] ?? ""), \(again["later"] ?? "")")
+
+        // Update now: the download, then the new version takes this one's place (the checks' own way here).
+        let bytes = Data("the disk image".utf8)
+        fake.image = bytes
+        _ = await js(app, "el('updateNote').click(); true")
+        _ = await jsUntil(app, "el('update').open", 10)
+        _ = await js(app, "el('updateNow').click(); true")
+        let tried = await waitUntil(15) { installed.count == 1 }
+        let afterwards = await jsUntil(app, "el('update').open && el('updateWork').hidden", 10)
+        let folder = installed.first?.0.deletingLastPathComponent()
+        try check(tried && installed[0].1 == "9.1.0" && installed[0].2 == bytes && afterwards && folder.map { !fm.fileExists(atPath: $0.path) } == true
+            && installed[0].0.lastPathComponent == "BetterIcon-9.1.0-macOS.dmg",
+            "Update now downloads the disk image of the release and hands it on, and the download goes once that is done: \(installed.map(\.0.path))")
+        installFailure = Problem("The disk image doesn't hold BetterIcon 9.1.0.")
+        _ = await js(app, "el('updateNow').click(); true")
+        let failed = await jsUntil(app, "!el('updateMessage').hidden && el('updateWork').hidden", 15)
+        let failure = await dialog()
+        try check(failed && failure["message"] as? String == "Couldn't install BetterIcon 9.1.0: The disk image doesn't hold BetterIcon 9.1.0. You still have \(running)."
+            && failure["focus"] as? String == "updateNow",
+            "an update that can't be installed says why, and Update now has the keys again: \(failure["message"] ?? "")")
+        installFailure = nil
+        fake.failDownload = Unreachable(message: "no answer")
+        _ = await js(app, "el('updateNow').click(); true")
+        _ = await jsUntil(app, "el('updateMessage').textContent.startsWith('Couldn\\'t download')", 15)
+        let unreached = await dialog()
+        try check(unreached["message"] as? String == "Couldn't download BetterIcon 9.1.0. Check your connection and try again.",
+            "a download that gets no answer asks to check the connection: \(unreached["message"] ?? "")")
+        fake.failDownload = nil
+        fake.delay = 5_000_000_000
+        _ = await js(app, "el('updateNow').click(); true")
+        let working = await jsUntil(app, "!el('updateWork').hidden && !el('updateCancel').hidden", 10)
+        let during = await dialog()
+        _ = await js(app, "el('updateCancel').click(); true")
+        let stopped = await jsUntil(app, "el('updateWork').hidden && el('updateMessage').hidden", 4)
+        try check(working && (during["step"] as? String ?? "").hasPrefix("Downloading BetterIcon 9.1.0") && stopped && installed.count == 2,
+            "Cancel stops the download, and the choices are back with nothing to say: \(during["step"] ?? "")")
+        fake.delay = 0
+
+        // The offer changed meanwhile: a newer release, then none.
+        fake.latestTag = "9.2.0"
+        fake.sumsByFile[ReleaseFeed.diskImage(ReleaseVersion("9.2.0")!)] = String(repeating: "1", count: 64)
+        _ = await js(app, "el('updateLater').click(); true")
+        _ = await jsUntil(app, "!el('update').open", 10)
+        _ = await js(app, "el('updateNote').click(); true")
+        let newer = await jsUntil(app, "el('updateHeading').textContent === 'BetterIcon 9.2.0 is available'", 15)
+        let newerSaid = await dialog()
+        try check(newer && newerSaid["message"] as? String == "BetterIcon 9.2.0 has come out meanwhile, so this now offers that one.",
+            "a release that came out meanwhile takes the dialog's place, and it says so: \(newerSaid["message"] ?? "")")
+        fake.latestTag = "\(running)"
+        _ = await js(app, "el('updateLater').click(); true")
+        _ = await jsUntil(app, "!el('update').open", 10)
+        _ = await js(app, "el('updateNote').click(); true")
+        let goneShown = await jsUntil(app, "el('updateHeading').textContent === 'BetterIcon 9.2.0 is no longer offered'", 15)
+        let goneSaid = await dialog()
+        _ = await js(app, "el('updateLater').click(); true")
+        let noteGone = await jsUntil(app, "!el('update').open && el('updateNote').hidden", 10)
+        try check(goneShown && goneSaid["now"] as? String == "" && goneSaid["skip"] as? String == "" && goneSaid["later"] as? String == "Close" && noteGone,
+            "a release no longer offered says so, with Close alone, and Update available goes: \(goneSaid)")
+
+        // Not ready yet, and the switch.
+        fake.latestTag = "9.3.0"
+        _ = await js(app, "send('checkUpdates', {value: false}); true")
+        let offStatus = await statusText(app)
+        let offRows = await js(app, "[el('checkUpdates').checked, el('updatesHint').textContent, el('updateNote').hidden]") as? [Any] ?? []
+        _ = await js(app, "send('checkUpdates', {value: true}); true")
+        let notReady = await jsUntil(app, "el('updatesHint').textContent.endsWith(' BetterIcon 9.3.0 is out, but can\\'t be installed yet.')", 15)
+        let stillHidden = await js(app, "el('updateNote').hidden") as? Bool == true
+        try check(storedPrefs(install)?.checkForUpdates == true && offStatus == "BetterIcon no longer checks for its own updates." && offRows.first as? Bool == false
+            && offRows[1] as? String == "Look for a newer version when BetterIcon starts and every few hours. Nothing is installed until you choose it." && notReady && stillHidden,
+            "the switch turns the checks off and on, and a release whose files are not all up is not offered: \(offStatus), \(offRows)")
+        retire([app])
+
+        // A copy that can't replace itself offers the release's page instead.
+        fake.latestTag = "9.1.0"
+        let elsewhere = try host(false)
+        _ = await settled(elsewhere)
+        elsewhere.show()
+        _ = await js(elsewhere, "el('manageTab').click(); true")
+        _ = await jsUntil(elsewhere, "!el('updateNote').hidden", 15)
+        _ = await js(elsewhere, "el('updateNote').click(); true")
+        _ = await jsUntil(elsewhere, "el('update').open", 10)
+        let page2 = await js(elsewhere, "[el('updateNow').textContent, el('updateMessage').hidden ? '' : el('updateMessage').textContent]") as? [String] ?? []
+        _ = await js(elsewhere, "el('updateNow').click(); true")
+        let toPage = await jsUntil(elsewhere, "!el('update').open", 10)
+        try check(page2 == ["Open download page", "This copy can't replace itself where it is. Keep BetterIcon in a folder you can change, such as Applications, to update it from here."]
+            && toPage && opened.last?.absoluteString == "https://example.invalid/releases/tag/v9.1.0",
+            "a copy that can't replace itself opens the release's page: \(page2), \(opened.map(\.absoluteString))")
+        retire([elsewhere])
+
+        // The start after an update says how it went, once.
+        for (to, said) in [("\(running)", "BetterIcon is now version \(running)."), ("9.1.0", "Couldn't install BetterIcon 9.1.0. You still have \(running).")] {
+            try UpdateHandover(from: "1.36.0", to: to, old: nil).leave(install.state)
+            let next = try host(true)
+            let told = await statusUntil(next, said, 15)
+            let line = await statusText(next)
+            try check(told && !fm.fileExists(atPath: UpdateHandover.path(install.state).path), "the start after an update says how it went: \(line)")
+            retire([next])
+        }
+    }
+
+    /// GitHub's release pages as BetterIcon reads them, served on this computer by the system's Python. What it serves is
+    /// in its folder: files/ the downloads, notes/v<version>.html each release's notes, latest the latest version, and slow
+    /// how long each piece of a file waits. It prints the port it listens on.
+    static let feedServer = """
+    import html, http.server, os, sys, time
+    root = sys.argv[1]
+    def read(name, default=""):
+        try:
+            with open(os.path.join(root, name)) as f:
+                return f.read().strip()
+        except OSError:
+            return default
+    class Answer(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/releases/latest":
+                self.send_response(302)
+                self.send_header("Location", "/releases/tag/v" + read("latest"))
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if self.path.startswith("/releases.atom"):
+                entries = ""
+                for name in sorted(os.listdir(os.path.join(root, "notes")), reverse=True):
+                    entries += ("<entry><id>tag:github.com,2008:Repository/1/" + name[:-5] + "</id><content type=\\"html\\">"
+                                + html.escape(open(os.path.join(root, "notes", name)).read()) + "</content></entry>")
+                body = ('<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom">' + entries + "</feed>").encode()
+            else:
+                try:
+                    with open(os.path.join(root, "files") + self.path, "rb") as f:
+                        body = f.read()
+                except OSError:
+                    self.send_error(404)
+                    return
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            for start in range(0, len(body), 1 << 15):
+                time.sleep(float(read("slow", "0") or 0))
+                try:
+                    self.wfile.write(body[start:start + (1 << 15)])
+                except OSError:
+                    return
+        def log_message(self, *args):
+            pass
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Answer)
+    server.daemon_threads = True
+    print(server.server_address[1], flush=True)
+    server.serve_forever()
+    """
+    /// The real release feed: its answers from a server that answers as GitHub does, an update's download through it, a
+    /// download that doesn't match its checksum, and Cancel while the download runs.
+    @MainActor static func updateFeedChecks(resources: URL, root: URL) async throws {
+        for folder in ["Applications", "Shared"] { try fm.createDirectory(at: root.appendingPathComponent(folder), withIntermediateDirectories: true) }
+        let running = Bundle(url: resources.deletingLastPathComponent().deletingLastPathComponent())?.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+        let served = root.appendingPathComponent("served"), name = ReleaseFeed.diskImage(ReleaseVersion("9.1.0")!)
+        func put(_ relative: String, _ data: Data) throws {
+            let file = served.appendingPathComponent(relative)
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: file)
+        }
+        let image = Data((0..<(1 << 20)).map { _ in UInt8.random(in: 0...255) })
+        try put("files/releases/download/v9.1.0/" + name, image)
+        try put("files/releases/download/v9.1.0/SHA256SUMS.txt", Data("\(digest(image))  \(name)\n".utf8))
+        try put("notes/v9.1.0.html", Data("<h2>What&#39;s new</h2><ul><li><strong>On the Mac, it updates itself.</strong> From its window.</li></ul>".utf8))
+        try put("notes/v\(running).html", Data("<h2>What's new</h2><ul><li>Earlier</li></ul>".utf8))
+        try put("latest", Data("9.1.0".utf8))
+        try put("feed.py", Data(feedServer.utf8))
+        let server = Process(), port = Pipe()
+        server.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        server.arguments = [served.appendingPathComponent("feed.py").path, served.path]
+        server.standardOutput = port
+        server.standardError = FileHandle.nullDevice
+        try server.run()
+        defer { server.terminate() }
+        var said = Data()
+        while !said.contains(UInt8(ascii: "\n")) {
+            let piece = port.fileHandleForReading.availableData
+            if piece.isEmpty { break }
+            said.append(piece)
+        }
+        let address = "http://127.0.0.1:" + String(decoding: said, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        let feed = try ReleaseFeed(URL(string: address)!)
+        let latest = try await feed.latest()
+        let sum = try await feed.checksum(latest, of: name)
+        let notes = try await feed.notes(after: ReleaseVersion(running)!, upTo: latest)
+        try check(latest.description == "9.1.0" && sum == digest(image) && notes.map(\.version.description) == ["9.1.0"]
+            && notes.first?.blocks.first?.text == "On the Mac, it updates itself. From its window.",
+            "the release feed reads the latest release, its checksum and what is new from pages that answer as GitHub's do: \(latest), \(notes.map(\.version))")
+
+        let install = try Installation(resources: resources, fixture: root)
+        var installed: [Data?] = []
+        let host = try Application(install, hidden: true, presentWindow: { window in
+            window.alphaValue = 0
+            window.ignoresMouseEvents = true
+            window.orderBack(nil)
+        }, loginItem: .some(nil), releases: .some(feed), updateInPlace: { file, _ in installed.append(try? Data(contentsOf: file)) })
+        host.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        _ = await settled(host)
+        host.show()
+        _ = await js(host, "el('manageTab').click(); true")
+        let offered = await jsUntil(host, "!el('updateNote').hidden", 20)
+        _ = await js(host, "el('updateNote').click(); true")
+        _ = await jsUntil(host, "el('update').open", 10)
+        _ = await js(host, "el('updateNow').click(); true")
+        let downloaded = await waitUntil(30) { installed.count == 1 }
+        _ = await jsUntil(host, "el('updateWork').hidden", 10)
+        try check(offered && downloaded && installed.first == image,
+            "Update now downloads the release's disk image through the feed, as published: \(offered), \(installed.count)")
+
+        try put("slow", Data("0.2".utf8))
+        _ = await js(host, "el('updateNow').click(); true")
+        let working = await jsUntil(host, "!el('updateCancel').hidden && el('updateStep').textContent.startsWith('Downloading BetterIcon 9.1.0: ')", 20)
+        _ = await js(host, "el('updateCancel').click(); true")
+        let quiet = await jsUntil(host, "el('updateWork').hidden && el('updateMessage').hidden", 6)
+        let message = await js(host, "el('updateMessage').textContent") as? String ?? ""
+        try check(working && quiet && installed.count == 1,
+            "Cancel while the disk image downloads stops it, and the choices are back with nothing to say: \(working), \(message)")
+
+        try put("slow", Data("0".utf8))
+        try put("files/releases/download/v9.1.0/" + name, Data("another disk image".utf8))
+        _ = await js(host, "el('updateNow').click(); true")
+        _ = await jsUntil(host, "!el('updateMessage').hidden", 20)
+        let refused = await js(host, "el('updateMessage').textContent") as? String ?? ""
+        try check(refused == "Couldn't download BetterIcon 9.1.0. The file doesn't match the checksum published with it." && installed.count == 1,
+            "a disk image that doesn't match the published checksum is not used: \(refused)")
+        _ = await js(host, "el('updateLater').click(); true")
+        retire([host])
+    }
+    /// The update in place with a real disk image: the new version is checked and copied beside this one, the two change
+    /// places, and the new one opens once the old one has ended. Done with copies in a folder of the checks' own.
+    @MainActor static func updateInPlaceChecks(resources: URL, root: URL) async throws {
+        let built = resources.deletingLastPathComponent().deletingLastPathComponent()
+        let identifier = Bundle(url: built)?.bundleIdentifier ?? "com.omegadarling.bettericon"
+        let apps = root.appendingPathComponent("Apps"), newer = root.appendingPathComponent("newer"), work = root.appendingPathComponent("work")
+        for folder in [apps, newer, work] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let running = apps.appendingPathComponent("BetterIcon.app"), next = newer.appendingPathComponent("BetterIcon.app")
+        try check(run("/usr/bin/ditto", [built.path, running.path]) == 0 && run("/usr/bin/ditto", [built.path, next.path]) == 0, "copy the built app twice")
+        try check(run("/usr/libexec/PlistBuddy", ["-c", "Set :CFBundleShortVersionString 1.37.0", next.appendingPathComponent("Contents/Info.plist").path]) == 0
+            && run("/usr/bin/codesign", ["--force", "--sign", "-", "--timestamp=none", next.path]) == 0, "make a newer version of it")
+        let image = root.appendingPathComponent("BetterIcon-1.37.0-macOS.dmg")
+        try check(run("/usr/bin/hdiutil", ["create", "-quiet", "-volname", "BetterIcon", "-fs", "HFS+", "-format", "UDZO", "-srcfolder", newer.path, image.path]) == 0,
+            "put it on a disk image as a release does")
+        try check(UpdateInPlace.replaceable(running) && !UpdateInPlace.replaceable(URL(fileURLWithPath: "/Volumes/BetterIcon/BetterIcon.app"))
+            && !UpdateInPlace.replaceable(URL(fileURLWithPath: "/private/var/folders/x/AppTranslocation/y/d/BetterIcon.app")),
+            "a copy in a folder it may change can replace itself, one on a disk image or that macOS runs from elsewhere can't")
+        var refused = ""
+        do { _ = try UpdateInPlace.stage(image, version: ReleaseVersion("1.38.0")!, beside: running, in: work, identifier: identifier) } catch { refused = error.localizedDescription }
+        let picky = root.appendingPathComponent("picky"), pickyImage = root.appendingPathComponent("picky.dmg")
+        try fm.createDirectory(at: picky, withIntermediateDirectories: true)
+        try check(run("/usr/bin/ditto", [next.path, picky.appendingPathComponent("BetterIcon.app").path]) == 0
+            && run("/usr/libexec/PlistBuddy", ["-c", "Set :LSMinimumSystemVersion 99.0", picky.appendingPathComponent("BetterIcon.app/Contents/Info.plist").path]) == 0
+            && run("/usr/bin/codesign", ["--force", "--sign", "-", "--timestamp=none", picky.appendingPathComponent("BetterIcon.app").path]) == 0
+            && run("/usr/bin/hdiutil", ["create", "-quiet", "-volname", "BetterIcon", "-fs", "HFS+", "-format", "UDZO", "-srcfolder", picky.path, pickyImage.path]) == 0,
+            "make a version that needs a later macOS")
+        var tooNew = ""
+        do { _ = try UpdateInPlace.stage(pickyImage, version: ReleaseVersion("1.37.0")!, beside: running, in: work, identifier: identifier) } catch { tooNew = error.localizedDescription }
+        let besideAfter = try fm.contentsOfDirectory(atPath: apps.path)
+        try check(tooNew == "BetterIcon 1.37.0 needs macOS 99.0 or later." && besideAfter == ["BetterIcon.app"],
+            "a version that this Mac can't run is refused before anything changes: \(tooNew), \(besideAfter)")
+        let staged = try UpdateInPlace.stage(image, version: ReleaseVersion("1.37.0")!, beside: running, in: work, identifier: identifier)
+        let stagedVersion = NSDictionary(contentsOf: staged.appendingPathComponent("Contents/Info.plist"))?["CFBundleShortVersionString"] as? String
+        try check(refused == "The disk image doesn't hold BetterIcon 1.38.0." && stagedVersion == "1.37.0" && staged.lastPathComponent.hasPrefix(".BetterIcon-1.37.0-")
+            && staged.deletingLastPathComponent().standardizedFileURL.path == apps.standardizedFileURL.path,
+            "the disk image's app is checked for its version and copied, hidden, beside the running one: \(refused), \(stagedVersion ?? "none"), \(staged.path)")
+        let old = try UpdateInPlace.exchange(running, with: staged)
+        let now = NSDictionary(contentsOf: running.appendingPathComponent("Contents/Info.plist"))?["CFBundleShortVersionString"] as? String
+        try check(now == "1.37.0" && fm.fileExists(atPath: old.path) && old.lastPathComponent.hasPrefix(".BetterIcon-old-") && !fm.fileExists(atPath: staged.path),
+            "the two change places: the new version under the app's own name, and the old one set aside")
+
+        // What the old version leaves for the new one, which takes it at its start: run here as itself, because the
+        // copy of BetterIcon that this Mac runs keeps Launch Services from opening another.
+        let fixture = root.appendingPathComponent("fixture")
+        for folder in ["Applications", "Shared", "State"] { try fm.createDirectory(at: fixture.appendingPathComponent(folder), withIntermediateDirectories: true) }
+        try UpdateHandover(from: "1.36.2", to: "1.37.0", old: old.path).leave(fixture.appendingPathComponent("State"))
+        let handover = UpdateHandover.path(fixture.appendingPathComponent("State"))
+        let new = Process()
+        new.executableURL = running.appendingPathComponent("Contents/MacOS/BetterIcon")
+        new.arguments = ["--fixture", fixture.path, "--menu-bar-only"]
+        new.standardOutput = FileHandle.nullDevice
+        new.standardError = FileHandle.nullDevice
+        try new.run()
+        let took = await waitUntil(40) { !fm.fileExists(atPath: handover.path) && !fm.fileExists(atPath: old.path) }
+        new.terminate()
+        _ = await waitUntil(10) { !new.isRunning }
+        try check(took, "the new version takes what the old one left at its start, and removes the copy set aside: \(fm.fileExists(atPath: handover.path)), \(fm.fileExists(atPath: old.path))")
+
+        // The new version opens once the old one has ended, with the arguments it is given. A stand-in of its own name
+        // shows it: it notes them, and stays a while. The process waited for is not this one's child, as the old version
+        // is not the new one's: a child that ended stays until its parent takes its end.
+        let stand = root.appendingPathComponent("Apps (old)/Stand-in.app"), noted = root.appendingPathComponent("opened.txt")
+        try fm.createDirectory(at: stand.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
+        let script = stand.appendingPathComponent("Contents/MacOS/stand-in")
+        try Data("#!/bin/sh\nprintf '%s\\n' \"$@\" > '\(noted.path)'\n/bin/sleep 30\n".utf8).write(to: script)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        try PropertyListSerialization.data(fromPropertyList: [
+            "CFBundleIdentifier": "local.bettericon.reopen-check", "CFBundleName": "Stand-in", "CFBundlePackageType": "APPL",
+            "CFBundleExecutable": "stand-in", "LSUIElement": true,
+        ], format: .xml, options: 0).write(to: stand.appendingPathComponent("Contents/Info.plist"))
+        try check(run("/usr/bin/codesign", ["-fs", "-", stand.path]) == 0, "sign the stand-in")
+        let waiting = Process(), told = Pipe()
+        waiting.executableURL = URL(fileURLWithPath: "/bin/sh")
+        waiting.arguments = ["-c", "/bin/sleep 2 > /dev/null 2>&1 & echo $!"]
+        waiting.standardOutput = told
+        try waiting.run()
+        waiting.waitUntilExit()
+        let away = Int32(String(decoding: told.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+        try UpdateInPlace.reopen(stand, after: away, arguments: ["--fixture", "a folder with spaces", "--menu-bar-only"])
+        let early = fm.fileExists(atPath: noted.path)
+        let opened = await waitUntil(30) { fm.fileExists(atPath: noted.path) }
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        let given = (try? String(contentsOf: noted, encoding: .utf8)) ?? ""
+        _ = try? run("/usr/bin/pkill", ["-f", "Stand-in.app/Contents/MacOS/stand-in"])
+        try check(away > 0 && !early && opened && given == "--fixture\na folder with spaces\n--menu-bar-only\n",
+            "the new version opens once the old one has ended, with the arguments it is given: \(away), \(early), \(opened), \(given.debugDescription)")
+    }
+
     /// Hiding apps from the Launcher, arranging them by dragging, the Settings rows for both, and the one size of the two
     /// Settings gears.
     @MainActor static func launcherChoiceChecks(resources: URL, root: URL) async throws {
@@ -3112,7 +3720,7 @@ import WebKit
         let hiddenStatus = await statusText(host)
         try check(
             labels == ["Choose icon…", "Restore ArtCraft default", "Hide from Launcher"] && hidden && storedPrefs(install)?.hiddenApps == ["PhotoCraft"]
-                && launchList() == ["FilmCraft", "GridCraft"] && hiddenStatus == "PhotoCraft is hidden from the Launcher. Settings shows it again.",
+                && launchList() == ["FilmCraft", "GridCraft"] && hiddenStatus == "PhotoCraft is hidden from the Launcher. The eye beside Settings still shows it.",
             "Hide from Launcher in an app's menu takes it off the Launcher and the menu's launch list, and is saved: \(labels), \(launchList()), \(hiddenStatus)")
         _ = await js(host, "el('manageTab').click(); true")
         let atManage = await at("manage")
@@ -3161,7 +3769,10 @@ import WebKit
             carried == [true, true, false] && dropped && storedPrefs(install)?.appOrder == moved && launchList() == moved
                 && orderStatus == "The Launcher keeps your order. Settings resets it.",
             "an app dragged in front of the first is first in the Launcher and in the menu's launch list, with a mark where it would go while it is carried: \(carried), \(launchList()), \(orderStatus)")
-        _ = await js(host, "send('orderApps', {keys: ['GridCraft']}); true")
+        // An order that names only some of the apps, as one saved before an app was installed. The page always sends
+        // every app it shows, so the order is set here, and the apps are read again.
+        host.prefs.appOrder = ["GridCraft"]
+        _ = await js(host, "send('refreshApps'); true")
         let partial = await tilesBecome(["GridCraft", "FilmCraft", "PhotoCraft"])
         try check(partial, "an app the order does not name follows those it names, in its usual place")
         _ = await js(host, "send('orderApps', {keys: ['PhotoCraft', 'FilmCraft', 'GridCraft']}); true")
@@ -8673,6 +9284,10 @@ import WebKit
         try await part("login item") { try await loginChecks(resources: resources, root: out.appendingPathComponent("login")) }
         try await part("settings page") { try await settingsChecks(resources: resources, root: out.appendingPathComponent("settings")) }
         try await part("launcher choices") { try await launcherChoiceChecks(resources: resources, root: out.appendingPathComponent("choices")) }
+        try await part("launcher eye") { try await launcherEyeChecks(resources: resources, root: out.appendingPathComponent("eye")) }
+        try await part("app updates") { try await appUpdateChecks(resources: resources, root: out.appendingPathComponent("updates")) }
+        try await part("update in place") { try await updateInPlaceChecks(resources: resources, root: out.appendingPathComponent("in-place")) }
+        try await part("update feed") { try await updateFeedChecks(resources: resources, root: out.appendingPathComponent("feed")) }
         try await part("page keys") { try await pageKeyChecks(resources: resources, root: out.appendingPathComponent("page-keys")) }
         try await part("download offer") { try await offerChecks(resources: resources, root: out.appendingPathComponent("offer")) }
         try await part("superseded downloads") { try supersededChecks(resources: resources, root: out.appendingPathComponent("superseded")) }
@@ -9240,5 +9855,28 @@ extension Artwork {
             let data = rep.representation(using: .png, properties: [:])
         else { throw Problem("Could not capture the test window.") }
         return data
+    }
+}
+
+/// A release source for the checks. What it answers can change between asks.
+final class FakeReleases: ReleaseSource {
+    var latestTag = "9.1.0", sumsByFile: [String: String] = [:], notesByTag: [(String, String)] = []
+    var image = Data("disk image".utf8), delay: UInt64 = 0, failDownload: Error?
+    var releasesPage: URL { URL(string: "https://example.invalid/releases")! }
+    func latest() async throws -> ReleaseVersion { ReleaseVersion(latestTag)! }
+    func checksum(_ version: ReleaseVersion, of file: String) async throws -> String? { sumsByFile[file] }
+    func notes(after: ReleaseVersion, upTo: ReleaseVersion) async throws -> [ReleaseNote] {
+        notesByTag.compactMap { tag, html in
+            ReleaseVersion(tag).flatMap { v in
+                v > after && v <= upTo ? ReleaseNote(version: v, blocks: ReleaseNotes.hereFirst(ReleaseNotes.whatsNew(ReleaseNotes.read(html)), here: "mac")) : nil
+            }
+        }.sorted { $0.version > $1.version }
+    }
+    func download(_ update: AppUpdate, to destination: URL, progress: @escaping (Int64, Int64) -> Void) async throws {
+        progress(0, Int64(image.count))
+        if delay > 0 { try await Task.sleep(nanoseconds: delay) }
+        if let failDownload { throw failDownload }
+        try image.write(to: destination)
+        progress(Int64(image.count), Int64(image.count))
     }
 }

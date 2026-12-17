@@ -24,6 +24,8 @@ if [[ "$1" != --private-session ]]; then
         data="$data:$mirror"
     done
     export XDG_DATA_DIRS="$data" GSETTINGS_BACKEND=memory
+    # Nothing asks GitHub for BetterIcon's own updates, unless a check names a server of its own.
+    export BETTERICON_UPDATE_FEED="${BETTERICON_UPDATE_FEED:-none}"
     export XDG_CURRENT_DESKTOP=XFCE XDG_SESSION_TYPE=x11 GDK_BACKEND=x11
     unset WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS AT_SPI_BUS_ADDRESS
     if [[ "${2:-}" == --mutter-resize ]]; then
@@ -37,6 +39,8 @@ if [[ "$1" != --private-session ]]; then
 fi
 package=$2
 fixture=$3
+# The real update in place installs this package in a home of its own.
+export BETTERICON_TEST_PACKAGE="$package"
 [[ -f "$HOME/.bettericon-test-home" ]]
 dbus-update-activation-environment DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR
 if [[ "${4:-}" == --mutter-resize ]]; then

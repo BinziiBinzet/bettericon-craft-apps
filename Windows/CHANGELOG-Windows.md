@@ -50,6 +50,8 @@
 - On Linux, a download that fails offline says that GitHub couldn't be reached, and what to do. An import takes an icon's next file when one can't be read, and a ZIP with a wrong description is refused in plain words. A personal pack named Root keeps its name.
 - **On Linux, a damaged file of a downloaded pack is fetched again when you choose the pack**, as on the Mac. On both, the packs in use are looked at after each start, so a damaged file replaces no icon by itself, and a personal pack with a missing image keeps its other icons while the status line names the one to choose again.
 - On the Mac, with apps in one location only, the review of **Apply icons…** opens at once for that location. On Linux, **Edit pack** shows the names of the files the artwork came from.
+- **On the Mac and Linux, BetterIcon tells you when a new version is out, and updates itself**, as on Windows. **Update now** downloads the release's disk image or archive, checks it, puts the new version in place of yours and opens it. A copy that can't replace itself, such as one opened from the disk image, opens the release's page instead. On the Mac, macOS may ask again for access you gave BetterIcon.
+- **On the Mac and Linux, the eye beside the gear shows your hidden apps** in the Launcher, as on Windows, and a hidden app keeps its place when you arrange the others.
 - On Linux, the installer of a newer version no longer waits for a BetterIcon that stopped answering. The window opens at the pointer each time: opened again soon after it was closed, it could close by itself or appear where it was before.
 
 ## 1.36.2 - 2026-12-15

@@ -56,6 +56,7 @@
         <div id="apps" class="grid" role="listbox" aria-label="Installed ArtCraft apps" tabindex="0"></div>
         <footer>
           <span id="filter" role="status"></span><button type="button" id="launcherShortcut" class="footer-link" aria-haspopup="dialog" aria-controls="hotkey" title="Change the keyboard shortcut that opens the launcher."></button
+          ><button type="button" id="launcherEye" aria-pressed="false" aria-label="Show hidden apps" title="Show hidden apps"><svg viewBox="0 0 32 32" aria-hidden="true"><path class="lid" d="M3 12.2C9.4 21.2 22.6 21.2 29 12.2M7.81 16.68L4.91 21.47M16 18.95L16 24.55M24.19 16.68L27.09 21.47"/><path class="ball" d="M3.2 16C8.2 8.2 12.2 7.2 16 7.2S23.8 8.2 28.8 16C23.8 23.8 19.8 24.8 16 24.8S8.2 23.8 3.2 16Z"/><path class="pupil" fill-rule="evenodd" d="M16 11.2a4.8 4.8 0 1 0 0 9.6a4.8 4.8 0 1 0 0-9.6ZM17.9 12.9a1.3 1.3 0 1 1 0 2.6a1.3 1.3 0 1 1 0-2.6Z"/></svg></button
           ><button type="button" id="launcherSettings" class="gear" aria-label="Settings" title="Settings: the Launcher shortcut, refreshing your apps and icon packs, and more."><svg viewBox="0 0 24 24" aria-hidden="true"><path stroke-linejoin="round" d="M19.29 10.25L21.90 10.60L21.90 13.40L19.29 13.75L18.39 15.92L19.99 18.02L18.02 19.99L15.92 18.39L13.75 19.29L13.40 21.90L10.60 21.90L10.25 19.29L8.08 18.39L5.98 19.99L4.01 18.02L5.61 15.92L4.71 13.75L2.10 13.40L2.10 10.60L4.71 10.25L5.61 8.08L4.01 5.98L5.98 4.01L8.08 5.61L10.25 4.71L10.60 2.10L13.40 2.10L13.75 4.71L15.92 5.61L18.02 4.01L19.99 5.98L18.39 8.08Z"/><circle cx="12" cy="12" r="3"/></svg></button>
         </footer>
       </section>
@@ -121,7 +122,8 @@
           </div>
         </div>
         <footer>
-          <a id="version" class="footer-link" title="Open the BetterIcon project on GitHub."></a><button id="appearance" aria-label="Appearance"></button
+          <a id="version" class="footer-link" title="Open the BetterIcon project on GitHub."></a><button type="button" id="updateNote" class="update-tag" title="A newer version of BetterIcon is out. Click to see what's new and to update." hidden>Update available</button
+          ><button id="appearance" aria-label="Appearance"></button
           ><button id="brand" aria-label="BetterIcon app icon"><img alt="" /></button
           ><button type="button" id="manageSettings" class="gear" aria-label="Settings" title="Settings: the Launcher shortcut, refreshing your apps and icon packs, and more."><svg viewBox="0 0 24 24" aria-hidden="true"><path stroke-linejoin="round" d="M19.29 10.25L21.90 10.60L21.90 13.40L19.29 13.75L18.39 15.92L19.99 18.02L18.02 19.99L15.92 18.39L13.75 19.29L13.40 21.90L10.60 21.90L10.25 19.29L8.08 18.39L5.98 19.99L4.01 18.02L5.61 15.92L4.71 13.75L2.10 13.40L2.10 10.60L4.71 10.25L5.61 8.08L4.01 5.98L5.98 4.01L8.08 5.61L10.25 4.71L10.60 2.10L13.40 2.10L13.75 4.71L15.92 5.61L18.02 4.01L19.99 5.98L18.39 8.08Z"/><circle cx="12" cy="12" r="3"/></svg></button>
         </footer>
@@ -145,6 +147,14 @@
               <div class="option" id="shortcutRow" title="The keyboard shortcut that opens the Launcher from any app.">
                 <div><span class="option-name" id="shortcutName">Launcher shortcut</span><span class="option-hint" id="shortcutHint"></span></div>
                 <button type="button" id="shortcutChange" aria-label="Change the Launcher shortcut" aria-describedby="shortcutHint" aria-haspopup="dialog" aria-controls="hotkey" title="Change the keyboard shortcut that opens the Launcher.">Change…</button>
+              </div>
+              <div class="option" id="updatesRow" title="Look for a newer version of BetterIcon when it starts and every few hours.">
+                <label for="checkUpdates"><span class="option-name">Check for BetterIcon updates</span><span class="option-hint" id="updatesHint"></span></label>
+                <input id="checkUpdates" type="checkbox" role="switch" aria-describedby="updatesHint" />
+              </div>
+              <div class="option" id="newVersionRow" hidden>
+                <div><span class="option-name" id="newVersionName"></span><span class="option-hint" id="newVersionHint"></span></div>
+                <button type="button" id="whatsNew" aria-describedby="newVersionHint" aria-haspopup="dialog" aria-controls="update" title="Shows what is new since your version and offers to update.">What's new…</button>
               </div>
             </section>
             <section id="launcherSettingsGroup" aria-labelledby="launcherGroupTitle">
@@ -189,7 +199,8 @@
           </div>
         </div>
         <footer>
-          <span id="settingsStatus" role="status"></span><a id="settingsVersion" class="footer-link" title="Open the BetterIcon project on GitHub."></a>
+          <span id="settingsStatus" role="status"></span><a id="settingsVersion" class="footer-link" title="Open the BetterIcon project on GitHub."></a
+          ><button type="button" id="settingsUpdateNote" class="update-tag" title="A newer version of BetterIcon is out. Click to see what's new and to update." hidden>Update available</button>
         </footer>
       </section>
       <div id="busy" role="status" hidden><span></span><progress></progress></div>
@@ -212,6 +223,24 @@
         <div class="end">
           <button type="button" value="cancel" title="Close without saving.">Cancel</button
           ><button id="savePack" type="submit" class="primary" title="Save the pack. It doesn't change any icons until you apply it.">Save pack</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="update" aria-labelledby="updateHeading">
+      <form method="dialog" novalidate>
+        <h1 id="updateHeading"></h1>
+        <p id="updateSince"></p>
+        <div id="updateNotes" role="document" tabindex="0" aria-labelledby="updateSince"></div>
+        <a id="updatePage" class="footer-link" href="#" title="Opens BetterIcon's releases in your browser.">All release notes on GitHub</a>
+        <p id="updateMessage" role="status" hidden></p>
+        <div class="end" id="updateChoices">
+          <button type="button" id="updateSkip" title="Hides Update available until a later version comes out.">Skip this update</button
+          ><button type="submit" id="updateNow" class="primary" title="Downloads the new version and puts it in place of this one.">Update now</button
+          ><button type="button" id="updateLater" value="cancel" title="Closes this.">Later</button>
+        </div>
+        <div id="updateWork" hidden>
+          <div><span id="updateStep" role="status"></span><progress id="updateBar" max="1000"></progress></div>
+          <button type="button" id="updateCancel" title="Stops the update. Nothing has changed yet.">Cancel</button>
         </div>
       </form>
     </dialog>

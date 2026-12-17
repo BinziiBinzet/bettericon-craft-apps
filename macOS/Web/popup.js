@@ -18,7 +18,10 @@ let model,
   // window has.
   settingsFrom = null,
   // Asked for from the Launcher: shown once the app has changed to Manage Icons.
-  settingsWanted = null;
+  settingsWanted = null,
+  // The eye beside the Launcher's gear is open: the hidden apps are among the others, faintly. It changes only what the
+  // Launcher shows, and is closed each time the window opens.
+  revealHidden = false;
 // Only what changes is written. A button whose content is made anew between a press and its release gets no click, and the
 // page is drawn again whenever a pack arrives.
 const text = (id, value) => {
@@ -96,9 +99,10 @@ function requestTab(name) {
 function reset(pageName) {
   if (activeDialog()) return;
   settingsWanted = null;
-  // Opening the window rebuilds the grids only when a filter or a selection has to go.
-  const changed = prefix !== "" || selected.apps !== "" || selected.preview !== "";
+  // Opening the window rebuilds the grids only when a filter, a selection or the hidden apps have to go.
+  const changed = prefix !== "" || selected.apps !== "" || selected.preview !== "" || revealHidden;
   prefix = "";
+  revealHidden = false;
   selected.apps = "";
   selected.preview = "";
   tab(pageName || "launcher");
@@ -106,6 +110,7 @@ function reset(pageName) {
   else {
     highlightHoveredApp(null);
     pressApp(null);
+    if (model) showEye();
   }
 }
 function iconURL(base, size) {
@@ -178,6 +183,8 @@ const menuTips = {
   "Remove app pack": "Remove this pack. For a downloaded pack you choose: clear only its local copy, or also take it off the list.",
   "Remove file pack": "Remove this pack. For a downloaded pack you choose: clear only its local copy, or also take it off the list.",
   "Restore built-in packs": "Bring back the published packs you removed.",
+  "Hide from Launcher": "Take this app off the Launcher. The eye beside Settings still shows it.",
+  "Show in Launcher": "Put this app back in the Launcher.",
   "Choose icon…": "Pick an image of your own for this app.",
   "Restore ArtCraft default": "Put this app's original icon back. You see the change before it happens.",
   "From ZIP…": "Add a pack from a ZIP file.",
@@ -256,7 +263,8 @@ function tileMenu(item, x, y, launcher) {
         ["Choose icon…", () => send("chooseIcon", { craft: item.craft })],
         ["Restore ArtCraft default", () => send("review", { restore: true, only: item.craft })],
       ];
-  if (launcher) items.push(["Hide from Launcher", () => send("hideApp", { key: item.key })]);
+  if (launcher && item.hidden) items.push(["Show in Launcher", () => send("showApp", { key: item.key })]);
+  else if (launcher) items.push(["Hide from Launcher", () => send("hideApp", { key: item.key })]);
   if (items.length) menu(items, x, y);
 }
 // An app's tile has the same id each time the tiles are made anew, so assistive technology hears of another app and of
@@ -348,7 +356,7 @@ el("apps").onpointerdown = e => {
   pressedAt = tile ? { tile, x: e.clientX, y: e.clientY } : null;
 };
 el("apps").onpointermove = e => {
-  if (!draggedApp && pressedAt && !working && prefix === "" && el("apps").children.length > 1 && Math.hypot(e.clientX - pressedAt.x, e.clientY - pressedAt.y) > 6) {
+  if (!draggedApp && pressedAt && !working && prefix === "" && !revealHidden && el("apps").children.length > 1 && Math.hypot(e.clientX - pressedAt.x, e.clientY - pressedAt.y) > 6) {
     draggedApp = pressedAt.tile;
     highlightHoveredApp(null);
     pressApp(draggedApp);
@@ -407,13 +415,17 @@ function grid(id, items) {
     b.dataset.craft = item.craft;
     // What the app is hidden and ordered by.
     if (item.key) b.dataset.name = item.key;
-    b.title = (item.hint || item.name) + "\n" + (item.dev
+    const faint = id === "apps" && Boolean(item.hidden);
+    b.classList.toggle("faint", faint);
+    b.title = (item.hint || item.name) + "\n" + (faint
+      ? "Hidden. Right-click and choose Show in Launcher."
+      : item.dev
       ? "Click to open. A developer build shows the applied pack's icon for its app. Right-click to hide it, or drag it to another place."
       : id === "apps"
         ? "Click to open. Right-click to choose its icon, restore its default or hide it. Drag it to another place."
         : "Right-click to choose this app's icon or restore its default.");
     b.setAttribute("role", "option");
-    b.setAttribute("aria-label", item.name);
+    b.setAttribute("aria-label", item.name + (faint ? ", hidden" : ""));
     b.setAttribute("aria-selected", String(item.id === selected[id]));
     const img = picture(kept, item.image);
     b.append(img, make("span", item.name));
@@ -436,7 +448,7 @@ function grid(id, items) {
       // Letting go of a dragged app is not a click on the app under the pointer.
       if (working || e.button !== 0 || e.ctrlKey || Date.now() - dragEnded < 300) return;
       select();
-      if (e.detail <= 1) send("launch", { id: item.id });
+      if (e.detail <= 1 && !item.hidden) send("launch", { id: item.id });
     } : select;
     b.oncontextmenu = (e) => {
       e.preventDefault();
@@ -451,7 +463,7 @@ function grid(id, items) {
 }
 // The apps whose name starts with what was typed.
 function filtered() {
-  return model.apps.filter((app) => app.name.toLowerCase().startsWith(prefix.toLowerCase()));
+  return model.apps.filter((app) => (revealHidden || !app.hidden) && app.name.toLowerCase().startsWith(prefix.toLowerCase()));
 }
 // The file type pack's artwork, beside the app pack's. It is a preview only.
 function fileTiles() {
@@ -477,8 +489,11 @@ function applyTheme(theme) {
 }
 function grids() {
   const visible = filtered();
-  // While a filter is typed, Return always has an app to open: the first, once the one it had is gone.
-  if (prefix && !visible.some((app) => app.id === selected.apps)) selected.apps = visible[0]?.id || "";
+  // While a filter is typed, Return always has an app to open: the first that opens, once the one it had is gone.
+  if (prefix && !visible.some((app) => app.id === selected.apps)) selected.apps = firstToOpen(visible);
+  // Without the eye a hidden app is not there to act on.
+  else if (!revealHidden && model.apps.some((app) => app.hidden && app.id === selected.apps)) selected.apps = "";
+  showEye();
   // The foot shows what was typed, in the shortcut's place.
   const way = make("span", " · Escape shows all");
   way.className = "spare";
@@ -491,8 +506,27 @@ function grids() {
     "empty",
     prefix
       ? "No apps match ‘" + prefix + "’. Backspace edits the filter. Escape clears it."
-      : model.emptyMessage || "No ArtCraft apps found. Open Settings to look again or to add another apps folder.",
+      : model.apps.length && model.apps.every((app) => app.hidden)
+        ? "All apps are hidden. Click the eye beside Settings to see them."
+        : model.emptyMessage || "No ArtCraft apps found. Open Settings to look again or to add another apps folder.",
   );
+}
+// The first of these apps that Return can open, or the first one when it opens none.
+const firstToOpen = (apps) => (apps.find((app) => !app.hidden) || apps[0])?.id || "";
+// The eye follows the hidden apps there are. Without one it is closed, and there is nothing to open it for.
+function showEye() {
+  const any = model.apps.some((app) => app.hidden),
+    eye = el("launcherEye"),
+    tip = !any ? "No hidden apps" : revealHidden ? "Hide hidden apps again" : "Show hidden apps";
+  if (!any) revealHidden = false;
+  eye.disabled = !any;
+  if (eye.getAttribute("aria-pressed") !== String(revealHidden)) eye.setAttribute("aria-pressed", String(revealHidden));
+  if (eye.title !== tip) eye.title = tip;
+}
+function toggleHiddenApps() {
+  if (working || !model || !model.apps.some((app) => app.hidden)) return;
+  revealHidden = !revealHidden;
+  grids();
 }
 let sizeShown = "",
   // The size that is being chosen with the slider or the wheel, until it is on its way to be saved.
@@ -587,8 +621,8 @@ function update(next) {
   }
   const nextTheme = appearanceOrder[(appearanceOrder.indexOf(p.theme) + 1) % 3];
   el("appearance").title = p.theme + " appearance. Click to switch to " + nextTheme + ".";
-  text("settingsVersion", el("version").textContent);
   el("settingsVersion").href = model.projectURL;
+  updateOffer(model.appUpdate);
   loginItem(model.loginItem);
   settings(model.settings || {});
   offer(model.downloadOffer, model.downloads);
@@ -669,6 +703,121 @@ function packsHint() {
         ? " " + counted(waiting, "new or updated pack is waiting.", "new or updated packs are waiting.")
         : " Check for new packs and for updates to the ones you have."),
   );
+}
+// BetterIcon's own updates: Update available beside the version while a newer release is offered, and the Settings rows.
+function updateOffer(offer) {
+  const shown = Boolean(offer && offer.offered),
+    full = "Better Icon for ArtCraft version " + model.version,
+    brief = "BetterIcon " + model.version;
+  for (const id of ["updateNote", "settingsUpdateNote"]) {
+    el(id).hidden = !shown;
+    if (shown && el(id).title !== offer.tip) el(id).title = offer.tip;
+  }
+  el("manage").querySelector("footer").classList.toggle("update", shown);
+  fitVersion();
+  text("settingsVersion", shown ? brief : full);
+  const u = (model.settings || {}).updates;
+  el("updatesRow").hidden = !u;
+  el("newVersionRow").hidden = !u || !u.version;
+  if (!u) return;
+  el("checkUpdates").checked = u.on;
+  el("checkUpdates").disabled = working;
+  text("updatesHint", u.hint);
+  if (u.version) {
+    text("newVersionName", u.version);
+    text("newVersionHint", u.versionHint);
+  }
+}
+// The version takes its short form beside the note where the whole one leaves too little room, as on a small window.
+function fitVersion() {
+  if (!model) return;
+  const foot = el("manage").querySelector("footer");
+  text("version", "Better Icon for ArtCraft version " + model.version);
+  if (!el("updateNote").hidden && foot.scrollWidth > foot.clientWidth) text("version", "BetterIcon " + model.version);
+}
+new ResizeObserver(fitVersion).observe(el("manage").querySelector("footer"));
+// What is new since this version, the choices, and how the update goes. The app writes every line; null closes it.
+let updateState = null;
+function updateDialog(s) {
+  const dialog = el("update");
+  if (!s) {
+    updateState = null;
+    if (dialog.open) dialog.close();
+    return;
+  }
+  const before = updateState;
+  updateState = s;
+  text("updateHeading", s.heading);
+  text("updateSince", s.since);
+  if (!before || JSON.stringify(before.notes) !== JSON.stringify(s.notes) || before.notesState !== s.notesState) releaseNotes(s.notes, s.notesState);
+  const message = s.message || null;
+  el("updateMessage").hidden = !message;
+  el("updateMessage").classList.toggle("error", Boolean(message && message.failure));
+  if (message) text("updateMessage", message.text);
+  const working = Boolean(s.step);
+  el("updateChoices").hidden = working;
+  el("updateWork").hidden = !working;
+  for (const [id, label, tip, shown] of [
+    ["updateNow", s.now, s.nowTip, s.now],
+    ["updateLater", s.later, s.laterTip, true],
+    ["updateSkip", s.skip, s.skipTip, s.skip],
+  ]) {
+    el(id).hidden = !shown;
+    if (label) text(id, label);
+    if (tip !== undefined && el(id).title !== tip) el(id).title = tip;
+  }
+  if (working) {
+    text("updateStep", s.step.text);
+    const bar = el("updateBar");
+    if (s.step.done < 0) bar.removeAttribute("value");
+    else bar.value = Math.min(1000, s.step.done);
+    el("updateCancel").hidden = !s.step.stoppable;
+  }
+  if (!dialog.open) {
+    openDialog("update");
+    (s.step ? el("updateCancel") : el("updateNow").hidden ? el("updateLater") : el("updateNow")).focus();
+  } else if (Boolean(before && before.step) !== working || (s.focus && s.focus !== before?.focus)) {
+    // The buttons that had the keys went away, or what has just happened is to be heard with the one that takes them.
+    (working ? (s.step.stoppable ? el("updateCancel") : el("updateNotes")) : el("updateNow").hidden ? el("updateLater") : el("updateNow")).focus();
+  } else if (working && !s.step.stoppable && document.activeElement === el("updateCancel")) el("updateNotes").focus();
+}
+// The notes of each release since this version, newest first. The app gives them as blocks of plain runs: nothing in
+// them is taken as markup.
+function releaseNotes(notes, state) {
+  const area = el("updateNotes"),
+    nodes = [];
+  const runs = (node, list) => {
+    for (const run of list || []) {
+      let part = document.createTextNode(run.text);
+      for (const [on, tag] of [[run.code, "code"], [run.italic, "em"], [run.bold, "strong"]]) {
+        if (!on) continue;
+        const wrap = make(tag);
+        wrap.append(part);
+        part = wrap;
+      }
+      node.append(part);
+    }
+    return node;
+  };
+  const some = (notes || []).filter((note) => note.blocks && note.blocks.length);
+  if (!some.length) nodes.push(make("p", state || ""));
+  for (const note of some) {
+    if (some.length > 1) nodes.push(make("h2", note.version));
+    let list = null;
+    for (const block of note.blocks) {
+      if (block.level > 0 && !block.heading) {
+        if (!list) nodes.push((list = make("ul")));
+        const point = runs(make("li"), block.runs);
+        if (block.level > 1) point.style.marginLeft = (block.level - 1) * 18 + "px";
+        list.append(point);
+        continue;
+      }
+      list = null;
+      nodes.push(runs(make(block.heading ? "h3" : "p"), block.runs));
+    }
+  }
+  area.replaceChildren(...nodes);
+  area.scrollTop = 0;
 }
 function loginItem(login) {
   el("loginRow").hidden = !login;
@@ -854,10 +1003,28 @@ function hotkey(info) {
 function doneDialog(id) {
   if (el(id).open) el(id).close();
 }
-for (const id of ["editor", "hotkey"]) {
+for (const id of ["editor", "hotkey", "update"]) {
   el(id).addEventListener("close", () => send("dialogClosed", { id }));
   el(id).querySelector("button[value=cancel]").onclick = () => doneDialog(id);
 }
+// While an update runs, Escape is its Cancel, and nothing once the update can no longer be stopped. Otherwise it is Later.
+el("update").addEventListener("cancel", (e) => {
+  if (!updateState?.step) return;
+  e.preventDefault();
+  if (updateState.step.stoppable) send("updateCancel");
+});
+el("update").querySelector("form").onsubmit = (e) => {
+  e.preventDefault();
+  if (!updateState?.step && !el("updateNow").hidden) send("updateNow");
+};
+el("updateSkip").onclick = () => send("updateSkip");
+el("updateCancel").onclick = () => send("updateCancel");
+el("updatePage").onclick = (e) => {
+  e.preventDefault();
+  send("updatePage");
+};
+el("updateNote").onclick = el("settingsUpdateNote").onclick = el("whatsNew").onclick = () => send("openUpdate");
+el("checkUpdates").onchange = () => send("checkUpdates", { value: el("checkUpdates").checked });
 // Match AppKit's whole-point divider using the tab bar's measured width.
 new ResizeObserver(([bar]) => {
   el("launcherTab").style.flexBasis = Math.floor(bar.contentRect.width / 2) + "px";
@@ -866,6 +1033,7 @@ el("launcherTab").onclick = () => requestTab("launcher");
 el("manageTab").onclick = () => requestTab("manage");
 el("launcherShortcut").onclick = el("shortcutChange").onclick = () => send("changeHotkey");
 el("launcherSettings").onclick = el("manageSettings").onclick = openSettings;
+el("launcherEye").onclick = toggleHiddenApps;
 el("settingsBack").onclick = closeSettings;
 el("refreshApps").onclick = () => send("refreshApps");
 el("addFolder").onclick = () => send("addFolder");
@@ -1040,7 +1208,9 @@ document.addEventListener("keydown", (e) => {
     tellSelected(id);
     el(id).children[i].scrollIntoView({ block: "nearest", inline: "nearest" });
   } else if (page !== "launcher") return;
-  else if (e.key === "Enter" && i >= 0) send("launch", { id: items[i].id });
+  else if (e.key === "Enter" && i >= 0) {
+    if (!items[i].hidden) send("launch", { id: items[i].id });
+  }
   else if (e.key === "Escape" && !prefix) send("hide");
   else if (
     e.key === "Escape" ||
@@ -1050,7 +1220,7 @@ document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" || (e.key === "Backspace" && (e.ctrlKey || e.metaKey))) prefix = "";
     else if (e.key === "Backspace") prefix = Array.from(prefix).slice(0, -1).join("");
     else prefix += e.key;
-    selected.apps = prefix ? filtered()[0]?.id || "" : "";
+    selected.apps = prefix ? firstToOpen(filtered()) : "";
     // What is typed is the Launcher's, so the keys go on there, whatever had the focus.
     el("apps").focus({ preventScroll: true });
     grids();
@@ -1099,6 +1269,7 @@ window.betterIcon = {
     showShortcut(shortcut);
   },
   doneDialog,
+  updateDialog,
   showError: (id, message) => text(id, message),
 };
 tab("launcher", false);

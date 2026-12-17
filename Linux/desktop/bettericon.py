@@ -7,13 +7,16 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 import os
 import re
+import signal
 import stat
 import subprocess
 import sys
 import time
 import traceback
+import uuid
+import tarfile
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
 
 # Keep the launcher's rendering choices out of the creative apps it opens.
 _RENDER_ENV = {"GDK_BACKEND": "x11", "WEBKIT_DISABLE_DMABUF_RENDERER": "1", "LIBGL_ALWAYS_SOFTWARE": "1"}
@@ -54,6 +57,7 @@ from catalog import (CRAFT, DEFAULT_ID, DEFAULT_KEY, EXTRA_APPS, LEAD, OPENING_P
                      developer_builds, developer_list, developer_packages, developer_root, developer_stamp,
                      launch_entries, load_json, log, reason, short_path, with_developer_builds)
 from project_icons import ProjectIcons, ReviewChanged
+import updates
 import webp
 from packs import (DAMAGED, FORMATS, GONE, LOST, MISSING, SHARED, UNNAMED, Packs, app_name, damaged_text, format_label,
                    item_label, left_out_text, row_files)
@@ -85,6 +89,67 @@ ENTRY_EVENTS = {Gio.FileMonitorEvent.CHANGED, Gio.FileMonitorEvent.CHANGES_DONE_
 ENTRY_FILES = ("mimeinfo.cache", "mimeapps.list", "defaults.list")
 # The status line when there is nothing to report.
 IDLE = "Changes are reviewed before they are applied."
+# How often GitHub is asked about BetterIcon's own updates, and how soon again after an answer that can't be used.
+UPDATE_INTERVAL, UPDATE_RETRY = 4 * 3600, 15 * 60
+
+
+class UT:
+    """What the window says about BetterIcon's own updates: the Settings page, the dialog, and how an update goes."""
+    TIP = "BetterIcon %s is available. Click to see what's new and to update."
+    HINT = "Look for a newer version when BetterIcon starts and every few hours. Nothing is installed until you choose it."
+    LATEST, OFFERED, SKIPPED = " You have the latest version.", " BetterIcon %s is available.", " You skipped BetterIcon %s."
+    NOT_READY, UNREACHED = " BetterIcon %s is out, but can't be installed yet.", " The last check got no answer."
+    ON, OFF = "BetterIcon checks for its own updates.", "BetterIcon no longer checks for its own updates."
+    VERSION_HINT = "You have %s. See what's new, and update when you like."
+    VERSION_SKIPPED = "You skipped this one. See what's new, and update when you like."
+    HEADING, SINCE = "BetterIcon %s is available", "You have %s. What's new since your version:"
+    GONE, NEWER = "BetterIcon %s is no longer offered", "BetterIcon %s has come out meanwhile, so this now offers that one."
+    NOTES_LOADING, NOTES_FAILED = "Loading what's new…", "Couldn't load what's new. Read it on GitHub, or update anyway."
+    NOTES_EMPTY = "This release has no list of what's new."
+    NOW = "Update now"
+    NOW_TIP = "Downloads BetterIcon %s, closes BetterIcon, installs it and opens it again. Your settings, packs and icons stay as they are."
+    DOWNLOAD, DOWNLOAD_TIP = "Open download page", "Opens the page with BetterIcon %s in your browser."
+    NOT_REPLACEABLE = "This copy wasn't set up by BetterIcon's installer, so it can't update itself."
+    LATER, LATER_TIP, LATER_SKIPPED_TIP = "Later", "Closes this. Update available stays beside the version.", "Closes this. BetterIcon %s stays skipped."
+    SKIP, SKIP_TIP = "Skip this update", "Hides Update available until a version after %s comes out. Settings still offers this one."
+    UNSKIP, UNSKIP_TIP = "Stop skipping", "Closes this and shows Update available beside the version again."
+    SKIP_DONE, SKIP_UNDONE = "Skipped BetterIcon %s. Settings still offers it.", "BetterIcon %s is offered again."
+    CLOSE, CLOSE_TIP = "Close", "Closes this."
+    CONNECTING, DOWNLOADING, DOWNLOADING_SOME = "Downloading BetterIcon %s…", "Downloading BetterIcon %s: %s of %s", "Downloading BetterIcon %s: %s"
+    WAITING, INSTALLING = "Waiting for BetterIcon to finish with your icons…", "Installing BetterIcon %s. It closes and opens again by itself."
+    SETUP_SLOW = "The installer hasn't finished yet. Keep waiting, or cancel: nothing has changed so far."
+    DOWNLOAD_FAILED, TRY_AGAIN = "Couldn't download BetterIcon %s. %s", "Check your connection and try again."
+    STILL_BUSY = "BetterIcon is still busy with your icons. Try again in a moment."
+    INSTALL_FAILED, NOT_INSTALLED = "Couldn't install BetterIcon %s: %s You still have %s.", "its installer stopped"
+    SETUP_STUCK = "The installer didn't finish, so you still have BetterIcon %s."
+    UPDATED, NOT_UPDATED = "BetterIcon is now version %s.", "Couldn't install BetterIcon %s. You still have %s."
+
+
+def megabytes(count):
+    return f"{count / 1e6:.1f} MB"
+
+
+def sentence(text):
+    text = (text or "").strip()
+    return text if not text or text[-1] in ".!?" else text + "."
+
+
+def latest_update(releases, running, known):
+    """The latest release when it is newer than this copy, with its archive's checksum and what is new since this one,
+    or None. Without its notes it is offered all the same: the dialog asks for them again."""
+    latest = releases.latest()
+    if latest <= running:
+        return None
+    file = updates.archive_name(latest)
+    update = dict(version=latest, file=file, sha256=releases.checksum(latest, file), notes=None)
+    if known and known["version"] == latest:
+        update["notes"] = known["notes"]
+    if update["notes"] is None and update["sha256"]:
+        try:
+            update["notes"] = releases.notes(running, latest)
+        except Exception as exc:  # noqa: BLE001 - without its notes the release is offered all the same
+            log("BetterIcon release notes:", exc)
+    return update
 LEFT_AS_THEY_ARE = "Left as they are, because the pack’s artwork for them can’t be used: "
 # Why a downloaded pack leaves an item out, where downloading its file again mends it.
 REPAIRABLE = (DAMAGED, webp.DAMAGED)
@@ -270,6 +335,19 @@ class BetterIcon(Gtk.Application):
         self.download_summary = None
         # The timer for the removal of downloads that earlier updates left behind, and whether this start has done it.
         self.sweep_timer = None
+        # The keys of the Launcher's tiles in the user's order, the hidden ones too, and by tile, as the last render had them.
+        self.tile_keys, self.tile_keys_by_id, self.usual_keys = [], {}, []
+        # BetterIcon's own updates: where the releases are read (None where nobody is asked), the last answer, and the
+        # dialog with the update it runs. While the installer replaces this copy it may ask it to quit.
+        self.releases, self.replaces, self.handover = None, False, None
+        self.update_timer = self.update_asking = 0
+        self.update_checking, self.next_update_check = False, 0
+        self.update_reached = self.app_update = self.shown_update = None
+        self.update_open, self.update_closing, self.notes_failed = False, False, False
+        self.update_step = self.update_message = self.update_gone = self.update_problem = None
+        self.update_focus = 0
+        self.update_cancel = self.setup = self.update_folder = None
+        self.setup_slow = False
         self.swept = False
 
     def do_startup(self):
@@ -346,13 +424,26 @@ class BetterIcon(Gtk.Application):
         self.reconcile_files("startup")
         # Later, in the background: downloads that an update under an earlier version left behind are removed.
         self.sweep_timer = GLib.timeout_add_seconds(SWEEP_DELAY, self.sweep_packs)
+        # BETTERICON_UPDATE_FEED="none" turns the checks off. In a test home it can name a server of the checks' own.
+        feed = os.environ.get("BETTERICON_UPDATE_FEED")
+        test_home = (Path.home() / ".bettericon-test-home").is_file()
+        try:
+            self.releases = None if feed == "none" else updates.ReleaseFeed(feed if feed and test_home else None)
+        except ValueError as exc:
+            log("BetterIcon updates:", exc)
+        self.replaces = updates.replaceable(RES, LAUNCH)
+        self.handover = updates.take_handover(self.catalog.data)
+        # 5. What an update cut short left goes at the next start.
+        if self.handover is None:
+            updates.clear(self.catalog.data / "updates")
+        self.start_update_checks()
 
     def do_command_line(self, command):
         args = list(command.get_arguments())[1:]
         if args == ["--quit"]:
             # Also after a start that failed. An open editor, review or file chooser is finished first; a message isn't
             # waited for.
-            if self.popup is None or not self.popup.modal and (self.message is not None or not self.popup.native):
+            if self.popup is None or self.update_closing or not self.popup.modal and (self.message is not None or not self.popup.native):
                 if self.message is not None:
                     self.message.response(Gtk.ResponseType.CLOSE)
                 self.quit()
@@ -867,9 +958,15 @@ class BetterIcon(Gtk.Application):
         if not key:
             return
         hidden = self.launcher_names("hiddenApps")
+        changes = {}
+        # Where there is an order of the user's own, it names every app: this one keeps the place it has now.
+        if self.launcher_names("appOrder"):
+            changes["appOrder"] = self.place_shown(self.saved_order(self.usual_keys) + self.tile_keys, [])
         if key.casefold() not in {name.casefold() for name in hidden}:
-            self.catalog.update(hiddenApps=hidden + [key])
-        self.status = f"{self.app_title(key)} is hidden from the Launcher. Settings shows it again."
+            changes["hiddenApps"] = hidden + [key]
+        if changes:
+            self.catalog.update(**changes)
+        self.status = f"{self.app_title(key)} is hidden from the Launcher. The eye beside Settings still shows it."
         self.render()
 
     def show_apps(self, key=None):
@@ -878,12 +975,18 @@ class BetterIcon(Gtk.Application):
         kept = [name for name in hidden if key and name.casefold() != key.casefold()]
         if len(kept) == len(hidden):
             return
-        self.catalog.update(hiddenApps=kept)
+        changes = dict(hiddenApps=kept)
+        # An order that 1.36 or earlier saved leaves the hidden apps out. They come back at the places the eye shows.
+        if self.launcher_names("appOrder"):
+            changes["appOrder"] = self.place_shown(self.saved_order(self.usual_keys) + self.tile_keys, [])
+        self.catalog.update(**changes)
         self.status = f"{self.app_title(key)} is back in the Launcher." if key else "Every app is back in the Launcher."
         self.render()
 
     def order_apps(self, keys):
-        keys = [key for key in keys if isinstance(key, str) and key] if isinstance(keys, list) else []
+        """The page sends the apps it shows, in their new order. The hidden ones keep their places among them."""
+        shown = [key for key in keys if isinstance(key, str) and key] if isinstance(keys, list) else []
+        keys = self.place_shown(self.saved_order(self.usual_keys) + self.tile_keys, shown) if shown else []
         if not keys or keys == self.launcher_names("appOrder"):
             return
         self.catalog.update(appOrder=keys)
@@ -1004,6 +1107,435 @@ class BetterIcon(Gtk.Application):
                     return Path(icon.get_filename())
         return RES / "Brand/betterIcon_icon_sage_dark.png"
 
+    # ---- The Launcher's eye: every tile in the user's order, the hidden ones marked ----
+    @staticmethod
+    def place_shown(whole, shown):
+        """The whole order, after the apps that are shown changed places among themselves. An app that is hidden, or not
+        installed at the moment, keeps its own place: with B hidden in A B C D, moving D in front of A gives D B A C."""
+        upcoming, places, done, ordered = [], set(), set(), []
+        for key in shown:
+            if key.casefold() not in places:
+                places.add(key.casefold())
+                upcoming.append(key)
+        for key in whole:
+            if not key or key.casefold() in done:
+                continue
+            done.add(key.casefold())
+            ordered.append(upcoming.pop(0) if key.casefold() in places and upcoming else key)
+        return ordered
+
+    def saved_order(self, usual):
+        """The saved order. One that 1.36 or earlier saved leaves out the apps that were hidden at the time: each takes its
+        place after the app that usually comes before it, or the eye would show them all at the end. It is saved along
+        with the next choice."""
+        order = [key for key in self.launcher_names("appOrder") if key]
+        if not order:
+            return order
+        named, hidden, before = {key.casefold() for key in order}, {key.casefold() for key in self.launcher_names("hiddenApps")}, None
+        for key in usual:
+            if key.casefold() in hidden and key.casefold() not in named:
+                named.add(key.casefold())
+                at = next((index + 1 for index, name in enumerate(order) if name.casefold() == before), 0)
+                order.insert(at, key)
+            if key.casefold() in named:
+                before = key.casefold()
+        return order
+
+    def tile_hidden(self, tile_id):
+        key = self.tile_keys_by_id.get(tile_id)
+        return key is not None and key.casefold() in {name.casefold() for name in self.launcher_names("hiddenApps")}
+
+    # ---- BetterIcon's own updates ----
+    @property
+    def running_version(self):
+        return updates.parse_version(VERSION) or (0, 0, 0, 0)
+
+    def checks_updates(self):
+        return self.catalog.prefs.get("checkForUpdates") is not False
+
+    def update_ready(self):
+        return bool(self.app_update and self.app_update["sha256"] and self.checks_updates())
+
+    def update_skipped(self):
+        saved = self.catalog.prefs.get("skippedUpdate")
+        skipped = updates.parse_version(saved) if isinstance(saved, str) else None
+        return bool(self.app_update and skipped and self.app_update["version"] <= skipped)
+
+    def update_settings(self):
+        """What the Settings page says about updates."""
+        on, v = self.checks_updates(), updates.version_text(self.app_update["version"]) if self.app_update else ""
+        found = "" if not on or self.update_reached is None else UT.UNREACHED if self.update_reached is False else \
+            UT.LATEST if not self.app_update else \
+            (UT.NOT_READY if not self.app_update["sha256"] else UT.SKIPPED if self.update_skipped() else UT.OFFERED) % v
+        row = dict(on=on, hint=UT.HINT + found)
+        if self.update_ready():
+            row["version"] = "BetterIcon " + v
+            row["versionHint"] = UT.VERSION_SKIPPED if self.update_skipped() else UT.VERSION_HINT % VERSION
+        return row
+
+    def start_update_checks(self):
+        if self.releases is None or self.update_timer:
+            return
+        self.update_timer = GLib.timeout_add_seconds(60, self.update_tick)
+        self.check_for_app_update()
+
+    def update_tick(self):
+        if time.monotonic() >= self.next_update_check:
+            self.check_for_app_update()
+        return GLib.SOURCE_CONTINUE
+
+    def check_for_app_update(self):
+        """Asks GitHub at the start and every four hours, and a quarter of an hour after an answer that could not be used."""
+        if self.releases is None or not self.checks_updates() or self.update_open or self.update_checking:
+            return
+        self.next_update_check = time.monotonic() + UPDATE_INTERVAL
+        self.update_checking = True
+
+        def done(reached):
+            self.update_checking = False
+            if reached is None:
+                return
+            if not reached or (self.app_update and not self.app_update["sha256"]):
+                self.next_update_check = time.monotonic() + UPDATE_RETRY
+            self.render()
+            # An update that just failed is offered again at once, with the reason.
+            if self.update_problem and self.update_ready() and self.popup.ready and self.popup.win.get_visible():
+                self.open_update()
+        self.find_app_update(done)
+
+    def find_app_update(self, done):
+        """Puts the latest release in app_update when it is newer than this copy, and None when it is not, on the worker
+        thread. done(reached) on the main thread: False without an answer, when what the last one said still stands, and
+        None when it was stopped or asked again meanwhile."""
+        self.update_asking += 1
+        asking, known, releases, running = self.update_asking, self.app_update, self.releases, self.running_version
+
+        def finish(found, error):
+            if asking != self.update_asking:
+                done(None)
+                return False
+            if error is None:
+                self.app_update, self.update_reached = found, True
+                self.notes_failed = bool(found and found["sha256"] and found["notes"] is None)
+                done(True)
+            else:
+                log("BetterIcon update check:", error)
+                self.update_reached = False
+                done(False)
+            return False
+
+        def work():
+            try:
+                found = latest_update(releases, running, known)
+            except Exception as exc:  # noqa: BLE001 - every end of a check is told, or none follows
+                GLib.idle_add(finish, None, exc)
+            else:
+                GLib.idle_add(finish, found, None)
+        Thread(target=work, name="BetterIcon update check", daemon=True).start()
+
+    def toggle_update_checks(self, on):
+        if on == self.checks_updates():
+            return
+        self.update_asking += 1
+        self.update_checking = False
+        self.update_reached = self.app_update = None
+        try:
+            self.catalog.update(checkForUpdates=on)
+            self.status = UT.ON if on else UT.OFF
+        except OSError as exc:
+            self.status = f"Couldn't save the change: {reason(exc)}."
+        self.render()
+        if on:
+            self.check_for_app_update()
+
+    def update_action(self, name, v):
+        if name == "openUpdate":
+            self.open_update()
+        elif name == "updateNow":
+            self.update_now()
+        elif name == "updateSkip":
+            self.skip_update()
+        elif name == "updateCancel":
+            if self.update_cancel is not None:
+                self.update_cancel.set()
+                if self.setup is not None and self.setup_slow:
+                    self.give_up_setup()
+        elif name == "updatePage" and self.releases is not None:
+            self.open_page(self.releases.releases_page)
+        elif name == "checkUpdates" and not self.catalog_busy and not self.popup.modal:
+            self.toggle_update_checks(bool(v.get("value", True)))
+
+    def open_page(self, address):
+        try:
+            Gio.AppInfo.launch_default_for_uri(address, self.launch_context())
+        except GLib.Error as exc:
+            self.status = exc.message
+            self.render()
+
+    def open_update(self):
+        pop = self.popup
+        if self.catalog_busy or pop.modal or pop.native or not self.update_ready() or self.update_open:
+            return
+        self.update_open, pop.modal = True, True
+        self.update_step, self.update_gone = None, None
+        self.update_message = dict(text=self.update_problem, failure=True) if self.update_problem else \
+            None if self.replaces else dict(text=UT.NOT_REPLACEABLE, failure=False)
+        self.update_problem = None
+        self.shown_update = self.app_update
+        if not pop.win.get_visible():
+            pop.open("manage")
+        self.show_update()
+        # The offer may rest on an answer that is hours old, so GitHub is asked again as the dialog opens.
+        self.refresh_offer(lambda same: None)
+
+    def show_update(self):
+        """The dialog as it stands now."""
+        update = self.shown_update
+        if not self.update_open or not update:
+            return
+        v, skipped = updates.version_text(update["version"]), self.update_skipped()
+        state = dict(heading=(UT.GONE % self.update_gone) if self.update_gone else UT.HEADING % v,
+                     since=UT.SINCE % VERSION, notes=update["notes"] or [],
+                     notesState=(UT.NOTES_FAILED if self.notes_failed else UT.NOTES_LOADING) if update["notes"] is None else UT.NOTES_EMPTY,
+                     later=UT.CLOSE if self.update_gone or skipped else UT.LATER,
+                     laterTip=UT.CLOSE_TIP if self.update_gone else (UT.LATER_SKIPPED_TIP % v if skipped else UT.LATER_TIP),
+                     focus=self.update_focus)
+        if not self.update_gone:
+            state.update(now=UT.NOW if self.replaces else UT.DOWNLOAD, nowTip=(UT.NOW_TIP if self.replaces else UT.DOWNLOAD_TIP) % v,
+                         skip=UT.UNSKIP if skipped else UT.SKIP, skipTip=UT.UNSKIP_TIP if skipped else UT.SKIP_TIP % v)
+        if self.update_message:
+            state["message"] = self.update_message
+        if self.update_step:
+            state["step"] = self.update_step
+        self.popup.js("updateDialog", state)
+
+    def close_update(self):
+        self.popup.js("updateDialog", None)
+
+    def update_closed(self):
+        """The page closed the dialog: Later, Close or Escape. An update under way can't be closed so; it stops all the
+        same."""
+        self.update_open = False
+        if self.update_cancel is not None and not self.update_closing:
+            self.update_cancel.set()
+        self.update_step = self.update_message = self.shown_update = None
+        self.render()
+
+    def refresh_offer(self, then):
+        """then(True) when the dialog still offers the release it opened with, and False when it now offers another, or
+        none."""
+        before = self.app_update
+
+        def done(reached):
+            if reached is None or not self.update_open:
+                then(False)
+                return
+            if reached and not self.update_ready():
+                self.update_gone = updates.version_text((before or self.shown_update)["version"])
+                self.update_focus += 1
+                self.show_update()
+                self.render()
+                then(False)
+                return
+            if self.app_update and before and self.app_update["version"] != before["version"]:
+                self.update_message = dict(text=UT.NEWER % updates.version_text(self.app_update["version"]), failure=False)
+                self.update_focus += 1
+            self.shown_update = self.app_update
+            self.show_update()
+            self.render()
+            then(bool(self.app_update and before and self.app_update["version"] == before["version"]))
+        self.find_app_update(done)
+
+    def skip_update(self):
+        if not self.update_open or self.update_cancel is not None or not self.app_update or self.update_gone:
+            return
+        undo, v = self.update_skipped(), updates.version_text(self.app_update["version"])
+        try:
+            self.catalog.update(skippedUpdate=None if undo else v)
+            self.status = (UT.SKIP_UNDONE if undo else UT.SKIP_DONE) % v
+        except OSError as exc:
+            self.status = f"Couldn't save the change: {reason(exc)}."
+        self.close_update()
+
+    def step(self, text, done, stoppable):
+        self.update_step = dict(text=text, done=done, stoppable=stoppable)
+        self.show_update()
+
+    def update_now(self):
+        if not self.update_open or self.update_cancel is not None or not self.app_update or self.update_gone:
+            return
+        v = updates.version_text(self.app_update["version"])
+        if not self.replaces:
+            self.open_page(f"{self.releases.releases_page}/tag/v{v}")
+            self.close_update()
+            return
+        self.update_cancel = Event()
+        self.step(UT.CONNECTING % v, -1, True)
+
+        def refreshed(same):
+            if not same or self.update_cancel is None or self.update_cancel.is_set():
+                self.update_ended(None)
+                return
+            self.download_update(dict(self.app_update))
+        self.refresh_offer(refreshed)
+
+    def download_update(self, update):
+        v, cancel = updates.version_text(update["version"]), self.update_cancel
+        folder = self.catalog.data / "updates" / uuid.uuid4().hex
+        archive, shown = folder / update["file"], [0.0]
+
+        def progress(done, total):
+            if time.monotonic() - shown[0] < 0.1 and done != total:
+                return
+            shown[0] = time.monotonic()
+            text = UT.DOWNLOADING % (v, megabytes(done), megabytes(total)) if total else UT.DOWNLOADING_SOME % (v, megabytes(done))
+            GLib.idle_add(self.download_step, text, int(done * 1000 / total) if total else -1, cancel)
+
+        def work():
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+                self.releases.download(update["version"], update["file"], update["sha256"], archive, progress, cancel.is_set)
+                package = updates.unpack(archive, update["version"], folder)
+            except updates.Cancelled:
+                GLib.idle_add(self.update_ended, None, folder)
+            except updates.Unreachable as exc:
+                log("BetterIcon update:", exc)
+                GLib.idle_add(self.update_ended, UT.DOWNLOAD_FAILED % (v, UT.TRY_AGAIN), folder)
+            except (OSError, ValueError, tarfile.TarError) as exc:
+                GLib.idle_add(self.update_ended, UT.DOWNLOAD_FAILED % (v, sentence(reason(exc) if isinstance(exc, OSError) else str(exc))), folder)
+            except Exception as exc:  # noqa: BLE001 - every end of a download is told, or the dialog waits for ever
+                log("BetterIcon update:", repr(exc))
+                GLib.idle_add(self.update_ended, UT.DOWNLOAD_FAILED % (v, UT.TRY_AGAIN), folder)
+            else:
+                GLib.idle_add(self.wait_for_quiet, update, package, folder)
+        Thread(target=work, name="BetterIcon update", daemon=True).start()
+
+    def download_step(self, text, done, cancel):
+        if cancel is self.update_cancel and self.update_step and self.update_step["stoppable"] and not cancel.is_set():
+            self.step(text, done, True)
+        return False
+
+    def wait_for_quiet(self, update, package, folder):
+        """BetterIcon quits for the update. What it still does with icons and packs ends first: two minutes at most."""
+        cancel, started = self.update_cancel, time.monotonic()
+        if cancel is None:
+            return False
+        self.step(UT.WAITING, -1, True)
+
+        def wait():
+            if cancel.is_set():
+                self.update_ended(None, folder)
+                return False
+            if self.catalog_busy or self.reviewing or self.download_progress is not None:
+                if time.monotonic() - started > 120:
+                    self.update_ended(UT.STILL_BUSY, folder)
+                    return False
+                return True
+            self.run_setup(update, package, folder)
+            return False
+        GLib.timeout_add(100, wait)
+        return False
+
+    def run_setup(self, update, package, folder):
+        v = updates.version_text(update["version"])
+        self.update_folder = folder
+        self.step(UT.INSTALLING % v, -1, False)
+        record = self.catalog.data / "updates/setup.log"
+        try:
+            record.unlink(missing_ok=True)
+            updates.leave_handover(self.catalog.data, VERSION, v)
+            self.update_closing = True
+            env = {key: value for key, value in os.environ.items() if key not in _DESKTOP_ENV}
+            env.update({key: value for key, value in _DESKTOP_ENV.items() if value is not None})
+            if not env.get("DBUS_SESSION_BUS_ADDRESS"):
+                try:
+                    env["DBUS_SESSION_BUS_ADDRESS"] = Gio.dbus_address_get_for_bus_sync(Gio.BusType.SESSION, None)
+                except GLib.Error:
+                    pass
+            self.setup, self.setup_slow = updates.start_setup(package, record, LAUNCH, env), False
+        except OSError as exc:
+            self.update_closing = False
+            (self.catalog.data / "app-update.json").unlink(missing_ok=True)
+            self.update_ended(UT.INSTALL_FAILED % (v, sentence(reason(exc)), VERSION), folder)
+            return
+        started = time.monotonic()
+
+        def watch():
+            # The installer asks this BetterIcon to quit. When it ends while this one still runs, it did not install.
+            if self.setup is None:
+                return False
+            if self.setup.poll() is None:
+                if not self.setup_slow and time.monotonic() - started > 90:
+                    self.setup_slow = True
+                    self.step(UT.SETUP_SLOW, -1, True)
+                return True
+            self.setup = None
+            if updates.installed(record, v):
+                # The installer did not reach this copy, yet the new version is in place: it opens once this one quits.
+                self.reopen_for_update()
+                return False
+            self.update_closing = False
+            (self.catalog.data / "app-update.json").unlink(missing_ok=True)
+            said = updates.setup_refusal(record)
+            self.update_ended(UT.INSTALL_FAILED % (v, sentence(said or UT.NOT_INSTALLED), VERSION), folder)
+            return False
+        GLib.timeout_add(250, watch)
+
+    def give_up_setup(self):
+        """The installer has not asked this BetterIcon to quit, so it has changed nothing: it can be ended."""
+        setup, self.setup = self.setup, None
+        self.update_closing = False
+        (self.catalog.data / "app-update.json").unlink(missing_ok=True)
+        try:
+            os.killpg(setup.pid, signal.SIGTERM)
+        except OSError:
+            pass
+        self.update_ended(UT.SETUP_STUCK % VERSION, self.update_folder)
+
+    def reopen_for_update(self):
+        """This copy quits, and the version the installer put in place opens once it has gone."""
+        env = {key: value for key, value in os.environ.items() if key not in _DESKTOP_ENV}
+        env.update({key: value for key, value in _DESKTOP_ENV.items() if value is not None})
+        try:
+            subprocess.Popen(["/bin/sh", "-c", 'while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; exec "$2" --manage', "sh", str(os.getpid()), str(LAUNCH)],
+                             cwd=Path.home(), env=env, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as exc:
+            log("BetterIcon update: the new version could not be opened:", reason(exc))
+        self.update_closing = True
+        self.quit()
+
+    def update_ended(self, failure, folder=None):
+        """The update ended without one: what went wrong, or None after Cancel, and the choices again."""
+        if self.update_closing:
+            return False
+        if folder:
+            updates.clear(folder)
+        self.update_cancel = self.update_step = None
+        if self.update_open:
+            self.update_message = dict(text=failure, failure=True) if failure else None
+            self.update_focus += 1
+            self.show_update()
+        return False
+
+    def tell_update_result(self):
+        """At the start after an update: whether this is the new version. Told once the page is there."""
+        left, self.handover = self.handover, None
+        if not left:
+            return
+        to = updates.parse_version(left.get("to"))
+        updated = bool(to) and self.running_version >= to
+        result = UT.UPDATED % VERSION if updated else UT.NOT_UPDATED % (left["to"], VERSION)
+        said = None if updated else updates.setup_refusal(self.catalog.data / "updates/setup.log")
+        if said:
+            result += " " + sentence(said)
+        updates.clear(self.catalog.data / "updates")
+        self.status = result
+        if not updated:
+            self.update_problem = result
+        self.render()
+        if self.update_problem and self.update_ready() and self.popup.win.get_visible():
+            self.open_update()
+
     def render(self):
         self.note_unreadable()
         p, pack = self.catalog.prefs, self.pack
@@ -1060,16 +1592,22 @@ class BetterIcon(Gtk.Application):
                 art = art or self.system_icon(entry)
             apps.append(dict(id=entry.id, name=entry.name, craft=entry.craft, hint=str(entry.file), dev=entry.dev,
                              key=self.app_key(entry.name, entry.dev), image=self.art(art or original)))
-        # The hidden apps leave, and the others take the user's order. An app the order does not name, such as one
-        # installed since, follows those it names, in its usual place among such.
+        # Every tile takes the user's order, the hidden ones too: the page shows them, faintly, while the Launcher's eye
+        # is open. An app the order does not name, such as one installed since, follows those it names, in its usual
+        # place among such.
         found = sum(1 for tile in apps if not tile.get("dev"))
         hidden_apps, app_order = self.launcher_names("hiddenApps"), self.launcher_names("appOrder")
         gone = {key.casefold() for key in hidden_apps}
+        self.usual_keys = [tile["key"] for tile in apps]
+        order = self.saved_order(self.usual_keys)
         place = {}
-        for index, key in enumerate(app_order):
+        for index, key in enumerate(order):
             place.setdefault(key.casefold(), index)
-        apps = sorted((tile for tile in apps if tile["key"].casefold() not in gone),
-                      key=lambda tile: place.get(tile["key"].casefold(), len(app_order)))
+        apps = sorted(apps, key=lambda tile: place.get(tile["key"].casefold(), len(order)))
+        for tile in apps:
+            tile["hidden"] = tile["key"].casefold() in gone
+        self.tile_keys = [tile["key"] for tile in apps]
+        self.tile_keys_by_id = {tile["id"]: tile["key"] for tile in apps}
         # ArtCraft Launcher leads the pack's icons when the pack draws it.
         drawn = sorted((originals if pack.id == DEFAULT_ID else pack.icons).items(), key=lambda item: (item[0] != LEAD, item[0]))
         preview = [dict(id=k, name=app_name(k), craft=k, image=self.art(v)) for k, v in drawn]
@@ -1082,11 +1620,13 @@ class BetterIcon(Gtk.Application):
                      packUpdateCount=self.pack_check["count"] if self.pack_check else 0,
                      preview=preview, brands=brands, dark=dark, maxSize=4096, version=VERSION, projectURL=PROJECT,
                      status=self.shown_status(), shortcut=label(p["hotkey"]) + (" (unavailable)" if self.key_error else ""),
-                     emptyMessage="Every app is hidden. Open Settings to show them again." if found and not apps else
-                     "No ArtCraft apps found. Open Settings to look again or to add an applications folder.",
+                     emptyMessage="No ArtCraft apps found. Open Settings to look again or to add an applications folder.",
+                     # Update available beside the version, while a newer release is offered.
+                     appUpdate=dict(offered=self.update_ready() and not self.update_skipped(),
+                                    tip=UT.TIP % (updates.version_text(self.app_update["version"]) if self.app_update else "")),
                      # What the Settings page shows: how many apps and packs there are, the two developer build
                      # switches while a developer build is installed, and the row for another applications folder.
-                     settings=dict(apps=found, ordered=bool(app_order),
+                     settings=dict(apps=found, ordered=bool(app_order), updates=self.update_settings(),
                                    hidden=[dict(key=key, name=self.app_title(key)) for key in hidden_apps],
                                    packs=sum(1 for choice in choices if choice.id != DEFAULT_ID),
                                    devBuilds=dict(shown=with_dev, tag=self.dev_tag_shown()) if self.has_dev_builds() else None,
@@ -2093,10 +2633,17 @@ class BetterIcon(Gtk.Application):
                 pop.js("settings", pop.settings_from)
                 pop.settings_from = None
             GLib.idle_add(self.show_notices)
+            self.tell_update_result()
             return
         if name == "dialogClosed":
             pop.modal, self.error_field = False, None
             self.editing, self.files, self.names, self.lost, self.lacking = None, {}, {}, {}, {}
+            if v.get("id") == "update":
+                self.update_closed()
+            return
+        # The update's own dialog and its switch, which an update under way leaves working.
+        if name in ("openUpdate", "updateNow", "updateSkip", "updateCancel", "updatePage", "checkUpdates"):
+            self.update_action(name, v)
             return
         if name == "previewPack":
             self.load_preview(v.get("id"), lambda path: pop.js("packPreview", v.get("id"), v.get("token"), self.art(path)),
@@ -2133,6 +2680,8 @@ class BetterIcon(Gtk.Application):
         elif name == "hide":
             pop.hide()
         elif name == "launch":
+            if self.tile_hidden(v.get("id")):
+                return
             build = next((item for item in self.dev_builds if item.id == v.get("id")), None)
             entry = self.catalog.entries.get(v.get("id"))
             # A developer build that is a package has a menu entry, which would start it with other settings than

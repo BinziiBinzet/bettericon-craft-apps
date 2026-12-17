@@ -4,20 +4,25 @@ import atexit
 import base64
 import errno
 import hashlib
+import http.server
+import io
 import json
 import os
 import re
 import shutil
 import stat
 import struct
+import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import zipfile
 from contextlib import contextmanager
 from pathlib import Path
-from threading import Event
+from html import escape as escape_html
+from threading import Event, Thread
 from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
@@ -32,6 +37,7 @@ from gi.repository import GdkPixbuf
 from catalog import CRAFT, DEFAULT_ID, DEFAULT_KEY, Catalog, DesktopIcons, frame_at, larger, tab_size
 from packs import Packs, read_image
 from shortcuts import CUSTOM, OWN, GnomeShortcut, label
+import updates
 
 # BetterIcon removes the downloads that earlier updates left behind half a minute after a start. Here that timer waits
 # until the check of it fires it (superseded_in_app), so no other check has the pack cache change under it.
@@ -229,6 +235,95 @@ def compositor_resize():
     finally:
         pop.hide()
         app.quit()
+
+
+# ---- BetterIcon's own updates ----
+class FeedServer:
+    """GitHub's release pages as BetterIcon reads them, on this computer: /releases/latest leads to the latest release's
+    tag, a release's files and SHA256SUMS.txt are under /releases/download/v<version>/, and /releases.atom holds the
+    notes. slow makes each piece of a file wait, so a download can be caught while it runs."""
+
+    def __init__(self):
+        self.latest, self.files, self.notes, self.slow, self.broken = None, {}, {}, 0, set()
+        feed = self
+
+        class Answer(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path.split("?")[0] in feed.broken:
+                    self.wfile.write(b"garbage\r\n\r\n")
+                    return
+                if self.path == "/releases/latest":
+                    if not feed.latest:
+                        self.send_error(404)
+                        return
+                    self.send_response(302)
+                    self.send_header("Location", f"/releases/tag/v{feed.latest}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                body = feed.atom() if self.path.startswith("/releases.atom") else feed.files.get(self.path)
+                if body is None:
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                for start in range(0, len(body), 1 << 15):
+                    if feed.slow:
+                        time.sleep(feed.slow)
+                    try:
+                        self.wfile.write(body[start:start + (1 << 15)])
+                    except OSError:
+                        return
+
+            def log_message(self, *_):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Answer)
+        self.server.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def release(self, version, files, notes, sums=True):
+        """A release: its files, {name: bytes}, and its notes as HTML. Without sums its SHA256SUMS.txt is not up yet."""
+        self.notes[version] = notes
+        folder = f"/releases/download/v{version}/"
+        self.files.update({folder + name: data for name, data in files.items()})
+        if sums:
+            self.files[folder + "SHA256SUMS.txt"] = "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n"
+                                                            for name, data in files.items()).encode()
+        else:
+            self.files.pop(folder + "SHA256SUMS.txt", None)
+
+    def atom(self):
+        entries = "".join(f'<entry><id>tag:github.com,2008:Repository/1/v{version}</id><title>{version}</title>'
+                          f'<content type="html">{escape_html(notes)}</content></entry>'
+                          for version, notes in sorted(self.notes.items(), key=lambda item: updates.parse_version(item[0]), reverse=True))
+        return ('<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom">' + entries + "</feed>").encode()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def release_archive(version, members=None):
+    """A release's archive for Linux: by default the parts an update looks at, and a megabyte that can't be packed smaller."""
+    top = f"BetterIcon-{version}-Linux/"
+    members = members or {"install.sh": b"#!/bin/sh\nexit 1\n", "setup-desktop.py": b"", "app/VERSION": f"{version}\n".encode(),
+                          "app/padding": os.urandom(1 << 20)}
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w:gz") as tar:
+        for name, data in members.items():
+            info = tarfile.TarInfo(top + name)
+            info.size, info.mode = len(data), 0o755
+            tar.addfile(info, io.BytesIO(data))
+    return out.getvalue()
+
+
+NOTES_PAGE = ("<p>BetterIcon is here.</p><h2>What&#39;s new</h2><ul><li><strong>On the Mac, icons fit.</strong> More.</li>"
+              "<li><strong>Updates in place.</strong> Click <em>Update available</em> &amp; go.<ul><li>Nested <code>--no-start</code></li></ul></li>"
+              "<li>The Windows window has a shadow.</li><li>Linux gets the eye. Also Windows.</li></ul><h3>macOS</h3><p>Only Mac things.</p>"
+              "<h2>Downloads</h2><p>Files</p><script>alert(1)</script><img src=x onerror=alert(2)>")
 
 
 def fixture():
@@ -7084,6 +7179,7 @@ def core():
     offer_checks(packs)
     page_checks()
     start_checks()
+    update_in_place()
 
 
 SETTINGS_TITLES = (
@@ -7152,7 +7248,7 @@ def launcher_choices(app, js):
         js("[...el('menu').querySelectorAll('button')].find((item) => item.textContent.trim() === 'Hide from Launcher').click(); true")
         hidden = wait(lambda: js(names) == usual[:-1])
         check(labels[-1:] == ["Hide from Launcher"] and hidden and app.catalog.prefs.get("hiddenApps") == [last] and
-              app.status == f"{app.app_title(last)} is hidden from the Launcher. Settings shows it again.",
+              app.status == f"{app.app_title(last)} is hidden from the Launcher. The eye beside Settings still shows it.",
               f"Hide from Launcher in an app's right-click menu takes it off the Launcher and is saved: {labels}, {js(names)}, {app.status}")
         js("el('manageTab').click(); true")
         at_manage = shown("manage", manage)
@@ -7228,6 +7324,438 @@ def launcher_choices(app, js):
               f"The Launcher's Settings gear is as large as the one in Manage Icons and as far from the window's corner: {at_launcher}, {at_manage}")
     finally:
         app.catalog.update(hiddenApps=before["hiddenApps"] or [], appOrder=before["appOrder"] or [])
+        app.status = ""
+        app.render()
+        pop.hide()
+        wait(lambda: not pop.win.get_visible())
+
+
+EYE_TITLES = (
+    "with no hidden app the eye beside the gear is closed and can't be pressed",
+    "a hidden app leaves the Launcher, and the eye can show it",
+    "the open eye shows the hidden app faintly at its place, and changes nothing saved",
+    "a hidden app does not open, by a click, by Return or when the page asks for it",
+    "a hidden app's menu offers Show in Launcher, and an app hidden while the eye is open stays at its place, faint",
+    "Show in Launcher puts the app back for good, and the eye stays open for the others",
+    "while the eye is open the apps can't be arranged",
+    "an app moved among those shown leaves the hidden one its place",
+    "the eye is closed each time the window opens",
+    "typed letters find a hidden app only while the eye is open, and Return does not open it",
+    "with every app hidden the Launcher says how the eye shows them",
+    "after Show all the eye is closed again, with nothing to show",
+    "an order saved without the hidden apps gives each its place after the app that usually comes before it",
+    "Show in Launcher keeps the place that such an order gives the app",
+    "with B hidden in A B C D, moving D in front of A gives D B A C",
+)
+
+
+@group(*EYE_TITLES)
+def launcher_eye(app, js):
+    """The Launcher's eye beside its gear: the hidden apps faintly at their places while it is open, Show in Launcher,
+    and that a hidden app does not open. With a third app for the orders. The window is closed when this starts, and
+    closed again when it ends."""
+    pop = app.popup
+    grid = Path(os.environ["XDG_DATA_HOME"]) / "applications/GridCraft.desktop"
+    launched = home / "launched"
+    before = {key: app.catalog.prefs.get(key) for key in ("hiddenApps", "appOrder")}
+    names = "[...el('apps').children].map((tile) => tile.dataset.name)"
+    faint = "[...el('apps').children].filter((tile) => tile.classList.contains('faint')).map((tile) => tile.dataset.name)"
+    eye = "[String(el('launcherEye').disabled), el('launcherEye').getAttribute('aria-pressed'), el('launcherEye').title]"
+    contexts = []
+    real_context = app.launch_context
+
+    def tiles(wanted, seconds=7):
+        return wait(lambda: js(names) == wanted, seconds)
+
+    def key(name):
+        js(f"document.dispatchEvent(new KeyboardEvent('keydown', {{key: {json.dumps(name)}, bubbles: true}})); true")
+
+    def menu_of(name):
+        js(f"""(() => {{ const tile = [...el('apps').children].find((one) => one.dataset.name === {json.dumps(name)}), box = tile.getBoundingClientRect();
+            el('menu').hidden = true;
+            tile.dispatchEvent(new MouseEvent('contextmenu', {{bubbles: true, cancelable: true, clientX: box.left + 8, clientY: box.top + 8}}));
+            return true; }})()""")
+        return js("el('menu').hidden ? [] : [...el('menu').querySelectorAll('button')].map((item) => item.textContent.trim())")
+
+    def choose(label):
+        js(f"[...el('menu').querySelectorAll('button')].find((item) => item.textContent.trim() === {json.dumps(label)}).click(); true")
+
+    def drag(source, target):
+        js(f"""(() => {{ const tiles = [...el('apps').children], tile = tiles.find((one) => one.dataset.name === {json.dumps(source)}),
+            to = tiles.find((one) => one.dataset.name === {json.dumps(target)}), a = tile.getBoundingClientRect(), b = to.getBoundingClientRect(),
+            at = {{clientX: b.left + b.width * .25, clientY: b.top + b.height * .5}};
+            const event = (type, where) => new PointerEvent(type, {{bubbles: true, cancelable: true, pointerId: 7, button: 0, ...where}});
+            tile.dispatchEvent(event('pointerdown', {{clientX: a.left + a.width / 2, clientY: a.top + a.height / 2}}));
+            el('apps').dispatchEvent(event('pointermove', at));
+            el('apps').dispatchEvent(event('pointermove', at));
+            window.dispatchEvent(event('pointerup', at));
+            return true; }})()""")
+
+    check(BetterIcon.place_shown(["A", "B", "C", "D"], ["D", "A", "C"]) == ["D", "B", "A", "C"],
+          "with B hidden in A B C D, moving D in front of A gives D B A C")
+    try:
+        grid.write_text("[Desktop Entry]\nType=Application\nName=GridCraft\nExec=/usr/bin/touch " + str(launched) + "\nIcon=applications-graphics\n")
+        app.catalog.update(hiddenApps=[], appOrder=[])
+        app.catalog.discover()
+        app.render()
+        app.launch_context = lambda: (contexts.append(True), real_context())[1]
+        pop.open("launcher")
+        opened = wait(lambda: pop.win.get_visible() and js("document.body.dataset.page") == "launcher")
+        usual = js(names)
+        if not opened or sorted(usual) != ["FilmCraft", "GridCraft", "PhotoCraft"]:
+            check(False, f"The eye's checks need the three apps in the Launcher: opened {opened}, apps {usual}")
+            return
+        a, b, c = usual
+        check(js(eye) == ["true", "false", "No hidden apps"], f"with no hidden app the eye beside the gear is closed and can't be pressed: {js(eye)}")
+
+        js(f"send('hideApp', {{key: {json.dumps(c)}}}); true")
+        gone = tiles([a, b])
+        flags = js("model.apps.map((tile) => tile.key + ':' + tile.hidden)")
+        check(gone and flags == [f"{a}:false", f"{b}:false", f"{c}:true"] and js(eye) == ["false", "false", "Show hidden apps"],
+              f"a hidden app leaves the Launcher, and the eye can show it: {flags}, {js(eye)}")
+        saved = (app.catalog.prefs.get("hiddenApps"), app.catalog.prefs.get("appOrder"))
+        js("el('launcherEye').click(); true")
+        shown = tiles(usual)
+        described = js(f"[...el('apps').children].find((tile) => tile.dataset.name === {json.dumps(c)}).getAttribute('aria-label')")
+        check(shown and js(faint) == [c] and js(eye) == ["false", "true", "Hide hidden apps again"] and described == f"{c}, hidden" and
+              (app.catalog.prefs.get("hiddenApps"), app.catalog.prefs.get("appOrder")) == saved,
+              f"the open eye shows the hidden app faintly at its place, and changes nothing saved: {js(faint)}, {js(eye)}, {described}")
+
+        status = app.status
+        launched.unlink(missing_ok=True)
+        js(f"[...el('apps').children].find((tile) => tile.dataset.name === {json.dumps(c)}).click(); true")
+        chosen = js(f"selected.apps === model.apps.find((tile) => tile.key === {json.dumps(c)}).id")
+        key("Enter")
+        hidden_id = js(f"model.apps.find((tile) => tile.key === {json.dumps(c)}).id")
+        js(f"send('launch', {{id: {json.dumps(hidden_id)}}}); true")
+        wait(lambda: False, .8)
+        check(chosen and pop.win.get_visible() and not launched.exists() and not contexts and app.status == status,
+              f"a hidden app does not open, by a click, by Return or when the page asks for it: {chosen}, {launched.exists()}, {contexts}")
+
+        hidden_menu = menu_of(c)
+        js("el('menu').hidden = true; true")
+        shown_menu = menu_of(b)
+        choose("Hide from Launcher")
+        both = wait(lambda: app.catalog.prefs.get("hiddenApps") == [c, b])
+        check(hidden_menu[-1:] == ["Show in Launcher"] and "Hide from Launcher" not in hidden_menu and shown_menu[-1:] == ["Hide from Launcher"] and
+              both and wait(lambda: js(faint) == [b, c]) and js(names) == usual,
+              f"a hidden app's menu offers Show in Launcher, and an app hidden while the eye is open stays at its place, faint: {hidden_menu}, {shown_menu}, {js(faint)}")
+        menu_of(c)
+        choose("Show in Launcher")
+        back = wait(lambda: app.catalog.prefs.get("hiddenApps") == [b])
+        check(back and wait(lambda: js(faint) == [b]) and js(eye)[1] == "true" and app.status == f"{app.app_title(c)} is back in the Launcher.",
+              f"Show in Launcher puts the app back for good, and the eye stays open for the others: {js(faint)}, {js(eye)}, {app.status}")
+
+        drag(c, a)
+        wait(lambda: False, .4)
+        check(not app.catalog.prefs.get("appOrder") and js(names) == usual, f"while the eye is open the apps can't be arranged: {js(names)}")
+        js("el('launcherEye').click(); true")
+        tiles([a, c])
+        drag(c, a)
+        ordered = wait(lambda: app.catalog.prefs.get("appOrder") == [c, b, a])
+        closed = js(names)
+        js("el('launcherEye').click(); true")
+        check(ordered and closed == [c, a] and tiles([c, b, a]),
+              f"an app moved among those shown leaves the hidden one its place: {app.catalog.prefs.get('appOrder')}, {closed}, {js(names)}")
+        js("reset('launcher'); true")
+        check(js(eye)[1] == "false" and tiles([c, a]), f"the eye is closed each time the window opens: {js(eye)}")
+
+        js("el('launcherEye').click(); true")
+        letter = b[0].lower()
+        key(letter)
+        found = tiles([b])
+        launched.unlink(missing_ok=True)
+        key("Enter")
+        wait(lambda: False, .6)
+        stays = pop.win.get_visible() and not launched.exists()
+        key("Escape")
+        js("el('launcherEye').click(); true")
+        key(letter)
+        missing = tiles([])
+        nothing = js("el('empty').textContent")
+        key("Escape")
+        check(found and stays and missing and nothing == f"No apps match ‘{letter}’. Backspace edits the filter. Escape clears it.",
+              f"typed letters find a hidden app only while the eye is open, and Return does not open it: {found}, {stays}, {nothing}")
+
+        js(f"send('hideApp', {{key: {json.dumps(c)}}}); send('hideApp', {{key: {json.dumps(a)}}}); true")
+        empty = tiles([])
+        told = js("el('empty').hidden ? '' : el('empty').textContent")
+        check(empty and told == "All apps are hidden. Click the eye beside Settings to see them." and js(eye)[0] == "false",
+              f"with every app hidden the Launcher says how the eye shows them: {told}, {js(eye)}")
+        js("send('showApp', {}); true")
+        check(tiles([c, b, a]) and js(eye) == ["true", "false", "No hidden apps"],
+              f"after Show all the eye is closed again, with nothing to show: {js(names)}, {js(eye)}")
+
+        # An order that 1.36 or earlier saved names only the apps that were shown.
+        app.catalog.update(hiddenApps=[b], appOrder=[c, a])
+        app.render()
+        js("el('launcherEye').click(); true")
+        check(tiles([c, a, b]), f"an order saved without the hidden apps gives each its place after the app that usually comes before it: {js(names)}")
+        menu_of(b)
+        choose("Show in Launcher")
+        check(wait(lambda: app.catalog.prefs.get("hiddenApps") == [] and app.catalog.prefs.get("appOrder") == [c, a, b]) and tiles([c, a, b]),
+              f"Show in Launcher keeps the place that such an order gives the app: {app.catalog.prefs.get('appOrder')}, {js(names)}")
+    finally:
+        app.launch_context = real_context
+        grid.unlink(missing_ok=True)
+        launched.unlink(missing_ok=True)
+        app.catalog.update(hiddenApps=before["hiddenApps"] or [], appOrder=before["appOrder"] or [])
+        app.catalog.discover()
+        app.status = ""
+        app.render()
+        pop.hide()
+        wait(lambda: not pop.win.get_visible())
+
+
+UPDATE_TITLES = (
+    "release versions are read from tags, file names and VERSION",
+    "the notes are what is new, Linux's points first and another system's part left out",
+    "GitHub's release feed is read by tag and notes, and one with a document type is not read",
+    "an archive that isn't the release's package, or holds a file outside its folder, is not unpacked",
+    "after damaged settings the checks stay off until they are turned on",
+    "a release whose notes can't be read is offered without them, and the check ends",
+    "a newer release puts Update available beside the version, and the Settings page offers it",
+    "Update available opens what is new since this version, as text, with Update now, Later and Skip this update",
+    "Later closes it, and Update available stays",
+    "Skip this update hides Update available, is saved, and Settings still offers the version",
+    "the version that was skipped opens from Settings with Stop skipping, which offers it again",
+    "Update now downloads the release's archive and runs its installer with the desktop's own settings, and an installer that does not install says why",
+    "a download that doesn't match the published checksum is not used",
+    "a download that gets no answer asks to check the connection",
+    "Cancel stops the download, and the choices are back with nothing to say",
+    "a release that came out meanwhile takes the dialog's place, and it says so",
+    "a release no longer offered says so, with Close alone, and Update available goes",
+    "the switch turns the checks off and on, and a release whose files are not all up is not offered",
+    "a copy that BetterIcon's installer didn't set up opens the release's page instead",
+    "the start after an update says how it went",
+)
+
+
+@group(*UPDATE_TITLES)
+def app_updates(app, js):
+    """BetterIcon's own updates, from a server on this computer that answers as GitHub does: the note beside the version,
+    the Settings rows, the dialog, and an update up to the installer, which is the checks' own here. The real update is
+    update_in_place's. The window is closed when this starts, and closed again when it ends."""
+    pop = app.popup
+    running = desktop.VERSION
+    check(updates.parse_version("v1.37.0") == (1, 37, 0, 0) and updates.parse_version("1.37.0.2") > updates.parse_version("1.37.0") and
+          updates.parse_version("1.37.0") == updates.parse_version("v1.37.0.0") and updates.parse_version("v1.37") is None and
+          updates.parse_version("linux-1.0.0") is None and updates.version_text((1, 37, 0, 0)) == "1.37.0",
+          "release versions are read from tags, file names and VERSION")
+    linux = updates.here_first(updates.whats_new(updates.read_notes(NOTES_PAGE)))
+    texts = [updates.block_text(block) for block in linux]
+    check(texts == ["Updates in place. Click Update available & go.", "Nested --no-start", "Linux gets the eye. Also Windows.",
+                    "On the Mac, icons fit. More.", "The Windows window has a shadow."] and linux[1]["level"] == 2 and
+          linux[0]["runs"][0] == dict(text="Updates in place.", bold=True, italic=False, code=False),
+          f"the notes are what is new, Linux's points first and another system's part left out: {texts}")
+    feed_text = (b'<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><entry><id>tag:github.com,2008:Repository/1/v1.37.0</id>'
+                 b'<content type="html">&lt;h2&gt;What\'s new&lt;/h2&gt;</content></entry><entry><id>tag:github.com,2008:Repository/1/v1.36.2</id>'
+                 b'<content type="html">x</content></entry></feed>')
+    try:
+        updates.atom_entries(b'<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "b">]><feed xmlns="http://www.w3.org/2005/Atom"/>')
+        refused = False
+    except updates.Unreachable:
+        refused = True
+    check(updates.atom_entries(feed_text) == [("v1.37.0", "<h2>What's new</h2>"), ("v1.36.2", "x")] and refused,
+          "GitHub's release feed is read by tag and notes, and one with a document type is not read")
+    scratch = Path(tempfile.mkdtemp(dir=home))
+    try:
+        unpacked = []
+        for label, members in (("escape", {"../x": b""}), ("other", {"install.sh": b""}),
+                               ("version", {"install.sh": b"", "setup-desktop.py": b"", "app/VERSION": b"1.0.0\n"})):
+            data = release_archive("9.1.0", members)
+            if label == "other":
+                data = release_archive("9.0.0", {"install.sh": b"", "setup-desktop.py": b"", "app/VERSION": b"9.0.0\n"})
+            (scratch / label).write_bytes(data)
+            try:
+                updates.unpack(scratch / label, (9, 1, 0, 0), scratch / (label + "-out"))
+                unpacked.append(label)
+            except ValueError:
+                pass
+        (scratch / "good").write_bytes(release_archive("9.1.0"))
+        good = updates.unpack(scratch / "good", (9, 1, 0, 0), scratch / "good-out")
+        check(not unpacked and (good / "app/VERSION").read_text() == "9.1.0\n" and not (scratch / "x").exists(),
+              f"an archive that isn't the release's package, or holds a file outside its folder, is not unpacked: {unpacked}")
+        (scratch / "bettericon").mkdir()
+        (scratch / "bettericon/preferences.json").write_text("{damaged")
+        with patch.object(desktop.GLib, "get_user_config_dir", lambda: str(scratch)):
+            lost = Catalog()
+        check(lost.prefs.get("checkForUpdates") is False and lost.damaged is not None,
+              "after damaged settings the checks stay off until they are turned on")
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+    saved = {key: app.catalog.prefs.get(key) for key in ("checkForUpdates", "skippedUpdate")}
+    replaces, setup, open_page = app.replaces, updates.start_setup, app.open_page
+    feed, ran, pages = FeedServer(), [], []
+    archive = release_archive("9.1.0")
+    name = updates.archive_name((9, 1, 0, 0))
+    hint = "Look for a newer version when BetterIcon starts and every few hours. Nothing is installed until you choose it."
+
+    def installer(package, log, launcher, env=None):
+        """What a refusal of the installer leaves: its reason in the log, and its end."""
+        ran.append(((package / "app/VERSION").read_text().strip(), env))
+        Path(log).write_text("Verifying\nBetterIcon setup: Close the active BetterIcon dialog and try again.\n")
+        return subprocess.Popen(["true"])
+
+    def dialog():
+        return js("""({ open: el('update').open, heading: el('updateHeading').textContent, since: el('updateSince').textContent,
+            notes: [...el('updateNotes').querySelectorAll('h2, h3, p, li')].map((n) => n.textContent),
+            markup: el('updateNotes').querySelectorAll('script, img').length,
+            now: el('updateNow').hidden ? '' : el('updateNow').textContent, later: el('updateLater').textContent,
+            skip: el('updateSkip').hidden ? '' : el('updateSkip').textContent, message: el('updateMessage').hidden ? '' : el('updateMessage').textContent,
+            working: !el('updateWork').hidden, step: el('updateStep').textContent, focus: document.activeElement.id })""")
+
+    def open_note():
+        js("el('updateNote').click(); true")
+        return wait(lambda: js("el('update').open"), 10)
+
+    def later():
+        js("el('updateLater').click(); true")
+        return wait(lambda: not js("el('update').open") and not app.update_open, 10)
+
+    try:
+        feed.release(running, {}, "<h2>What's new</h2><ul><li>Old</li></ul>")
+        feed.release("9.1.0", {name: archive}, NOTES_PAGE)
+        feed.latest = "9.1.0"
+        updates.start_setup = installer
+        app.open_page = lambda address: pages.append(address)
+        app.releases, app.replaces, app.app_update, app.update_reached = updates.ReleaseFeed(feed.url), True, None, None
+        app.catalog.update(checkForUpdates=None, skippedUpdate=None)
+        feed.broken.add("/releases.atom")
+        try:
+            without = desktop.latest_update(updates.ReleaseFeed(feed.url), updates.parse_version(running), None)
+        except Exception as exc:  # noqa: BLE001 - the check names it
+            without = repr(exc)
+        feed.broken.clear()
+        check(isinstance(without, dict) and without["sha256"] == hashlib.sha256(archive).hexdigest() and without["notes"] is None,
+              f"a release whose notes can't be read is offered without them, and the check ends: {without if not isinstance(without, dict) else without['notes']}")
+        app.check_for_app_update()
+        pop.open("manage")
+        offered = wait(lambda: pop.win.get_visible() and js("document.body.dataset.page === 'manage' && !el('updateNote').hidden"), 20)
+        note = js("[el('updateNote').title, el('updateNote').textContent, el('version').textContent]")
+        rows = js("model.settings.updates")
+        check(offered and note == ["BetterIcon 9.1.0 is available. Click to see what's new and to update.", "Update available",
+                                   f"Better Icon for ArtCraft version {running}"] and
+              rows == dict(on=True, hint=hint + " BetterIcon 9.1.0 is available.", version="BetterIcon 9.1.0",
+                           versionHint=f"You have {running}. See what's new, and update when you like."),
+              f"a newer release puts Update available beside the version, and the Settings page offers it: {note}, {rows}")
+
+        shown = open_note() and wait(lambda: js("el('updateNotes').querySelector('li') !== null"), 15)
+        first = dialog()
+        check(shown and first["heading"] == "BetterIcon 9.1.0 is available" and first["since"] == f"You have {running}. What's new since your version:" and
+              first["notes"][:1] == ["Updates in place. Click Update available & go."] and "Only Mac things." not in first["notes"] and
+              first["markup"] == 0 and (first["now"], first["later"], first["skip"], first["focus"]) == ("Update now", "Later", "Skip this update", "updateNow"),
+              f"Update available opens what is new since this version, as text, with Update now, Later and Skip this update: {first}")
+        check(later() and js("!el('updateNote').hidden"), "Later closes it, and Update available stays")
+
+        open_note()
+        js("el('updateSkip').click(); true")
+        skipped = wait(lambda: not js("el('update').open") and js("el('updateNote').hidden"), 10)
+        rows = js("model.settings.updates")
+        check(skipped and app.catalog.prefs.get("skippedUpdate") == "9.1.0" and app.status == "Skipped BetterIcon 9.1.0. Settings still offers it." and
+              rows["hint"] == hint + " You skipped BetterIcon 9.1.0." and rows["versionHint"] == "You skipped this one. See what's new, and update when you like.",
+              f"Skip this update hides Update available, is saved, and Settings still offers the version: {app.status}, {rows}")
+        js("el('whatsNew').click(); true")
+        wait(lambda: js("el('update').open"), 10)
+        again = dialog()
+        js("el('updateSkip').click(); true")
+        check((again["skip"], again["later"]) == ("Stop skipping", "Close") and
+              wait(lambda: not js("el('update').open") and js("!el('updateNote').hidden"), 10) and app.catalog.prefs.get("skippedUpdate") is None,
+              f"the version that was skipped opens from Settings with Stop skipping, which offers it again: {again['skip']}, {again['later']}")
+
+        open_note()
+        js("el('updateNow').click(); true")
+        failed = wait(lambda: js("!el('updateMessage').hidden && el('updateWork').hidden"), 30)
+        said = dialog()
+        left = [path.name for path in (app.catalog.data / "updates").iterdir() if path.is_dir()]
+        check(failed and said["message"] == f"Couldn't install BetterIcon 9.1.0: Close the active BetterIcon dialog and try again. You still have {running}." and
+              said["focus"] == "updateNow" and [version for version, _ in ran] == ["9.1.0"] and not left and
+              not (app.catalog.data / "app-update.json").exists() and
+              all(ran[0][1].get(var) == value for var, value in desktop._DESKTOP_ENV.items()),
+              f"Update now downloads the release's archive and runs its installer with the desktop's own settings, and an installer that does not install says why: {said['message']}, {left}")
+
+        feed.files[f"/releases/download/v9.1.0/{name}"] = release_archive("9.1.0")
+        js("el('updateNow').click(); true")
+        wait(lambda: js("el('updateMessage').textContent.startsWith('Couldn\\'t download')"), 30)
+        check(dialog()["message"] == "Couldn't download BetterIcon 9.1.0. The file doesn't match the checksum published with it." and len(ran) == 1,
+              f"a download that doesn't match the published checksum is not used: {dialog()['message']}")
+        feed.files.pop(f"/releases/download/v9.1.0/{name}")
+        js("el('updateNow').click(); true")
+        wait(lambda: js("el('updateMessage').textContent.startsWith('Couldn\\'t download BetterIcon 9.1.0. Check')"), 30)
+        check(dialog()["message"] == "Couldn't download BetterIcon 9.1.0. Check your connection and try again.",
+              f"a download that gets no answer asks to check the connection: {dialog()['message']}")
+        feed.files[f"/releases/download/v9.1.0/{name}"] = archive
+        feed.slow = .2
+        js("el('updateNow').click(); true")
+        working = wait(lambda: js("!el('updateWork').hidden && !el('updateCancel').hidden && el('updateStep').textContent.startsWith('Downloading BetterIcon 9.1.0: ')"), 20)
+        step = dialog()["step"]
+        js("el('updateCancel').click(); true")
+        stopped = wait(lambda: js("el('updateWork').hidden && el('updateMessage').hidden"), 5)
+        feed.slow = 0
+        check(working and stopped and len(ran) == 1, f"Cancel stops the download, and the choices are back with nothing to say: {step}")
+
+        feed.release("9.2.0", {updates.archive_name((9, 2, 0, 0)): release_archive("9.2.0")}, "<h2>What's new</h2><ul><li>Later still</li></ul>")
+        feed.latest = "9.2.0"
+        later()
+        open_note()
+        newer = wait(lambda: js("el('updateHeading').textContent") == "BetterIcon 9.2.0 is available", 15)
+        check(newer and dialog()["message"] == "BetterIcon 9.2.0 has come out meanwhile, so this now offers that one.",
+              f"a release that came out meanwhile takes the dialog's place, and it says so: {dialog()['message']}")
+        feed.latest = running
+        later()
+        open_note()
+        gone = wait(lambda: js("el('updateHeading').textContent") == "BetterIcon 9.2.0 is no longer offered", 15)
+        said = dialog()
+        check(gone and (said["now"], said["skip"], said["later"]) == ("", "", "Close") and later() and js("el('updateNote').hidden"),
+              f"a release no longer offered says so, with Close alone, and Update available goes: {said}")
+
+        feed.release("9.3.0", {updates.archive_name((9, 3, 0, 0)): release_archive("9.3.0")}, "<h2>What's new</h2>", sums=False)
+        feed.latest = "9.3.0"
+        js("el('manageSettings').click(); true")
+        wait(lambda: js("document.body.dataset.page") == "settings")
+        js("el('checkUpdates').click(); true")
+        off = wait(lambda: app.catalog.prefs.get("checkForUpdates") is False and js("!el('checkUpdates').checked && el('updatesHint').textContent") == hint)
+        off_status = app.status
+        js("el('checkUpdates').click(); true")
+        not_ready = wait(lambda: js("el('updatesHint').textContent") == hint + " BetterIcon 9.3.0 is out, but can't be installed yet.", 15)
+        check(off and off_status == "BetterIcon no longer checks for its own updates." and not_ready and app.catalog.prefs.get("checkForUpdates") is True and
+              js("el('updateNote').hidden && el('settingsUpdateNote').hidden"),
+              f"the switch turns the checks off and on, and a release whose files are not all up is not offered: {off_status}, {js('el(\'updatesHint\').textContent')}")
+        js("el('settingsBack').click(); true")
+        wait(lambda: js("document.body.dataset.page") == "manage")
+
+        app.replaces = False
+        feed.latest = "9.1.0"
+        app.check_for_app_update()
+        wait(lambda: js("!el('updateNote').hidden"), 15)
+        open_note()
+        elsewhere = dialog()
+        js("el('updateNow').click(); true")
+        closed = wait(lambda: not js("el('update').open"), 10)
+        check((elsewhere["now"], elsewhere["message"]) == ("Open download page", "This copy wasn't set up by BetterIcon's installer, so it can't update itself.") and
+              closed and pages == [feed.url + "/releases/tag/v9.1.0"],
+              f"a copy that BetterIcon's installer didn't set up opens the release's page instead: {elsewhere}, {pages}")
+
+        app.releases, app.app_update, app.update_reached = None, None, None
+        app.render()
+        results = []
+        for to in (running, "9.1.0"):
+            updates.leave_handover(app.catalog.data, "1.0.0", to)
+            app.handover = updates.take_handover(app.catalog.data)
+            app.tell_update_result()
+            results.append(app.status)
+        check(results == [f"BetterIcon is now version {running}.", f"Couldn't install BetterIcon 9.1.0. You still have {running}."] and
+              not (app.catalog.data / "app-update.json").exists() and not (app.catalog.data / "updates").exists(),
+              f"the start after an update says how it went: {results}")
+    finally:
+        feed.close()
+        updates.start_setup = setup
+        app.open_page = open_page
+        app.releases, app.replaces, app.app_update, app.update_reached, app.update_problem = None, replaces, None, None, None
+        if js("el('update').open"):
+            later()
+        app.catalog.update(**saved)
         app.status = ""
         app.render()
         pop.hide()
@@ -8967,6 +9495,156 @@ def start_checks():
         shutil.rmtree(root, ignore_errors=True)
 
 
+IN_PLACE_TITLES = (
+    "this copy, set up by BetterIcon's installer, offers the newer release beside its version",
+    "a start with no update under way removes the downloads an earlier one left",
+    "Update now downloads the release, and its installer asks this copy to quit while the dialog is open",
+    "the installer puts the new version in place of the old one, which it removes",
+    "the new version opens by itself with the desktop's own settings, and takes what the old one left",
+)
+
+
+def newer_package(package, version, folder):
+    """The package as a later release would have it: the same files with another version, checked again and archived."""
+    name = f"BetterIcon-{version}-Linux"
+    staging = folder / name
+    shutil.copytree(package, staging)
+    for file in (staging / "app/VERSION", staging / "app/desktop/VERSION"):
+        file.write_text(version + "\n")
+    listed = [row.split("  ", 1)[1] for row in (package / "SHA256SUMS").read_text().splitlines() if row]
+    (staging / "SHA256SUMS").write_text("".join(hashlib.sha256((staging / item).read_bytes()).hexdigest() + "  " + item + "\n" for item in listed))
+    archive = folder / (name + ".tar.gz")
+    with tarfile.open(archive, "w:gz", compresslevel=1) as tar:
+        tar.add(staging, arcname=name)
+    return archive
+
+
+def update_in_place():
+    """BetterIcon updates itself as a person's copy does. The package this suite installed is set up in a private home,
+    with a D-Bus session of its own that outlives the copy. The copy finds a newer release on a server on this computer,
+    and its dialog's Update now downloads it; the release's installer asks the copy to quit, installs, and opens the new
+    version, which says so at its start."""
+    package = Path(os.environ["BETTERICON_TEST_PACKAGE"])
+    base = home.parent / "update-home"
+    folders = dict(HOME=base / "home", XDG_DATA_HOME=base / "home/.local/share", XDG_CONFIG_HOME=base / "home/.config",
+                   XDG_CACHE_HOME=base / "home/.cache", XDG_STATE_HOME=base / "state", XDG_RUNTIME_DIR=base / "run")
+    for path in folders.values():
+        path.mkdir(parents=True, exist_ok=True)
+    folders["XDG_RUNTIME_DIR"].chmod(0o700)
+    (base / "home/.bettericon-test-home").touch()
+    # A start that finds no preferences offers to download the packs, which this check has no use for.
+    (folders["XDG_CONFIG_HOME"] / "bettericon").mkdir(parents=True, exist_ok=True)
+    (folders["XDG_CONFIG_HOME"] / "bettericon/preferences.json").write_text('{"offerPacks": false}')
+    feed, daemon, version = FeedServer(), None, "9.1.0"
+    env = {k: v for k, v in os.environ.items() if k not in ("DBUS_SESSION_BUS_ADDRESS", "BETTERICON_LAUNCHER")}
+    env.update({k: str(v) for k, v in folders.items()}, HTTPS_PROXY="http://127.0.0.1:1", HTTP_PROXY="http://127.0.0.1:1",
+               NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost", BETTERICON_UPDATE_FEED=feed.url)
+    root, data = folders["XDG_DATA_HOME"] / "bettericon-desktop", folders["XDG_DATA_HOME"] / "bettericon"
+    command = folders["HOME"] / ".local/bin/bettericon"
+    trouble = []
+
+    def owner():
+        asked = subprocess.run(["gdbus", "call", "--session", "--dest", "org.freedesktop.DBus", "--object-path", "/org/freedesktop/DBus",
+                                "--method", "org.freedesktop.DBus.GetConnectionUnixProcessID", "com.omegadarling.BetterIcon"],
+                               env=env, capture_output=True, text=True, timeout=10)
+        found = re.search(r"uint32 (\d+)", asked.stdout)
+        return int(found.group(1)) if found else None
+
+    try:
+        daemon = subprocess.Popen(["dbus-daemon", "--session", "--nofork", "--print-address=1"], env=env, stdout=subprocess.PIPE, text=True)
+        env["DBUS_SESSION_BUS_ADDRESS"] = daemon.stdout.readline().strip()
+        installed = subprocess.run([str(package / "install.sh"), "--no-start"], env=env, capture_output=True, text=True, timeout=300)
+        if installed.returncode:
+            trouble.append(f"the installation failed: {installed.stderr[-400:]}")
+            raise StopIteration
+        archive = newer_package(package, version, base / "newer")
+        (data / "updates/stale").mkdir(parents=True, exist_ok=True)
+        feed.release(desktop.VERSION, {}, "<h2>What's new</h2><ul><li>Earlier</li></ul>")
+        feed.release(version, {archive.name: archive.read_bytes()}, "<h2>What's new</h2><ul><li><strong>Linux updates itself.</strong> From its window.</li></ul>")
+        feed.latest = version
+        try:
+            child = subprocess.run([str(root / "venv/bin/python"), str(Path(__file__).resolve()), str(root / "current"), "--update-in-place"],
+                                   env=env, capture_output=True, text=True, timeout=400)
+            output, ended = child.stdout, f"exit code {child.returncode}: {child.stderr[-800:]}"
+        except subprocess.TimeoutExpired as exc:
+            output, ended = (exc.stdout or b"").decode(errors="replace"), "It did not end."
+        for line in output.splitlines():
+            if line.startswith(("PASS ", "FAIL ")):
+                check(line.startswith("PASS "), line[5:])
+        for title in IN_PLACE_TITLES[:3]:
+            if not any(seen.startswith(title) for seen in reported):
+                check(False, f"{title} (the copy gave no answer: {ended.strip()})")
+        placed = wait(lambda: (root / "current").resolve().name.startswith(version + "-"), 180)
+        versions = sorted(path.name for path in (root / "versions").iterdir())
+        said = subprocess.run([str(command), "--version"], env=env, capture_output=True, text=True, timeout=30).stdout.strip()
+        check(placed and len(versions) == 1 and versions[0].startswith(version + "-") and said == version,
+              f"the installer puts the new version in place of the old one, which it removes: {versions}, {said}")
+        pid = None
+        told = wait(lambda: not (data / "app-update.json").exists() and not (data / "updates").exists() and bool(owner()), 120)
+        pid = owner()
+        try:
+            args = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0") if pid else []
+            initial = dict(item.split(b"=", 1) for item in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0") if b"=" in item) if pid else {}
+        except OSError:
+            args, initial = [], {}
+        program = next((os.path.realpath(os.fsdecode(part)) for part in args if part.endswith(b"/desktop/bettericon.py")), "")
+        own = all(initial.get(var.encode()) == (env[var].encode() if var in env else None) for var in desktop._RENDER_ENV)
+        check(told and f"/versions/{version}-" in program and b"--manage" in args and own,
+              f"the new version opens by itself with the desktop's own settings, and takes what the old one left: {told}, {program}, {args[-2:]}, {own}")
+    except StopIteration:
+        pass
+    finally:
+        if daemon:
+            try:
+                subprocess.run([str(command), "--quit"], env=env, capture_output=True, timeout=30)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            if not wait(lambda: owner() is None, 10) and owner():
+                os.kill(owner(), signal.SIGTERM)
+            daemon.terminate()
+            daemon.wait(10)
+        feed.close()
+        shutil.rmtree(base, ignore_errors=True)
+    for title in IN_PLACE_TITLES:
+        if trouble and not any(seen.startswith(title) for seen in reported):
+            check(False, f"{title} ({trouble[0]})")
+
+
+def update_session():
+    """update_in_place's copy: the app installed in the private home, run here as its entry point does. It updates
+    itself through its window, and this ends when its installer has asked it to quit."""
+    app, said, asked = BetterIcon(), [], []
+    quit_now = app.quit
+    app.quit = lambda: (asked.append(True), quit_now())[1]
+
+    def job():
+        pop, js = app.popup, lambda code: script(app.popup, code)
+        try:
+            pop.open("manage")
+            shown = wait(lambda: pop.ready and pop.win.get_visible(), 30)
+            offered = wait(lambda: js("!el('updateNote').hidden"), 60)
+            said.append((IN_PLACE_TITLES[0], shown and offered and app.replaces, f"{shown}, {offered}, {app.replaces}"))
+            stale = app.catalog.data / "updates/stale"
+            said.append((IN_PLACE_TITLES[1], not stale.exists(), str(stale)))
+            js("el('updateNote').click(); true")
+            opened = wait(lambda: js("el('update').open && !el('updateNow').hidden && el('updateNow').textContent === 'Update now'"), 20)
+            js("el('updateNow').click(); true")
+            installing = wait(lambda: js("el('updateStep').textContent").startswith("Installing BetterIcon 9.1.0"), 200)
+            quitting = wait(lambda: bool(asked), 200)
+            said.append((IN_PLACE_TITLES[2], opened and installing and quitting and js("el('update').open"),
+                         f"{opened}, {installing}, {quitting}, {js('el(\'updateStep\').textContent + el(\'updateMessage\').textContent')}"))
+        except Exception as exc:  # noqa: BLE001 - the parent names it
+            said.append((IN_PLACE_TITLES[2], False, repr(exc)))
+        quit_now()
+        return False
+    GLib.timeout_add(50, job)
+    app.run(["bettericon", "--tray"])
+    for title, ok, details in said:
+        print(("PASS " if ok else "FAIL ") + title + ("" if ok else f": {details}"), flush=True)
+    # The installer waits a few seconds for this copy to be gone.
+    os._exit(0)
+
+
 def gui():
     flat = "Craft-Icons-VimiummuimiV/Modern Flat"
     cat = Catalog()
@@ -9671,6 +10349,8 @@ def gui():
           ids.index(cardboard) < ids.index("Craft-Icons-Zach/Ink"), "packs are listed by author, then by name")
     settings_page(app, js)
     launcher_choices(app, js)
+    launcher_eye(app, js)
+    app_updates(app, js)
     entry_watch(app, settle)
     new_app_watch(app, settle)
     backstop_check(app, settle)
@@ -9695,6 +10375,8 @@ if __name__ == "__main__":
         # One start for offer_checks, in the private home the parent made. The parent counts its checks.
         offer_session(sys.argv[3])
         sys.exit(0)
+    elif sys.argv[2:] == ["--update-in-place"]:
+        update_session()
     elif sys.argv[2:3] == ["--start"]:
         # The same for start_checks.
         start_session(sys.argv[3])

@@ -533,6 +533,8 @@ class Catalog:
             # It couldn't be renamed either. It stays, and so nothing is saved until it can be.
             self.prefs, self.damaged, self.unknown = dict(DEFAULTS), self.config, True
         self.prefs["sizes"] = dict(self.prefs["sizes"])
+        if self.damaged is not None:
+            self.prefs["checkForUpdates"] = False
         self.entries = {}
 
     def _saved(self):

@@ -647,6 +647,10 @@ struct Preferences: Codable {
     /// the apps are in their usual order.
     var hiddenApps: [String]?
     var appOrder: [String]?
+    /// Whether BetterIcon looks for a newer version of itself. Nil is on.
+    var checkForUpdates: Bool?
+    /// A version the user chose to skip. Update available stays away until a later one comes out.
+    var skippedUpdate: String?
     /// The pack a build that carried every pack opened with. A saved choice of it may never have been made by the user.
     static let openingPack = "Craft-Icons-Zach/Cardboard"
     var selected = Preferences.openingPack
@@ -671,6 +675,7 @@ struct Preferences: Codable {
         fresh.appliedPack = Pack.defaults.id
         fresh.appliedScopes = []
         fresh.appliedFolders = []
+        fresh.checkForUpdates = false
         return fresh
     }
     func windowSize(for tab: PopupTab) -> NSSize {

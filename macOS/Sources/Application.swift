@@ -60,6 +60,60 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private var triedChosenPacks = false
     private var packRefreshGeneration = 0
     private var packUpdates: PackUpdateCheck?
+
+    // ---- BetterIcon's own updates ----
+    /// What the window says about them. The Settings page, the dialog, and how an update goes.
+    enum UpdateTexts {
+        static let tip = "BetterIcon %@ is available. Click to see what's new and to update."
+        static let hint = "Look for a newer version when BetterIcon starts and every few hours. Nothing is installed until you choose it."
+        static let latest = " You have the latest version.", offered = " BetterIcon %@ is available.", skipped = " You skipped BetterIcon %@."
+        static let notReady = " BetterIcon %@ is out, but can't be installed yet.", unreached = " The last check got no answer."
+        static let on = "BetterIcon checks for its own updates.", off = "BetterIcon no longer checks for its own updates."
+        static let versionHint = "You have %@. See what's new, and update when you like."
+        static let versionSkipped = "You skipped this one. See what's new, and update when you like."
+        static let heading = "BetterIcon %@ is available", since = "You have %@. What's new since your version:"
+        static let gone = "BetterIcon %@ is no longer offered", newer = "BetterIcon %@ has come out meanwhile, so this now offers that one."
+        static let notesLoading = "Loading what's new…", notesFailed = "Couldn't load what's new. Read it on GitHub, or update anyway."
+        static let notesEmpty = "This release has no list of what's new."
+        static let now = "Update now", nowTip = "Downloads BetterIcon %@, puts it in place of this copy and opens it. Your settings, packs and icons stay as they are. macOS may ask again for the access it gave BetterIcon."
+        static let download = "Open download page", downloadTip = "Opens the page with BetterIcon %@ in your browser."
+        static let notReplaceable = "This copy can't replace itself where it is. Keep BetterIcon in a folder you can change, such as Applications, to update it from here."
+        static let later = "Later", laterTip = "Closes this. Update available stays beside the version.", laterSkippedTip = "Closes this. BetterIcon %@ stays skipped."
+        static let skip = "Skip this update", skipTip = "Hides Update available until a version after %@ comes out. Settings still offers this one."
+        static let unskip = "Stop skipping", unskipTip = "Closes this and shows Update available beside the version again."
+        static let skipDone = "Skipped BetterIcon %@. Settings still offers it.", skipUndone = "BetterIcon %@ is offered again."
+        static let close = "Close", closeTip = "Closes this."
+        static let connecting = "Downloading BetterIcon %@…", downloading = "Downloading BetterIcon %@: %@ of %@", downloadingSome = "Downloading BetterIcon %@: %@"
+        static let waiting = "Waiting for BetterIcon to finish with your icons…", installing = "Installing BetterIcon %@. It closes and opens again by itself."
+        static let downloadFailed = "Couldn't download BetterIcon %@. %@", tryAgain = "Check your connection and try again."
+        static let stillBusy = "BetterIcon is still busy with your icons. Try again in a moment."
+        static let installFailed = "Couldn't install BetterIcon %@: %@ You still have %@."
+        static let updated = "BetterIcon is now version %@.", notUpdated = "Couldn't install BetterIcon %@. You still have %@."
+    }
+    /// Where the releases are read, or nil where nobody is asked: a fixture that names no feed, and
+    /// BETTERICON_UPDATE_FEED=none.
+    private let releases: ReleaseSource?
+    /// What puts a downloaded release in place of this copy. The checks give their own.
+    private let updateInPlace: ((URL, AppUpdate) async throws -> Void)?
+    /// Whether this copy can put the new version in its place. Otherwise Update now opens the release's page.
+    private let replacesItself: Bool
+    private var updateTimer: Timer?, nextUpdateCheck = Date.distantPast
+    private var updateCheck: Task<Void, Never>?, updateAsking = 0
+    /// Whether the last check got an answer. Nil before the first one ended.
+    private var updateReached: Bool?
+    /// The release newer than this copy that the last answer named, if any.
+    private var appUpdate: AppUpdate?
+    /// The dialog is open, an update runs in it, its step, and what it says above its buttons.
+    private var updateOpen = false, updateWork: Task<Void, Never>?, updateStep: (text: String, done: Int, stoppable: Bool)?
+    private var updateMessage: (text: String, failure: Bool)?, updateFocus = 0, updateGone: String?, notesFailed = false
+    /// The release the open dialog is about. It stays there when GitHub no longer offers it.
+    private var shownUpdate: AppUpdate?
+    /// BetterIcon quits for the new version, which opens once it has.
+    private var closingForUpdate = false
+    /// Why the last update failed, shown where it is offered again.
+    private var updateProblem: String?
+    /// What the version before this one left as it put this one in its place.
+    private let handover: UpdateHandover?
     private lazy var folderIcons = FolderIcons(formats: published.formats)
     private lazy var folderWatcher = FolderWatcher { [weak self] files in self?.keepUpToDate(files) }
     private let folderQueue = DispatchQueue(label: "com.omegadarling.bettericon.folder-scan", qos: .utility)
@@ -235,7 +289,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         checkPackUpdates: ((PackUpdateCheck?) throws -> PackUpdateCheck)? = nil,
         loginItem: LoginItem?? = nil, acquirePack: ((String) throws -> [Pack])? = nil,
         currentEvent: @escaping () -> NSAppleEventDescriptor? = { NSAppleEventManager.shared().currentAppleEvent },
-        startedBefore: Bool? = nil, prunePack: ((String?) throws -> Void)? = nil
+        startedBefore: Bool? = nil, prunePack: ((String?) throws -> Void)? = nil,
+        releases: ReleaseSource?? = nil, updateInPlace: ((URL, AppUpdate) async throws -> Void)? = nil
     ) throws {
         self.install = install
         self.presentWindow = presentWindow
@@ -283,6 +338,18 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         self.acquirePack = acquirePack ?? { [published] id in try published.list("acquire", id: id) }
         self.prunePack = prunePack ?? { [published] id in try published.prune(id) }
         library.formats = published.formats
+        // A fixture asks only the feed its folder names in update-feed.txt, and without one nobody. The checks can say
+        // the same with BETTERICON_UPDATE_FEED, which "none" turns off.
+        let feed = ProcessInfo.processInfo.environment["BETTERICON_UPDATE_FEED"]
+        if let releases { self.releases = releases }
+        else if feed == "none" { self.releases = nil }
+        else if install.fixture {
+            let named = feed ?? (try? String(contentsOf: install.state.deletingLastPathComponent().appendingPathComponent("update-feed.txt"), encoding: .utf8))
+            self.releases = named.flatMap { URL(string: $0.trimmingCharacters(in: .whitespacesAndNewlines)) }.flatMap { try? ReleaseFeed($0) }
+        } else { self.releases = try? ReleaseFeed() }
+        self.updateInPlace = updateInPlace
+        replacesItself = updateInPlace != nil || UpdateInPlace.replaceable(Bundle.main.bundleURL)
+        handover = UpdateHandover.take(install.state)
         // Earlier versions showed the chosen pack in the Launcher. Keep that look after an upgrade.
         // A new installation has applied nothing, so its Launcher starts from the original icons.
         if prefs.appliedPack == nil { prefs.appliedPack = upgraded ? prefs.selected : Pack.defaults.id }
@@ -390,8 +457,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         // The offer of a new installation waits in the window until it is answered.
         if newInstallation { savePrefs() }
         startOpenAtLogin()
-        // Opened at login, BetterIcon waits in the menu bar.
-        if !startHidden && !launchedAtLogin { show() }
+        // Opened at login, BetterIcon waits in the menu bar. Opened by an update, it says how that went in Manage Icons.
+        if !startHidden && !launchedAtLogin { handover == nil ? show() : show(tab: .manage) }
         lookAtDownloadsInUse()
         startKeepingIcons()
         if checkPackUpdates != nil {
@@ -399,6 +466,11 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             packUpdateTimer = timer
             RunLoop.main.add(timer, forMode: .common)
             checkForPackUpdates()
+        }
+        startUpdateChecks()
+        if handover == nil {
+            let state = install.state, bundle = install.fixture ? nil : Bundle.main.bundleURL
+            Task.detached(priority: .utility) { UpdateInPlace.clearLeftovers(state, beside: bundle) }
         }
         // Later, in the background: downloads that an update under an earlier version left behind are removed.
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.leftoverDelay) { [weak self] in self?.removeLeftoverDownloads() }
@@ -544,7 +616,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // Before the window is there, only renewDamagedFiles can be asking, and nothing has begun.
         guard window != nil else { return .terminateNow }
-        if working || modal || nativePanel {
+        if (working || modal || nativePanel) && !closingForUpdate {
             show()
             return .terminateCancel
         }
@@ -657,22 +729,57 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         case build(DevBuild)
     }
     /// The apps in their order, one per copy that opens, with each developer build where its name falls among them. A
-    /// build of ArtCraft Launcher stays with it at the head. The others fall among the apps after it.
+    /// build of ArtCraft Launcher stays with it at the head. The others fall among the apps after it. Hidden apps leave:
+    /// this is the menu's launch list, and the Launcher while its eye is closed.
     private func launchTiles() -> [LaunchTile] {
-        let all = allLaunchTiles()
-        let hidden = prefs.hiddenApps ?? [], order = prefs.appOrder ?? []
-        guard !hidden.isEmpty || !order.isEmpty else { return all }
-        let gone = Set(hidden.map { $0.lowercased() })
+        let gone = hiddenKeys()
+        return orderedLaunchTiles().filter { !gone.contains(Self.key(of: $0).lowercased()) }
+    }
+    private func hiddenKeys() -> Set<String> { Set((prefs.hiddenApps ?? []).map { $0.lowercased() }) }
+    /// Every tile in the user's order, the hidden ones too. An app the order does not name, such as one installed since,
+    /// follows those it names, in its usual place among such.
+    private func orderedLaunchTiles() -> [LaunchTile] {
+        let all = allLaunchTiles(), order = savedOrder(all)
+        guard !order.isEmpty else { return all }
         var place: [String: Int] = [:]
         for (index, key) in order.enumerated() where place[key.lowercased()] == nil { place[key.lowercased()] = index }
-        // An app the order does not name, such as one installed since, follows those it names, in its usual place.
-        return all.enumerated().filter { !gone.contains(Self.key(of: $0.element).lowercased()) }
+        return all.enumerated()
             .sorted { a, b in
                 let first = place[Self.key(of: a.element).lowercased()] ?? Int.max
                 let second = place[Self.key(of: b.element).lowercased()] ?? Int.max
                 return first != second ? first < second : a.offset < b.offset
             }
             .map(\.element)
+    }
+    /// The saved order. One that 1.36 or earlier saved leaves out the apps that were hidden at the time: each takes its
+    /// place after the app that usually comes before it, or the eye would show them all at the end. It is saved along
+    /// with the next choice.
+    private func savedOrder(_ usual: [LaunchTile]) -> [String] {
+        var order = (prefs.appOrder ?? []).filter { !$0.isEmpty }
+        guard !order.isEmpty else { return order }
+        var named = Set(order.map { $0.lowercased() })
+        let hidden = hiddenKeys()
+        var before: String?
+        for key in usual.map(Self.key(of:)) {
+            let lower = key.lowercased()
+            if hidden.contains(lower), named.insert(lower).inserted {
+                order.insert(key, at: before.flatMap { name in order.firstIndex { $0.lowercased() == name } }.map { $0 + 1 } ?? 0)
+            }
+            if named.contains(lower) { before = lower }
+        }
+        return order
+    }
+    /// The whole order, after the apps that are shown changed places among themselves. An app that is hidden, or not
+    /// installed at the moment, keeps its own place: with B hidden in A B C D, moving D in front of A gives D B A C.
+    static func placeShown(_ whole: [String], _ shown: [String]) -> [String] {
+        var seen = Set<String>(), next = shown.filter { seen.insert($0.lowercased()).inserted }[...]
+        let places = Set(next.map { $0.lowercased() })
+        var done = Set<String>()
+        return whole.filter { !$0.isEmpty && done.insert($0.lowercased()).inserted }.map { key in
+            guard places.contains(key.lowercased()), let first = next.first else { return key }
+            next = next.dropFirst()
+            return first
+        }
     }
     /// What an app is hidden and ordered by: its name in the Launcher. A developer build is apart from its stable app.
     private static func key(of tile: LaunchTile) -> String {
@@ -686,10 +793,13 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     }
     private func hideApp(_ key: String) {
         guard !key.isEmpty else { return }
+        // Where there is an order of the user's own, it names every app: this one keeps the place it has now.
+        let tiles = orderedLaunchTiles()
+        if !(prefs.appOrder ?? []).isEmpty { prefs.appOrder = Self.placeShown(savedOrder(tiles) + tiles.map(Self.key(of:)), []) }
         var hidden = prefs.hiddenApps ?? []
         if !hidden.contains(where: { $0.lowercased() == key.lowercased() }) { hidden.append(key) }
         prefs.hiddenApps = hidden
-        status = Self.title(of: key) + " is hidden from the Launcher. Settings shows it again."
+        status = Self.title(of: key) + " is hidden from the Launcher. The eye beside Settings still shows it."
         savePrefs()
         render()
     }
@@ -698,13 +808,18 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         let hidden = prefs.hiddenApps ?? []
         let kept = key.map { shown in hidden.filter { $0.lowercased() != shown.lowercased() } } ?? []
         guard kept.count != hidden.count else { return }
+        // An order that 1.36 or earlier saved leaves the hidden apps out. They come back at the places the eye shows.
+        let tiles = orderedLaunchTiles()
+        if !(prefs.appOrder ?? []).isEmpty { prefs.appOrder = Self.placeShown(savedOrder(tiles) + tiles.map(Self.key(of:)), []) }
         prefs.hiddenApps = kept
         status = key.map { Self.title(of: $0) + " is back in the Launcher." } ?? "Every app is back in the Launcher."
         savePrefs()
         render()
     }
+    /// The page sends the apps it shows, in their new order. The hidden ones keep their places among them.
     private func orderApps(_ keys: [String]) {
-        let keys = keys.filter { !$0.isEmpty }
+        let tiles = orderedLaunchTiles()
+        let keys = Self.placeShown(savedOrder(tiles) + tiles.map(Self.key(of:)), keys.filter { !$0.isEmpty })
         guard !keys.isEmpty, keys != (prefs.appOrder ?? []) else { return }
         prefs.appOrder = keys
         status = "The Launcher keeps your order. Settings resets it."
@@ -847,7 +962,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             "update": ["next"], "reset": ["pageName"], "tab": ["name"], "busy": ["message"], "editor": ["info"],
             "assignment": ["craft", "name"], "hotkey": ["info"], "keyStatus": ["message", "shortcut"], "doneDialog": ["id"],
             "showError": ["id", "message"], "packPreview": ["id", "token", "url"], "packUpdateCount": ["count"],
-            "settings": ["from"],
+            "settings": ["from"], "updateDialog": ["state"],
         ]
         guard let keys = order[fn] else { return }
         web.callAsyncJavaScript(
@@ -912,17 +1027,20 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             if !appliedDefault, !build.craft.isEmpty, !kept, let art = appliedFile(build.craft) { return scheme.link(art) }
             return scheme.link(build.bundle, system: true)
         }
-        let tiles: [[String: Any]] = launchTiles().map { tile in
+        // Every tile, in the user's order. The page shows the hidden ones, faintly, while the Launcher's eye is open.
+        let gone = hiddenKeys()
+        let tiles: [[String: Any]] = orderedLaunchTiles().map { tile in
+            let hidden = gone.contains(Self.key(of: tile).lowercased())
             switch tile {
             case .app(let app):
                 return [
                     "id": app.url.path, "name": app.name, "craft": app.craft, "hint": app.name + "\n" + app.url.path,
-                    "image": current(app), "key": Self.key(of: tile),
+                    "image": current(app), "key": Self.key(of: tile), "hidden": hidden,
                 ]
             case .build(let build):
                 return [
                     "id": build.tileID, "name": build.name, "craft": build.craft, "dev": true, "key": Self.key(of: tile),
-                    "hint": build.name + "\nDeveloper build " + build.version, "image": developerArt(build),
+                    "hint": build.name + "\nDeveloper build " + build.version, "image": developerArt(build), "hidden": hidden,
                 ]
             }
         }
@@ -974,11 +1092,13 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         if !install.fixture {
             page["folder"] = ["name": "Another apps folder", "hint": "Also look for ArtCraft apps in a folder you choose."]
         }
+        // The Settings rows of BetterIcon's own updates, and Update available beside the version.
+        page["updates"] = updateSettings()
         state["settings"] = page
+        state["appUpdate"] = ["offered": updateReady && !updateSkipped,
+            "tip": String(format: UpdateTexts.tip, appUpdate?.version.description ?? "")]
+        // With every app hidden the page says how the eye shows them.
         if !appsSearched { state["emptyMessage"] = "Finding installed apps…" }
-        else if tiles.isEmpty && !(prefs.hiddenApps ?? []).isEmpty && !allLaunchTiles().isEmpty {
-            state["emptyMessage"] = "Every app is hidden. Open Settings to show them again."
-        }
         // The Open at login switch shows what macOS says, and is left out where there is no such option. While macOS waits
         // for the user to allow it, a note under the tabs, which both tabs show, says where.
         if loginItem != nil {
@@ -2525,6 +2645,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 call("settings", ["from": origin.rawValue])
             }
             refresh()
+            tellUpdateResult()
             return
         }
         if action == "dialogClosed" {
@@ -2532,7 +2653,18 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             editing = nil
             files.removeAll()
             cleared.removeAll()
+            if data["id"] as? String == "update" { updateClosed() }
             return
+        }
+        // The update's own dialog and its switch, which an update under way leaves working.
+        switch action {
+        case "openUpdate": openUpdate(); return
+        case "updateNow": updateNow(); return
+        case "updateSkip": skipUpdate(); return
+        case "updateCancel": updateWork?.cancel(); return
+        case "updatePage": if let releases { _ = openProjectURL(releases.releasesPage) }; return
+        case "checkUpdates": if !working && !modal { toggleUpdateChecks(data["value"] as? Bool ?? true) }; return
+        default: break
         }
         guard !working, !nativePanel else { return }
         let craft = data["craft"] as? String ?? ""
@@ -2544,10 +2676,10 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         case "hide": if !modal { window.orderOut(nil) }
         case "changeHotkey": openHotkey()
         case "launch":
-            let id = data["id"] as? String
+            let id = data["id"] as? String, hidden = hiddenKeys()
             if let build = devBuilds.first(where: { $0.tileID == id }) {
-                launch(build)
-            } else if let app = apps.first(where: { $0.url.path == id }) {
+                if !hidden.contains(Self.key(of: .build(build)).lowercased()) { launch(build) }
+            } else if let app = apps.first(where: { $0.url.path == id }), !hidden.contains(Self.key(of: .app(app)).lowercased()) {
                 launch(app)
             }
         case "select": changeSelection(data["id"] as? String ?? "", group: data["group"] as? String ?? "apps")
@@ -2709,7 +2841,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                     "Open this developer build, version \(build.version)."
             }
         }
-        if launchable.isEmpty { _ = add("No ArtCraft apps found", to: launchMenu, enabled: false) {} }
+        if launchable.isEmpty { _ = add(allLaunchTiles().isEmpty ? "No ArtCraft apps found" : "All apps are hidden", to: launchMenu, enabled: false) {} }
         _ = add("Manage Icons…", to: menu, enabled: !working) { self.show(tab: .manage) }
         // What the menu held beyond these is on the Settings page, which the window shows.
         _ = add("Settings…", to: menu, enabled: !working) { self.showSettings() }
@@ -2719,5 +2851,283 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         trackingStatusMenu = true
         defer { trackingStatusMenu = false }
         present(menu, button)
+    }
+
+
+    // ---- BetterIcon's own updates ----
+    private var running: ReleaseVersion { ReleaseVersion(version) ?? ReleaseVersion("0.0.0")! }
+    private var updateReady: Bool { appUpdate?.ready == true && prefs.checkForUpdates != false }
+    private var updateSkipped: Bool {
+        guard let appUpdate, let skipped = ReleaseVersion(prefs.skippedUpdate) else { return false }
+        return appUpdate.version <= skipped
+    }
+    /// What the Settings page says about updates.
+    private func updateSettings() -> [String: Any] {
+        let on = prefs.checkForUpdates != false, v = appUpdate?.version.description ?? ""
+        let found = !on || updateReached == nil ? "" : updateReached == false ? UpdateTexts.unreached : appUpdate == nil ? UpdateTexts.latest
+            : String(format: appUpdate?.ready != true ? UpdateTexts.notReady : updateSkipped ? UpdateTexts.skipped : UpdateTexts.offered, v)
+        var row: [String: Any] = ["on": on, "hint": UpdateTexts.hint + found]
+        if updateReady {
+            row["version"] = "BetterIcon " + v
+            row["versionHint"] = updateSkipped ? UpdateTexts.versionSkipped : String(format: UpdateTexts.versionHint, version)
+        }
+        return row
+    }
+    private func startUpdateChecks() {
+        guard releases != nil, updateTimer == nil else { return }
+        let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
+            guard let self, Date() >= self.nextUpdateCheck else { return }
+            self.checkForAppUpdate()
+        }
+        updateTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+        checkForAppUpdate()
+    }
+    /// Asks GitHub at the start and every four hours, and a quarter of an hour after an answer that could not be used.
+    private func checkForAppUpdate() {
+        guard releases != nil, prefs.checkForUpdates != false, !updateOpen, updateCheck == nil else { return }
+        nextUpdateCheck = Date().addingTimeInterval(4 * 3600)
+        updateCheck = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let reached = await self.findAppUpdate()
+            self.updateCheck = nil
+            guard let reached else { return }
+            if !reached || self.appUpdate?.ready == false { self.nextUpdateCheck = Date().addingTimeInterval(15 * 60) }
+            if !self.working { self.render() }
+            // An update that just failed is offered again at once, with the reason.
+            if self.updateProblem != nil, self.updateReady, self.window?.isVisible == true { self.openUpdate() }
+        }
+    }
+    /// Puts the latest release in appUpdate when it is newer than this copy, and nil when it is not. False without an
+    /// answer: what the last one said then still stands. Nil when it was stopped or asked again meanwhile.
+    @MainActor private func findAppUpdate() async -> Bool? {
+        guard let releases else { return nil }
+        updateAsking += 1
+        let asking = updateAsking, known = appUpdate, now = running
+        do {
+            let found = try await Self.latestUpdate(releases, running: now, known: known)
+            guard asking == updateAsking, !Task.isCancelled else { return nil }
+            appUpdate = found
+            notesFailed = found?.ready == true && found?.notes == nil
+            updateReached = true
+            return true
+        } catch {
+            guard asking == updateAsking, !Task.isCancelled, !(error is CancellationError) else { return nil }
+            NSLog("BetterIcon update check: %@", error.localizedDescription)
+            updateReached = false
+            return false
+        }
+    }
+    static func latestUpdate(_ releases: ReleaseSource, running: ReleaseVersion, known: AppUpdate?) async throws -> AppUpdate? {
+        let latest = try await releases.latest()
+        guard latest > running else { return nil }
+        let file = ReleaseFeed.diskImage(latest)
+        var update = AppUpdate(version: latest, fileName: file, sha256: try await releases.checksum(latest, of: file))
+        if let known, known.version == latest { update.notes = known.notes }
+        guard update.notes == nil, update.ready else { return update }
+        // Without its notes the update is offered all the same. The dialog asks for them again.
+        update.notes = try? await releases.notes(after: running, upTo: latest)
+        return update
+    }
+    private func toggleUpdateChecks(_ on: Bool) {
+        guard on != (prefs.checkForUpdates != false) else { return }
+        prefs.checkForUpdates = on
+        updateCheck?.cancel()
+        updateCheck = nil
+        updateAsking += 1
+        updateReached = nil
+        appUpdate = nil
+        status = on ? UpdateTexts.on : UpdateTexts.off
+        savePrefs()
+        render()
+        if on { checkForAppUpdate() }
+    }
+
+    // ---- What is new, and updating ----
+    private func openUpdate() {
+        guard !working, !modal, !nativePanel, updateReady, !updateOpen else { return }
+        updateOpen = true
+        modal = true
+        updateStep = nil
+        updateGone = nil
+        updateMessage = updateProblem.map { ($0, true) } ?? (replacesItself ? nil : (UpdateTexts.notReplaceable, false))
+        updateProblem = nil
+        shownUpdate = appUpdate
+        if window?.isVisible != true { show(tab: .manage) }
+        showUpdate()
+        // The offer may rest on an answer that is hours old, so GitHub is asked again as the dialog opens.
+        Task { @MainActor [weak self] in _ = await self?.refreshOffer() }
+    }
+    /// The dialog as it stands now.
+    private func showUpdate() {
+        guard updateOpen, let update = shownUpdate else { return }
+        let v = update.version.description, skipped = updateSkipped
+        var state: [String: Any] = [
+            "heading": String(format: updateGone == nil ? UpdateTexts.heading : UpdateTexts.gone, updateGone ?? v),
+            "since": String(format: UpdateTexts.since, version),
+            "notes": (update.notes ?? []).map { ["version": $0.version.description, "blocks": $0.blocks.map(\.model)] },
+            "notesState": update.notes == nil ? (notesFailed ? UpdateTexts.notesFailed : UpdateTexts.notesLoading) : UpdateTexts.notesEmpty,
+            "later": updateGone != nil || skipped ? UpdateTexts.close : UpdateTexts.later,
+            "laterTip": updateGone != nil ? UpdateTexts.closeTip : String(format: skipped ? UpdateTexts.laterSkippedTip : UpdateTexts.laterTip, v),
+            "focus": updateFocus,
+        ]
+        if updateGone == nil {
+            state["now"] = replacesItself ? UpdateTexts.now : UpdateTexts.download
+            state["nowTip"] = String(format: replacesItself ? UpdateTexts.nowTip : UpdateTexts.downloadTip, v)
+            state["skip"] = skipped ? UpdateTexts.unskip : UpdateTexts.skip
+            state["skipTip"] = String(format: skipped ? UpdateTexts.unskipTip : UpdateTexts.skipTip, v)
+        }
+        if let updateMessage { state["message"] = ["text": updateMessage.text, "failure": updateMessage.failure] }
+        if let updateStep { state["step"] = ["text": updateStep.text, "done": updateStep.done, "stoppable": updateStep.stoppable] }
+        call("updateDialog", ["state": state])
+    }
+    private func closeUpdate() { call("updateDialog", ["state": NSNull()]) }
+    /// The page closed the dialog: Later, Close or Escape. An update under way can't be closed so; it stops all the same.
+    private func updateClosed() {
+        updateOpen = false
+        updateWork?.cancel()
+        updateStep = nil
+        updateMessage = nil
+        shownUpdate = nil
+        render()
+    }
+    /// False when the dialog now offers another release, or none.
+    @MainActor private func refreshOffer() async -> Bool {
+        let before = appUpdate
+        guard let reached = await findAppUpdate(), updateOpen else { return false }
+        if reached && !updateReady {
+            updateGone = before?.version.description ?? shownUpdate?.version.description
+            updateFocus += 1
+            showUpdate()
+            if !working { render() }
+            return false
+        }
+        if let offered = appUpdate, let before, offered.version != before.version {
+            updateMessage = (String(format: UpdateTexts.newer, offered.version.description), false)
+            updateFocus += 1
+        }
+        shownUpdate = appUpdate
+        showUpdate()
+        if !working { render() }
+        return appUpdate?.version == before?.version
+    }
+    private func skipUpdate() {
+        guard updateOpen, updateWork == nil, let update = appUpdate, updateGone == nil else { return }
+        let undo = updateSkipped, v = update.version.description
+        prefs.skippedUpdate = undo ? nil : v
+        status = String(format: undo ? UpdateTexts.skipUndone : UpdateTexts.skipDone, v)
+        savePrefs()
+        closeUpdate()
+    }
+    private func updateNow() {
+        guard updateOpen, updateWork == nil, let update = appUpdate, updateGone == nil else { return }
+        guard replacesItself else {
+            if let releases { _ = openProjectURL(releases.releasesPage.appendingPathComponent("tag/v\(update.version)")) }
+            closeUpdate()
+            return
+        }
+        updateWork = Task { @MainActor [weak self] in await self?.updateInPlaceNow() }
+    }
+    private func step(_ text: String, _ done: Int, _ stoppable: Bool) {
+        updateStep = (text, done, stoppable)
+        showUpdate()
+    }
+    private static func megabytes(_ bytes: Int64) -> String { String(format: "%.1f MB", Double(bytes) / 1_000_000) }
+    @MainActor private func updateInPlaceNow() async {
+        guard let releases, let first = appUpdate else { return }
+        let folder = install.state.appendingPathComponent("updates/" + UUID().uuidString)
+        var failure: String?
+        do {
+            step(String(format: UpdateTexts.connecting, first.version.description), -1, true)
+            guard await refreshOffer() else { updateWork = nil; updateStep = nil; showUpdate(); return }
+            try Task.checkCancellation()
+            guard let update = appUpdate else { throw CancellationError() }
+            let v = update.version.description
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            let image = folder.appendingPathComponent(update.fileName)
+            try await releases.download(update, to: image) { done, all in
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.updateStep?.stoppable == true else { return }
+                    self.step(all > 0 ? String(format: UpdateTexts.downloading, v, Self.megabytes(done), Self.megabytes(all))
+                        : String(format: UpdateTexts.downloadingSome, v, Self.megabytes(done)), all > 0 ? Int(done * 1000 / all) : -1, true)
+                }
+            }
+            try Task.checkCancellation()
+            step(UpdateTexts.waiting, -1, true)
+            try await quietForUpdate()
+            step(String(format: UpdateTexts.installing, v), -1, false)
+            do { try await installUpdate(image, update) } catch {
+                failure = String(format: UpdateTexts.installFailed, v, Self.sentence(error.localizedDescription), version)
+            }
+        } catch let error where error is CancellationError || (error as? URLError)?.code == .cancelled || Task.isCancelled {
+        } catch let error as Problem where error.errorDescription == UpdateTexts.stillBusy {
+            failure = UpdateTexts.stillBusy
+        } catch let error as Unreachable {
+            NSLog("BetterIcon update: %@", error.message)
+            failure = String(format: UpdateTexts.downloadFailed, first.version.description, UpdateTexts.tryAgain)
+        } catch {
+            failure = String(format: UpdateTexts.downloadFailed, first.version.description, Self.sentence(error.localizedDescription))
+        }
+        if closingForUpdate { return }
+        try? fm.removeItem(at: folder)
+        updateWork = nil
+        updateStep = nil
+        guard updateOpen else { return }
+        updateMessage = failure.map { ($0, true) }
+        updateFocus += 1
+        showUpdate()
+    }
+    private static func sentence(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty || ".!?".contains(trimmed.last!) ? trimmed : trimmed + "."
+    }
+    /// BetterIcon quits for the update. What it still does with icons and packs ends first: two minutes at most.
+    @MainActor private func quietForUpdate() async throws {
+        let until = Date().addingTimeInterval(120)
+        while working || checkingPackUpdates || downloadProgress != nil {
+            guard Date() < until else { throw Problem(UpdateTexts.stillBusy) }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+    }
+    /// The new version in this copy's place, opened once this one has quit. Nothing has changed when this throws.
+    @MainActor private func installUpdate(_ image: URL, _ update: AppUpdate) async throws {
+        if let updateInPlace {
+            try await updateInPlace(image, update)
+            return
+        }
+        let bundle = Bundle.main.bundleURL, identifier = Bundle.main.bundleIdentifier ?? "com.omegadarling.bettericon"
+        guard try ReleaseFeed.checksum(image) == update.sha256 else { throw Problem(ReleaseFeed.mismatch) }
+        let staged = try await Task.detached {
+            try UpdateInPlace.stage(image, version: update.version, beside: bundle, in: image.deletingLastPathComponent(), identifier: identifier)
+        }.value
+        let old: URL
+        do { old = try UpdateInPlace.exchange(bundle, with: staged) } catch {
+            try? fm.removeItem(at: staged)
+            throw error
+        }
+        do {
+            try UpdateHandover(from: version, to: update.version.description, old: old.path).leave(install.state)
+            // Launch Services can add the old copy's annotation; the new one is opened as this one was, but in its window.
+            let arguments = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-psn_") && $0 != "--menu-bar-only" }
+            try UpdateInPlace.reopen(bundle, after: ProcessInfo.processInfo.processIdentifier, arguments: Array(arguments))
+        } catch {
+            try? fm.removeItem(at: UpdateHandover.path(install.state))
+            UpdateInPlace.putBack(bundle, old)
+            throw error
+        }
+        closingForUpdate = true
+        quit()
+    }
+    /// At the start after an update: whether this is the new version. Told once the page is there.
+    private func tellUpdateResult() {
+        guard let left = handover else { return }
+        try? fm.removeItem(at: install.state.appendingPathComponent("updates"))
+        UpdateInPlace.removeOld(left.old, beside: Bundle.main.bundleURL)
+        let updated = ReleaseVersion(left.to).map { running >= $0 } ?? false
+        let result = updated ? String(format: UpdateTexts.updated, version) : String(format: UpdateTexts.notUpdated, left.to, version)
+        status = result
+        if !updated { updateProblem = result }
+        render()
+        if updateProblem != nil, updateReady, window?.isVisible == true { openUpdate() }
     }
 }

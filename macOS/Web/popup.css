@@ -1068,3 +1068,179 @@ dialog p {
 /* The loading bar is drawn over the bottom of the window, so showing it never moves the page. */
 #busy {position:absolute; left:8px; right:8px; bottom:8px; z-index:4; background:var(--surface); box-shadow:0 -1px 0 var(--border)}
 :root[data-rounded="true"] #busy {border-radius:0 0 24px 24px}
+
+/* The eye beside the Launcher's gear: a closed lid at rest, and an open eye on the accent color while the hidden apps are
+   shown. As large as the gear, and drawn the same way. */
+#launcherEye {
+  flex: none;
+  height: 40px;
+  width: 40px;
+  border: 0;
+  padding: 4px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+}
+#launcherEye svg {
+  width: 26px;
+  height: 26px;
+  stroke: var(--ink);
+  stroke-width: 2.1;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+}
+#launcherEye .ball,
+#launcherEye .pupil,
+#launcherEye[aria-pressed="true"] .lid {
+  display: none;
+}
+#launcherEye[aria-pressed="true"] .ball,
+#launcherEye[aria-pressed="true"] .pupil {
+  display: inline;
+}
+#launcherEye[aria-pressed="true"] {
+  background: var(--accent);
+}
+#launcherEye[aria-pressed="true"]:hover:enabled {
+  background: var(--accent-hover);
+}
+#launcherEye[aria-pressed="true"]:active:enabled {
+  background: var(--accent-pressed);
+}
+#launcherEye[aria-pressed="true"] svg {
+  stroke: var(--accent-ink);
+}
+#launcherEye[aria-pressed="true"] .pupil {
+  fill: var(--accent-ink);
+  stroke: none;
+}
+/* A hidden app while the eye is open: its artwork gray and faint over the background, so that its dark and its light parts
+   both fade, also under the pointer and while it is pressed. Its name fades less. */
+#apps .tile.faint img,
+#apps.pointer .tile.faint.hovered img,
+#apps:not(.pointer) .tile.faint[aria-selected="true"] img,
+#apps .tile.faint.pressed img,
+#apps.pointer .tile.faint.hovered.pressed img,
+#apps:not(.pointer) .tile.faint[aria-selected="true"].pressed img {
+  filter: grayscale(1);
+  opacity: 0.32;
+}
+#apps .tile.faint span {
+  color: var(--muted);
+}
+/* The faint app the keys act on keeps a ring: its lighter artwork alone would not show it. */
+#apps:not(.pointer) .tile.faint[aria-selected="true"] img {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+/* Update available, beside the version: a filled tag with round ends, which stands out in every color scheme. */
+button.update-tag,
+#manage footer button.update-tag {
+  flex: none;
+  width: auto;
+  height: auto;
+  min-height: 0;
+  display: inline-block;
+  padding: 2px 10px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+button.update-tag:hover:enabled,
+#manage footer button.update-tag:hover:enabled {
+  background: var(--accent-hover);
+}
+button.update-tag:active:enabled,
+#manage footer button.update-tag:active:enabled {
+  background: var(--accent-pressed);
+}
+button.update-tag:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+#manage footer.update #version {
+  margin-right: 0;
+}
+#manage footer.update .update-tag {
+  margin-right: auto;
+}
+/* What is new since this version. */
+#update {
+  width: min(640px, 92vw);
+}
+#update h1 {
+  margin-bottom: 4px;
+}
+#updateSince {
+  margin: 0 0 10px;
+}
+#updateNotes {
+  min-height: 110px;
+  max-height: 44vh;
+  overflow: auto;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  background: var(--input);
+  user-select: text;
+}
+#updateNotes h2 {
+  font-size: 15px;
+  margin: 12px 0 4px;
+}
+#updateNotes h3 {
+  font-size: 14px;
+  margin: 10px 0 4px;
+}
+#updateNotes > :first-child {
+  margin-top: 4px;
+}
+#updateNotes p {
+  color: var(--ink);
+  margin: 6px 0;
+}
+#updateNotes ul {
+  margin: 4px 0;
+  padding-left: 20px;
+}
+#updateNotes li {
+  margin: 3px 0;
+}
+#updateNotes code {
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+#updatePage {
+  display: inline-block;
+  margin-top: 10px;
+}
+#updateMessage {
+  margin: 10px 0 0;
+}
+#updateSkip {
+  margin-right: auto;
+}
+#updateWork {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 14px;
+}
+#updateWork > div {
+  flex: 1;
+  min-width: 0;
+}
+#updateStep {
+  display: block;
+  margin-bottom: 6px;
+}
+#updateBar {
+  display: block;
+  width: 100%;
+  height: 6px;
+}
