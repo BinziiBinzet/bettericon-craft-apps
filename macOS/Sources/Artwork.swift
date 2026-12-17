@@ -1,5 +1,7 @@
 import AppKit
+import Compression
 import ImageIO
+import zlib
 
 enum Artwork {
     static let maxBytes = 16 * 1024 * 1024
@@ -44,21 +46,177 @@ enum Artwork {
     }
     /// Why a pack's artwork file cannot be used, or nil when it can. Only WebP is checked: the byte rule, then ImageIO's
     /// reading of the header, which costs a fraction of a millisecond. ImageIO does not look at the image data here, and
-    /// it decodes image data that was damaged behind a valid header without an error, so such a file is not caught.
+    /// it decodes image data that was damaged behind a valid header without an error, so such a file is not caught. A file
+    /// of any format that `noteDamage` was told of cannot be used either, until another takes its place.
     /// problem's answers in this session, by the file's path, size and modification date. Each listing of the packs
     /// checks every downloaded WebP, at launch and again after each pack a bulk download brings, so a file that has not
     /// changed is checked once. An empty string stands for no problem. NSCache is safe to use from any thread.
     private static let checked = NSCache<NSString, NSString>()
     static func problem(_ url: URL) -> String? {
-        guard url.pathExtension.lowercased() == "webp" else { return nil }
-        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]),
-            values.isRegularFile == true, values.isSymbolicLink != true, let size = values.fileSize, (1...maxBytes).contains(size)
-        else { return webpDamaged }
-        let key = "\(url.path)|\(size)|\(values.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0)" as NSString
+        let kind = url.pathExtension.lowercased()
+        damageLock.lock()
+        let noted = damage
+        damageLock.unlock()
+        guard kind == "webp" || !noted.isEmpty else { return nil }
+        guard let (mark, size) = stamp(url) else { return kind == "webp" ? webpDamaged : nil }
+        if noted.contains(mark) { return kind == "webp" ? webpDamaged : damaged(kind) }
+        guard kind == "webp" else { return nil }
+        let key = mark as NSString
         if let known = checked.object(forKey: key) { return known.length == 0 ? nil : known as String }
         let found = examine(url, size: size)
         checked.setObject((found ?? "") as NSString, forKey: key)
         return found
+    }
+    /// What tells an artwork file from a later one at its path, and its size, or nil when it is no file of a usable size.
+    private static func stamp(_ url: URL) -> (String, Int)? {
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]),
+            values.isRegularFile == true, values.isSymbolicLink != true, let size = values.fileSize, (1...maxBytes).contains(size)
+        else { return nil }
+        return ("\(url.path)|\(size)|\(values.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0)", size)
+    }
+    /// Downloaded files that are no longer as they were published, by their stamps.
+    private static var damage = Set<String>()
+    private static let damageLock = NSLock()
+    static func noteDamage(_ files: [URL]) {
+        let stamps = files.compactMap { stamp($0)?.0 }
+        damageLock.lock()
+        damage.formUnion(stamps)
+        damageLock.unlock()
+    }
+    private static func damaged(_ kind: String) -> String { "The \(kind.uppercased()) file is damaged or incomplete." }
+    /// Whether an image a personal pack keeps is there and whole. It was decoded before it was kept, so this is a quick
+    /// look: a file of its own with all of its image data, an SVG that parses, and a header ImageIO reads. A file that has not
+    /// changed is looked at once.
+    static func draws(_ url: URL) -> Bool {
+        guard let (mark, _) = stamp(url) else { return false }
+        let key = mark as NSString
+        if let known = whole.object(forKey: key) { return known.boolValue }
+        let kind = url.pathExtension.lowercased(), found: Bool
+        if kind == "svg" {
+            found = (try? Data(contentsOf: url)).map { XMLParser(data: $0).parse() } ?? false
+        } else {
+            let data = (try? Data(contentsOf: url, options: .mappedIfSafe)) ?? Data()
+            found = !broken(data, kind) && (kind == "png" ? data.starts(with: pngHead) : dimension(url) > 0)
+        }
+        whole.setObject(NSNumber(value: found), forKey: key)
+        return found
+    }
+    private static let whole = NSCache<NSString, NSNumber>()
+    /// Whether an artwork file can be used now: it is there and whole as far as its own data tells, and nothing was noted of it.
+    static func usable(_ url: URL) -> Bool { draws(url) && problem(url) == nil }
+    private static let pngHead: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+    /// Whether a PNG, an ICO or an ICNS file lacks image data, or has data that was changed since it was made. ImageIO does not
+    /// say so: it draws what it can of such a file, which would pass for an image with a part missing. A file that is none of
+    /// its kind at all is not broken.
+    private static func broken(_ data: Data, _ kind: String) -> Bool {
+        switch kind {
+        case "png": return data.starts(with: pngHead) && brokenPNG(data)
+        case "ico": return data.starts(with: [0, 0, 1, 0]) && brokenICO(data)
+        case "icns": return data.starts(with: Array("icns".utf8)) && brokenICNS(data)
+        default: return false
+        }
+    }
+    /// ImageIO stops drawing at a piece of the image data whose checksum is wrong, unless it is the last one. A file that lacks
+    /// only what follows the data, such as its end mark, is drawn whole.
+    private static func brokenPNG(_ png: Data) -> Bool {
+        var at = png.startIndex + 8, ended = false, pieces = [(data: Range<Int>, right: Bool)]()
+        while !ended, at + 8 <= png.endIndex {
+            let kind = String(decoding: png[at + 4..<at + 8], as: UTF8.self), end = at + 8 + number(png, at, 4)
+            ended = kind == "IEND"
+            if ["IHDR", "PLTE", "IDAT"].contains(kind) {
+                let right = end + 4 > png.endIndex || checksum(png[at + 4..<end]) == number(png, end, 4)
+                if kind == "IDAT" { pieces.append((at + 8..<min(end, png.endIndex), right)) } else if !right { return true }
+            }
+            at = end + 4
+        }
+        guard pieces.dropLast().allSatisfy(\.right) else { return true }
+        // Without its end mark the file does not say whether more data should follow. The data itself does, and it also tells
+        // whether it is the last piece that is wrong or only that piece's checksum.
+        guard !ended || pieces.last?.right == false else { return false }
+        let packed = pieces.reduce(into: Data()) { $0 += png[$1.data] }
+        return !unpacks(packed) || (pieces.last?.right == false && !matches(packed))
+    }
+    private static func brokenICO(_ ico: Data) -> Bool {
+        let start = ico.startIndex
+        guard ico.count >= 6 else { return true }
+        let count = number(ico, start + 4, 2, little: true)
+        guard ico.count >= 6 + count * 16 else { return true }
+        return (0..<count).contains { entry in
+            let at = start + number(ico, start + 6 + entry * 16 + 12, 4, little: true)
+            guard at + 40 <= ico.endIndex else { return true }
+            let picture = ico[at...]
+            if picture.starts(with: pngHead) { return brokenPNG(picture) }
+            // A bitmap: its header, its colors and the rows, twice as many as it has, because the mask's are counted in.
+            let width = number(ico, at + 4, 4, little: true), rows = number(ico, at + 8, 4, little: true) / 2
+            let bits = number(ico, at + 14, 2, little: true), used = number(ico, at + 32, 4, little: true)
+            guard (1...4096).contains(width), (1...4096).contains(rows), [1, 4, 8, 16, 24, 32].contains(bits) else { return false }
+            let colors = bits <= 8 ? (1...256).contains(used) ? used : 1 << bits : 0
+            return picture.count < number(ico, at, 4, little: true) + colors * 4 + (width * bits + 31) / 32 * 4 * rows
+        }
+    }
+    private static func brokenICNS(_ icns: Data) -> Bool {
+        var at = icns.startIndex + 8
+        while at + 8 <= icns.endIndex {
+            let kind = String(decoding: icns[at..<at + 4], as: UTF8.self), size = number(icns, at + 4, 4)
+            guard size >= 8 else { return false }
+            // What is no picture draws nothing, so it can be short.
+            if at + size > icns.endIndex { return !["TOC ", "icnV", "name", "info"].contains(kind) }
+            let picture = icns[at + 8..<at + size]
+            if picture.starts(with: pngHead), brokenPNG(picture) { return true }
+            at += size
+        }
+        return false
+    }
+    private static func number(_ data: Data, _ at: Int, _ bytes: Int, little: Bool = false) -> Int {
+        let field = data[at..<at + bytes]
+        return little ? field.reversed().reduce(0) { $0 << 8 | Int($1) } : field.reduce(0) { $0 << 8 | Int($1) }
+    }
+    private static func checksum(_ data: Data) -> Int {
+        data.withUnsafeBytes { bytes in Int(crc32(0, bytes.bindMemory(to: UInt8.self).baseAddress, uInt(bytes.count))) }
+    }
+    /// Whether a zlib stream unpacks to what its own checksum was made of.
+    private static func matches(_ stream: Data) -> Bool {
+        var state = z_stream(), room = [UInt8](repeating: 0, count: 65536), source = [UInt8](stream)
+        guard inflateInit_(&state, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else { return false }
+        defer { inflateEnd(&state) }
+        return source.withUnsafeMutableBufferPointer { packed in
+            state.next_in = packed.baseAddress
+            state.avail_in = uInt(packed.count)
+            while true {
+                let status = room.withUnsafeMutableBufferPointer { space -> Int32 in
+                    state.next_out = space.baseAddress
+                    state.avail_out = uInt(space.count)
+                    return inflate(&state, Z_NO_FLUSH)
+                }
+                if status != Z_OK { return status == Z_STREAM_END }
+            }
+        }
+    }
+    /// Whether a zlib stream is there to its end: a header of two bytes, the packed data, which says where it ends, and a
+    /// checksum of four. Without the whole checksum ImageIO leaves out rows too.
+    private static func unpacks(_ stream: Data) -> Bool {
+        let packed = [UInt8](stream.dropFirst(2).dropLast(4)), room = 65536
+        let state = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
+        let space = UnsafeMutablePointer<UInt8>.allocate(capacity: room)
+        defer {
+            state.deallocate()
+            space.deallocate()
+        }
+        guard compression_stream_init(state, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else { return false }
+        defer { compression_stream_destroy(state) }
+        return packed.withUnsafeBufferPointer { source in
+            guard let start = source.baseAddress else { return false }
+            state.pointee.src_ptr = start
+            state.pointee.src_size = source.count
+            while true {
+                let left = state.pointee.src_size
+                state.pointee.dst_ptr = space
+                state.pointee.dst_size = room
+                let status = compression_stream_process(state, 0)
+                if status == COMPRESSION_STATUS_END { return true }
+                guard status == COMPRESSION_STATUS_OK, state.pointee.src_size < left || state.pointee.dst_size < room else { return false }
+            }
+        }
     }
     private static func examine(_ url: URL, size: Int) -> String? {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return webpDamaged }
@@ -90,6 +248,7 @@ enum Artwork {
         if ext == "webp", let cause = webpProblem(data.prefix(30), length: data.count) {
             throw Problem(cause == webpAnimated ? cause + stillImage : cause)
         }
+        if broken(data, ext) { throw Problem(damaged(ext)) }
         if ext == "svg" {
             guard let xml = String(data: data, encoding: .utf8),
                 !xml.contains("\0"),

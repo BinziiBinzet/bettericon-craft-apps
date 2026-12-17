@@ -101,12 +101,21 @@ function Invoke-Scope([string]$Scope, [scriptblock]$Pass) {
         [pscustomobject]@{ Shortcut = ''; Status = $status; Message = $message; Application = ''; Scope = $Scope; Change = ''; Hash = ''; Detail = $(if ($status -eq 'InFlux') { 'Locked' } else { '' }) }
     }
 }
+function Get-RestoreRows([hashtable]$Options) {
+    # One scope of a preview of both. Records that can't be read cost only their own scope, which is then one row.
+    try { @(Restore-BetterIcon @Options -WhatIf) }
+    catch {
+        if ($_.Exception.Message -notlike 'Cannot read the backup manifest*') { throw }
+        [pscustomobject]@{ Shortcut = ''; Status = 'Unreadable'; Message = $_.Exception.Message }
+    }
+}
 function Test-Elevated {
     ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 function Add-Scope([string]$Name, $Rows) {
-    # A preview of both scopes says which scope each row belongs to: the tray then writes one scope at a time.
-    foreach ($row in @($Rows)) { $row | Add-Member -NotePropertyName Scope -NotePropertyValue $Name -Force -PassThru }
+    # A preview of both scopes says which scope each row belongs to: the tray then writes one scope at a time. A scope that
+    # has nothing to show comes as null.
+    foreach ($row in @($Rows)) { if ($null -ne $row) { $row | Add-Member -NotePropertyName Scope -NotePropertyValue $Name -Force -PassThru } }
 }
 function Get-SharedSide {
     # The shared half of a preview of both scopes. A request that names its own folders (the tray's fixture mode) never
@@ -317,9 +326,9 @@ try {
             $stateHash = Get-ManifestHash $state
             $reply.StateHash = $stateHash
             if ($request.Action -eq 'RestorePreview') {
-                $reply.Results = @(Restore-BetterIcon @options -WhatIf)
-                if ($both) {
-                    $reply.Results = @(Add-Scope 'CurrentUser' $reply.Results)
+                if (-not $both) { $reply.Results = @(Restore-BetterIcon @options -WhatIf) }
+                else {
+                    $reply.Results = @(Add-Scope 'CurrentUser' (Get-RestoreRows $options))
                     $side = Get-SharedSide
                     if (-not $side.Named -or $side.State) {
                         $sharedOptions = @{ Scope = 'AllUsers' }
@@ -327,7 +336,7 @@ try {
                         if ($options.ContainsKey('Application')) { $sharedOptions.Application = $options.Application }
                         # The shared records' own hash: the elevated Restore checks it as the personal one checks StateHash.
                         $reply.SharedStateHash = Get-ManifestHash $(if ($side.State) { $side.State } else { Get-BetterIconStateDirectory 'AllUsers' })
-                        $reply.Results += @(Add-Scope 'AllUsers' (Restore-BetterIcon @sharedOptions -WhatIf))
+                        $reply.Results += @(Add-Scope 'AllUsers' (Get-RestoreRows $sharedOptions))
                     }
                 }
             }

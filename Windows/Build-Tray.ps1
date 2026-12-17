@@ -27,6 +27,10 @@ $projectSources += (Join-Path $PSScriptRoot 'BetterIcon.PackPreviews.cs')
 $projectSources += @((Join-Path $PSScriptRoot 'BetterIcon.WebP.cs'), (Join-Path $PSScriptRoot 'BetterIcon.Downloads.UI.cs'))
 # The developer builds ArtCraft Launcher installs, and the pill that marks them in the Launcher.
 $projectSources += (Join-Path $PSScriptRoot 'BetterIcon.DevBuilds.cs')
+# The Launcher's eye, which shows hidden apps in place, and hiding, showing and arranging them.
+$projectSources += (Join-Path $PSScriptRoot 'BetterIcon.Eye.cs')
+# BetterIcon's own updates: the release pages, what is new, and the update in place.
+$projectSources += @((Join-Path $PSScriptRoot 'BetterIcon.Updates.cs'), (Join-Path $PSScriptRoot 'BetterIcon.Updates.UI.cs'))
 $resources += '/reference:' + ($svgDependencies | Where-Object Name -EQ 'SixLabors.ImageSharp').Path
 foreach ($style in @('clay','copper','mauve','ochre','sage','slate','stone','teal','grayscale','contrast')) {
     foreach ($mode in @('dark','light')) {

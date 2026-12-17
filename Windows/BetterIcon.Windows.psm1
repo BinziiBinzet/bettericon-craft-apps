@@ -1,6 +1,6 @@
 # BetterIcon-Craft Apps Windows support.
 Set-StrictMode -Version Latest
-$script:Version = '1.36.2'
+$script:Version = '1.37.0'
 $script:SvgArtworkType = $null
 # The worker's own copy of BetterIcon.WebP.cs, compiled on first use (Get-WebpArtworkType).
 $script:WebpArtworkType = $null
@@ -587,13 +587,29 @@ function Get-SvgArtworkType {
     return $script:SvgArtworkType
 }
 
+function Get-FailureText($Record) {
+    # What went wrong, without the words PowerShell puts around the error of a .NET method.
+    $failure = $Record.Exception
+    while ($failure.InnerException -and ($failure -is [Management.Automation.MethodInvocationException] -or $failure -is [Reflection.TargetInvocationException])) { $failure = $failure.InnerException }
+    [string]$failure.Message
+}
+
+function Get-ArtworkProblem([string]$Path) {
+    # Why an artwork file can't be used, in words for people, or nothing. Windows draws what there is of an image that was
+    # cut short, and has no words a person could use for one it can't draw.
+    try { [BetterIcon.Windows.ArtworkFile]::Problem($Path) } catch { Get-FailureText $_ }
+}
+
 function Get-BetterIconBytes {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path)
     Add-Type -AssemblyName System.Drawing
+    Initialize-BetterIcon
+    $problem = Get-ArtworkProblem $Path
+    if ($problem) { throw $problem }
     if ([IO.Path]::GetExtension($Path) -ieq '.ico') {
-        $check = [Drawing.Icon]::new($Path)
-        $check.Dispose()
+        try { $check = [Drawing.Icon]::new($Path); $check.Dispose() }
+        catch { Write-Verbose (Get-FailureText $_); throw ([BetterIcon.Windows.ArtworkFile]::Damaged($Path)) }
         return ,([IO.File]::ReadAllBytes($Path))
     }
     $extension = [IO.Path]::GetExtension($Path).ToLowerInvariant()
@@ -609,12 +625,15 @@ function Get-BetterIconBytes {
         # Windows' own decoder, or BetterIcon's libwebp. A refusal names its cause.
         $source = ConvertFrom-WebpArtwork ([IO.File]::ReadAllBytes($Path))
     }
-    else { $source = [Drawing.Image]::FromFile($Path) }
+    else {
+        try { $source = [Drawing.Image]::FromFile($Path) }
+        catch { Write-Verbose (Get-FailureText $_); throw ([BetterIcon.Windows.ArtworkFile]::Damaged($Path)) }
+    }
     $frames = New-Object 'Collections.Generic.List[byte[]]'
     $sizes = @(16,24,32,48,64,128,256)
     try {
         foreach ($size in $sizes) {
-            $bitmap = if ($null -ne $svgRender) { $svgRender.Invoke($null, [object[]]@($svgBytes, [int]$size)) } else { [Drawing.Bitmap]::new($size, $size, [Drawing.Imaging.PixelFormat]::Format32bppArgb) }
+            $bitmap = if ($null -ne $svgRender) { try { $svgRender.Invoke($null, [object[]]@($svgBytes, [int]$size)) } catch { throw (Get-FailureText $_) } } else { [Drawing.Bitmap]::new($size, $size, [Drawing.Imaging.PixelFormat]::Format32bppArgb) }
             $graphics = [Drawing.Graphics]::FromImage($bitmap)
             $stream = [IO.MemoryStream]::new()
             $attributes = [Drawing.Imaging.ImageAttributes]::new()
@@ -812,11 +831,12 @@ function Get-BetterIconPlan {
     # judged as the elevated Apply will judge it.
     $problems = @{}
     $icons = Invoke-InWebpScope $Scope { Get-IconMap $selected $problems }
-    # Records name shortcuts that an app update or a person changed. An unreadable manifest names none.
+    # Records name shortcuts that an app update or a person changed. Where they can't be read nothing is changed, so the plan
+    # says that of each shortcut that would be.
     $recordDirectory = if ($StateDirectory) { Get-FullPath $StateDirectory } else { Get-BetterIconStateDirectory $Scope }
-    $records = @{}
-    try { foreach ($entry in @((Read-State $recordDirectory $Scope).Entries)) { $records[$entry.Id] = $entry } }
-    catch { Write-Verbose "Cannot read $Scope icon records: $($_.Exception.Message)" }
+    $records = @{}; $unreadable = ''; $damage = @{}
+    try { $recorded = Read-ReapplyState $recordDirectory $Scope; if ($null -ne $recorded) { foreach ($entry in @($recorded.Entries)) { $records[$entry.Id] = $entry } } }
+    catch { $unreadable = $_.Exception.Message }
     $iconRoots = @(Get-IconRoots $recordDirectory)
     $roots = if ($ShortcutDirectory) { @($ShortcutDirectory | ForEach-Object { Get-FullPath $_ }) } else { @(Get-ShortcutRoots $Scope) }
     $pinDirectory = Get-TaskbarDirectory
@@ -839,10 +859,11 @@ function Get-BetterIconPlan {
         $file = $candidate.File; $app = $candidate.Application; $path = $file.FullName
         $status = 'Ready'; $icon = ''; $reason = ''; $digest = ''; $change = ''
         if ($Scope -eq 'CurrentUser' -and (Test-CommonShortcut $path)) { $status = 'Skipped'; $reason = 'Use -Scope AllUsers for shared shortcuts.' }
-        elseif (-not $icons.ContainsKey($app)) { $status = 'Missing icon'; $reason = if ($problems.ContainsKey($app)) { [string]$problems[$app] } else { "No SVG, ICO, WebP or PNG found for $app." } }
-        elseif (@($icons[$app]).Count -ne 1) { $status = 'Ambiguous icon'; $reason = "Multiple artwork files match $app." }
+        elseif (-not $icons.ContainsKey($app)) { $status = 'Missing icon'; $reason = if ($problems.ContainsKey($app)) { [string]$problems[$app] } else { "No SVG, ICO, WebP or PNG found for $(Get-AppDisplayName $app)." } }
+        elseif (@($icons[$app]).Count -ne 1) { $status = 'Ambiguous icon'; $reason = "Multiple artwork files match $(Get-AppDisplayName $app)." }
         else {
             $icon = $icons[$app][0]
+            if (-not $damage.ContainsKey($app)) { $damage[$app] = [string](Get-ArtworkProblem $icon) }
             try {
                 Assert-RegularPath $path
                 if ($file.Attributes -band [IO.FileAttributes]::ReadOnly) { throw 'The shortcut is read-only.' }
@@ -866,6 +887,9 @@ function Get-BetterIconPlan {
                 }
             }
             catch { $status = 'Unreadable'; $reason = $_.Exception.Message }
+            if ($unreadable -and $status -eq 'Ready') { $status = 'Unreadable'; $reason = $unreadable }
+            # Said before anything is confirmed, as of an app the pack has no artwork for.
+            if ($damage[$app] -and $status -eq 'Ready') { $status = 'Missing icon'; $reason = $damage[$app] }
         }
         [pscustomobject]@{ Application = $app; Shortcut = $path; Icon = $icon; Theme = $selected.Id;
             Status = $status; Reason = $reason; OriginalHash = $digest; Change = $change }
@@ -932,7 +956,10 @@ function Read-State([string]$Directory, [string]$Scope) {
         }
         return $state
     }
-    catch { throw "Cannot read the backup manifest. Nothing was changed. $($_.Exception.Message)" }
+    catch {
+        Write-Verbose "Cannot read ${path}: $($_.Exception.Message)"
+        throw "Cannot read the backup manifest (manifest.json), BetterIcon's record of the shortcuts it changed. Nothing was changed. The original shortcuts are still in the backups folder beside it."
+    }
 }
 
 function Write-State($State, [string]$Directory) {
@@ -1032,6 +1059,7 @@ $script:ReapplyText = @{
     Skipped = "Skipped at the tray's request."
     Ready = 'Updated by the app. BetterIcon can put its icon back.'
     NewReady = "Installed after the last Apply. BetterIcon can give it the applied pack's icon."
+    Damaged = "Installed after the last Apply. The applied pack's icon for it can't be used: "
     Applied = "Installed after the last Apply. BetterIcon gave it the applied pack's icon."
     Guard = 'Outside the shared Start menu and Desktop, or not an ArtCraft shortcut. Left untouched.'
     Busy = 'The shortcut is being updated. Try again in a moment.'
@@ -1635,8 +1663,8 @@ function Get-PackArtwork([string]$Theme, [string]$Application, [string]$Reposito
         $Cache[$Theme] = $null
         try {
             $repository = if ($PackDirectory -and $Theme -cmatch '^[a-f0-9]{32}/[a-f0-9]{32}$') { $PackDirectory } else { $Repository }
-            $selected = Resolve-Theme $Theme $repository
-            $Cache[$Theme] = [pscustomobject]@{ Id = $selected.Id; Map = (Get-IconMap $selected) }
+            $selected = Resolve-Theme $Theme $repository; $problems = @{}
+            $Cache[$Theme] = [pscustomobject]@{ Id = $selected.Id; Map = (Get-IconMap $selected $problems); Problems = $problems }
         }
         catch { Write-Verbose "The pack $Theme is not available: $($_.Exception.Message)" }
     }
@@ -1650,12 +1678,43 @@ function Get-NewShortcutArtwork($State, [string]$Directory, [string]$Application
     # and pack already holds its converted icon.
     foreach ($entry in @($State.Entries)) {
         if ((Get-EntryApplication $entry) -ieq $Application -and [string]$entry.Theme -ceq $Theme -and (Test-RecordedIcon $entry $Directory)) {
-            return [pscustomobject]@{ Theme = $Theme; IconFile = $entry.IconFile; Source = '' }
+            return [pscustomobject]@{ Theme = $Theme; IconFile = $entry.IconFile; Source = ''; Problem = '' }
         }
     }
     $art = Get-PackArtwork $Theme $Application $Repository $PackDirectory $Cache
-    if ($null -eq $art) { return $null }
-    [pscustomobject]@{ Theme = $art.Theme; IconFile = ''; Source = $art.Source }
+    if ($null -eq $art) {
+        # A WebP that is damaged is not in the map. One that can't be used for another reason is left out without a word, as before.
+        $problem = if ($null -ne $Cache[$Theme]) { [string]$Cache[$Theme].Problems[$Application] } else { '' }
+        if (-not [BetterIcon.Windows.ArtworkFile]::IsDamage($problem)) { return $null }
+        $art = [pscustomobject]@{ Theme = $Cache[$Theme].Id; Source = '' }
+    }
+    else { $problem = [string](Get-ArtworkProblem $art.Source) }
+    if ($problem) {
+        # The image may have been chosen again since that Apply.
+        $present = Get-PresentRevision $Theme $PackDirectory
+        $now = if ($present) { Get-PackArtwork $present $Application $Repository $PackDirectory $Cache } else { $null }
+        if ($null -ne $now -and -not (Get-ArtworkProblem $now.Source)) { $art = $now; $problem = '' }
+    }
+    [pscustomobject]@{ Theme = $art.Theme; IconFile = ''; Source = $art.Source; Problem = $problem }
+}
+
+function Get-PresentRevision([string]$Theme, [string]$PackDirectory) {
+    # The revision a personal pack has now, as it was edited since $Theme. Nothing when it wasn't, or is gone.
+    if (-not $PackDirectory -or $Theme -cnotmatch '^([a-f0-9]{32})/([a-f0-9]{32})$') { return '' }
+    $id = $Matches[1]; $revision = $Matches[2]
+    try {
+        $list = Get-Content -LiteralPath (Join-Path $PackDirectory 'library.json') -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        foreach ($group in 'Packs','FileOnlyPacks','MorePacks') {
+            if (-not $list.PSObject.Properties[$group]) { continue }
+            foreach ($pack in @($list.$group)) {
+                if ($null -eq $pack -or -not $pack.PSObject.Properties['Id'] -or -not $pack.PSObject.Properties['Revision'] -or $pack.Id -cne $id) { continue }
+                if (($pack.PSObject.Properties['Removed'] -and $pack.Removed) -or $pack.Revision -cnotmatch '^[a-f0-9]{32}$' -or $pack.Revision -ceq $revision) { return '' }
+                return $id + '/' + $pack.Revision
+            }
+        }
+    }
+    catch { Write-Verbose "Cannot read the list of packs: $($_.Exception.Message)" }
+    ''
 }
 
 function Get-RecordIcon($Entry, [string]$Directory, [string]$Scope, [string]$Repository, [string]$PackDirectory, [hashtable]$Cache) {
@@ -1819,6 +1878,8 @@ function Get-ReapplyRow($Item, [string]$Scope, [string]$Status, [string]$Message
         Change = $(if ($Item.Change -eq 'Renamed') { 'Updated' } else { $Item.Change }); Hash = $(if ($PSBoundParameters.ContainsKey('Hash')) { $Hash } else { $Item.Hash }); Detail = $detail }
 }
 
+function Get-ItemProblem($Item) { if ($null -ne $Item.Artwork -and $Item.Artwork.PSObject.Properties['Problem']) { [string]$Item.Artwork.Problem } else { '' } }
+
 function Get-ReapplyStatusRow($Item, [string]$Scope, [bool]$Writable, [object[]]$Skip) {
     # The row a pass reports for an item it does not write.
     $text = $script:ReapplyText
@@ -1828,6 +1889,7 @@ function Get-ReapplyStatusRow($Item, [string]$Scope, [bool]$Writable, [object[]]
         { $_ -in 'Updated','Renamed','New' } {
             if ($Item.Fresh) { return Get-ReapplyRow $Item $Scope 'InFlux' $text.InFlux }
             if (Test-SkipItem $Item.Path $Item.Hash $Skip) { return Get-ReapplyRow $Item $Scope 'Skipped' $text.Skipped }
+            if (Get-ItemProblem $Item) { return Get-ReapplyRow $Item $Scope 'Damaged' ($text.Damaged + (Get-ItemProblem $Item)) }
             if (-not $Writable) { return Get-ReapplyRow $Item $Scope 'NeedsAdministrator' $(if ($Item.Change -eq 'New') { $text.NewNeedsAdministrator } else { $text.NeedsAdministrator }) }
             return Get-ReapplyRow $Item $Scope 'Ready' $(if ($Item.Change -eq 'New') { $text.NewReady } else { $text.Ready })
         }
@@ -1878,7 +1940,7 @@ function Invoke-BetterIconReapply {
     foreach ($item in $work) {
         # The skip list stops re-applying only. A record set back to the app's icon, or one the user chose to
         # keep at the app's icon, is still let go.
-        if ($item.Change -eq 'Reverted' -or $item.Release -or ($item.Change -in 'Updated','Renamed','New' -and -not $item.Fresh -and -not (Test-SkipItem $item.Path $item.Hash $Skip))) { $writes.Add($item) }
+        if ($item.Change -eq 'Reverted' -or $item.Release -or (-not (Get-ItemProblem $item) -and $item.Change -in 'Updated','Renamed','New' -and -not $item.Fresh -and -not (Test-SkipItem $item.Path $item.Hash $Skip))) { $writes.Add($item) }
         else { Get-ReapplyStatusRow $item $Scope $true $Skip }
     }
     if (-not $writes.Count) { return }

@@ -1,6 +1,9 @@
 "use strict";
 
-let packAnchor, hoverRow, hoverTimer, hoverToken = 0, pointerPosition;
+let packAnchor, hoverRow, hoverTimer, hoverToken = 0;
+// Where the pointer is in the open list while it makes the choice, where it rests while the keys do, where it last was
+// anywhere on the page, and when a key was last pressed.
+let pointerPosition, pointerRested, pointerLast, keyedAt = -1000;
 // While a list is open: the strip of each row whose preview came, and whether one has been shown. A row seen before
 // then needs no lookup, and once a preview is showing the next row waits 60 ms instead of 180.
 let previewURLs = new Map(), previewShown = false;
@@ -12,14 +15,18 @@ function packTitle(pack, group) {
 }
 function setPackButtons(state) {
   for (const [key, pack, group] of [["packs", state.pack, "apps"], ["filePacks", state.filePack, "files"]]) {
-    const button = el(key), label = document.createElement("span");
+    const button = el(key), label = document.createElement("span"), status = document.createElement("span");
     button.value = pack.id;
     const row = state.packs.find(item => item.id === pack.id) || pack;
-    label.textContent = packTitle(row, group) + (row.status ? "  ·  " + row.status : "");
-    button.title = label.textContent + "\n" + (group === "files"
+    // A long name ends in an ellipsis. Whether the pack is here stays whole.
+    label.textContent = packTitle(row, group);
+    status.textContent = row.status ? "  ·  " + row.status : "";
+    status.className = "pack-status";
+    button.title = label.textContent + status.textContent + "\n" + (group === "files"
       ? "The icons your files get from Apply file icons. Click to choose another pack; hover a name to see sample icons. Right-click for more."
       : "The icons your apps get from Apply icons. Click to choose another pack; hover a name to see sample icons. Right-click for more.");
-    button.replaceChildren(label);
+    // Made anew only when it says something else: a click on the name goes to what was pressed.
+    if ([label, status].some((part, n) => button.children[n]?.textContent !== part.textContent)) button.replaceChildren(label, status);
   }
 }
 // keep leaves the shown strip in place, for one that will take its place at once.
@@ -33,6 +40,13 @@ function clearPackHover(keep = false) {
   image.hidden = true;
   image.removeAttribute("src");
 }
+// The one row Return takes: it alone is filled, and assistive technology is told of it.
+function chooseRow(row) {
+  const list = el("packOptions");
+  list.querySelector(".choice")?.classList.remove("choice");
+  row.classList.add("choice");
+  list.setAttribute("aria-activedescendant", row.id);
+}
 function closePackPicker(focus = false) {
   const list = document.getElementById("packOptions");
   if (!list || list.hidden) return;
@@ -40,7 +54,7 @@ function closePackPicker(focus = false) {
   clearPackHover();
   previewURLs = new Map();
   previewShown = false;
-  pointerPosition = null;
+  pointerPosition = pointerRested = null;
   packAnchor.setAttribute("aria-expanded", "false");
   if (focus) packAnchor.focus();
 }
@@ -123,8 +137,10 @@ function openPackPicker(group) {
     top: up ? "auto" : pos.bottom + 3 + "px", bottom: up ? innerHeight - pos.top + 3 + "px" : "auto"});
   list.hidden = false;
   anchor.setAttribute("aria-expanded", "true");
+  // A list that opens under a resting pointer keeps the pack in use as its choice until the pointer moves.
+  pointerRested = pointerLast || [-1, -1];
   const current = list.querySelector('[aria-selected="true"]') || list.firstElementChild;
-  list.setAttribute("aria-activedescendant", current.id);
+  chooseRow(current);
   current.scrollIntoView({block: "nearest"});
   list.focus({preventScroll: true});
 }
@@ -134,32 +150,48 @@ document.addEventListener("DOMContentLoaded", () => {
     const node = document.elementFromPoint(x, y)?.closest('[role="option"]');
     return node && list.contains(node) ? node : null;
   };
-  list.onpointermove = e => {
-    pointerPosition = [e.clientX, e.clientY];
+  // The row under the pointer is the one Return takes and the one previewed, also when the list scrolls under it.
+  const takeRow = () => {
     const row = rowAt(...pointerPosition);
-    if (row) list.setAttribute("aria-activedescendant", row.id);
+    if (row) chooseRow(row);
     requestPackPreview(row);
+  };
+  document.addEventListener("pointermove", e => { pointerLast = [e.clientX, e.clientY]; }, {capture: true, passive: true});
+  for (const type of ["keydown", "keyup"]) document.addEventListener(type, () => { keyedAt = performance.now(); }, true);
+  // WebKit also reports a pointer that rests, when the list opens or a key scrolls it under the pointer: where the pointer
+  // was, or soon after the key where the page had not seen it yet.
+  const rests = e => pointerRested && ((pointerRested[0] === e.clientX && pointerRested[1] === e.clientY) || (e.isTrusted && performance.now() - keyedAt < 250));
+  list.onpointermove = e => {
+    if (rests(e)) { pointerRested = [e.clientX, e.clientY]; return; }
+    pointerRested = null;
+    pointerPosition = [e.clientX, e.clientY];
+    takeRow();
   };
   list.onpointerover = list.onpointermove;
   list.onpointerleave = () => { pointerPosition = null; clearPackHover(); };
-  list.onscroll = () => { if (pointerPosition) requestPackPreview(rowAt(...pointerPosition)); };
+  list.onscroll = () => { if (pointerPosition) takeRow(); };
+  // The wheel is the pointer's: the row it brings under the pointer is the choice, also after a key.
+  list.addEventListener("wheel", e => { pointerRested = null; pointerPosition = [e.clientX, e.clientY]; }, {passive: true});
   list.onkeydown = e => {
     const row = document.getElementById(list.getAttribute("aria-activedescendant"));
+    const rows = [...list.children], at = rows.indexOf(row), screen = Math.max(1, Math.floor(list.clientHeight / (row?.offsetHeight || 30)) - 1);
     let next;
-    if (e.key === "Escape" || e.key === "Tab") { closePackPicker(true); if (e.key === "Tab") return; }
+    // WebKitGTK has no name for Tab with Shift.
+    if (e.key === "Escape" || e.code === "Tab") { closePackPicker(true); if (e.code === "Tab") return; }
     else if (e.key === "Enter" || e.key === " ") row?.click();
     else if (e.key === "Home") next = list.firstElementChild;
     else if (e.key === "End") next = list.lastElementChild;
     else if (e.key === "ArrowDown") next = row?.nextElementSibling || row;
     else if (e.key === "ArrowUp") next = row?.previousElementSibling || row;
+    else if (e.key === "PageDown") next = rows[Math.min(at + screen, rows.length - 1)];
+    else if (e.key === "PageUp") next = rows[Math.max(at - screen, 0)];
     else return;
     e.preventDefault();
     e.stopPropagation();
     if (next) {
+      pointerRested = pointerPosition || pointerRested;
       pointerPosition = null;
-      list.querySelector(".keyboard-choice")?.classList.remove("keyboard-choice");
-      next.classList.add("keyboard-choice");
-      list.setAttribute("aria-activedescendant", next.id);
+      chooseRow(next);
       next.scrollIntoView({block: "nearest"});
       requestPackPreview(next);
     }

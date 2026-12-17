@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 
 // One entry is one format. Older packs can use the artwork of its fallback format.
 struct ProjectFormat: Decodable {
@@ -48,6 +49,8 @@ struct DownloadFailure {
     /// GitHub could not be reached at all: no connection, a name that does not resolve, a proxy, a firewall or a
     /// certificate in the way, or no answer in time. The other packs would fail the same way.
     let unreachable: Bool
+    /// The pack is no longer published, so trying again does not help.
+    let withdrawn: Bool
     let cause: String
     init(_ error: Error) {
         var message = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -60,6 +63,7 @@ struct DownloadFailure {
         let network = #"dial tcp|no such host|connection refused|network is unreachable|no route to host|host is down|"#
             + #"timeout|deadline exceeded|tls|x509|certificate|proxyconnect|connection reset|broken pipe|\beof\b"#
         unreachable = request || message.range(of: network, options: [.regularExpression, .caseInsensitive]) != nil
+        withdrawn = message.contains("no longer available to download")
         if unreachable {
             cause = "BetterIcon couldn’t reach GitHub"
         } else if let code = message.range(of: #"HTTP \d{3}"#, options: .regularExpression) {
@@ -80,6 +84,10 @@ struct DownloadFailure {
             }
             cause = text
         }
+    }
+    /// What the user reads when a pack they chose, or a refresh, failed: what did not work, why, and what to do.
+    func told(_ what: String, online: String, retry: String) -> String {
+        "\(what): \(cause)." + (unreachable ? " Check your internet connection, then \(online)." : withdrawn ? "" : " " + retry)
     }
     /// How the downloads ended, in a few short sentences: the packs that failed are grouped by cause, with up to three
     /// names for each.
@@ -207,10 +215,14 @@ struct PublishedPacks {
             let appFiles = resolve(item.AppFileIcons) { Craft.displayName($0) + " files" }
             // The helper may list an app while the pack is not on the computer. Only art that is here counts.
             let opted = Set(item.UnlistedFileIconApps ?? [])
+            let lostAppFiles = Set(item.AppFileIcons.keys).subtracting(appFiles.keys)
             return Pack(id: item.ID, name: item.Name, author: item.Author, icons: icons, documents: documents,
                  appFiles: appFiles, status: item.Status, canApps: item.CanApps, canFiles: item.CanFiles,
                  hasPreview: item.HasPreview, hasFilePreview: item.HasFilePreview ?? false,
-                 previousIDs: item.PreviousIDs ?? [], unlisted: appFiles.filter { opted.contains($0.key) }, leftOut: leftOut)
+                 previousIDs: item.PreviousIDs ?? [], unlisted: appFiles.filter { opted.contains($0.key) }, leftOut: leftOut,
+                 lost: Pack.Lost(
+                    icons: Set(item.Icons.keys).subtracting(icons.keys), documents: Set(item.FileIcons.keys).subtracting(documents.keys),
+                    appFiles: lostAppFiles, unlisted: lostAppFiles.intersection(opted)))
         }
     }
     /// Has the helper remove the earlier downloads of a pack, which the download now in use supersedes. An update is a new
@@ -221,6 +233,28 @@ struct PublishedPacks {
     /// them itself. The app asks for that once after it has started.
     func prune(_ id: String? = nil) throws {
         _ = try run(["prune"] + (id.map { [$0] } ?? []))
+    }
+    /// The files of a downloaded pack that are no longer as they were published: cut short, changed or gone since. The
+    /// download's receipt names each file's checksum, the one the helper checks a fetched file with, so acquire fetches just
+    /// these again. The files the pack draws with count, and all of the download's while an item is left out.
+    func damaged(_ pack: Pack) -> [URL] {
+        let drawn = [pack.icons, pack.documents, pack.appFiles].flatMap(\.values)
+        let names = Set(drawn.map(\.path))
+        var found = drawn.filter { !fm.fileExists(atPath: $0.path) }
+        for id in [pack.id] + pack.previousIDs {
+            let receipt = state.appendingPathComponent("acquired/" + digest(Data(id.utf8)))
+            guard let text = try? String(contentsOf: receipt, encoding: .utf8) else { continue }
+            let rows = text.split(separator: "\n").dropFirst().map { $0.components(separatedBy: "\t") }.filter { $0.count == 4 }
+            // A download's folder is named by its files and their checksums, as the helper does.
+            let folder = digest(Data(rows.map { $0[1] + "\t" + $0[0] }.sorted().joined(separator: "\n").utf8))
+            for row in rows {
+                let file = state.appendingPathComponent("downloads/" + folder + "/" + row[1])
+                guard !pack.leftOut.isEmpty || names.contains(file.path), let data = try? Data(contentsOf: file) else { continue }
+                let sum = Insecure.SHA1.hash(data: Data("blob \(data.count)\0".utf8) + data)
+                if sum.map({ String(format: "%02x", $0) }).joined() != row[0] { found.append(file) }
+            }
+        }
+        return found
     }
     func checkUpdates(_ previous: PackUpdateCheck?) throws -> PackUpdateCheck {
         var args = ["check-updates"]
@@ -243,23 +277,28 @@ struct PublishedPacks {
                     if pack.documents.isEmpty && pack.appFiles.isEmpty { throw error }
                 }
             }
-            files = fileTiles(pack).prefix(3).map(\.art)
+            files = fileTiles(pack).map(\.art)
         } else if pack.hasPreview {
             return try published([])
         } else {
             let art = !pack.icons.isEmpty ? pack.icons : !pack.documents.isEmpty ? pack.documents : pack.appFiles
             let keys = art.keys.sorted { ($0 == Pack.lead ? "" : $0) < ($1 == Pack.lead ? "" : $1) }
-            files = keys.prefix(3).compactMap { art[$0] }
+            files = keys.compactMap { art[$0] }
         }
-        guard !files.isEmpty else { return nil }
-        let signature = files.map { file in
+        // The first three that can be drawn: one that cannot does not cost the pack its preview.
+        var images = [(file: URL, image: NSImage)]()
+        for file in files where images.count < 3 {
+            if let image = NSImage(contentsOf: file), image.size.width > 0, image.size.height > 0 { images.append((file, image)) }
+        }
+        guard !images.isEmpty else { return nil }
+        let signature = images.map(\.file).map { file in
             let date = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
             return file.path + String(date?.timeIntervalSince1970 ?? 0)
         }.joined(separator: "\n")
         let directory = state.appendingPathComponent("local-previews")
         let dest = directory.appendingPathComponent(digest(Data(signature.utf8)) + ".png")
         if fm.fileExists(atPath: dest.path) { return dest }
-        let width = files.count * 70 - 6
+        let width = images.count * 70 - 6
         guard let canvas = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: 64,
                     bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
                     bytesPerRow: 0, bitsPerPixel: 0), let context = NSGraphicsContext(bitmapImageRep: canvas)
@@ -268,8 +307,7 @@ struct PublishedPacks {
         defer { NSGraphicsContext.restoreGraphicsState() }
         NSGraphicsContext.current = context
         context.imageInterpolation = .high
-        for (idx, path) in files.enumerated() {
-            guard let image = NSImage(contentsOf: path), image.size.width > 0, image.size.height > 0 else { return nil }
+        for (idx, image) in images.map(\.image).enumerated() {
             let scale = 64 / max(image.size.width, image.size.height)
             let w = image.size.width * scale, h = image.size.height * scale
             image.draw(in: NSRect(x: CGFloat(idx * 70) + (64-w)/2, y: (64-h)/2, width: w, height: h))
@@ -297,37 +335,51 @@ struct PublishedPacks {
         if count == 0 { return others.prefix(1).uppercased() + others.dropFirst() }
         return "\(count) file \(count == 1 ? "type" : "types"), plus " + others
     }
+    /// The artwork a pack draws a listed format with: its own, then that of its fallback, then its app's for all of its
+    /// files. `lost`: the pack has lost the first of these it has, and no other takes its place.
+    private enum Design { case art(URL), lost, none }
+    private func design(_ format: ProjectFormat, _ pack: Pack, _ includeFallbacks: Bool) -> Design {
+        if let own = pack.documents[format.Key] { return .art(own) }
+        if pack.lost.documents.contains(format.Key) { return .lost }
+        if let fallback = format.Fallback {
+            guard includeFallbacks else { return .none }
+            if let older = pack.documents[fallback] { return .art(older) }
+            if pack.lost.documents.contains(fallback) { return .lost }
+        }
+        if let shared = pack.appFiles[format.Application] { return .art(shared) }
+        return pack.lost.appFiles.contains(format.Application) ? .lost : .none
+    }
     // Only Apply needs to expand older artwork to the extensions the design also covers.
     func fileArt(_ pack: Pack, includeFallbacks: Bool = false) -> [String: URL] {
         Dictionary(uniqueKeysWithValues: formats.compactMap { format in
-            if let own = pack.documents[format.Key] { return (format.Key, own) }
-            if let fallback = format.Fallback {
-                guard includeFallbacks else { return nil }
-                if let older = pack.documents[fallback] { return (format.Key, older) }
-            }
-            return pack.appFiles[format.Application].map { (format.Key, $0) }
+            guard case .art(let file) = design(format, pack, includeFallbacks) else { return nil }
+            return (format.Key, file)
         })
+    }
+    /// The listed formats whose artwork the pack has lost, and "*" and an app's key where it has lost that app's art for the
+    /// file types outside the list. Files of these types stay as they are.
+    func lostFileArt(_ pack: Pack) -> Set<String> {
+        let listed = formats.filter { if case .lost = design($0, pack, true) { return true } else { return false } }
+        return Set(listed.map(\.Key) + pack.lost.unlisted.map { sharedFileArt + $0 })
     }
     // The designs in a file type pack, by app: the one for all of an app's files, then each format's own.
     func fileTiles(_ pack: Pack) -> [FileTile] {
-        let drawn = formats.filter { pack.documents[$0.Key] != nil }
+        let drawn = formats.filter { pack.documents[$0.Key] != nil }, art = fileArt(pack, includeFallbacks: true)
         let apps = Set(pack.appFiles.keys).union(pack.unlisted.keys).union(drawn.map(\.Application)).sorted {
             $0.caseInsensitiveCompare($1) == .orderedAscending
         }
         return apps.flatMap { app -> [FileTile] in
+            let name = Craft.displayName(app)
             var tiles = [FileTile]()
             if let shared = pack.appFiles[app] ?? pack.unlisted[app] {
                 // A personal pack keeps its art for each format, so only a published pack's art covers formats.
                 let covered = pack.appFiles[app] == nil ? []
-                    : formats.filter { format in
-                        format.Application == app && pack.documents[format.Key] == nil
-                            && format.Fallback.flatMap { pack.documents[$0] } == nil
-                    }.map(\.label)
-                let others = pack.unlisted[app] == nil ? [] : ["Other file types " + Craft.displayName(app) + " opens"]
-                tiles.append(FileTile(name: app, hint: ([app + " files"] + covered + others).joined(separator: "\n"), art: shared))
+                    : formats.filter { $0.Application == app && art[$0.Key] == shared }.map(\.label)
+                let others = pack.unlisted[app] == nil ? [] : ["Other file types " + name + " opens"]
+                tiles.append(FileTile(name: name, hint: ([name + " files"] + covered + others).joined(separator: "\n"), art: shared))
             }
             for format in drawn where format.Application == app {
-                tiles.append(FileTile(name: format.Key, hint: format.label + "\n" + app, art: pack.documents[format.Key]!))
+                tiles.append(FileTile(name: format.Key, hint: format.label + "\n" + name, art: pack.documents[format.Key]!))
             }
             return tiles
         }

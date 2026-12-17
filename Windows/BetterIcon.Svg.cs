@@ -39,8 +39,13 @@ namespace BetterIcon.Tray
             RegisterEmbeddedAssemblies();
             try { return SvgRenderer.Render(ReadDocument(bytes), size); }
             catch (IOException) { throw; }
-            catch (Exception error) { throw new IOException("The selected SVG could not be rendered. " + error.Message, error); }
+            // The parser's own words quote the file. They stay with the inner error.
+            catch (XmlException error) { throw new IOException(HasEntities(bytes) ? EditingData : BetterIcon.Windows.ArtworkFile.Damaged(".svg"), error); }
+            catch (Exception error) { throw new IOException("The SVG file can't be drawn.", error); }
         }
+        // Illustrator puts its editing data into an SVG by names that the file itself declares, which BetterIcon does not follow.
+        const string EditingData = "This SVG has editing data BetterIcon can't read. Save it again as a plain SVG, without Illustrator's editing capabilities.";
+        static bool HasEntities(byte[] bytes) { return System.Text.Encoding.UTF8.GetString(bytes).IndexOf("<!ENTITY", StringComparison.Ordinal) >= 0; }
         static XmlDocument ReadDocument(byte[] bytes)
         {
             XmlDocument document = new XmlDocument { XmlResolver = null };

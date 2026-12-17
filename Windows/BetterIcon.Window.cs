@@ -135,6 +135,12 @@ namespace BetterIcon.Tray
             appearanceTips.SetToolTip(hotkeySetting, "Change the keyboard shortcut that opens the Launcher.");
             loginSwitch.Click += delegate { if (!busy) ToggleOpenAtLogin(); };
             hotkeySetting.Click += delegate { ChangeHotkey(); };
+            updateSwitch.Name = "CheckForUpdatesSwitch";
+            AddSetting(general, "CheckForUpdatesSetting", UpdateTexts.Setting, UpdateTexts.SettingHint, updateSwitch);
+            AddSetting(general, "NewVersionSetting", UpdateTexts.Version, UpdateTexts.VersionHint, SettingButton(updateSetting, "NewVersionButton", UpdateTexts.VersionButton));
+            appearanceTips.SetToolTip(updateSetting, UpdateTexts.VersionTip);
+            updateSwitch.Click += delegate { if (!busy) ToggleUpdateChecks(); };
+            updateSetting.Click += delegate { OpenUpdate(); };
 
             TableLayoutPanel launcher = AppSettingsSection("LauncherSettingsSection", SettingsTexts.Launcher);
             devBuildsSwitch.Name = "DeveloperBuildsSwitch"; devTagSwitch.Name = "DevTagSwitch";
@@ -188,20 +194,21 @@ namespace BetterIcon.Tray
             setupDownloadsSetting.Click += async delegate { ShowSettings(); await ProcessSetupDownloads(true); };
 
             // The status line of Manage Icons, which this page covers, is repeated here.
-            TableLayoutPanel footer = Pending(SettingsTable(2)); footer.Name = "AppSettingsFooter"; footer.Padding = new Padding(28, 6, 28, 12);
-            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            TableLayoutPanel footer = Pending(SettingsTable(3)); footer.Name = "AppSettingsFooter"; footer.Padding = new Padding(28, 6, 28, 12);
+            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize)); footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             appSettingsStatus.Name = "AppSettingsStatus"; appSettingsStatus.AutoSize = false; appSettingsStatus.Height = Font.Height + 10; appSettingsStatus.Dock = DockStyle.Fill;
             appSettingsStatus.AutoEllipsis = true; appSettingsStatus.UseMnemonic = false; appSettingsStatus.TextAlign = ContentAlignment.MiddleLeft;
             appSettingsStatus.Margin = new Padding(0, 0, 12, 0); appSettingsStatus.AccessibleName = "Status"; appSettingsStatus.Text = status.Text;
             status.TextChanged += delegate { appSettingsStatus.Text = status.Text; };
-            appSettingsVersion.Name = "AppSettingsVersion"; appSettingsVersion.Text = appVersion.Text;
+            appSettingsVersion.Name = "AppSettingsVersion"; appSettingsVersion.Text = fullVersion;
             ConfigureFooterLink(appSettingsVersion, "Open the BetterIcon project on GitHub.");
             appSettingsVersion.Anchor = AnchorStyles.Right; appSettingsVersion.Margin = Padding.Empty;
             appSettingsVersion.LinkClicked += delegate {
                 try { using (System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo((string)appVersion.Links[0].LinkData) { UseShellExecute = true })) { } }
                 catch (System.ComponentModel.Win32Exception error) { Report(error); }
             };
-            footer.Controls.Add(appSettingsStatus, 0, 0); footer.Controls.Add(appSettingsVersion, 1, 0);
+            settingsUpdateNote.Anchor = AnchorStyles.Right; settingsUpdateNote.Margin = new Padding(12, 0, 0, 0);
+            footer.Controls.Add(appSettingsStatus, 0, 0); footer.Controls.Add(appSettingsVersion, 1, 0); footer.Controls.Add(settingsUpdateNote, 2, 0);
             appSettingsView.Controls.Add(footer, 0, 2);
 
             // Each table is laid out once, the inner ones first.
@@ -209,6 +216,7 @@ namespace BetterIcon.Tray
             appSettingsPending = null;
             // Right in front of the tabs, and behind the loading bar that lies over them.
             Controls.Add(appSettingsView); Controls.SetChildIndex(appSettingsView, Controls.GetChildIndex(pages));
+            FitVersions();
             if (appearancePalette != null) AppAppearance.Apply(appSettingsView, appearancePalette);
             UpdateAppSettings();
         }
@@ -224,7 +232,7 @@ namespace BetterIcon.Tray
                 button.Click += delegate { ShowAppSettings(); };
             }
             launcherSettings.Name = "LauncherSettingsButton"; manageSettings.Name = "ManageSettingsButton";
-            manageSettings.Size = launcherSettings.Size = new Size(44, 44);
+            manageSettings.Size = launcherSettings.Size = launcherEye.Size = new Size(44, 44);
         }
         // The gears take the theme's text color. Both are as large as the glyphs beside the one in Manage Icons.
         void UpdateSettingsGlyphs()
@@ -277,7 +285,7 @@ namespace BetterIcon.Tray
         void ShowAppSettings()
         {
             if (busy || hotkey == null) return;
-            if (!Enabled) { ActivateDialog(); return; }
+            if (DialogOpen) { ActivateDialog(); return; }
             if (AppSettingsOpen) { Activate(); return; }
             EnsureAppSettings();
             // The window takes the size of Manage Icons, whose page lies under this one. A hidden window opens at that
@@ -344,6 +352,7 @@ namespace BetterIcon.Tray
                 DescribeSetting("LauncherShortcutSetting", null, !preferences.Hotkey.Enabled ? SettingsTexts.HotkeyOff
                     : String.Format(registered ? SettingsTexts.HotkeyOn : SettingsTexts.HotkeyTaken, preferences.Hotkey));
                 hotkeySetting.Enabled = idle && hotkey != null;
+                DescribeUpdates(idle);
 
                 // Offered while a developer build is installed, as in the tray menu before.
                 bool builds = developerBuilds.Length > 0;
@@ -401,11 +410,30 @@ namespace BetterIcon.Tray
             lines.Add(line);
             return lines;
         }
-        // The shortcut link on the left, written out as it always was, and the Settings gear on the right, as in Manage
-        // Icons. The gear is as tall as one line of the text, so the foot is no taller for it. In a narrow window the
-        // text wraps over the whole width, in as many lines as before the gear was there, and the gear takes the room
-        // its last line leaves at the right, or else its first line. Only when neither leaves room is the text made
-        // narrower, which can cost a line. The smallest window shows one row of icons above a text of two lines.
+        // What the shortcut link says, the longest first. In a narrow window the words before the keys give way, and at last the
+        // keys are broken after a plus sign. So the text takes two lines at most, and the smallest window still shows a whole row
+        // of icons above it.
+        string[] shortcutForms = new string[0];
+        static string[] ShortcutTexts(string keys, bool available)
+        {
+            if (!available) keys += " (unavailable)";
+            int at = Enumerable.Range(0, keys.Length).Where(index => keys[index] == '+' && index > 0 && index < keys.Length - 1).OrderBy(index => Math.Abs(2 * index + 1 - keys.Length)).DefaultIfEmpty(-1).First() + 1;
+            return new[] { "Launcher shortcut \u00b7 " + keys, "Shortcut \u00b7 " + keys, keys, !available ? "Shortcut unavailable" : at == 0 ? keys : keys.Substring(0, at) + "\n" + keys.Substring(at) };
+        }
+        // What stands in its place while a typed filter narrows the apps, the longest first as well.
+        static string[] FilterTexts(string filter)
+        {
+            string typed = "\u2018" + (filter.Length > 24 ? filter.Substring(0, 23) + "\u2026" : filter) + "\u2019", all = " \u00b7 Escape shows all";
+            return new[] { "Apps starting with " + typed + all, "Starting with " + typed + all, typed + all, typed };
+        }
+        string FooterText(string[] forms, int room)
+        {
+            Font font = launcherShortcut.Font;
+            Func<string, bool> fits = text => { List<string> lines = WrappedLines(text, font, room); return lines.Count <= 2 && lines.All(line => LineWidth(line, font) <= room); };
+            return forms.FirstOrDefault(fits) ?? forms.Last();
+        }
+        // The shortcut link on the left, or the filter that was typed, and on the right the eye that shows the hidden apps and the
+        // Settings gear, which stands as in Manage Icons. The text takes the lines it needs in the width they leave.
         void PlaceLauncherFooter()
         {
             if (placingLauncherFooter || launcherFooter.ClientSize.Width <= 0) return;
@@ -416,12 +444,24 @@ namespace BetterIcon.Tray
                 int width = launcherFooter.ClientSize.Width;
                 Size link = launcherSettings.Size;
                 // The shortcut takes the lines it needs beside the gear, and the two share their middle.
-                launcherShortcut.MaximumSize = new Size(Math.Max(1, width - inset - link.Width - gap), 0);
+                int room = Math.Max(1, width - inset - link.Width - FooterGap - launcherEye.Width - gap);
+                bool filtered = filterText.Length > 0;
+                string[] forms = filtered ? FilterTexts(filterText) : shortcutForms;
+                string words = forms.Length == 0 ? launcherShortcut.Text : FooterText(forms, room);
+                if (launcherShortcut.Text != words) launcherShortcut.Text = words;
+                // The filter is words to read, the shortcut a link to change it.
+                LinkArea area = filtered ? new LinkArea(0, 0) : new LinkArea(0, words.Length);
+                if (!launcherShortcut.LinkArea.Equals(area)) launcherShortcut.LinkArea = area;
+                string about = filtered ? "" : LauncherTexts.ShortcutTip;
+                if (forms.Length > 0) launcherShortcut.AccessibleName = forms[0];
+                if (launcherShortcut.AccessibleDescription != about) { launcherShortcut.AccessibleDescription = about; appearanceTips.SetToolTip(launcherShortcut, about); }
+                launcherShortcut.MaximumSize = new Size(room, 0);
                 Size text = launcherShortcut.GetPreferredSize(Size.Empty);
                 int height = Math.Max(text.Height, link.Height);
                 // Lifting a limit does not resize a label: it takes its size when it is given its bounds.
                 launcherShortcut.Bounds = new Rectangle(new Point(0, top + (height - text.Height) / 2), text);
                 launcherSettings.Location = new Point(Math.Max(0, width - inset - link.Width), top + (height - link.Height) / 2);
+                launcherEye.Location = new Point(Math.Max(0, launcherSettings.Left - FooterGap - launcherEye.Width), launcherSettings.Top);
                 launcherFooter.Height = top + height;
             }
             finally { placingLauncherFooter = false; }

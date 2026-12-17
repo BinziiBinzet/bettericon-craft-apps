@@ -1,5 +1,59 @@
 # Windows validation
 
+## 1.37.0: the findings of the QA session - 2026-12-16
+
+**What Windows had too.** Of the 14 bugs the QA session found on the Mac and Linux (`BetterIcon QA 2026-12-16/FIX_HANDOFF.md` in the workspace), BI-05, BI-06, BI-09, BI-11, BI-12 and BI-14, and BI-08, BI-10 and BI-13 in a related form. Of the usability points UX-01, UX-02, UX-03 and UX-06, and Escape during a drag. All are fixed, as on the other two systems.
+
+**What the reviews found.** Two reviews by somebody who had not written the fixes found 28 more faults, real ones all, and all fixed. Among them: after every piece of work the keys were on the version's link, so Return opened GitHub, and an open pack list jumped when a pack arrived, both since earlier versions; the clean-up would have deleted the only good copy of an image a personal pack had lost; a new app whose image in the pack was damaged got Windows' refusal as its reason; and a whole SVG from Illustrator, a PNG named `.ico` and a ZIP with a password were called damaged.
+
+**Also in 1.36.2, fixed.** **Everywhere** stopped with an error when one location had nothing to change. `install.ps1 -WhatIf` and `uninstall.ps1 -WhatIf` changed shortcuts. Return held down on **Apply icons...** went on through the review. With larger text the question before a downloaded pack is removed was cut off.
+
+**Checks.** The whole run on the final state, `Test-TrayUI.ps1` 1,189, `Test-Tray.ps1` 33, `Test-Windows.ps1` 198, `Test-AppInstaller.ps1` 488, `Test-PackEditions.ps1` 110 and 21 with `-Refresh`, `Test-PackCatalog.ps1` 80, `Test-ProjectFileIcons.ps1` 94, `Test-TaskbarPins.ps1` 14 and `Test-TaskbarWindows.ps1` 22, none failing. The reviewers' own probes ran against it again: the keys after work, a pack arriving under the pointer, the editor by keyboard, every message at 100 to 250% scaling, whole each time.
+
+**Known and left.** A downloaded file is judged by its beginning and its end, so one that changed in the middle is still taken for good. Linux and the Mac read the whole file.
+
+**Not checked:** Narrator, a real high contrast theme, and scaling of 150% or more on a screen.
+
+## 1.37.0: hidden apps in the Launcher - 2026-12-16
+
+**The eye.** `EyeToggle` in `BetterIcon.Eye.cs` is a check box drawn as a button, 8 pixels left of the gear and as large. Its state, `revealHidden`, belongs to the open window: `ShowPopup` closes it, and nothing saves it. A click filters the tiles there are and repaints. It reads no app or artwork, writes no preference and does not build the tray menu.
+
+**One list of tiles.** `RenderApps` makes a tile for every app in the user's order, the hidden ones too (`OrderedLauncherEntries`, `LauncherTile`). The grid shows those that match the filter and are not hidden, or all of them while the eye is open. The tray menu goes on with `LauncherEntries`, which leaves the hidden ones out. Hiding and showing an app mark its tile. Before, showing one read every icon again.
+
+**Faint, also in black and white.** `LauncherGridView` draws a hidden app's icon in gray at 32% over the background, so its light and its dark parts both move toward it. Its name takes the faintest mix of text and background with a contrast of at least 4.5. Under the pointer and in focus a frame marks it and the icon stays as it is.
+
+**It does not open.** `LaunchSelected` and `Launch` both refuse a hidden app. The second click of a double-click that made the tiles change places is not taken for a click on the app that is there then (`Settle`). That is decided as the button goes down (`strayPress`): Windows' list reports a click on an app only after the double-click time, half a second, when the moment in question has long passed. Windows' own list, which screen readers read, holds the name with ", hidden".
+
+**Order.** An app that is moved changes places among the apps that are shown (`PlaceShown`). A hidden app, and one that is not installed at the moment, keeps its own place in the saved order. The orders that 1.35 and 1.36 saved leave out the apps that were hidden then. Each of those gets a place after the app that usually comes before it (`PlaceHiddenInOrder`), or the eye would show them all at the end, out of sight. When the eye opens and no hidden app is in view, the grid goes to the first one.
+
+**In a narrow window** the shortcut's text takes two lines at most: "Launcher shortcut" with the keys, then "Shortcut" with them, then the keys alone, at last broken after a plus sign, or "Shortcut unavailable". The smallest window still shows a whole row of icons.
+
+**The apps read again.** The app in focus and the place the grid is scrolled to are there again afterwards (`HoldPlace`, `ReturnToPlace`). Before, the grid went to the top and nothing was selected.
+
+**Also fixed.** After 25 days without a restart Windows' clock turns negative. `OnItemActivate` compared it with a sign, and a click on an app then opened nothing, for up to 25 days or until an app was dragged. That was so since 1.35.0.
+
+**Checks.** `Test-Eye.cs` has 32, with 24 apps of which four are hidden, as in the design: 20, 24 and 21 apps with the tray menu's count; what a click on the eye leaves alone; clicks, double-clicks and Enter on hidden and other apps against a probe's receipts, also right after the apps changed places and with Windows' clock past its turn; the menu by pointer and by key, also when the app changed meanwhile; Space, Enter, typed letters and Escape; the pixels of a white, a black and a red icon; the place the grid is scrolled to; busy, refresh, tabs, a new window and a new start; hiding, arranging and showing again; an order saved by 1.36, an app installed since, and two apps with one name; no hidden app, the last one, all of them, one that is not installed, and a developer build beside its stable app; the foot at 1800, 1000 and 300 pixels. The pictures were compared with the four mockups in dark and light with Skewd and Ink, with names off and with 160-pixel icons. A turn of the eye with its paint takes 16 ms.
+
+**Not checked:** Narrator, a real high contrast theme, and scaling of 150% or more on a screen.
+
+## 1.37.0: updates from within BetterIcon - 2026-12-16
+
+**What was built.** `BetterIcon.Updates.cs` reads the project's release pages: the newest tag, the checksum of its Setup and the notes since the running version. `BetterIcon.Updates.UI.cs` has the note beside the version, the dialog, and the update: download, checksum, Setup, and what the next start says. Setup got the other half: `/RELAUNCH`, a refusal's reason in its log, and the old version opened again when the new one cannot be installed. WINDOWS.md, **Updates in place**, lists what later releases must keep.
+
+**A whole update, with the real Setup.** Two isolated test Setups, 1.36.2 and the same program as 1.37.0, and a stand-in for GitHub on this computer. The program was pressed from outside on a private desktop. From **Update now** to the new version's window took 8 to 11 seconds, of which BetterIcon was closed for 6 to 7. The settings, the login entry and a taskbar pin followed. With a file of the new version held open, Setup failed, the old version opened again and offered the update with the reason, and a second try worked. A copy of the old version opened while Setup was at work made way for the new one.
+
+**What the reviews found**, all of it fixed and now checked:
+
+- A proxy that refuses to connect answers in its own name, before any certificate. .NET handed that answer on like GitHub's, so a hostile one could have named a release, its checksum and its file. Curl, which asks first, never did.
+- Inno Setup's protection against junctions passes to the programs it starts. A BetterIcon opened by Setup, and every app opened from it, could not use folders behind junctions.
+- Escape in the dialog undid an earlier skip. A dialog that Windows closed left the download running. The window hid when the dialog closed, if another window of the program had been active.
+- At 200% scaling the note pushed the gear out of the window. The version now takes a short form there.
+- Setup read shortcuts through WScript.Shell, which cannot read one in a folder whose name has letters outside the PC's code page. It would have refused every update there.
+
+**Checks.** `Test-AppUpdate.cs` has 66, in `Test-TrayUI.ps1`. A server on this computer answers like GitHub, through Windows' own HTTP service, so a firewall has no new program to ask about. `BETTERICON_TEST_DIRECT=1` adds 14 for the way without curl, among them eight proxies that refuse. `Test-AppInstaller.ps1` has 82 more (488): an update in place with the exact switches a copy sends, one that fails, the try after it, the login entry, taskbar pins, and the processes' protection.
+
+**Not checked:** a real taskbar pin, an update from the published GitHub release (the pages were read, and a published Setup was downloaded and checked, but not run), and Windows 10.
+
 ## 1.36.2: the window's shadow, and icon sizes - 2026-12-15
 
 **The shadow.** Windows draws none for a window with a region, so `WindowCorners` draws it. The four corner windows grew to hold the shadow around their corner, and four more lie along the sides. `WindowCorners.Shadow` is a Gaussian blur of the window's shape: black at 40%, reaching 56 pixels at 100% scaling and 16 pixels lower than the window, the known extent of a Mac window's shadow. It grows with the display scaling. The window's own pixels stay clear, and the pixels the curve crosses lie over the shadow. It is left out when **Show shadows under windows** is off, in high contrast, and for a window too small for its corners to stay apart.

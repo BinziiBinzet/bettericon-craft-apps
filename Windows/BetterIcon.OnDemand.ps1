@@ -510,6 +510,7 @@ function Install-BetterIconDownloadedPack {
         catch [IO.IOException] { if ([DateTime]::UtcNow -ge $deadline) { throw 'This pack is being loaded by another BetterIcon process. Try again.' }; Start-Sleep -Milliseconds 200 }
     }
     $stage = Join-Path $parent ('.loading-'+[guid]::NewGuid().ToString('N'))
+    $fail = { param([string]$cause) throw (Get-FetchFailure ("Couldn't download " + (Get-PackTitle $pack)) $cause 'choose the pack') }
     try {
         Assert-RegularPath $pack.Path
         $state = Get-PackState
@@ -531,7 +532,6 @@ function Install-BetterIconDownloadedPack {
         # of them holds is taken from there when it passes the check a fetched file must pass, so an update fetches only the
         # files that changed, and none where the files it needs are the ones it has.
         $copies = @(if ([IO.Directory]::Exists($pack.Path)) { $pack.Path }) + @(Get-PackCopies $pack $state)
-        $unreachable = "Could not download " + $pack.Name + ". Check your connection and choose the pack again."
         $address = {
             param($asset)
             $relative = ($asset.Source.Split('/') | ForEach-Object { [Uri]::EscapeDataString($_) }) -join '/'
@@ -562,11 +562,11 @@ function Install-BetterIconDownloadedPack {
             $url = & $address $asset
             $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
             if (Test-Path -LiteralPath $curl -PathType Leaf) {
-                & $curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 60 --retry 1 --max-filesize 16777216 --output $file $url
-                if ($LASTEXITCODE -ne 0) { throw $unreachable }
+                $status = & $curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 60 --retry 1 --max-filesize 16777216 --write-out '%{http_code}' --output $file $url
+                if ($LASTEXITCODE -ne 0) { & $fail (Get-CurlCause $LASTEXITCODE ([string]$status)) }
             } else {
                 $client = [Net.WebClient]::new()
-                try { $client.DownloadFile($url,$file) } finally { $client.Dispose() }
+                try { $client.DownloadFile($url,$file) } catch { & $fail (Get-WebCause $_) } finally { $client.Dispose() }
             }
         }
         $fetch = {
@@ -576,7 +576,7 @@ function Install-BetterIconDownloadedPack {
             if ($localSource) {
                 foreach ($asset in $missing) {
                     $local = Join-Path $localSource $asset.Source.Replace('/', '\')
-                    if (![IO.File]::Exists($local)) { throw $unreachable }
+                    if (![IO.File]::Exists($local)) { & $fail $script:GitHubUnreachable }
                     [IO.File]::Copy($local, (Join-Path $stage $asset.File), $true)
                 }
             }
@@ -593,8 +593,8 @@ function Install-BetterIconDownloadedPack {
             }
             foreach ($asset in $missing) {
                 if (!(Test-PackAsset (Join-Path $stage $asset.File) $asset)) {
-                    if (![IO.File]::Exists((Join-Path $stage $asset.File))) { throw $unreachable }
-                    throw 'The downloaded artwork did not match its published checksum. Choose the pack again.'
+                    if (![IO.File]::Exists((Join-Path $stage $asset.File))) { & $fail $script:GitHubUnreachable }
+                    & $fail "its artwork didn't match the published checksum"
                 }
             }
         }
@@ -628,6 +628,10 @@ function Install-BetterIconDownloadedPack {
         # Only now, with the new copy in place and on record, do the copies it supersedes go.
         $null = Remove-SupersededPackCopies $pack $state $webp
         $script:DownloadCatalog=$null
+    } catch {
+        # Whatever else stops a download, such as a file another program has open, is said as the causes above are.
+        if ($_.Exception.Message.StartsWith("Couldn't download ", [StringComparison]::Ordinal)) { throw }
+        & $fail (Get-FileCause $_)
     } finally {
         # The stage is a fresh private folder containing only known flat catalog filenames. Whatever happens to it, the
         # lock is released and the download's own error is the one reported.

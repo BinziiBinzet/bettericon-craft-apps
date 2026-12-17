@@ -291,10 +291,12 @@ static class FileTypeTests
                             Set(classes, @"Photocraft.Document\shell\open\command", "\"" + photoExe + "\" \"%1\"");
                             Set(classes, @"BIFixture.Catch\shell\open\command", "\"" + photoExe + "\" \"%1\"");
                             Set(classes, ".bicatch", "BIFixture.Catch"); Set(classes, ".bicatch2", "BIFixture.Catch");
+                            // One class for two listed types, each with art of its own in the pack.
+                            Set(classes, ".psd", "Photocraft.PhotoshopDocument"); Set(classes, ".psb", "Photocraft.PhotoshopDocument");
                             // A type outside the index given to PhotoCraft through Open with, whose entry runs PhotoCraft's program.
                             Set(classes, @"Applications\photocraft.exe\shell\open\command", "\"" + photoExe + "\" \"%1\""); Set(classes, ".bicatch3", @"Applications\photocraft.exe");
                             string artFolder = Path.Combine(root, "catch-all-pack"); Directory.CreateDirectory(Path.Combine(artFolder, "FileTypes"));
-                            foreach (var art in new[] { Tuple.Create("PhotoCraft-files.png", Color.Purple), Tuple.Create("pcraft.png", Color.Red) })
+                            foreach (var art in new[] { Tuple.Create("PhotoCraft-files.png", Color.Purple), Tuple.Create("pcraft.png", Color.Red), Tuple.Create("psd.png", Color.Red), Tuple.Create("psb.png", Color.Purple) })
                                 using (Bitmap image = new Bitmap(32, 32)) { using (Graphics g = Graphics.FromImage(image)) g.Clear(art.Item2); image.Save(Path.Combine(artFolder, "FileTypes", art.Item1), System.Drawing.Imaging.ImageFormat.Png); }
                             ThemeEntry mine = ((PackLibrary)field("library")).Import(artFolder);
                             typeof(LauncherForm).GetMethod("ShowSavedPack", Instance, null, new[] { typeof(ThemeEntry), typeof(bool) }, null).Invoke(form, new object[] { mine, true });
@@ -332,6 +334,25 @@ static class FileTypeTests
                             });
                             check(again == "Unchanged|Already applied: PhotoCraft (other file types)" && againNote.Contains("(other file types) is not in BetterIcon's list"),
                                 "Applying the same pack again lists the class as unchanged, still marked (other file types), with the note that explains the mark");
+                            // Images the pack loses: one that breaks after the pack was shown, then two that are gone before another
+                            // change of the pack is saved. What they drew keeps its icon, although the pack has other art for it.
+                            string[] wornRows = null; string wornNote = null; bool wornWhole = true; const string lostArt = "Its artwork in this pack is missing or can't be read";
+                            Action<Form, ListView> listed2 = (dialog, rows) => {
+                                wornNote = dialog.Controls[0].Controls.OfType<Label>().First().Text; wornWhole = rows.Items.Cast<ListViewItem>().Where(item => item.SubItems[2].Text.StartsWith(lostArt, StringComparison.Ordinal)).All(item => TextRenderer.MeasureText(item.SubItems[2].Text, rows.Font).Width + 8 <= rows.Columns[2].Width);
+                                wornRows = rows.Items.Cast<ListViewItem>().Where(item => item.Text != "Unchanged").Select(item => item.Text + "|" + item.SubItems[1].Text + "|" + item.SubItems[2].Text).Where(row => !row.Contains("default application")).ToArray();
+                            };
+                            Func<string[]> drawn = () => new[] { @"Photocraft.Document", @"Photocraft.PhotoshopDocument", @"BIFixture.Catch", @"Applications\photocraft.exe" }.Select(target => IconColor(Text(classes, target + @"\DefaultIcon"))).ToArray();
+                            string[] asApplied = drawn(); File.WriteAllText(mine.FileIcons[".psd"], "no picture"); Operation(form, false, true, listed2);
+                            check(asApplied.SequenceEqual(new[] { "red", "red", "purple", "purple" }) && drawn().SequenceEqual(asApplied) && wornRows.Length == 2 && wornRows.Contains("Skipped|.psb, .psd|" + lostArt) && wornRows.Any(row => row.StartsWith("Skipped|.psd|", StringComparison.Ordinal)) && wornWhole && wornNote.Contains("(other file types)") && status.Text.Contains("Left out: .psd."),
+                                "A file type whose own art can't be read keeps its icon, and no other art of the pack takes its place (" + String.Join(", ", drawn()) + "; " + String.Join(", ", wornRows) + ")");
+                            File.Delete(mine.FileIcons[".psd"]); File.Delete(mine.UnlistedFileIcons["PhotoCraft"]);
+                            var rest = mine.FileIcons.Where(icon => icon.Key != ".psd").ToDictionary(icon => icon.Key, icon => icon.Value); rest[".pcraft"] = Path.Combine(artFolder, "FileTypes", "PhotoCraft-files.png");
+                            ThemeEntry worn = ((PackLibrary)field("library")).Save(mine.Name, rest, mine.LibraryId);
+                            typeof(LauncherForm).GetMethod("ShowSavedPack", Instance, null, new[] { typeof(ThemeEntry), typeof(bool) }, null).Invoke(form, new object[] { worn, true });
+                            LoadingTests.Wait(form); Operation(form, false, true, listed2);
+                            check(((ThemeEntry)fileThemes.SelectedItem).Id == worn.Id && drawn().SequenceEqual(new[] { "purple", "red", "purple", "purple" }) && wornRows.OrderBy(row => row, StringComparer.Ordinal).SequenceEqual(new[] { "Ready|.pcraft|PhotoCraft",
+                                    "Skipped|.bicatch, .bicatch2|" + lostArt, "Skipped|.bicatch3|" + lostArt, "Skipped|.psb, .psd|" + lostArt }) && wornWhole && !wornNote.Contains("(other file types)"),
+                                "Applying a pack that lost images changes the file types it still has art for, and lists those of the lost images as skipped with the reason in full (" + String.Join(", ", drawn()) + "; " + String.Join(", ", wornRows) + ")");
                             Operation(form, true, true, null);
                             check(catchIcon != null && classes.OpenSubKey(@"BIFixture.Catch\DefaultIcon") == null && Text(classes, @"BIFixture.Catch\shell\open\command") != null && status.Text.Contains("Original file icons restored"),
                                 "Restoring the file icons takes that art off the class again");

@@ -1,9 +1,11 @@
 #!/usr/bin/python3
 """Install the packaged application for the current XDG desktop user."""
 import argparse
+import fcntl
 import hashlib
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -48,21 +50,101 @@ def link(path, target):
         os.replace(staged, path)
 
 
-def running():
+def ask_bus(method):
+    """What the session bus answers about the name BetterIcon has while it runs."""
     from gi.repository import Gio, GLib
     bus = Gio.bus_get_sync(Gio.BusType.SESSION)
-    return bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner",
+    return bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", method,
                          GLib.Variant("(s)", ("com.omegadarling.BetterIcon",)), None, 0, 2000, None).unpack()[0]
 
 
+def running():
+    return ask_bus("NameHasOwner")
+
+
+def writing(seconds):
+    """The locks BetterIcon holds while it changes app or file icons, taken here: nothing is under way while they are held.
+    Waits for a change that is, as on a slow disk, and returns None when it takes longer than that."""
+    taken, until = [], time.monotonic() + seconds
+    for name in ("desktop-backups.lock", "project-file-icons.lock"):
+        path = DATA / "bettericon" / name
+        if not path.is_file():
+            continue
+        file = path.open("a")
+        taken.append(file)
+        while True:
+            try:
+                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > until:
+                    for held in taken:
+                        held.close()
+                    return None
+                time.sleep(0.2)
+    return taken
+
+
+def end():
+    """End the BetterIcon that runs but doesn't answer, as versions up to 1.36.2 do after a start that failed: they have no
+    window then, and --quit waits for them in vain. Only a process that runs the app installed here is ended, and not while
+    it writes icons: it doesn't answer then either. Returns the number of the process, or None when it has gone by itself."""
+    from gi.repository import GLib
+    locks = writing(120)
+    if locks is None:
+        raise ValueError("BetterIcon is still changing icons. Try again when it is done.")
+    try:
+        return end_process(GLib)
+    finally:
+        for lock in locks:
+            lock.close()
+
+
+def end_process(GLib):
+    try:
+        pid = ask_bus("GetConnectionUnixProcessID")
+    except GLib.Error:
+        return None
+    here = os.path.realpath(ROOT) + os.sep
+    try:
+        command = [os.fsdecode(part) for part in Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")]
+        if any(part.endswith("/desktop/bettericon.py") and os.path.realpath(part).startswith(here) for part in command):
+            os.kill(pid, signal.SIGTERM)
+    except OSError:
+        # It has just gone, or it is another user's. Whether the name is free tells.
+        pass
+    return pid
+
+
 def stop():
-    if BIN.is_file() and os.environ.get("DBUS_SESSION_BUS_ADDRESS") and running():
-        subprocess.run([BIN, "--quit"], check=True, timeout=10)
-        for _ in range(30):
-            if not running():
-                return
-            time.sleep(0.15)
-        raise ValueError("Close the active BetterIcon dialog and run the installer again.")
+    """Quit the BetterIcon that runs, so its files can be replaced or removed."""
+    if not (BIN.is_file() and os.environ.get("DBUS_SESSION_BUS_ADDRESS") and running()):
+        return
+    try:
+        asked = subprocess.run([BIN, "--quit"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+        answered = asked.returncode == 0
+    except subprocess.TimeoutExpired:
+        answered = False
+    pid = None if answered else end()
+    for _ in range(30):
+        if not running():
+            return
+        time.sleep(0.15)
+    if answered:
+        raise ValueError("Close the active BetterIcon dialog and try again.")
+    raise ValueError("BetterIcon is running, but it doesn’t answer and can’t be ended from here. "
+                     f"End {f'process {pid}' if pid else 'it'} and try again.")
+
+
+def give_back_shortcut():
+    """Take the Launcher's shortcut out of GNOME's settings. BetterIcon does so when it quits, but one that had to be ended, or
+    whose session ended, has left it there, for a command that is about to go. A shortcut of another command stays."""
+    python, code = ROOT / "venv/bin/python", ROOT / "current/desktop"
+    ask = ("import sys; sys.path.insert(0, sys.argv[1])\n"
+           "from shortcuts import SCHEMA, GnomeShortcut, Gio\n"
+           "if Gio.SettingsSchemaSource.get_default().lookup(SCHEMA, True): GnomeShortcut(sys.argv[2]).close()\n")
+    if python.is_file():
+        subprocess.run([python, "-c", ask, code, BIN], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
 
 
 def webp_warning(python):
@@ -102,6 +184,7 @@ def main():
         if not ROOT.is_dir():
             return
         stop()
+        give_back_shortcut()
         for file in (DESKTOP, AUTOSTART, BIN):
             file.unlink(missing_ok=True)
         shutil.rmtree(ROOT)

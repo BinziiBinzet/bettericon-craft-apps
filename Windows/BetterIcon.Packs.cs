@@ -1,12 +1,16 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Web.Script.Serialization;
+using BetterIcon.Windows;
 
 namespace BetterIcon.Tray
 {
@@ -30,22 +34,80 @@ namespace BetterIcon.Tray
     }
     public sealed class SharedPackMetadata
     {
-        public string Format { get; set; }
-        public int Version { get; set; }
         public string Name { get; set; }
         public string Author { get; set; }
+        // The listed file types the pack has no artwork for although it carries their app's artwork for all of its files, so
+        // an import leaves them without. Versions up to 1.36.2 ignore the key.
+        public string[] ClearedFileTypes { get; set; }
     }
     public sealed class PackLibraryState
     {
-        public int Schema { get; set; }
-        public List<StoredPack> Packs { get; set; }
+        public const string AppPacks = "Packs", FilePacks = "FileOnlyPacks", FurtherPacks = "MorePacks";
+        public List<StoredPack> Packs { get; private set; }
         // Older versions can still read the app packs when this library also contains file-only packs.
-        public List<StoredPack> FileOnlyPacks { get; set; }
+        public List<StoredPack> FileOnlyPacks { get; private set; }
         // Packs with art only for apps that BetterIcon 1.31.0 and earlier do not know. Those versions do not read this list.
-        public List<StoredPack> MorePacks { get; set; }
-        public List<string> HiddenBundled { get; set; }
-        public PackLibraryState() { Schema = 1; Packs = new List<StoredPack>(); FileOnlyPacks = new List<StoredPack>(); MorePacks = new List<StoredPack>(); HiddenBundled = new List<string>(); }
-        public IEnumerable<StoredPack> AllPacks() { return Packs.Concat(FileOnlyPacks).Concat(MorePacks ?? new List<StoredPack>()); }
+        public List<StoredPack> MorePacks { get; private set; }
+        public List<string> HiddenBundled { get; private set; }
+        // Records that can't be used, as the file has them, by the list they are in. Each save writes them back.
+        public Dictionary<string, List<object>> Unusable { get; private set; }
+        public PackLibraryState() { Packs = new List<StoredPack>(); FileOnlyPacks = new List<StoredPack>(); MorePacks = new List<StoredPack>(); HiddenBundled = new List<string>(); Unusable = new Dictionary<string, List<object>>(); }
+        public IEnumerable<StoredPack> AllPacks() { return Packs.Concat(FileOnlyPacks).Concat(MorePacks); }
+        public List<StoredPack> List(string name) { return name == AppPacks ? Packs : name == FilePacks ? FileOnlyPacks : MorePacks; }
+        public string Json()
+        {
+            var file = new Dictionary<string, object> { { "Schema", 1 } };
+            foreach (string name in new[] { AppPacks, FilePacks, FurtherPacks })
+                file[name] = List(name).Concat(Unusable.ContainsKey(name) ? Unusable[name] : new List<object>()).ToArray();
+            file["HiddenBundled"] = HiddenBundled;
+            return new JavaScriptSerializer().Serialize(file);
+        }
+    }
+    // The files BetterIcon keeps for itself: the settings, the list of personal packs, and the records of changed file icons.
+    static class SavedFile
+    {
+        // The text of a file, or null where there is none. One that another program has open is tried again for two seconds.
+        public static string Read(string path)
+        {
+            for (int attempt = 0; ; attempt++) {
+                try { return File.Exists(path) ? File.ReadAllText(path, Encoding.UTF8) : null; }
+                catch (FileNotFoundException) { return null; }
+                catch (DirectoryNotFoundException) { return null; }
+                catch (IOException) { if (attempt == 40) throw; }
+                catch (UnauthorizedAccessException) { if (attempt == 40) throw; }
+                Thread.Sleep(50);
+            }
+        }
+        // The new text is on the disk before it takes the old file's place, so after a power cut one of the two is there whole.
+        // kept: where the old file goes when it is not to be lost.
+        public static void Write(string path, string text, string kept = null)
+        {
+            string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try {
+                byte[] bytes = new UTF8Encoding(false).GetBytes(text);
+                using (FileStream stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { stream.Write(bytes, 0, bytes.Length); stream.Flush(true); }
+                if (File.Exists(path)) File.Replace(temporary, path, kept); else File.Move(temporary, path);
+            }
+            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        }
+        // The name a file that can't be read is kept under beside its own, such as library.damaged-2026-12-16.json.
+        public static string DamagedName(string path)
+        {
+            string stem = Path.Combine(Path.GetDirectoryName(path), Path.GetFileNameWithoutExtension(path)) + ".damaged-" + DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            string name = stem + Path.GetExtension(path);
+            for (int number = 2; File.Exists(name); number++) name = stem + "-" + number.ToString(CultureInfo.InvariantCulture) + Path.GetExtension(path);
+            return name;
+        }
+        // Whether another one of it lies beside the file: a damaged one that was kept, or one that somebody moved aside or
+        // copied, under whatever name has this file's in it. What it names may be named nowhere else. alone: the file has its
+        // folder to itself but for its lock, so any other file there counts. The rest of a save that was cut off does not, also
+        // under the name Windows gives a file while it puts another in its place (~RF).
+        public static bool AnotherBeside(string path, bool alone = false)
+        {
+            string folder = Path.GetDirectoryName(path), file = Path.GetFileName(path), stem = Path.GetFileNameWithoutExtension(path);
+            return Directory.Exists(folder) && Directory.GetFiles(folder).Select(Path.GetFileName).Any(name => (alone || name.IndexOf(stem, StringComparison.OrdinalIgnoreCase) >= 0) &&
+                !name.Equals(file, StringComparison.OrdinalIgnoreCase) && !name.Equals(stem + ".lock", StringComparison.OrdinalIgnoreCase) && !Regex.IsMatch(name, @"([.-][a-f0-9]{32}|~RF[a-f0-9]+)\.tmp\z", RegexOptions.IgnoreCase));
+        }
     }
     // The apps BetterIcon gives icons to: the apps of ArtCraft Launcher's catalog, ArtCraft Launcher itself, and FontCraft,
     // which is no ArtCraft app but which BetterIcon also knows. Use adds the further apps ArtCraft Launcher's own catalog
@@ -303,11 +365,28 @@ namespace BetterIcon.Tray
         const int MaxImageBytes = 16 * 1024 * 1024;
         const long MaxPackBytes = 128L * 1024 * 1024;
         const int MaxMetadataBytes = 16 * 1024;
+        // The description a shared pack has. Each stored pack has one beside its images, so the list can be made again with the
+        // packs' names. Versions up to 1.36.2 write none, so it can be missing, or say what a pack was called before.
         const string MetadataFile = "bettericon-pack.json";
+        // An empty file in the folder of a pack the user removed, for as long as something still uses images of it: a list that
+        // is made again does without that pack.
+        const string RemovedFile = "removed";
+        // Why an item of a personal pack is left out. It follows the item's name.
+        public const string LostImage = "The image is missing or can't be read. Edit the pack to choose it again.";
+        // The name of a pack whose own went with the list.
+        public const string LostName = "Recovered icon pack";
+        static readonly string[] ImageTypes = { ".png", ".ico", ".svg" };
         public string Root { get; private set; }
         string Manifest { get { return Path.Combine(Root, "library.json"); } }
-        public PackLibrary(string root) { Root = Path.GetFullPath(root); }
-        static bool GuidName(string value) { return value != null && Regex.IsMatch(value, "^[a-f0-9]{32}$"); }
+        public PackLibrary(string root) { Root = Path.GetFullPath(root); UnusablePacks = new string[0]; }
+        // The packs left out at the last look at the list because their record can't be used, by name, or "" without one.
+        public string[] UnusablePacks { get; private set; }
+        // What became of a list that could not be read or was gone, for the person to be told. Null when there is nothing new.
+        string news;
+        public string TakeNews() { string told = news; news = null; return told; }
+        // The list was made again since BetterIcon started. Which of a pack's folders are still in use is then a guess.
+        bool renewed;
+        static bool GuidName(string value) { return value != null && Regex.IsMatch(value, @"^[a-f0-9]{32}\z"); }
         public static void RegularPath(string path)
         {
             string current = Path.GetFullPath(path);
@@ -317,39 +396,286 @@ namespace BetterIcon.Tray
                 current = Path.GetDirectoryName(current);
             }
         }
-        PackLibraryState Read()
+        // The list's text, or null where there is none. BetterIcon writes no list longer than this.
+        string ListText()
         {
             RegularPath(Manifest);
-            if (!File.Exists(Manifest)) return new PackLibraryState();
-            if (new FileInfo(Manifest).Length > 2 * 1024 * 1024) throw new IOException("The icon library is too large to read.");
-            PackLibraryState state = new JavaScriptSerializer().Deserialize<PackLibraryState>(File.ReadAllText(Manifest, Encoding.UTF8));
-            if (state != null && state.MorePacks == null) state.MorePacks = new List<StoredPack>();
-            if (state == null || state.Schema != 1 || state.Packs == null || state.FileOnlyPacks == null || state.HiddenBundled == null) throw new IOException("Unrecognized icon library. Its contents have been preserved.");
-            HashSet<string> ids = new HashSet<string>();
-            foreach (StoredPack pack in state.AllPacks()) {
-                if (!GuidName(pack.Id) || !GuidName(pack.Revision) || !ids.Add(pack.Id) || String.IsNullOrWhiteSpace(pack.Name) || pack.Icons == null || (pack.Icons.Count == 0 && (pack.FileIcons == null || pack.FileIcons.Count == 0) && (pack.MoreIcons == null || pack.MoreIcons.Count == 0)))
-                    throw new IOException("Invalid icon pack record. Its contents have been preserved.");
-                foreach (var icon in pack.Icons) if (!Applications.Contains(icon.Key) || (icon.Value != icon.Key + ".png" && icon.Value != icon.Key + ".ico" && icon.Value != icon.Key + ".svg")) throw new IOException("Invalid icon filename in the library.");
-                if (pack.FileIcons != null) foreach (var icon in pack.FileIcons)
-                    if (!ProjectFormat.IsKey(icon.Key) || !new[] { ".png", ".ico", ".svg" }.Any(ext => icon.Value == icon.Key.Substring(1) + ext))
-                        throw new IOException("Invalid project file icon in the library.");
-                // Art for an app that is no app any more, as when ArtCraft Launcher's catalog stopped naming it, is skipped.
-                if (pack.MoreIcons != null) foreach (var icon in pack.MoreIcons)
-                    if (icon.Key == null || icon.Key.Length > 40 || !Regex.IsMatch(icon.Key, @"^[A-Za-z][A-Za-z0-9]*\z") || !new[] { ".png", ".ico", ".svg" }.Any(ext => icon.Value == icon.Key + ext))
-                        throw new IOException("Invalid icon filename in the library.");
-                if (pack.MoreUnlistedFileIcons != null) foreach (var icon in pack.MoreUnlistedFileIcons)
-                    if (icon.Key == null || icon.Key.Length > 40 || !Regex.IsMatch(icon.Key, @"^[A-Za-z][A-Za-z0-9]*\z") || !new[] { ".png", ".ico", ".svg" }.Any(ext => icon.Value == icon.Key + UnlistedStem + ext))
-                        throw new IOException("Invalid project file icon in the library.");
-                if (pack.UnlistedFileIcons != null) foreach (var icon in pack.UnlistedFileIcons)
-                    if (!Applications.Contains(icon.Key) || !new[] { ".png", ".ico", ".svg" }.Any(ext => icon.Value == icon.Key + UnlistedStem + ext))
-                        throw new IOException("Invalid project file icon in the library.");
+            return File.Exists(Manifest) && new FileInfo(Manifest).Length > 2 * 1024 * 1024 ? "" : SavedFile.Read(Manifest);
+        }
+        // The list of packs. One that can't be read as a list, or that is gone while packs' folders are there, is made again from
+        // what is left of it and from the folders, and a damaged one is kept under another name. saving: the lock is held for a
+        // change, which must not go ahead when that fails. For a look the packs found again do for now.
+        PackLibraryState Read(bool saving)
+        {
+            string text = ListText();
+            bool whole;
+            PackLibraryState state = Parse(text, out whole);
+            if (whole) { TellFolders(state, saving); return state; }
+            bool made = FindPacks(state), found = state.AllPacks().Any(pack => !pack.Removed);
+            if (text == null && !found) return state;
+            if (!saving) {
+                // Whatever held the lock may have made the list again itself, so it is read once more.
+                try { using (Lock()) return Read(true); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                news = "BetterIcon can't read the list of your icon packs (library.json) and can't replace it either. Nothing was changed.";
+                return state;
             }
+            string kept = text == null ? null : SavedFile.DamagedName(Manifest);
+            SavedFile.Write(Manifest, state.Json(), kept);
+            renewed = true;
+            news = (text == null ? "The list of your icon packs was missing. " : "The list of your icon packs was damaged. ")
+                + (found ? "BetterIcon made a new one from their artwork." : "BetterIcon found no artwork of theirs, so the new list is empty.")
+                + (made ? " Packs you removed earlier can be in it again." : "")
+                + (state.AllPacks().Any(pack => pack.Name.StartsWith(LostName, StringComparison.Ordinal)) ? " A pack whose name is lost is called " + LostName + "; Edit pack... gives it another." : "")
+                + (kept == null ? "" : " The damaged file is kept as " + Path.GetFileName(kept) + ".");
             return state;
+        }
+        // The packs a text names. A record that can't be used costs only its own pack, which is left out and stays in the list as
+        // it is. whole: the text is a list of packs. Of any other text, whatever can still be read is taken.
+        static PackLibraryState Parse(string text, out bool whole)
+        {
+            PackLibraryState state = new PackLibraryState();
+            JavaScriptSerializer json = new JavaScriptSerializer();
+            Dictionary<string, object> file = null;
+            whole = false;
+            try { file = json.DeserializeObject(text ?? "") as Dictionary<string, object>; }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            if (file == null) return state;
+            object schema, value;
+            whole = file.TryGetValue("Schema", out schema) && schema is int && (int)schema == 1 && file.TryGetValue(PackLibraryState.AppPacks, out value) && value is object[];
+            HashSet<string> ids = new HashSet<string>();
+            foreach (string list in new[] { PackLibraryState.AppPacks, PackLibraryState.FilePacks, PackLibraryState.FurtherPacks }) {
+                // The lists that came later can be missing from an earlier version's file.
+                if (!file.TryGetValue(list, out value) || value == null) continue;
+                if (!(value is object[])) { whole = false; continue; }
+                foreach (object record in (object[])value) {
+                    StoredPack pack = null;
+                    try { pack = json.ConvertToType<StoredPack>(record); }
+                    // The serializer throws whatever the conversion of a value of the wrong type throws.
+                    catch (Exception error) { System.Diagnostics.Trace.WriteLine("BetterIcon personal pack record: " + error.Message); }
+                    if (pack != null && Usable(pack) && ids.Add(pack.Id)) { state.List(list).Add(pack); continue; }
+                    if (!state.Unusable.ContainsKey(list)) state.Unusable[list] = new List<object>();
+                    state.Unusable[list].Add(record);
+                }
+            }
+            if (file.TryGetValue("HiddenBundled", out value) && value is object[]) state.HiddenBundled.AddRange(((object[])value).OfType<string>());
+            return state;
+        }
+        static bool Usable(StoredPack pack)
+        {
+            if (!GuidName(pack.Id) || !GuidName(pack.Revision) || String.IsNullOrWhiteSpace(pack.Name) || pack.Icons == null ||
+                (pack.Icons.Count == 0 && (pack.FileIcons == null || pack.FileIcons.Count == 0) && (pack.MoreIcons == null || pack.MoreIcons.Count == 0))) return false;
+            Func<string, bool> known = app => Applications.Contains(app);
+            // Art for an app that is no app any more, as when ArtCraft Launcher's catalog stopped naming it, is skipped.
+            Func<string, bool> named = app => app.Length <= 40 && Regex.IsMatch(app, @"^[A-Za-z][A-Za-z0-9]*\z");
+            return Named(pack.Icons, known, app => app) && Named(pack.FileIcons, ProjectFormat.IsKey, key => key.Substring(1)) && Named(pack.MoreIcons, named, app => app) &&
+                Named(pack.UnlistedFileIcons, known, app => app + UnlistedStem) && Named(pack.MoreUnlistedFileIcons, named, app => app + UnlistedStem);
+        }
+        // Whether each item is one of its kind and names its image as SaveBytes does.
+        static bool Named(Dictionary<string, string> icons, Func<string, bool> item, Func<string, string> stem)
+        {
+            return icons == null || icons.All(icon => icon.Key != null && item(icon.Key) && ImageTypes.Any(type => icon.Value == stem(icon.Key) + type));
+        }
+        static bool Linked(FileSystemInfo item) { return (item.Attributes & FileAttributes.ReparsePoint) != 0 && ShellLink.IsRedirectedPath(item.FullName); }
+        // The folders BetterIcon made in this one, each named by an ID the way it writes one. A link is none.
+        static string[] Folders(string parent)
+        {
+            return !Directory.Exists(parent) ? new string[0] : new DirectoryInfo(parent).GetDirectories().Where(folder => GuidName(folder.Name) && !Linked(folder))
+                .Select(folder => folder.FullName).OrderBy(path => path, StringComparer.Ordinal).ToArray();
+        }
+        // The images in a revision's folder, by the exact form of the names SaveBytes gives them, each with its item. Any other
+        // file is not BetterIcon's, and neither is one behind a link.
+        static Dictionary<string, string> StoredImages(string revision)
+        {
+            var images = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string folder in new[] { revision, Path.Combine(revision, "FileTypes") }) {
+                DirectoryInfo made = new DirectoryInfo(folder);
+                if (!made.Exists || Linked(made)) continue;
+                foreach (FileInfo file in made.GetFiles()) {
+                    if (!ImageTypes.Contains(file.Extension) || Linked(file)) continue;
+                    Match name = Regex.Match(Path.GetFileNameWithoutExtension(file.Name), folder == revision ? @"^(?<app>[A-Za-z][A-Za-z0-9]{0,39})\z" : @"^(?:(?<all>[A-Za-z][A-Za-z0-9]{0,39})-files|(?<type>[a-z0-9][a-z0-9_+-]{0,23}))\z", RegexOptions.CultureInvariant);
+                    if (name.Success) images[file.FullName] = name.Groups["app"].Success ? name.Value : name.Groups["all"].Success ? SharedFileArt + name.Groups["all"].Value : "." + name.Value;
+                }
+            }
+            return images;
+        }
+        // When the images of a revision were written: the time of each.
+        static DateTime[] Written(string revision) { return StoredImages(revision).Keys.Select(File.GetLastWriteTimeUtc).ToArray(); }
+        // Makes a pack again for each folder that no readable record names, and answers whether it made any. The revision in use
+        // is the one whose images were written last, unless its description is empty: then its save was cut off. A version up to
+        // 1.36.2 that stored it left it none. The pack then goes by the last name there is.
+        bool FindPacks(PackLibraryState state)
+        {
+            bool made = false;
+            state.Unusable.Clear();
+            HashSet<string> ids = new HashSet<string>(state.AllPacks().Select(pack => pack.Id));
+            foreach (string folder in Folders(Root)) {
+                if (ids.Contains(Path.GetFileName(folder)) || IsRemoved(folder)) continue;
+                var revisions = Folders(folder).Select(path => new { Path = path, Images = StoredImages(path), About = Description(path) }).Where(revision => revision.Images.Count > 0)
+                    .OrderBy(revision => !IsCutOff(revision.Path)).ThenBy(revision => revision.Images.Keys.Max(image => File.GetLastWriteTimeUtc(image))).ToArray();
+                if (revisions.Length == 0) continue;
+                var used = revisions.Last();
+                SharedPackMetadata about = revisions.Select(revision => revision.About).LastOrDefault(found => found != null) ?? new SharedPackMetadata { Name = LostName, Author = "" };
+                StoredPack pack = new StoredPack { Id = Path.GetFileName(folder), Revision = Path.GetFileName(used.Path), Name = FreeName(about.Name, state), Author = about.Author, Icons = new Dictionary<string, string>(), FileIcons = new Dictionary<string, string>() };
+                foreach (var image in used.Images) if (!image.Value.StartsWith(".", StringComparison.Ordinal) || ProjectFormat.IsKey(image.Value)) Assign(pack, image.Value, Path.GetFileName(image.Key));
+                if (Usable(pack)) { Add(state, pack); made = true; }
+            }
+            return made;
+        }
+        static bool IsCutOff(string revision) { FileInfo description = new FileInfo(Path.Combine(revision, MetadataFile)); return description.Exists && description.Length == 0; }
+        // Whether a pack's folder says that the user removed it. Images written since say that the pack was in the list again, as
+        // when a version up to 1.36.2 ran with an older list.
+        static bool IsRemoved(string folder)
+        {
+            string mark = Path.Combine(folder, RemovedFile);
+            DateTime marked = File.GetLastWriteTimeUtc(mark);
+            return File.Exists(mark) && Folders(folder).SelectMany(Written).All(written => written <= marked);
+        }
+        // A name no personal pack has yet, made from this one.
+        static string FreeName(string stem, PackLibraryState state)
+        {
+            string name = stem.Substring(0, Math.Min(64, stem.Length));
+            for (int number = 2; state.AllPacks().Any(pack => !pack.Removed && pack.Name.Equals(name, StringComparison.OrdinalIgnoreCase)); number++) {
+                string suffix = " (" + number + ")";
+                name = stem.Substring(0, Math.Min(64 - suffix.Length, stem.Length)) + suffix;
+            }
+            return name;
+        }
+        // Each list is one that the versions that read it can read: a pack with art only for apps 1.31.0 does not know stays out
+        // of the two lists it reads.
+        static void Add(PackLibraryState state, StoredPack pack)
+        {
+            (pack.Icons.Count > 0 ? state.Packs : pack.FileIcons.Count > 0 ? state.FileOnlyPacks : state.MorePacks).Add(pack);
+        }
+        // Notes an item's image. Art for an app that BetterIcon 1.31.0 does not know goes where that version does not look.
+        static void Assign(StoredPack pack, string item, string file)
+        {
+            string unlisted = item.StartsWith(SharedFileArt, StringComparison.Ordinal) ? item.Substring(SharedFileArt.Length) : null;
+            bool legacy = ArtCraftApps.Legacy.Contains(unlisted ?? item);
+            if (unlisted != null && legacy) (pack.UnlistedFileIcons = pack.UnlistedFileIcons ?? new Dictionary<string, string>())[unlisted] = file;
+            else if (unlisted != null) (pack.MoreUnlistedFileIcons = pack.MoreUnlistedFileIcons ?? new Dictionary<string, string>())[unlisted] = file;
+            else if (item.StartsWith(".", StringComparison.Ordinal)) pack.FileIcons[item] = file;
+            else if (legacy) pack.Icons[item] = file;
+            else (pack.MoreIcons = pack.MoreIcons ?? new Dictionary<string, string>())[item] = file;
+        }
+        string Folder(StoredPack pack) { return Path.Combine(Root, pack.Id, pack.Revision); }
+        static SharedPackMetadata Description(string revision)
+        {
+            try { using (Stream input = File.OpenRead(Path.Combine(revision, MetadataFile))) return ReadMetadata(ReadLimited(input, MaxMetadataBytes)); }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+            catch (ArgumentException) { return null; }
+        }
+        // Has the packs' folders say what a whole list says, for the day it can't be read: what each pack is called, and which
+        // ones the user removed. A version up to 1.36.2 changes the list alone. locked: the library is held for a change.
+        void TellFolders(PackLibraryState state, bool locked)
+        {
+            Func<StoredPack, string> home = pack => Path.Combine(Root, pack.Id), mark = pack => Path.Combine(home(pack), RemovedFile);
+            try {
+                StoredPack[] outdated = state.AllPacks().Where(pack => pack.Removed ? Directory.Exists(home(pack)) && !IsRemoved(home(pack))
+                    : File.Exists(mark(pack)) || (Directory.Exists(Folder(pack)) && !IsDescribed(pack))).ToArray();
+                if (outdated.Length == 0) return;
+                if (!locked) {
+                    // A look waits for nothing. The next one tells them as well.
+                    bool whole;
+                    using (Lock(0)) { state = Parse(ListText(), out whole); if (whole) TellFolders(state, true); }
+                    return;
+                }
+                foreach (StoredPack pack in outdated) {
+                    if (!pack.Removed) { File.Delete(mark(pack)); if (Directory.Exists(Folder(pack))) Describe(pack); continue; }
+                    File.WriteAllBytes(mark(pack), new byte[0]);
+                    File.SetLastWriteTimeUtc(mark(pack), Folders(home(pack)).SelectMany(Written).Concat(new[] { DateTime.UtcNow }).Max());
+                }
+            }
+            // The list itself is fine, whatever is wrong with the folders.
+            catch (Exception error) { System.Diagnostics.Trace.WriteLine("BetterIcon pack folders: " + error.Message); }
+        }
+        bool IsDescribed(StoredPack pack)
+        {
+            try { return File.ReadAllText(Path.Combine(Folder(pack), MetadataFile), Encoding.UTF8) == DescriptionText(pack.Name, pack.Author, null); }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+        // Without its description a pack works as well. Only its name would be lost with the list.
+        void Describe(StoredPack pack)
+        {
+            try { SavedFile.Write(Path.Combine(Folder(pack), MetadataFile), DescriptionText(pack.Name, pack.Author, null)); }
+            catch (IOException error) { System.Diagnostics.Trace.WriteLine("BetterIcon pack description: " + error.Message); }
+            catch (UnauthorizedAccessException error) { System.Diagnostics.Trace.WriteLine("BetterIcon pack description: " + error.Message); }
+        }
+        // Deletes the artwork that a removal or an edit left behind, also under an earlier version, as far as the list tells: every
+        // revision of a pack the user removed, and of a pack in the list those stored before the one in use, once that one has
+        // all of its images. Any other can be
+        // all that is left of a pack that was lost with its list, or of a later edit where an older list was put back, so it
+        // stays. files and revisions: the images, and the revisions as <id>/<revision>, that something else still refers to.
+        // Nothing is deleted where the list leaves a doubt, or while another file beside it may name more. Answers how many
+        // images went.
+        public int RemoveUnused(ICollection<string> files, ICollection<string> revisions)
+        {
+            if (!Directory.Exists(Root)) return 0;
+            int count = 0;
+            using (Lock()) {
+                bool whole;
+                PackLibraryState state = Parse(ListText(), out whole);
+                if (!whole || state.Unusable.Count > 0 || renewed || SavedFile.AnotherBeside(Manifest, true)) return 0;
+                TellFolders(state, true);
+                Dictionary<string, StoredPack> packs = state.AllPacks().ToDictionary(pack => pack.Id);
+                foreach (string home in Folders(Root)) {
+                    string id = Path.GetFileName(home);
+                    StoredPack pack;
+                    bool removed = packs.TryGetValue(id, out pack) ? pack.Removed : IsRemoved(home);
+                    if (pack == null && !removed) continue;
+                    // An earlier revision can hold the only good copy of an image that this pack has lost.
+                    if (!removed && Items(pack).Values.Any(image => !ImageIsWhole(Path.Combine(Folder(pack), image)))) continue;
+                    // With no image left in the revision in use, nothing tells which ones are earlier.
+                    DateTime since = removed ? DateTime.MaxValue : Written(Folder(pack)).DefaultIfEmpty(DateTime.MinValue).Min();
+                    foreach (string revision in Folders(home)) {
+                        if (revisions.Contains(id + "/" + Path.GetFileName(revision)) || Written(revision).DefaultIfEmpty(DateTime.MinValue).Max() >= since) continue;
+                        foreach (string image in StoredImages(revision).Keys.Where(image => !files.Contains(image, StringComparer.OrdinalIgnoreCase)).ToArray())
+                            try { File.Delete(image); count++; }
+                            // In use: the next clean-up tries again.
+                            catch (IOException) { }
+                            catch (UnauthorizedAccessException) { }
+                        if (StoredImages(revision).Count == 0) RemoveOwn(Path.Combine(revision, MetadataFile));
+                        RemoveEmpty(Path.Combine(revision, "FileTypes")); RemoveEmpty(revision);
+                    }
+                    if (Folders(home).Length == 0) RemoveOwn(Path.Combine(home, RemovedFile));
+                    RemoveEmpty(home);
+                }
+            }
+            return count;
+        }
+        static void RemoveOwn(string file)
+        {
+            try { File.Delete(file); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+        static void RemoveEmpty(string folder)
+        {
+            try { if (Directory.Exists(folder) && !Directory.EnumerateFileSystemEntries(folder).Any()) Directory.Delete(folder); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
         const string UnlistedStem = "-files";
         // In the files given to Save: an app's art for file types outside BetterIcon's list, beside its app icon and formats.
         public static string UnlistedKey(string application) { return SharedFileArt + application; }
         static string UnlistedApp(string key) { return key != null && key.StartsWith(SharedFileArt, StringComparison.Ordinal) && Applications.Contains(key.Substring(SharedFileArt.Length)) ? key.Substring(SharedFileArt.Length) : null; }
+        // Whether a pack can have art under this key: an app's, a listed file type's, or an app's art for its other file types.
+        static bool IsItem(string key) { return Applications.Contains(key) || ProjectFormat.IsKey(key) || UnlistedApp(key) != null; }
+        // The name of an item's image in its folder, without its extension.
+        static string Stem(string key) { return key.StartsWith(SharedFileArt, StringComparison.Ordinal) ? key.Substring(SharedFileArt.Length) + UnlistedStem : key.TrimStart('.'); }
+        // Every item of a stored pack by its key, with its image's path below the revision's folder.
+        static Dictionary<string, string> Items(StoredPack pack)
+        {
+            var items = new Dictionary<string, string>();
+            foreach (var icons in new[] { pack.Icons, pack.MoreIcons }) foreach (var icon in icons ?? new Dictionary<string, string>()) items[icon.Key] = icon.Value;
+            foreach (var icon in pack.FileIcons ?? new Dictionary<string, string>()) items[icon.Key] = Path.Combine("FileTypes", icon.Value);
+            foreach (var icons in new[] { pack.UnlistedFileIcons, pack.MoreUnlistedFileIcons }) foreach (var icon in icons ?? new Dictionary<string, string>()) items[UnlistedKey(icon.Key)] = Path.Combine("FileTypes", icon.Value);
+            return items;
+        }
         // Whether FileTypes art for an app opts in to file types outside BetterIcon's list: the stem of its file name is the
         // app's name, then exactly one ASCII space, underscore, dot or hyphen, then "files". Letters match in any case, as the
         // shared helper's craftApp.files and the catalog's Test-UnlistedFileArtName match them (Go's case folding, which also
@@ -360,50 +686,84 @@ namespace BetterIcon.Tray
         {
             return !String.IsNullOrEmpty(stem) && ArtCraftApps.AllFiles(AppNames.Fold(stem), application);
         }
-        FileStream Lock()
+        // Held for each change of the list, and while unused artwork goes, which happens beside the user's work. So one waits for
+        // the other, for ten seconds at most.
+        FileStream Lock(int attempts = 200)
         {
             RegularPath(Root); Directory.CreateDirectory(Root);
             string path = Path.Combine(Root, "library.lock"); RegularPath(path);
-            return File.Open(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        }
-        void Write(PackLibraryState state)
-        {
-            string temporary = Path.Combine(Root, ".library-" + Guid.NewGuid().ToString("N") + ".tmp");
-            try {
-                File.WriteAllText(temporary, new JavaScriptSerializer().Serialize(state), new UTF8Encoding(false));
-                if (File.Exists(Manifest)) File.Replace(temporary, Manifest, null); else File.Move(temporary, Manifest);
+            for (int attempt = 0; ; attempt++) {
+                try { return File.Open(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+                catch (IOException) { if (attempt >= attempts) throw; }
+                Thread.Sleep(50);
             }
-            finally { if (File.Exists(temporary)) File.Delete(temporary); }
         }
+        // Whether each stored image is whole, by its stamp, as first looked at: every look at the list asks.
+        static readonly ConcurrentDictionary<string, bool> wholeImages = new ConcurrentDictionary<string, bool>();
+        static bool ImageIsWhole(string path)
+        {
+            // BetterIcon stored no link.
+            try { RegularPath(path); }
+            catch (IOException) { return false; }
+            catch (System.ComponentModel.Win32Exception) { return false; }
+            try {
+                string stamp = ThumbnailCache.Stamp(path);
+                return stamp != null && wholeImages.GetOrAdd(stamp, key => ArtworkFile.Problem(path) == null);
+            }
+            // Another program has it open: nothing is known to be wrong with it.
+            catch (IOException) { return File.Exists(path); }
+            catch (UnauthorizedAccessException) { return File.Exists(path); }
+        }
+        // An image that is missing or damaged costs only its own item, which the pack then names as left out.
         ThemeEntry Theme(StoredPack pack)
         {
-            string directory = Path.Combine(Root, pack.Id, pack.Revision);
-            ThemeIcon[] icons = pack.Icons.Concat((pack.MoreIcons ?? new Dictionary<string, string>()).Where(p => Applications.Contains(p.Key)))
-                .Select(p => new ThemeIcon { Application = p.Key, Path = Path.Combine(directory, p.Value) }).ToArray();
-            foreach (ThemeIcon icon in icons) { RegularPath(icon.Path); if (!File.Exists(icon.Path)) throw new IOException("Artwork is missing from " + pack.Name + "."); }
-            var documents = (pack.FileIcons ?? new Dictionary<string, string>()).ToDictionary(p => p.Key, p => Path.Combine(directory, "FileTypes", p.Value));
-            var unlisted = (pack.UnlistedFileIcons ?? new Dictionary<string, string>()).Concat((pack.MoreUnlistedFileIcons ?? new Dictionary<string, string>()).Where(p => Applications.Contains(p.Key)))
-                .ToDictionary(p => p.Key, p => Path.Combine(directory, "FileTypes", p.Value));
-            foreach (string path in documents.Values.Concat(unlisted.Values)) { RegularPath(path); if (!File.Exists(path)) throw new IOException("File artwork is missing from " + pack.Name + "."); }
+            List<LeftOutItem> leftOut = new List<LeftOutItem>();
+            Func<Dictionary<string, string>, string, string, Func<string, string>, Dictionary<string, string>> stored = (items, folder, kind, name) => {
+                var found = new Dictionary<string, string>();
+                foreach (var item in (items ?? found).Where(p => p.Key.StartsWith(".", StringComparison.Ordinal) || Applications.Contains(p.Key))) {
+                    string path = Path.Combine(Folder(pack), folder, item.Value);
+                    if (ImageIsWhole(path)) found[item.Key] = path;
+                    else leftOut.Add(new LeftOutItem { Item = name(item.Key), Reason = LostImage, Kind = kind });
+                }
+                return found;
+            };
+            Func<string, string> files = app => ArtCraftApps.Display(app) + " files";
+            ThemeIcon[] icons = stored(pack.Icons, "", "App", ArtCraftApps.Display).Concat(stored(pack.MoreIcons, "", "App", ArtCraftApps.Display))
+                .Select(p => new ThemeIcon { Application = p.Key, Path = p.Value }).ToArray();
+            var documents = stored(pack.FileIcons, "FileTypes", "File", key => key);
+            var unlisted = stored(pack.UnlistedFileIcons, "FileTypes", "File", files).Concat(stored(pack.MoreUnlistedFileIcons, "FileTypes", "File", files)).ToDictionary(p => p.Key, p => p.Value);
             return new ThemeEntry { Id = "User/" + pack.Id + "/" + pack.Revision, LibraryId = pack.Id, Managed = true, Name = pack.Name, Author = pack.Author, Pack = "Personal", IconCount = icons.Length, Icons = icons, FileIcons = documents,
-                UnlistedFileIcons = unlisted };
+                UnlistedFileIcons = unlisted, LeftOut = leftOut.ToArray() };
         }
         public ThemeEntry[] VisibleThemes(IEnumerable<ThemeEntry> bundled)
         {
-            PackLibraryState state = Read();
+            PackLibraryState state = Read(false);
+            UnusablePacks = state.Unusable.Values.SelectMany(records => records).Select(record => record as Dictionary<string, object> ?? new Dictionary<string, object>())
+                .Where(record => !record.ContainsKey("Removed") || !Object.Equals(record["Removed"], true))
+                .Select(record => record.ContainsKey("Name") && record["Name"] is string ? ((string)record["Name"]).Trim() : "").Select(name => name.Length > 64 ? name.Substring(0, 64) : name).ToArray();
             return bundled.Where(t => !state.HiddenBundled.Contains(t.Id)).Concat(state.AllPacks().Where(p => !p.Removed).Select(Theme)).ToArray();
         }
-        public ThemeEntry Save(string name, IDictionary<string, string> files, string editId, string author = null)
+        // lost: the items of the edited pack whose image is missing or damaged and that the user did not take out of it. They stay
+        // in the pack until they get another image. Null for all that the library itself finds.
+        public ThemeEntry Save(string name, IDictionary<string, string> files, string editId, string author = null, IEnumerable<string> lost = null)
         {
             Dictionary<string, byte[]> images = new Dictionary<string, byte[]>();
             Dictionary<string, string> extensions = new Dictionary<string, string>();
+            HashSet<string> looked = new HashSet<string>(), worn = new HashSet<string>(lost ?? new string[0]);
             foreach (var entry in files) {
-                if (!Applications.Contains(entry.Key) && !ProjectFormat.IsKey(entry.Key) && UnlistedApp(entry.Key) == null) throw new ArgumentException("Unsupported icon target: " + entry.Key);
+                if (!IsItem(entry.Key)) throw new ArgumentException("Unsupported icon target: " + entry.Key);
+                string extension = Path.GetExtension(entry.Value).ToLowerInvariant();
+                // An image of the pack's own that was lost since the pack was listed costs only its own item, as the others do.
+                bool own = editId != null && entry.Value.StartsWith(Path.Combine(Root, editId) + "\\", StringComparison.OrdinalIgnoreCase) && Path.GetFileNameWithoutExtension(entry.Value) == Stem(entry.Key);
+                if (own && !ImageIsWhole(entry.Value)) { worn.Add(entry.Key); continue; }
                 RegularPath(entry.Value);
                 if (new FileInfo(entry.Value).Length > MaxImageBytes) throw new IOException("Each icon must be smaller than 16 MB.");
-                images.Add(entry.Key, File.ReadAllBytes(entry.Value)); extensions.Add(entry.Key, Path.GetExtension(entry.Value).ToLowerInvariant());
+                byte[] bytes = File.ReadAllBytes(entry.Value);
+                if (own && ImageProblem(bytes, extension) != null) { worn.Add(entry.Key); continue; }
+                images.Add(entry.Key, bytes); extensions.Add(entry.Key, extension);
+                if (own) looked.Add(entry.Key);
             }
-            return SaveBytes(name, images, extensions, editId, author);
+            return SaveBytes(name, images, extensions, editId, author, looked, (item, image) => worn.Contains(item) || (lost == null && !ImageIsWhole(image)));
         }
         static string Label(string value, string field, bool required)
         {
@@ -417,75 +777,112 @@ namespace BetterIcon.Tray
             Dictionary<string, string> files = basis == null || basis.IsDefault ? new Dictionary<string, string>() : basis.Icons.ToDictionary(icon => icon.Application, icon => String.IsNullOrEmpty(icon.PreviewPath) ? icon.Path : icon.PreviewPath);
             if (basis != null) foreach (var file in ProjectFormat.Artwork(basis).Expanded()) files.Add(file.Key, file.Value);
             // The art for file types outside BetterIcon's list stays: a personal pack's item, or a pack's opted-in art.
-            if (basis != null) foreach (var file in ProjectFormat.Artwork(basis).Unlisted) files[UnlistedKey(file.Key)] = file.Value;
+            if (basis != null) foreach (var file in ProjectFormat.Artwork(basis).Unlisted.Where(file => file.Value != null)) files[UnlistedKey(file.Key)] = file.Value;
             files[application] = path;
-            if (basis != null && basis.Managed) return Save(basis.Name, files, basis.LibraryId, basis.Author);
-            string stem = basis == null || basis.IsDefault ? "My icon pack" : basis.Name + " custom";
-            string name = stem.Substring(0, Math.Min(64, stem.Length));
-            HashSet<string> names = new HashSet<string>(Read().AllPacks().Where(pack => !pack.Removed).Select(pack => pack.Name), StringComparer.OrdinalIgnoreCase);
-            for (int number = 2; names.Contains(name); number++) {
-                string suffix = " (" + number + ")";
-                name = stem.Substring(0, Math.Min(64 - suffix.Length, stem.Length)) + suffix;
-            }
-            return Save(name, files, null, basis == null ? null : basis.Author);
+            if (basis != null && basis.Managed) return Save(basis.Name, files, basis.LibraryId, basis.Author, basis.Lost);
+            return Save(FreeName(CopyName(basis), Read(false)), files, null, basis == null ? null : basis.Author);
         }
-        ThemeEntry SaveBytes(string name, Dictionary<string, byte[]> images, Dictionary<string, string> extensions, string editId, string author)
+        // The name on offer for a personal copy of a pack.
+        public static string CopyName(ThemeEntry basis)
+        {
+            string name = basis == null || basis.IsDefault ? "My icon pack" : basis.PackTitle + " custom";
+            return name.Substring(0, Math.Min(64, name.Length));
+        }
+        // looked: the items whose image was found to be one BetterIcon can draw. isLost: whether the edited pack has lost an item
+        // that gets no image here, by its key and the path of its image.
+        ThemeEntry SaveBytes(string name, Dictionary<string, byte[]> images, Dictionary<string, string> extensions, string editId, string author, ICollection<string> looked, Func<string, string, bool> isLost)
         {
             name = Label(name, "Pack name", true);
             author = Label(author, "Author", false);
-            // Art for other file types alone is no pack: earlier versions read a pack by its app icons and listed formats.
-            if (!images.Keys.Any(key => UnlistedApp(key) == null)) throw new ArgumentException("Choose artwork for at least one app or file type.");
             // WebP artwork is kept as PNG, which every part of the app, earlier versions and the other platforms read.
             // Windows' own decoder converts it, or BetterIcon's libwebp where Windows has none.
             foreach (string key in extensions.Where(e => e.Value == ".webp").Select(e => e.Key).ToArray()) {
                 if (images[key].Length == 0 || images[key].Length > MaxImageBytes) throw new IOException("Each icon must be between 1 byte and 16 MB.");
-                images[key] = ConvertWebP(images[key]); extensions[key] = ".png";
+                // With several icons the message says which one it means.
+                try { images[key] = ConvertWebP(images[key]); }
+                catch (IOException error) { if (images.Count == 1) throw; throw new IOException(ItemName(key) + ": " + error.Message, error); }
+                extensions[key] = ".png";
             }
             if (images.Values.Sum(b => (long)b.Length) > MaxPackBytes - MaxMetadataBytes) throw new IOException("A pack must be smaller than 128 MB to share as a ZIP.");
-            foreach (var image in images) ValidateImage(image.Value, extensions[image.Key]);
+            foreach (var image in images) if (!looked.Contains(image.Key)) CheckImage(image.Key, image.Value, extensions[image.Key]);
             using (Lock()) {
-                PackLibraryState state = Read();
+                PackLibraryState state = Read(true);
                 StoredPack old = editId == null ? null : state.AllPacks().SingleOrDefault(p => p.Id == editId && !p.Removed);
                 if (editId != null && old == null) throw new IOException("This pack was removed. Create a new pack instead.");
                 if (state.AllPacks().Any(p => !p.Removed && p.Id != editId && p.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) throw new ArgumentException("A personal pack already has that name.");
+                // What the pack has lost stays in it, with what is left of the file. So does art for an app that no list names now, as
+                // while ArtCraft Launcher's catalog is away: the editor can't show it.
+                Dictionary<string, string> kept = old == null ? new Dictionary<string, string>() : Items(old)
+                    .Where(item => !images.ContainsKey(item.Key) && (!IsItem(item.Key) || isLost(item.Key, Path.Combine(Folder(old), item.Value)))).ToDictionary(item => item.Key, item => item.Value);
+                // Art for other file types alone is no pack: earlier versions read a pack by its app icons and listed formats.
+                if (!images.Keys.Concat(kept.Keys.Where(IsItem)).Any(key => UnlistedApp(key) == null)) throw new ArgumentException("Choose artwork for at least one app or file type.");
                 StoredPack pack = new StoredPack { Id = old == null ? Guid.NewGuid().ToString("N") : old.Id, Revision = Guid.NewGuid().ToString("N"), Name = name, Author = author, Icons = new Dictionary<string, string>() };
-                string folder = Path.Combine(Root, pack.Id, pack.Revision); RegularPath(folder); Directory.CreateDirectory(folder);
+                string folder = Folder(pack); RegularPath(folder);
                 pack.FileIcons = new Dictionary<string, string>();
-                foreach (var image in images) {
-                    string unlisted = UnlistedApp(image.Key);
-                    bool project = unlisted != null || ProjectFormat.IsKey(image.Key);
-                    string directory = project ? Path.Combine(folder, "FileTypes") : folder;
-                    string file = (unlisted != null ? unlisted + UnlistedStem : project ? image.Key.Substring(1) : image.Key) + extensions[image.Key];
-                    Directory.CreateDirectory(directory);
-                    File.WriteAllBytes(Path.Combine(directory, file), image.Value);
-                    // Art for an app that BetterIcon 1.31.0 does not know goes where that version does not look.
-                    bool legacy = ArtCraftApps.Legacy.Contains(unlisted ?? image.Key);
-                    if (unlisted != null && legacy) {
-                        if (pack.UnlistedFileIcons == null) pack.UnlistedFileIcons = new Dictionary<string, string>();
-                        pack.UnlistedFileIcons.Add(unlisted, file);
+                bool saved = false;
+                try {
+                    Directory.CreateDirectory(folder);
+                    // Empty until every image is there: when this save is cut off, a list that is made again takes an earlier revision.
+                    File.WriteAllText(Path.Combine(folder, MetadataFile), "");
+                    foreach (var image in images) {
+                        string directory = Applications.Contains(image.Key) ? folder : Path.Combine(folder, "FileTypes"), file = Stem(image.Key) + extensions[image.Key];
+                        Directory.CreateDirectory(directory);
+                        WriteImage(Path.Combine(directory, file), image.Value);
+                        Assign(pack, image.Key, file);
                     }
-                    else if (unlisted != null) {
-                        if (pack.MoreUnlistedFileIcons == null) pack.MoreUnlistedFileIcons = new Dictionary<string, string>();
-                        pack.MoreUnlistedFileIcons.Add(unlisted, file);
+                    foreach (var item in kept) {
+                        string left = Path.Combine(Folder(old), item.Value), copy = Path.Combine(folder, item.Value);
+                        try {
+                            RegularPath(left);
+                            // Written anew, not copied: the times of a revision's images tell which one came last.
+                            if (File.Exists(left)) { byte[] bytes = File.ReadAllBytes(left); Directory.CreateDirectory(Path.GetDirectoryName(copy)); WriteImage(copy, bytes); }
+                        }
+                        catch (IOException error) {
+                            // An image that is whole must not get lost here. What is left of another one can.
+                            if (!IsItem(item.Key) && ImageIsWhole(left)) throw;
+                            System.Diagnostics.Trace.WriteLine("BetterIcon pack image: " + error.Message);
+                        }
+                        Assign(pack, item.Key, Path.GetFileName(item.Value));
                     }
-                    else if (project) pack.FileIcons.Add(image.Key, file);
-                    else if (legacy) pack.Icons.Add(image.Key, file);
-                    else {
-                        if (pack.MoreIcons == null) pack.MoreIcons = new Dictionary<string, string>();
-                        pack.MoreIcons.Add(image.Key, file);
-                    }
+                    Describe(pack);
+                    if (old != null) { state.Packs.Remove(old); state.FileOnlyPacks.Remove(old); state.MorePacks.Remove(old); }
+                    Add(state, pack);
+                    SavedFile.Write(Manifest, state.Json()); saved = true;
                 }
-                if (old != null) { state.Packs.Remove(old); state.FileOnlyPacks.Remove(old); state.MorePacks.Remove(old); }
-                // Each list is one that the versions that read it can read: a pack with art only for apps 1.31.0 does not
-                // know stays out of the two lists it reads.
-                (pack.Icons.Count > 0 ? state.Packs : pack.FileIcons.Count > 0 ? state.FileOnlyPacks : state.MorePacks).Add(pack);
-                Write(state); return Theme(pack);
+                // No pack has this folder, which was made a moment ago.
+                finally {
+                    if (!saved) try { if (Directory.Exists(folder)) Directory.Delete(folder, true); RemoveEmpty(Path.GetDirectoryName(folder)); }
+                        catch (IOException) { }
+                        catch (UnauthorizedAccessException) { }
+                }
+                return Theme(pack);
             }
+        }
+        // On the disk before the list names it: the clean-up after the save deletes the images that this one replaces.
+        static void WriteImage(string path, byte[] bytes)
+        {
+            using (FileStream file = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None)) { file.Write(bytes, 0, bytes.Length); file.Flush(true); }
+        }
+        // An image BetterIcon can draw, or an error that says what is wrong with it in plain words.
+        static void CheckImage(string key, byte[] bytes, string extension)
+        {
+            string cause = ImageProblem(bytes, extension);
+            if (cause != null) throw new IOException(ItemName(key) + ": " + cause);
+        }
+        static string ImageProblem(byte[] bytes, string extension)
+        {
+            try { ValidateImage(bytes, extension); return null; }
+            catch (IOException error) { return error.Message; }
+            // Windows' own words for an image it can't decode name no cause a person could use.
+            catch (Exception error) { System.Diagnostics.Trace.WriteLine("BetterIcon artwork: " + error.Message); return ArtworkFile.Damaged(extension); }
         }
         static void ValidateImage(byte[] bytes, string extension)
         {
             if (bytes.Length == 0 || bytes.Length > MaxImageBytes) throw new IOException("Each icon must be between 1 byte and 16 MB.");
             using (MemoryStream stream = new MemoryStream(bytes, false)) {
+                // Windows draws the upper part of an image that was cut short.
+                if (extension != ".png" && ImageTypes.Contains(extension) && !ArtworkFile.Whole(stream, extension)) throw new IOException(ArtworkFile.Fault(stream, extension));
+                stream.Position = 0;
                 if (extension == ".svg") { using (Bitmap bitmap = SvgArtwork.Render(bytes, 256)) { } }
                 else if (extension == ".ico") { using (Icon icon = new Icon(stream)) using (Bitmap bitmap = icon.ToBitmap()) { if (bitmap.Width > 4096 || bitmap.Height > 4096) throw new IOException("Icon dimensions exceed 4096 pixels."); } }
                 else if (extension == ".png") {
@@ -494,6 +891,8 @@ namespace BetterIcon.Tray
                     long width = 0, height = 0;
                     for (int i = 0; i < 4; i++) { width = width * 256 + bytes[16 + i]; height = height * 256 + bytes[20 + i]; }
                     if (width < 1 || height < 1 || width > 4096 || height > 4096) throw new IOException("PNG dimensions must be between 1 and 4096 pixels.");
+                    if (!ArtworkFile.Whole(stream, extension)) throw new IOException(ArtworkFile.Damaged(extension));
+                    stream.Position = 0;
                     using (Image image = Image.FromStream(stream, false, true)) using (Bitmap bitmap = new Bitmap(image)) { }
                 }
                 else throw new IOException("Choose SVG, PNG, ICO or WebP artwork.");
@@ -513,11 +912,12 @@ namespace BetterIcon.Tray
             return named;
         }
         const string SharedFileArt = "*";
-        // A personal pack stores one image per format, so each can later be replaced on its own.
-        static void ExpandSharedFileArt(Dictionary<string, byte[]> images, Dictionary<string, string> extensions)
+        // A personal pack stores one image per format, so each can later be replaced on its own. The formats the pack's
+        // maker cleared stay without one.
+        static void ExpandSharedFileArt(Dictionary<string, byte[]> images, Dictionary<string, string> extensions, string[] cleared)
         {
             foreach (string shared in images.Keys.Where(key => key.StartsWith(SharedFileArt)).ToArray()) {
-                foreach (ProjectFormat format in ProjectFormat.All.Where(f => f.Fallback == null && f.Application == shared.Substring(SharedFileArt.Length)))
+                foreach (ProjectFormat format in ProjectFormat.All.Where(f => f.Fallback == null && f.Application == shared.Substring(SharedFileArt.Length) && !cleared.Contains(f.Key)))
                     if (!images.ContainsKey(format.Key)) { images[format.Key] = images[shared]; extensions[format.Key] = extensions[shared]; }
                 images.Remove(shared); extensions.Remove(shared);
             }
@@ -548,16 +948,22 @@ namespace BetterIcon.Tray
             public long Remaining = MaxPackBytes;
             public string Exceeded;
         }
-        static string ItemName(string key) { return key.StartsWith(SharedFileArt) ? key.Substring(SharedFileArt.Length) + " files" : key; }
+        static string ItemName(string key) { return key.StartsWith(SharedFileArt) ? ArtCraftApps.Display(key.Substring(SharedFileArt.Length)) + " files" : ArtCraftApps.Display(key); }
         // A single chosen WebP: the cause alone, with a hint for animation.
         static byte[] ConvertWebP(byte[] bytes)
         {
-            try { return WebpArtwork.ToPng(bytes); }
+            try { return PngOf(bytes); }
             catch (IOException error) { throw new IOException(error.Message + (error.Message == WebpArtwork.Animated ? WebpArtwork.StillImage : ""), error); }
         }
-        // For each item, its formats in precedence order: SVG, ICO, WebP, PNG. The first one is used, as before, and two
-        // files of it leave the item ambiguous. A WebP that can't be read gives way to the next format and is otherwise
-        // stored as PNG; SVG, ICO and PNG are checked when the pack is saved, as before. When an item is ambiguous, or
+        // The PNG a WebP is kept as, which takes more room than the WebP did. One past the limit could be neither edited nor exported.
+        static byte[] PngOf(byte[] webp)
+        {
+            byte[] png = WebpArtwork.ToPng(webp);
+            if (png.Length > MaxImageBytes) throw new IOException("BetterIcon keeps WebP artwork as PNG, and this image is then larger than 16 MB. Use a smaller one.");
+            return png;
+        }
+        // For each item, its formats in precedence order: SVG, ICO, WebP, PNG. The first one that can be drawn is used, WebP
+        // stored as PNG, and two files of a format that is reached leave the item ambiguous. When an item is ambiguous, or
         // nothing is left of it, the import stops with the first such item by name and the library is unchanged.
         static void ChooseImages(Dictionary<string, Dictionary<string, Func<byte[]>>> candidates, HashSet<string> duplicates, Dictionary<string, byte[]> images, Dictionary<string, string> extensions)
         {
@@ -570,15 +976,21 @@ namespace BetterIcon.Tray
                     if (duplicates.Contains(item.Key + "|" + candidate.Key)) { ambiguous.Add(item.Key); chosen = true; break; }
                     // A file that can't be read, or that goes past a size limit, stops the import whatever its format.
                     byte[] bytes = candidate.Value();
-                    if (candidate.Key != ".webp") { images[item.Key] = bytes; extensions[item.Key] = candidate.Key; chosen = true; break; }
-                    try { images[item.Key] = WebpArtwork.ToPng(bytes); extensions[item.Key] = ".png"; chosen = true; break; }
-                    catch (IOException error) { if (cause == null) cause = error.Message; }
+                    string problem = null;
+                    if (candidate.Key == ".webp") {
+                        try { images[item.Key] = PngOf(bytes); }
+                        catch (IOException error) { problem = error.Message; }
+                    }
+                    else if ((problem = ImageProblem(bytes, candidate.Key)) == null) images[item.Key] = bytes;
+                    if (problem == null) { extensions[item.Key] = candidate.Key == ".webp" ? ".png" : candidate.Key; chosen = true; break; }
+                    if (cause == null) cause = problem;
                 }
                 if (!chosen) unusable[ItemName(item.Key)] = cause + (cause == WebpArtwork.Animated ? WebpArtwork.StillImage : "");
             }
-            if (ambiguous.Count != 0) throw new IOException("Several icons match " + ambiguous.Select(app => app.TrimStart('*')).OrderBy(app => app).First() + ". Import one theme at a time.");
+            if (ambiguous.Count != 0) throw new IOException("Several icons match " + ambiguous.Select(app => ArtCraftApps.Display(app.TrimStart('*'))).OrderBy(app => app).First() + ". Import one theme at a time.");
             if (unusable.Count != 0) throw new IOException(unusable.First().Key + ": " + unusable.First().Value);
         }
+        const string DamagedZip = "The ZIP can't be read. It is damaged, has a password, is packed in a way BetterIcon can't read, or is not a ZIP file. Get a new copy, or make it again as a normal ZIP without a password.", UnsafeZip = "The ZIP contains an unsafe path or link.";
         public ThemeEntry Import(string source)
         {
             RegularPath(source);
@@ -615,25 +1027,36 @@ namespace BetterIcon.Tray
                 name = Path.GetFileNameWithoutExtension(source);
                 const string tooLarge = "Import a single theme ZIP smaller than 128 MB when expanded.";
                 ImportBudget budget = new ImportBudget { Exceeded = tooLarge };
-                using (ZipArchive zip = ZipFile.OpenRead(source)) {
-                    // The sizes the entries claim, then, as each is read, the bytes it actually inflates to.
-                    if (zip.Entries.Count > 1024 || zip.Entries.Sum(e => e.Length) > MaxPackBytes) throw new IOException(tooLarge);
-                    foreach (ZipArchiveEntry entry in zip.Entries) {
-                        string path = entry.FullName.Replace('\\', '/');
-                        if (path.StartsWith("/") || path.Contains(":") || path.Split('/').Any(p => p == ".." || p == ".") || ((entry.ExternalAttributes >> 16) & 0xf000) == 0xa000) throw new IOException("The ZIP contains an unsafe path or link.");
-                        if (Path.GetFileName(path).Equals(MetadataFile, StringComparison.OrdinalIgnoreCase)) {
-                            if (metadata != null) throw new IOException("Several pack descriptions found. Import one theme at a time.");
-                            using (Stream input = entry.Open()) metadata = ReadMetadata(ReadLimited(input, MaxMetadataBytes));
-                            continue;
+                try {
+                    using (ZipArchive zip = ZipFile.OpenRead(source)) {
+                        // A name that Windows can't have already ends the reading of the list.
+                        try { if (zip.Entries.Count > 1024) throw new IOException(tooLarge); }
+                        catch (ArgumentException error) { throw new IOException(UnsafeZip, error); }
+                        // The sizes the entries claim, then, as each is read, the bytes it actually inflates to.
+                        if (zip.Entries.Sum(e => e.Length) > MaxPackBytes) throw new IOException(tooLarge);
+                        foreach (ZipArchiveEntry entry in zip.Entries) {
+                            string path = entry.FullName.Replace('\\', '/');
+                            if (path.Length == 0 || path.StartsWith("/") || path.Contains(":") || path.Split('/').Any(p => p == ".." || p == ".") || ((entry.ExternalAttributes >> 16) & 0xf000) == 0xa000) throw new IOException(UnsafeZip);
+                            if (Path.GetFileName(path).Equals(MetadataFile, StringComparison.OrdinalIgnoreCase)) {
+                                if (metadata != null) throw new IOException("Several pack descriptions found. Import one theme at a time.");
+                                using (Stream input = entry.Open()) metadata = ReadMetadata(ReadLimited(input, MaxMetadataBytes));
+                                continue;
+                            }
+                            ZipArchiveEntry captured = entry;
+                            AddImage(candidates, duplicates, named, path, delegate {
+                                if (captured.Length > MaxImageBytes) throw new IOException("An icon exceeds 16 MB.");
+                                using (Stream input = captured.Open()) return ReadLimited(input, MaxImageBytes, budget);
+                            });
                         }
-                        ZipArchiveEntry captured = entry;
-                        AddImage(candidates, duplicates, named, path, delegate {
-                            if (captured.Length > MaxImageBytes) throw new IOException("An icon exceeds 16 MB.");
-                            using (Stream input = captured.Open()) return ReadLimited(input, MaxImageBytes, budget);
-                        });
+                        // The archive stays open while the chosen candidates are read.
+                        ChooseImages(candidates, duplicates, images, extensions);
                     }
-                    // The archive stays open while the chosen candidates are read.
-                    ChooseImages(candidates, duplicates, images, extensions);
+                }
+                catch (InvalidDataException error) { throw new IOException(DamagedZip, error); }
+                catch (IOException error) {
+                    // .NET's reader has other names for some damage, and words of its own.
+                    if (!(error is EndOfStreamException) && (error.TargetSite == null || error.TargetSite.Module != typeof(ZipArchive).Module)) throw;
+                    throw new IOException(DamagedZip, error);
                 }
             }
             // App art in FileTypes named <App>-files in every candidate is also kept as an item of its own: that app's art for
@@ -641,10 +1064,10 @@ namespace BetterIcon.Tray
             var items = images.Where(image => { bool all; return image.Key.StartsWith(SharedFileArt, StringComparison.Ordinal) && named.TryGetValue(image.Key, out all) && all; })
                 .ToDictionary(image => image.Key, image => image.Value);
             var itemExtensions = items.Keys.ToDictionary(key => key, key => extensions[key]);
-            ExpandSharedFileArt(images, extensions);
+            ExpandSharedFileArt(images, extensions, metadata == null ? new string[0] : metadata.ClearedFileTypes);
             if (images.Count == 0) throw new IOException("No matching icons found. Use app names, or put file type artwork in FileTypes, such as FileTypes/pdf.png.");
             foreach (var item in items) { images[item.Key] = item.Value; extensions[item.Key] = itemExtensions[item.Key]; }
-            return SaveBytes(metadata == null ? name : metadata.Name, images, extensions, null, metadata == null ? "" : metadata.Author);
+            return SaveBytes(metadata == null ? name : metadata.Name, images, extensions, null, metadata == null ? "" : metadata.Author, images.Keys, null);
         }
         static byte[] ReadLimited(Stream input, int limit) { return ReadLimited(input, limit, null); }
         // At most limit bytes from one file, and no more in all than the import's budget allows.
@@ -663,12 +1086,30 @@ namespace BetterIcon.Tray
                 return output.ToArray();
             }
         }
+        // Somebody else may have written it: each value is used only when it has the type it must have.
         static SharedPackMetadata ReadMetadata(byte[] bytes)
         {
-            SharedPackMetadata metadata = new JavaScriptSerializer().Deserialize<SharedPackMetadata>(Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF'));
-            if (metadata == null || metadata.Format != "BetterIcon.IconPack" || metadata.Version != 1) throw new IOException("Unrecognized icon pack description.");
-            metadata.Name = Label(metadata.Name, "Pack name", true); metadata.Author = Label(metadata.Author, "Author", false);
-            return metadata;
+            Dictionary<string, object> file = null;
+            try {
+                var read = new JavaScriptSerializer().DeserializeObject(Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF')) as Dictionary<string, object>;
+                if (read != null) file = new Dictionary<string, object>(read, StringComparer.OrdinalIgnoreCase);
+            }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            object format = null, version = null, name = null, author = null, cleared = null;
+            if (file != null) { file.TryGetValue("Format", out format); file.TryGetValue("Version", out version); file.TryGetValue("Name", out name); file.TryGetValue("Author", out author); file.TryGetValue("ClearedFileTypes", out cleared); }
+            if (file == null || !(name is string) || (author != null && !(author is string))) throw new IOException("The pack's description, " + MetadataFile + ", is damaged. Get a new copy of the pack.");
+            if (!Object.Equals(format, "BetterIcon.IconPack") || !Object.Equals(version, 1)) throw new IOException("Unrecognized icon pack description.");
+            object[] types = cleared as object[];
+            return new SharedPackMetadata { Name = Label((string)name, "Pack name", true), Author = Label((string)author, "Author", false),
+                ClearedFileTypes = types == null || !types.All(type => type is string) ? new string[0] : types.Cast<string>().Where(ProjectFormat.IsKey).ToArray() };
+        }
+        // Only portable display metadata, never local paths, IDs or preferences. cleared: null or the file types to name.
+        static string DescriptionText(string name, string author, string[] cleared)
+        {
+            var file = new Dictionary<string, object> { { "Format", "BetterIcon.IconPack" }, { "Version", 1 }, { "Name", name }, { "Author", author ?? "" } };
+            if (cleared != null && cleared.Length > 0) file["ClearedFileTypes"] = cleared;
+            return new JavaScriptSerializer().Serialize(file);
         }
         public void Export(ThemeEntry selected, string destination, bool overwrite = false)
         {
@@ -678,23 +1119,22 @@ namespace BetterIcon.Tray
             if (File.Exists(destination) && !overwrite) throw new IOException("The ZIP already exists. Choose a new filename.");
             ThemeEntry theme;
             using (Lock()) {
-                StoredPack pack = Read().AllPacks().SingleOrDefault(p => p.Id == selected.LibraryId && !p.Removed);
+                StoredPack pack = Read(true).AllPacks().SingleOrDefault(p => p.Id == selected.LibraryId && !p.Removed);
                 if (pack == null || selected.Id != "User/" + pack.Id + "/" + pack.Revision) throw new IOException("This pack changed. Select it again before exporting.");
                 theme = Theme(pack);
             }
+            // A ZIP without one of the pack's icons would look like the whole pack.
+            if (theme.LeftOut.Length > 0) throw new IOException(theme.LeftOut[0].Item + ": " + theme.LeftOut[0].Reason);
             Dictionary<string, byte[]> files = new Dictionary<string, byte[]>();
-            foreach (ThemeIcon icon in theme.Icons) {
-                byte[] bytes; using (Stream input = File.OpenRead(icon.Path)) bytes = ReadLimited(input, MaxImageBytes);
-                ValidateImage(bytes, Path.GetExtension(icon.Path)); files.Add(Path.GetFileName(icon.Path), bytes);
-            }
             // An app's art for other file types travels as FileTypes/<App>-files.<ext>, so a reimport keeps it too.
-            foreach (var icon in theme.FileIcons.Concat(theme.UnlistedFileIcons ?? new Dictionary<string, string>())) {
+            foreach (var icon in theme.Icons.ToDictionary(icon => icon.Application, icon => icon.Path).Concat(theme.FileIcons).Concat(theme.UnlistedFileIcons.ToDictionary(icon => SharedFileArt + icon.Key, icon => icon.Value))) {
                 byte[] bytes; using (Stream input = File.OpenRead(icon.Value)) bytes = ReadLimited(input, MaxImageBytes);
-                ValidateImage(bytes, Path.GetExtension(icon.Value)); files.Add("FileTypes/" + Path.GetFileName(icon.Value), bytes);
+                if (ImageProblem(bytes, Path.GetExtension(icon.Value)) != null) throw new IOException(ItemName(icon.Key) + ": " + LostImage);
+                files.Add((Applications.Contains(icon.Key) ? "" : "FileTypes/") + Path.GetFileName(icon.Value), bytes);
             }
-            // Share only portable display metadata and app artwork, never local paths, IDs or preferences.
-            SharedPackMetadata metadata = new SharedPackMetadata { Format = "BetterIcon.IconPack", Version = 1, Name = Label(theme.Name, "Pack name", true), Author = Label(theme.Author, "Author", false) };
-            files.Add(MetadataFile, Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(metadata)));
+            // An import gives the listed file types of an app the app's art for all of its files, so it is told which have none here.
+            string[] cleared = ProjectFormat.All.Where(format => format.Fallback == null && theme.UnlistedFileIcons.ContainsKey(format.Application) && !theme.FileIcons.ContainsKey(format.Key)).Select(format => format.Key).ToArray();
+            files.Add(MetadataFile, Encoding.UTF8.GetBytes(DescriptionText(Label(theme.Name, "Pack name", true), Label(theme.Author, "Author", false), cleared)));
             if (files.Values.Sum(b => (long)b.Length) > MaxPackBytes) throw new IOException("A shared pack must be smaller than 128 MB.");
             string temporary = Path.Combine(Path.GetDirectoryName(destination), ".bettericon-export-" + Guid.NewGuid().ToString("N") + ".tmp");
             try {
@@ -709,13 +1149,15 @@ namespace BetterIcon.Tray
         public void Remove(ThemeEntry theme)
         {
             using (Lock()) {
-                PackLibraryState state = Read();
-                if (theme.Managed) { StoredPack pack = state.AllPacks().SingleOrDefault(p => p.Id == theme.LibraryId); if (pack == null) throw new IOException("Pack not found."); pack.Removed = true; }
+                PackLibraryState state = Read(true);
+                StoredPack pack = null;
+                if (theme.Managed) { pack = state.AllPacks().SingleOrDefault(p => p.Id == theme.LibraryId); if (pack == null) throw new IOException("Pack not found."); pack.Removed = true; }
                 else if (!state.HiddenBundled.Contains(theme.Id)) state.HiddenBundled.Add(theme.Id);
-                // Retain immutable artwork so existing previews and applied icons remain valid.
-                Write(state);
+                // The artwork stays while a preview or the last Apply may still need it (RemoveUnused).
+                SavedFile.Write(Manifest, state.Json());
+                TellFolders(state, true);
             }
         }
-        public void RestoreBundled() { using (Lock()) { PackLibraryState state = Read(); state.HiddenBundled.Clear(); Write(state); } }
+        public void RestoreBundled() { using (Lock()) { PackLibraryState state = Read(true); state.HiddenBundled.Clear(); SavedFile.Write(Manifest, state.Json()); } }
     }
 }

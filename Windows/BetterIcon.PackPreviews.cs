@@ -304,17 +304,22 @@ namespace BetterIcon.Tray
             var paths = fileList ? new string[0] : (theme.Icons ?? new ThemeIcon[0])
                 .OrderBy(icon => !AppOrder.Leads(icon.Application))
                 .ThenBy(icon => icon.Application, StringComparer.OrdinalIgnoreCase)
-                .Select(icon => String.IsNullOrEmpty(icon.PreviewPath) ? icon.Path : icon.PreviewPath).Take(3).ToArray();
-            if (paths.Length == 0) paths = ProjectFormat.Artwork(theme).Tiles().Select(tile => tile.Path).Take(3).ToArray();
-            if (paths.Length == 0) return null;
-            var result = new Bitmap(paths.Length * (Cell + Gap) - Gap, Cell);
+                .Select(icon => String.IsNullOrEmpty(icon.PreviewPath) ? icon.Path : icon.PreviewPath).ToArray();
+            if (paths.Length == 0) paths = ProjectFormat.Artwork(theme).Tiles().Select(tile => tile.Path).ToArray();
+            // The first three that can be drawn.
+            var icons = new List<Bitmap>();
             try {
-                using (Graphics g = Graphics.FromImage(result)) for (int i = 0; i < paths.Length; i++) {
+                foreach (string path in paths) {
+                    if (icons.Count == 3) break;
                     token.ThrowIfCancellationRequested();
-                    using (var icon = LauncherForm.Thumbnail(paths[i], SystemIcons.Application, Cell)) g.DrawImageUnscaled(icon, i * (Cell + Gap), 0);
+                    Bitmap icon = LauncherForm.TryThumbnail(path, Cell, 0);
+                    if (icon != null) icons.Add(icon);
                 }
+                if (icons.Count == 0) return null;
+                var result = new Bitmap(icons.Count * (Cell + Gap) - Gap, Cell);
+                using (Graphics g = Graphics.FromImage(result)) for (int i = 0; i < icons.Count; i++) g.DrawImageUnscaled(icons[i], i * (Cell + Gap), 0);
                 return result;
-            } catch { result.Dispose(); throw; }
+            } finally { foreach (Bitmap icon in icons) icon.Dispose(); }
         }
     }
 

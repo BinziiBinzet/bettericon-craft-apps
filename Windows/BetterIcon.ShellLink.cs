@@ -2,6 +2,8 @@
 // Change only the icon of an existing link; never reconstruct its launch data.
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using System.Text;
@@ -205,6 +207,171 @@ namespace BetterIcon.Windows
         {
             // SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSH. Never kill Explorer.
             SHChangeNotify(0x2000, 0x2005, path, IntPtr.Zero);
+        }
+    }
+
+    // Whether Windows can draw the image file of an icon pack in full, as far as its first and last bytes tell without
+    // decoding it. It also draws what there is of an image that was cut short, so drawing one does not notice. The tray and
+    // the module both ask.
+    public static class ArtworkFile
+    {
+        const string DamagedEnd = " file is damaged or incomplete.";
+        static readonly byte[] PngHead = { 137, 80, 78, 71, 13, 10, 26, 10 }, PngEnd = { 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130 };
+
+        // path: a file, or only its extension.
+        public static string Damaged(string path)
+        {
+            string type = Path.GetExtension(path).TrimStart('.').ToUpperInvariant();
+            return "The " + (type == "WEBP" ? "WebP" : type) + DamagedEnd;
+        }
+        // Whether a reason for leaving an item out is that its file is damaged, which a new copy of the file repairs.
+        public static bool IsDamage(string reason) { return reason != null && reason.EndsWith(DamagedEnd, StringComparison.Ordinal); }
+        // Why the file can't be drawn as it should, or null when nothing is known to be wrong with it.
+        public static string Problem(string path)
+        {
+            using (FileStream file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                return Whole(file, Path.GetExtension(path)) ? null : Fault(file, path);
+        }
+        // What to call a file that isn't whole. One that is named .ico but holds another kind of image is not damaged, and a new
+        // copy of it would be the same.
+        public static string Fault(Stream file, string path)
+        {
+            byte[] head = Bytes(file, 0, 8);
+            bool other = Path.GetExtension(path).Equals(".ico", StringComparison.OrdinalIgnoreCase) &&
+                (Same(head, PngHead) || Same(head, new byte[] { 255, 216, 255 }) || Same(head, new byte[] { 71, 73, 70, 56 }) || Same(head, new byte[] { 66, 77 }));
+            return other ? "The file is named .ico but is not an icon file." : Damaged(path);
+        }
+        public static bool Whole(Stream file, string extension)
+        {
+            switch (extension.ToLowerInvariant())
+            {
+                case ".png": return WholePng(file);
+                case ".ico": return WholeIco(file);
+                case ".svg": return WholeSvg(file);
+                default: return file.Length > 0;
+            }
+        }
+        static byte[] Bytes(Stream file, long at, int count)
+        {
+            if (at < 0 || at >= file.Length) return new byte[0];
+            byte[] bytes = new byte[(int)Math.Min(count, file.Length - at)];
+            int read = 0, next;
+            file.Position = at;
+            while (read < bytes.Length && (next = file.Read(bytes, read, bytes.Length - read)) > 0) read += next;
+            return bytes;
+        }
+        static bool Same(byte[] bytes, byte[] expected)
+        {
+            if (bytes.Length < expected.Length) return false;
+            for (int i = 0; i < expected.Length; i++) if (bytes[i] != expected[i]) return false;
+            return true;
+        }
+        static long Number(byte[] bytes, int at) { return BitConverter.ToUInt32(bytes, at); }
+        static bool WholePng(Stream file)
+        {
+            byte[] head = Bytes(file, 0, 8);
+            // Windows draws a JPEG, GIF, BMP or TIFF under this name as well. Nothing is known about those here.
+            if (!Same(head, PngHead))
+                return Same(head, new byte[] { 255, 216, 255 }) || Same(head, new byte[] { 71, 73, 70, 56 }) || Same(head, new byte[] { 66, 77 }) ||
+                    Same(head, new byte[] { 73, 73, 42, 0 }) || Same(head, new byte[] { 77, 77, 0, 42 });
+            // Some programs write more after the last chunk.
+            return Same(Bytes(file, file.Length - PngEnd.Length, PngEnd.Length), PngEnd) || EndsPng(file, head.Length);
+        }
+        static long Big(byte[] bytes, int at) { return (long)bytes[at] << 24 | (long)bytes[at + 1] << 16 | (long)bytes[at + 2] << 8 | bytes[at + 3]; }
+        // Whether the chunks from here lead to the one that ends a PNG, or else hold its whole picture: a file that lacks only
+        // what comes after the picture is drawn in full.
+        static bool EndsPng(Stream file, long at)
+        {
+            byte[] header = Bytes(file, at + 8, 13), chunk;
+            using (MemoryStream picture = new MemoryStream())
+            {
+                while ((chunk = Bytes(file, at, 8)).Length == 8)
+                {
+                    long length = Big(chunk, 0);
+                    string kind = Encoding.ASCII.GetString(chunk, 4, 4);
+                    if (kind == "IEND") return true;
+                    // Of a chunk that is cut short Windows uses what is there only when it is the picture's first one.
+                    if (kind == "IDAT" && (picture.Length == 0 || at + 12 + length <= file.Length))
+                    {
+                        byte[] part = Bytes(file, at + 8, (int)Math.Min(length, Int32.MaxValue));
+                        picture.Write(part, 0, part.Length);
+                    }
+                    at += 12 + length;
+                }
+                return HoldsPicture(header, picture);
+            }
+        }
+        // Whether the packed data of a PNG fills the picture its header describes: for each row a byte for its filter and the
+        // pixels. An interlaced picture comes as seven smaller ones.
+        static bool HoldsPicture(byte[] header, MemoryStream packed)
+        {
+            if (header.Length < 13 || packed.Length < 2) return false;
+            // The first column and row of each, and the steps to the next.
+            int[][] pictures = header[12] == 0 ? new[] { new[] { 0, 0, 1, 1 } } :
+                new[] { new[] { 0, 0, 8, 8 }, new[] { 4, 0, 8, 8 }, new[] { 0, 4, 4, 8 }, new[] { 2, 0, 4, 4 }, new[] { 0, 2, 2, 4 }, new[] { 1, 0, 2, 2 }, new[] { 0, 1, 1, 2 } };
+            long width = Big(header, 0), height = Big(header, 4), bits = header[8] * (header[9] == 2 ? 3 : header[9] == 4 ? 2 : header[9] == 6 ? 4 : 1), missing = 0;
+            foreach (int[] part in pictures)
+            {
+                long columns = (width - part[0] + part[2] - 1) / part[2], rows = (height - part[1] + part[3] - 1) / part[3];
+                if (columns > 0 && rows > 0) missing += rows * (1 + (columns * bits + 7) / 8);
+            }
+            // Windows draws none as large as this. Its header is damaged.
+            if (missing > 1L << 31) return false;
+            byte[] read = new byte[65536];
+            int count;
+            // Two bytes about the packing come first.
+            packed.Position = 2;
+            try { using (DeflateStream data = new DeflateStream(packed, CompressionMode.Decompress)) while (missing > 0 && (count = data.Read(read, 0, read.Length)) > 0) missing -= count; }
+            catch (InvalidDataException) { return false; }
+            return missing <= 0;
+        }
+        // Every picture the directory names is in the file, as far as the directory says it goes: Windows draws none that is to
+        // go on past the end. The picture's own header says how much of it the colors take: some programs, .NET among them,
+        // write a wrong size into the directory.
+        static bool WholeIco(Stream file)
+        {
+            byte[] head = Bytes(file, 0, 6);
+            int count = Same(head, new byte[] { 0, 0, 1, 0 }) && head.Length == 6 ? head[4] | head[5] << 8 : 0;
+            byte[] entries = Bytes(file, 6, 16 * count);
+            if (count == 0 || entries.Length < 16 * count) return false;
+            Dictionary<long, bool> seen = new Dictionary<long, bool>();
+            for (int i = 0; i < count; i++)
+            {
+                long at = Number(entries, 16 * i + 12);
+                if (at + Number(entries, 16 * i + 8) > file.Length) return false;
+                if (seen.ContainsKey(at)) continue;
+                seen[at] = true;
+                byte[] info = Bytes(file, at, 40);
+                if (Same(info, PngHead)) { if (EndsPng(file, at + PngHead.Length)) continue; return false; }
+                if (info.Length < 40) return false;
+                int bits = BitConverter.ToUInt16(info, 14);
+                long colors = bits > 8 ? 0 : Number(info, 32) == 0 ? 1L << bits : Number(info, 32);
+                if (at + Number(info, 0) + 4 * colors + (Number(info, 4) * bits + 31) / 32 * 4 * (Number(info, 8) / 2) > file.Length) return false;
+            }
+            return true;
+        }
+        // The last tag, before any comments, is the one that ends the drawing.
+        static bool WholeSvg(Stream file)
+        {
+            const int Tail = 64 * 1024;
+            byte[] head = Bytes(file, 0, 2);
+            string text = Encoding.UTF8.GetString(Bytes(file, Math.Max(0, file.Length - Tail), Tail));
+            // UTF-16 is left to the renderer.
+            if (head.Length == 2 && ((head[0] == 255 && head[1] == 254) || (head[0] == 254 && head[1] == 255))) return true;
+            while (true)
+            {
+                text = text.TrimEnd(' ', '\t', '\r', '\n', '\0');
+                string start = text.EndsWith("-->", StringComparison.Ordinal) ? "<!--" : text.EndsWith("?>", StringComparison.Ordinal) ? "<?" : null;
+                if (start == null) break;
+                int at = text.LastIndexOf(start, StringComparison.Ordinal);
+                // A comment longer than what was read says nothing about the drawing before it.
+                if (at < 0) return file.Length > Tail;
+                text = text.Substring(0, at);
+            }
+            int tag = text.LastIndexOf('<');
+            if (tag < 0 || !text.EndsWith(">", StringComparison.Ordinal)) return false;
+            string name = text.Substring(tag + 1).TrimStart('/').Split(' ', '\t', '\r', '\n', '/', '>')[0];
+            return name == "svg" || name.EndsWith(":svg", StringComparison.Ordinal);
         }
     }
 }

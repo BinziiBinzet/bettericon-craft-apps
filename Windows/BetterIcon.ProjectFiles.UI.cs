@@ -18,11 +18,20 @@ namespace BetterIcon.Tray
         {
             bool appUsesPack = SelectedTheme != null && SelectedTheme.Managed && SelectedTheme.LibraryId == pack.LibraryId;
             bool filesUsePack = SelectedFileTheme != null && SelectedFileTheme.Managed && SelectedFileTheme.LibraryId == pack.LibraryId;
-            string app = pack.IconCount > 0 && (!fromFiles || appUsesPack) ? pack.Id : null;
-            string files = pack.HasFileIcons && (fromFiles || filesUsePack || pack.IconCount == 0) ? pack.Id : null;
+            string app = pack.OffersAppIcons && (!fromFiles || appUsesPack) ? pack.Id : null;
+            string files = pack.OffersFileIcons && (fromFiles || filesUsePack || !pack.OffersAppIcons) ? pack.Id : null;
             if (files == null && filesUsePack) preferences.FileTheme = null;
             ReloadPacks(app, files);
-            status.Text = "Saved " + pack.Name + ".";
+            // An edit leaves the pack's earlier artwork behind.
+            RemoveUnusedArtwork(); PackArtworkChanged();
+            status.Text = "Saved " + pack.Name + "." + StillLeftOut(pack);
+        }
+        // What a pack that was just saved still leaves out, after the sentence that says so: a change to something else leaves
+        // what the pack has lost in it.
+        string StillLeftOut(ThemeEntry saved)
+        {
+            string leftOut = LeftOutText((CurrentPack(saved.Id) ?? saved).LeftOut);
+            return leftOut == null ? "" : " " + leftOut;
         }
         // File types keep their opener. Only the current user's icon for each file class changes,
         // and the earlier value is kept so it can be restored exactly.
@@ -41,15 +50,18 @@ namespace BetterIcon.Tray
                     // A published pack's art for other file types is its art for all of an app's files: converted once.
                     Dictionary<string, string> sources = applications;
                     Dictionary<string, string> own = unlisted.Where(art => { string shared; return !sources.TryGetValue(art.Key, out shared) || shared != art.Value; }).ToDictionary(art => art.Key, art => art.Value);
-                    WorkerReply reply = await worker.Run(new WorkerRequest { Action = "PrepareProjectIcons", ProjectArtwork = formats, AppArtwork = applications, UnlistedArtwork = own }, false);
-                    formats = reply.CachedProjectIcons ?? new Dictionary<string, string>();
-                    applications = reply.CachedAppIcons ?? new Dictionary<string, string>();
-                    Dictionary<string, string> cachedOwn = reply.CachedUnlistedIcons ?? new Dictionary<string, string>(), converted = new Dictionary<string, string>();
-                    foreach (var art in unlisted) {
-                        string value;
-                        if ((own.ContainsKey(art.Key) ? cachedOwn : applications).TryGetValue(art.Key, out value)) converted[art.Key] = value;
-                    }
-                    unlisted = converted;
+                    Func<Dictionary<string, string>, Dictionary<string, string>> usable = art => art.Where(item => item.Value != null).ToDictionary(item => item.Key, item => item.Value);
+                    WorkerReply reply = await worker.Run(new WorkerRequest { Action = "PrepareProjectIcons", ProjectArtwork = usable(formats), AppArtwork = usable(applications), UnlistedArtwork = usable(own) }, false);
+                    // An item that can't be used, known before or found just now, keeps its place with null (FileArtwork).
+                    Func<Dictionary<string, string>, Dictionary<string, string>, Dictionary<string, string>> converted = (art, cached) => art.Keys.ToDictionary(item => item, item => {
+                        string value = null;
+                        if (cached != null) cached.TryGetValue(item, out value);
+                        return value;
+                    });
+                    formats = converted(formats, reply.CachedProjectIcons);
+                    applications = converted(applications, reply.CachedAppIcons);
+                    Dictionary<string, string> cachedOwn = converted(own, reply.CachedUnlistedIcons), cachedShared = applications;
+                    unlisted = unlisted.Keys.ToDictionary(app => app, app => own.ContainsKey(app) ? cachedOwn[app] : cachedShared[app]);
                     failures = reply.ProjectIconFailures ?? new LeftOutItem[0];
                 }
                 string directory = FileIconDirectory();
@@ -64,14 +76,16 @@ namespace BetterIcon.Tray
                         status.Text = restoring ? "No BetterIcon file icons to restore." : failures.Length > 0 ? "No file icons changed. " + LeftOutText(failures) : "This pack has no artwork for file types on this PC.";
                         return;
                     }
+                    // A row for file types outside the list keeps its mark beside the reason when it is not ready. That the pack has
+                    // lost its artwork takes all the room there is.
+                    Func<ProjectIconChange, bool> marked = row => row.Unlisted && row.Reason != ProjectIconStore.LostArtwork;
                     string note = restoring
                         ? "Restore the original icon for " + count + " file type(s) in your account." + (live ? "" : " Test registry only.") + "\r\nAn icon changed outside BetterIcon is left as it is."
                         : "Apply " + pack + " to " + count + " file type(s) in your account." + (live ? "" : " Test registry only.") + " Original icons are backed up.\r\nEach file type keeps its app. A type that opens with another app is skipped."
                             + (plan.Any(row => row.CanChange && ProjectIconStore.OpenWithApplication(row.Target) != null) ? "\r\nA type set through Open with may also change that app's icon in Open with menus." : "")
-                            + (plan.Any(row => row.Unlisted) ? "\r\n" + OtherTypesNote : "");
-                    // A row for file types outside the list keeps its mark beside the reason when it is not ready.
+                            + (plan.Any(marked) ? "\r\n" + OtherTypesNote : "");
                     var rows = plan.OrderBy(row => row.CanChange ? 0 : 1).Select(row => new[] { row.CanChange ? "Ready" : row.Reason == "Already applied" ? "Unchanged" : "Skipped", row.Extensions,
-                        row.CanChange ? FileClassName(row) : row.Unlisted ? row.Reason + ": " + FileClassName(row) : row.Reason })
+                        row.CanChange ? FileClassName(row) : marked(row) ? row.Reason + ": " + FileClassName(row) : row.Reason })
                         .Concat(failures.Select(failure => new[] { "Skipped", failure.Item, failure.Reason }));
                     if (!Review(restoring ? "Review file icon restoration" : "Review file icon changes", note, rows, count > 0, restoring ? "Restore file icons" : "Apply file icons", "File types")) { status.Text = "Cancelled. No file icons changed."; return; }
                     status.Text = restoring ? "Restoring file icons..." : "Applying file icons...";
@@ -123,12 +137,12 @@ namespace BetterIcon.Tray
         static string FileClassName(string target)
         {
             string application;
-            if (ProjectFormat.Classes.TryGetValue(target, out application)) return application;
+            if (ProjectFormat.Classes.TryGetValue(target, out application)) return AppNames.Display(application);
             // A file type the user gave to the app through Open with.
             application = ProjectIconStore.OpenWithApplication(target);
-            if (application != null) return application + " (Open with)";
+            if (application != null) return AppNames.Display(application) + " (Open with)";
             ProjectFormat format = ProjectFormat.All.FirstOrDefault(f => f.Key == target);
-            return format == null ? "" : format.Application;
+            return format == null ? "" : AppNames.Display(format.Application);
         }
     }
 }

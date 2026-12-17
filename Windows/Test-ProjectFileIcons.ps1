@@ -562,12 +562,75 @@ try {
     $mikeRows = @($pubStore.Review($mikeArt.Formats, $mikeArt.Applications, $mikeArt.Unlisted, $false) | Where-Object Unlisted)
     Check ($publishedArt.Unlisted.Count -eq 1 -and $publishedArt.Unlisted['PhotoCraft'] -ceq '"C:\fixture\PhotoCraft-files.ico",0' -and $mikeArt.Unlisted.Count -eq 0 -and $mikeArt.Applications.Count -eq 2 -and
         (Targets $pubRows) -ceq 'BIFixture.Catch' -and $pubRows[0].CanChange -and $pubRows[0].Icon -ceq '"C:\fixture\PhotoCraft-files.ico",0' -and $mikeRows.Count -eq 0) 'A published pack takes art for other file types only for the apps its pack list names, with that app''s file art, and art that does not opt in gives none'
+    # What a pack has and can't use now keeps its place: the file types it draws are left as they are, also where the pack has
+    # other art for them. A published pack says which by the names the worker gives its left-out items.
+    $w = New-Hive 'Worn'
+    Add-PhotoCraft $w
+    Set-Text $w.C 'BIFixture.Catch\shell\open\command' (Open-Command 'PhotoCraft\photocraft.exe'); Set-Text $w.C '.bicatch' 'BIFixture.Catch'
+    Set-Text $w.C '.pcraft' 'Photocraft.Document'; foreach ($type in '.psd', '.psb') { Set-Text $w.C $type 'Photocraft.PhotoshopDocument' }
+    Set-Text $w.C '.docx' 'WordCraft.Document'
+    $wornStore = New-HiveStore $w 'worn'
+    function New-Worn([string[]]$LeftOut) {
+        # Its own art for .psd, and one design for all files of each of two apps. What is left out has no path, as the worker gives it.
+        $pack = New-Published @('PhotoCraft') 'files'; $pack.AppFileIcons.Add('WordCraft', '"C:\fixture\WordCraft-files.ico",0')
+        $pack.FileIcons = [Collections.Generic.Dictionary[string,string]]::new(); $pack.FileIcons.Add('.psd', '"C:\fixture\psd.ico",0')
+        foreach ($item in $LeftOut) { $null = $pack.FileIcons.Remove($item); $null = $pack.AppFileIcons.Remove($item.Replace(' files', '')) }
+        $pack.LeftOut = [BetterIcon.Tray.LeftOutItem[]]@(foreach ($item in $LeftOut) { $out = [BetterIcon.Tray.LeftOutItem]::new(); $out.Item = $item; $out.Kind = 'File'; $out.Reason = 'The PNG file is damaged or incomplete.'; $out })
+        $pack
+    }
+    $wornTargets = 'Photocraft.Document', 'Photocraft.PhotoshopDocument', 'BIFixture.Catch', 'WordCraft.Document'
+    $wornIcons = { @(foreach ($target in $wornTargets) { $text = Get-Text $w.U ($target + '\DefaultIcon'); if ($text) { $text.Split('\')[2].Split('.')[0] } else { 'own' } }) -join ',' }
+    $applyWorn = { param($leftOut) $art = [BetterIcon.Tray.ProjectFormat]::Artwork((New-Worn $leftOut)); $list = $wornStore.Review($art.Formats, $art.Applications, $art.Unlisted, $false); $wornStore.Commit($art.Formats, $art.Applications, $art.Unlisted, $false, $list); , @($list) }
+    $lostArt = "Its artwork in this pack is missing or can't be read"
+    $skippedOf = { param($rows) @($rows | Where-Object { !$_.CanChange -and $_.Reason -ceq $lostArt -and $_.Target -in $wornTargets } | ForEach-Object Target | Sort-Object) -join ',' }
+    $freshRows = & $applyWorn @('.psd', 'WordCraft files'); $freshIcons = & $wornIcons
+    $null = & $applyWorn @(); $allIcons = & $wornIcons
+    $formatRows = & $applyWorn @('.psd'); $formatIcons = & $wornIcons
+    $sharedRows = & $applyWorn @('PhotoCraft files'); $sharedIcons = & $wornIcons
+    Check ((& $skippedOf $freshRows) -ceq 'Photocraft.PhotoshopDocument,WordCraft.Document' -and $freshIcons -ceq 'PhotoCraft-files,own,PhotoCraft-files,own' -and $allIcons -ceq 'PhotoCraft-files,psd,PhotoCraft-files,WordCraft-files' -and
+        (& $skippedOf $formatRows) -ceq 'Photocraft.PhotoshopDocument' -and $formatIcons -ceq $allIcons -and (& $skippedOf $sharedRows) -ceq 'BIFixture.Catch,Photocraft.Document' -and $sharedIcons -ceq $allIcons) 'The file types of art a pack has lost keep the icon they have and are listed as skipped with the reason, and the pack''s art for all files of the app does not take its place'
+    $wornArt = [BetterIcon.Tray.ProjectFormat]::Artwork((New-Worn @('.psd', 'WordCraft files')))
+    Check ($wornArt.Tiles().Count -eq 2 -and !$wornArt.Expanded().ContainsKey('.psd') -and !$wornArt.Expanded().ContainsKey('.docx') -and $wornArt.Expanded().ContainsKey('.pcraft') -and @($wornArt.Expanded().Values | Where-Object { !$_ }).Count -eq 0) 'Art a pack has lost is neither previewed nor counted nor copied into a personal pack'
+    $wornStore.Commit($none, $true, $wornStore.Review($none, $true))
     # Restore names the file types a class had when BetterIcon changed it, once none opens with it any more.
     $pubStore.Commit($publishedArt.Formats, $publishedArt.Applications, $publishedArt.Unlisted, $false, $pubList)
     Set-Text $p.C '.bicatch' 'Other.Text'; Set-Text $p.C '.bicatch2' 'Other.Text'
     $restoreRows = @($pubStore.Review($none, $true) | Where-Object Target -eq 'BIFixture.Catch')
     $pubStore.Commit($none, $true, $pubStore.Review($none, $true))
     Check ($restoreRows.Count -eq 1 -and $restoreRows[0].CanChange -and $restoreRows[0].Extensions -eq '.bicatch, .bicatch2' -and $null -eq $p.U.OpenSubKey('BIFixture.Catch')) 'Restore names the file types a class had when BetterIcon gave it art for other file types, once none of them opens with it any more'
+    # Records that a crash or a full disk left unreadable: each costs only its own file type, which keeps its icon and its
+    # record. One is of a class outside the list, and one has a name too long for a file, so only a digest is left of it.
+    $d = New-Hive 'Damaged'
+    Add-PhotoCraft $d
+    Set-Text $d.C 'BIFixture.Catch\shell\open\command' (Open-Command 'PhotoCraft\photocraft.exe'); Set-Text $d.C '.bicatch' 'BIFixture.Catch'
+    Set-Text $d.C '.scraft' 'SoundCraft.Session'; Set-Text $d.C '.pdf' 'PdfCraft.Document'
+    $ownSound = 'C:\fixture\SoundCraft\soundcraft.exe,1'
+    Set-Text $d.U 'SoundCraft.Session\shell\open\command' '"C:\fixture\SoundCraft\soundcraft.exe" "%1"'; Set-Text $d.U 'SoundCraft.Session\DefaultIcon' $ownSound
+    $damagedStore = New-HiveStore $d 'damaged'
+    $first = New-Icons; foreach ($type in '.pcraft', '.scraft', '.pdf') { $first.Add($type, '"C:\fixture\first' + $type + '.ico",0') }
+    $damagedStore.Commit($first, $none, $explicit, $false, $damagedStore.Review($first, $none, $explicit, $false))
+    $lost = [ordered]@{ 'Photocraft.Document' = 'cut'; 'PdfCraft.Document' = '{"Target":"PdfCraft.Document","Original":7}'; 'BIFixture.Catch' = ''; ('#' + ('a1' * 32)) = '[]' }
+    $recordOf = { param($target) Join-Path $root ('damaged\' + $target + '.json') }
+    $lost['Photocraft.Document'] = [IO.File]::ReadAllText((& $recordOf 'Photocraft.Document')).Substring(0, 60)
+    foreach ($target in $lost.Keys) { [IO.File]::WriteAllText((& $recordOf $target), $lost[$target]) }
+    $iconsNow = { @(foreach ($target in 'Photocraft.Document', 'PdfCraft.Document', 'BIFixture.Catch') { Get-Text $d.U ($target + '\DefaultIcon') }) -join '|' }
+    $recordsNow = { @(foreach ($target in $lost.Keys) { if ([IO.File]::ReadAllText((& $recordOf $target)) -cne $lost[$target]) { $target } }).Count }
+    $iconsBefore = & $iconsNow
+    Set-Text $d.U 'SoundCraft.Session\DefaultIcon' $ownSound
+    $checked = @($damagedStore.Reconcile())
+    Check ((Targets @($checked | Where-Object Status -eq 'Unreadable')) -ceq (@($lost.Keys | Sort-Object) -join ',') -and @($checked | Where-Object { $_.Target -eq 'SoundCraft.Session' -and $_.Status -eq 'Reapplied' }).Count -eq 1 -and $checked.Count -eq 5 -and
+        (Get-Text $d.U 'SoundCraft.Session\DefaultIcon') -ceq $first['.scraft'] -and (& $iconsNow) -ceq $iconsBefore -and (& $recordsNow) -eq 0) 'After app updates a damaged record leaves its own file type alone, and the others get their icons back'
+    $unread = "Its saved original can't be read"
+    $next = New-Icons; $next.Add('.pcraft', '"C:\fixture\next.ico",0'); $next.Add('.scraft', '"C:\fixture\next-sound.ico",0')
+    $applyList = $damagedStore.Review($next, $false); $applyRows = @($applyList)
+    $damagedStore.Commit($next, $false, $applyList)
+    Check ($applyRows.Count -eq 2 -and @($applyRows | Where-Object { $_.Target -eq 'Photocraft.Document' -and !$_.CanChange -and $_.Reason -ceq $unread }).Count -eq 1 -and (Get-Text $d.U 'SoundCraft.Session\DefaultIcon') -ceq $next['.scraft'] -and
+        (& $iconsNow) -ceq $iconsBefore -and (& $recordsNow) -eq 0) 'An Apply leaves a file type whose record is damaged as it is, says why, and changes the others'
+    $undoList = $damagedStore.Review($none, $true); $undoRows = @($undoList)
+    $unreadRows = @($undoRows | Where-Object { !$_.CanChange -and $_.Reason -ceq $unread })
+    $damagedStore.Commit($none, $true, $undoList)
+    Check ($undoRows.Count -eq 5 -and $unreadRows.Count -eq 4 -and (@($unreadRows | ForEach-Object Extensions | Sort-Object) -join '|') -ceq '.bicatch|.pcraft|.pdf|Another file type' -and (Get-Text $d.U 'SoundCraft.Session\DefaultIcon') -ceq $ownSound -and
+        !(Test-Path -LiteralPath (& $recordOf 'SoundCraft.Session')) -and (& $iconsNow) -ceq $iconsBefore -and (& $recordsNow) -eq 0) 'Restore brings back every file type whose record can be read, and names those whose record cannot'
 } finally {
     $choices.Dispose(); $overlay.Dispose(); $classes.Dispose(); $testHive.Dispose()
     [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($fixturePath,$false)

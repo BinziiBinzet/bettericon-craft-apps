@@ -27,6 +27,42 @@ $argumentProbe = Join-Path $output 'ArgumentProbe.exe'
 [IO.File]::WriteAllText($argumentProbeSource, '[assembly: System.Reflection.AssemblyProduct("PhotoCraft Nightly")] class ArgumentProbe { static void Main(string[] args) { string receipt = System.IO.Path.Combine(System.AppDomain.CurrentDomain.BaseDirectory, System.Guid.NewGuid().ToString("N") + ".started"); System.Collections.Generic.List<string> lines = new System.Collections.Generic.List<string> { System.Environment.CurrentDirectory }; lines.AddRange(args); System.IO.File.WriteAllLines(receipt + ".tmp", lines); System.IO.File.Move(receipt + ".tmp", receipt); } }')
 & $compiler /nologo /target:winexe /warnaserror+ "/out:$argumentProbe" $argumentProbeSource
 if ($LASTEXITCODE -ne 0) { throw 'Argument probe compilation failed.' }
+# For Test-AppUpdate.cs: a stand-in for BetterIcon's Setup. It writes its folder, its command line and what became of it to a
+# receipt, and does what the test asks for: refuse or fail without installing, hang with a program of its own, or ask the test
+# copy to close as Setup does. It does nothing without a test's configuration.
+$standInSource = Join-Path $output 'SetupStandIn.cs'
+$standIn = Join-Path $output 'SetupStandIn.exe'
+[IO.File]::WriteAllText($standInSource, @'
+using System; using System.Diagnostics; using System.IO; using System.Threading;
+[assembly: System.Reflection.AssemblyProduct("BetterIcon TEST")] [assembly: System.Reflection.AssemblyInformationalVersion("9.3.0")]
+static class SetupStandIn {
+    static string Get(string name) { return Environment.GetEnvironmentVariable("BETTERICON_TEST_SETUP_" + name); }
+    static void Note(string text) { for (int attempt = 0; ; attempt++) try { File.AppendAllText(Get("RECEIPT"), text + Environment.NewLine); return; } catch (IOException) { if (attempt > 40) throw; Thread.Sleep(25); } }
+    static int Main(string[] args) {
+        string config = Get("CONFIG"), mode = Get("MODE");
+        if (String.IsNullOrEmpty(Get("RECEIPT")) || String.IsNullOrEmpty(config) || !File.Exists(config)) return 99;
+        if (args.Length == 1 && args[0] == "own") { Note("process " + Process.GetCurrentProcess().Id); Thread.Sleep(120000); return 0; }
+        Note(mode + Environment.NewLine + Environment.CurrentDirectory + Environment.NewLine + Environment.CommandLine);
+        if (mode == "opened") return 0;
+        if (mode == "silent") return 1;
+        if (mode == "refuses" || mode == "fails") {
+            string log = null; foreach (string arg in args) if (arg.StartsWith("/LOG=")) log = arg.Substring(5);
+            File.WriteAllText(log, "2026-01-01 00:00:00.000   Setup version\r\n" + (mode == "fails" ? "" : "2026-01-01 00:00:00.000   Update refused: An unrelated shortcut already exists at C:\\Links\\BetterIcon.lnk. Rename or move it.\r\n2026-01-01 00:00:00.000   Log closed.\r\n"), new System.Text.UTF8Encoding(true));
+            return mode == "fails" ? 1 : 7;
+        }
+        if (mode == "hangs") {
+            Note("process " + Process.GetCurrentProcess().Id);
+            using (Process own = Process.Start(new ProcessStartInfo(typeof(SetupStandIn).Assembly.Location, "own") { UseShellExecute = false })) own.WaitForExit();
+            return 0;
+        }
+        using (Process stop = Process.Start(new ProcessStartInfo(Get("HELPER"), "--stop-and-wait --config \"" + config + "\"") { UseShellExecute = false })) {
+            stop.WaitForExit(); Note("stop " + stop.ExitCode); return stop.ExitCode == 0 ? 0 : 7;
+        }
+    }
+}
+'@)
+& $compiler /nologo /target:winexe /warnaserror+ "/out:$standIn" $standInSource
+if ($LASTEXITCODE -ne 0) { throw 'Setup stand-in compilation failed.' }
 $shell = New-Object -ComObject WScript.Shell
 try {
     $shortcut = $shell.CreateShortcut((Join-Path $output 'PhotoCraft.lnk'))
@@ -86,10 +122,46 @@ try {
             Write-PackSnapshot (Join-Path (Join-Path $state 'pack-catalog/installed') ((Get-PathId (Join-Path $state $pack.Id)) + '.tsv')) ([string[]](@(('b' * 40)) + $pack.Rows.ToArray()))
         }
     } (Join-Path $output 'optin-packs-state') $optinArt
+    # For Test-Packs.cs: app packs downloaded to a state of its own, and the published files in a folder a test fetches from.
+    # Worn is here as it is published, Later with an icon of an earlier revision, and New was never downloaded.
+    $published = [ordered]@{}; $downloaded = [ordered]@{}
+    $random = [Random]::new(7)
+    foreach ($file in 'Worn/ArtCraftLauncher.png', 'Worn/FilmCraft.png', 'Worn/PhotoCraft.png', 'Worn/FileTypes/pcraft.png', 'Worn/FileTypes/psd.png', 'Later/FilmCraft.png', 'Later/PhotoCraft.png', 'Later/earlier', 'New/PhotoCraft.png') {
+        # Noise, so that half a file is far from the whole picture.
+        $bitmap = [Drawing.Bitmap]::new(48, 48); $stream = [IO.MemoryStream]::new()
+        try {
+            for ($y = 0; $y -lt 48; $y++) { for ($x = 0; $x -lt 48; $x++) { $bitmap.SetPixel($x, $y, [Drawing.Color]::FromArgb($random.Next(256), $random.Next(256), $random.Next(256))) } }
+            $bitmap.Save($stream, [Drawing.Imaging.ImageFormat]::Png); $art = $stream.ToArray()
+        }
+        finally { $stream.Dispose(); $bitmap.Dispose() }
+        if ($file -eq 'Later/earlier') { $downloaded['Craft-Icons-RepairFixture/Later/PhotoCraft.png'] = $art; continue }
+        $published['Craft-Icons-RepairFixture/' + $file] = $art
+        if ($file -notlike 'New/*') { $downloaded['Craft-Icons-RepairFixture/' + $file] = $art }
+    }
+    & $webpModule {
+        param($state, $tree, $published, $downloaded)
+        $seed = [IO.File]::ReadAllLines((Get-SeedCatalogPath))[0]
+        $sha = [Security.Cryptography.SHA1]::Create()
+        $rows = { param($art) ConvertTo-PackCatalogRows @(foreach ($path in $art.Keys) { $bytes = $art[$path]
+            [pscustomobject]@{ path = $path; sha = [BitConverter]::ToString($sha.ComputeHash([byte[]]([Text.Encoding]::ASCII.GetBytes('blob ' + $bytes.Length + [char]0) + $bytes))).Replace('-','').ToLowerInvariant(); type = 'blob'; mode = '100644'; size = $bytes.Length } }) }
+        foreach ($path in $published.Keys) {
+            $file = Join-Path $tree $path.Replace('/', '\'); [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file)); [IO.File]::WriteAllBytes($file, $published[$path])
+        }
+        Write-PackSnapshot (Join-Path $state 'pack-catalog\latest.tsv') ([string[]](@(('c' * 40) + [char]9 + $seed) + @(& $rows $published)))
+        foreach ($pack in @((Read-PackSnapshot ([string[]](@(('d' * 40) + [char]9 + $seed) + @(& $rows $downloaded))) $state).Values)) {
+            foreach ($asset in $pack.Assets.Values) {
+                $file = Join-Path $pack.Path $asset.File
+                [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file)); [IO.File]::WriteAllBytes($file, $downloaded[$asset.Source])
+            }
+            [IO.File]::WriteAllText((Join-Path $pack.Path '.complete'), 'd' * 40)
+            Write-PackSnapshot (Join-Path (Join-Path $state 'pack-catalog/installed') ((Get-PathId (Join-Path $state $pack.Id)) + '.tsv')) ([string[]](@('d' * 40) + $pack.Rows.ToArray()))
+        }
+        $sha.Dispose()
+    } (Join-Path $output 'repair-packs-state') (Join-Path $output 'repair-packs-source') $published $downloaded
 }
 finally { Remove-Module $webpModule }
 $test = Join-Path $output 'TrayTests.exe'
-& $compiler /nologo /target:exe /warnaserror+ "/out:$test" "/win32manifest:$(Join-Path $PSScriptRoot 'BetterIcon.Tray.manifest')" /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll "/reference:$($build.Executable)" (Join-Path $PSScriptRoot 'Test-TrayUI.cs') (Join-Path $PSScriptRoot 'Test-Packs.cs') (Join-Path $PSScriptRoot 'Test-Shortcuts.cs') (Join-Path $PSScriptRoot 'Test-Svg.cs') (Join-Path $PSScriptRoot 'Test-IconRendering.cs') (Join-Path $PSScriptRoot 'Test-Appearance.cs') (Join-Path $PSScriptRoot 'Test-Loading.cs') (Join-Path $PSScriptRoot 'Test-FileTypes.cs') (Join-Path $PSScriptRoot 'Test-WebP.cs') (Join-Path $PSScriptRoot 'Test-DevBuilds.cs')
+& $compiler /nologo /target:exe /warnaserror+ "/out:$test" "/win32manifest:$(Join-Path $PSScriptRoot 'BetterIcon.Tray.manifest')" /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll "/reference:$($build.Executable)" (Join-Path $PSScriptRoot 'Test-TrayUI.cs') (Join-Path $PSScriptRoot 'Test-Packs.cs') (Join-Path $PSScriptRoot 'Test-Shortcuts.cs') (Join-Path $PSScriptRoot 'Test-Svg.cs') (Join-Path $PSScriptRoot 'Test-IconRendering.cs') (Join-Path $PSScriptRoot 'Test-Appearance.cs') (Join-Path $PSScriptRoot 'Test-Loading.cs') (Join-Path $PSScriptRoot 'Test-FileTypes.cs') (Join-Path $PSScriptRoot 'Test-WebP.cs') (Join-Path $PSScriptRoot 'Test-DevBuilds.cs') (Join-Path $PSScriptRoot 'Test-AppUpdate.cs') (Join-Path $PSScriptRoot 'Test-Eye.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Native tray test compilation failed.' }
 & $test $output $PSScriptRoot
 if ($LASTEXITCODE -ne 0) { throw "Native tray tests failed. See $output\results.json" }

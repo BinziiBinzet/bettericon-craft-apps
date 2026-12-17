@@ -100,11 +100,21 @@ namespace BetterIcon.Tray
                     if (application != null && pack.AppFileIcons.TryGetValue(application, out path)) result.Unlisted[application] = path;
                 }
             }
+            // What the pack has and can't use now. An app's art for all of its files is its art for listed formats too, unless the
+            // pack is a personal one, which stores a copy for each.
+            foreach (string item in pack.Lost) {
+                string application = PackLibrary.Applications.FirstOrDefault(app => PackLibrary.UnlistedKey(app) == item);
+                if (IsKey(item)) result.Formats[item] = null;
+                if (application == null) continue;
+                if (!pack.Managed) result.Applications[application] = null;
+                if (pack.Managed || (pack.UnlistedFileIconApps ?? new string[0]).Contains(application)) result.Unlisted[application] = null;
+            }
             return result;
         }
     }
 
-    // A pack can draw one icon for a format, or one for everything an app opens.
+    // A pack can draw one icon for a format, or one for everything an app opens. Null in the place of a path: the pack's image
+    // is missing or can't be used here. It keeps its place, so no other design of the pack draws what it drew.
     public sealed class FileArtwork
     {
         public readonly Dictionary<string, string> Formats = new Dictionary<string, string>();
@@ -118,14 +128,15 @@ namespace BetterIcon.Tray
             return Formats.TryGetValue(format.Key, out path)
                 || (format.Fallback == null && Applications.TryGetValue(format.Application, out path)) ? path : null;
         }
-        // Every format drawn with its own entry, as a personal pack stores it.
+        // Every format that can be drawn, with its own entry, as a personal pack stores it.
         public Dictionary<string, string> Expanded()
         {
             var result = new Dictionary<string, string>();
             foreach (var format in ProjectFormat.All) { string path = For(format); if (path != null) result.Add(format.Key, path); }
             return result;
         }
-        public sealed class Tile { public string Name, Tooltip, Path; }
+        // Item is how the pack's list of left-out items names the art.
+        public sealed class Tile { public string Name, Tooltip, Path, Item; }
         // The tooltip line of art that also draws the file types outside the index an app's own classes open.
         public const string UnlistedTip = "Also other file types {0} opens";
         public List<Tile> Tiles()
@@ -134,21 +145,22 @@ namespace BetterIcon.Tray
             var apps = Applications.Keys.Concat(Unlisted.Keys).Concat(ProjectFormat.All.Where(f => Formats.ContainsKey(f.Key)).Select(f => f.Application)).Distinct().OrderBy(a => a, StringComparer.OrdinalIgnoreCase);
             foreach (string app in apps) {
                 var own = ProjectFormat.All.Where(f => f.Application == app).ToArray();
-                string shared, other;
+                string shared, other, name = AppNames.Display(app);
                 bool opted = Unlisted.TryGetValue(app, out other);
-                string also = opted ? Environment.NewLine + String.Format(UnlistedTip, AppNames.Display(app)) : "";
+                string also = opted ? Environment.NewLine + String.Format(UnlistedTip, name) : "";
                 if (Applications.TryGetValue(app, out shared)) {
                     var covered = own.Where(f => !Formats.ContainsKey(f.Key)
                         && (f.Fallback == null || !Formats.ContainsKey(f.Fallback))).Select(f => f.Label).ToArray();
-                    result.Add(new Tile { Name = app, Path = shared, Tooltip = app + " files" + Environment.NewLine + (covered.Length == 0 ? "No other file types on Windows" : String.Join(Environment.NewLine, covered))
+                    result.Add(new Tile { Name = name, Path = shared, Item = name + " files", Tooltip = name + " files" + Environment.NewLine + (covered.Length == 0 ? "No other file types on Windows" : String.Join(Environment.NewLine, covered))
                         + (opted && other == shared ? also : "") });
-                    if (opted && other != shared) result.Add(new Tile { Name = app, Path = other, Tooltip = app + " files" + also });
+                    if (opted && other != shared) result.Add(new Tile { Name = name, Path = other, Item = name + " files", Tooltip = name + " files" + also });
                 }
                 // A personal pack keeps this art as an item of its own beside each format's copy.
-                else if (opted) result.Add(new Tile { Name = app, Path = other, Tooltip = app + " files" + also });
+                else if (opted) result.Add(new Tile { Name = name, Path = other, Item = name + " files", Tooltip = name + " files" + also });
                 foreach (var format in own.Where(f => Formats.ContainsKey(f.Key)))
-                    result.Add(new Tile { Name = format.Key, Path = Formats[format.Key], Tooltip = format.Label + Environment.NewLine + app });
+                    result.Add(new Tile { Name = format.Key, Path = Formats[format.Key], Item = format.Key, Tooltip = format.Label + Environment.NewLine + name });
             }
+            result.RemoveAll(tile => tile.Path == null);
             return result;
         }
     }
@@ -188,7 +200,7 @@ namespace BetterIcon.Tray
     {
         public string Target { get; set; }
         public string Application { get; set; }
-        // Reapplied, Rebased, Changed or IconMissing.
+        // Reapplied, Rebased, Changed, IconMissing, or Unreadable for a record that can't be read.
         public string Status { get; set; }
         public string Value { get; set; }
     }
@@ -427,23 +439,23 @@ namespace BetterIcon.Tray
                 return v;
             }
         }
-        ProjectIconBackup Backup(string target)
+        // The record of a target's original icon, or null where there is none. One that can't be read (damaged) costs only its
+        // own target, which then keeps its icon and its record as they are.
+        ProjectIconBackup Backup(string target, out bool damaged)
         {
             string path = BackupPath(target);
+            damaged = false;
             if (!File.Exists(path)) return null;
-            PackLibrary.RegularPath(path);
-            var b = json.Deserialize<ProjectIconBackup>(File.ReadAllText(path));
-            if (b == null || !IgnoreCase.Equals(b.Target, target) || b.Original == null) throw new IOException("Invalid project icon backup for " + target);
-            return b;
+            ProjectIconBackup b = null;
+            try { PackLibrary.RegularPath(path); b = json.Deserialize<ProjectIconBackup>(SavedFile.Read(path) ?? ""); }
+            // The serializer throws whatever the conversion of a value of the wrong type throws.
+            catch (Exception error) { System.Diagnostics.Trace.WriteLine("BetterIcon file icon record of " + target + ": " + error.Message); }
+            damaged = b == null || !IgnoreCase.Equals(b.Target, target) || b.Original == null;
+            return damaged ? null : b;
         }
-        void Save(ProjectIconBackup b)
-        {
-            string file = BackupPath(b.Target), tmp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try {
-                File.WriteAllText(tmp, json.Serialize(b), new UTF8Encoding(false));
-                if (File.Exists(file)) File.Replace(tmp, file, null); else File.Move(tmp, file);
-            } finally { if (File.Exists(tmp)) File.Delete(tmp); }
-        }
+        // Why such a target is left out of Apply and Restore, and why one whose artwork the pack has lost is left out of Apply.
+        public const string UnreadableRecord = "Its saved original can't be read", LostArtwork = "Its artwork in this pack is missing or can't be read";
+        void Save(ProjectIconBackup b) { SavedFile.Write(BackupPath(b.Target), json.Serialize(b)); }
         static bool Ours(ProjectIconBackup b, ProjectIconValue v)
         {
             return v.Kind == RegistryValueKind.String && v.Text != null && (v.Text == b.Applied || v.Text == b.Pending);
@@ -543,6 +555,7 @@ namespace BetterIcon.Tray
         public List<ProjectIconChange> Review(IDictionary<string, string> icons, IDictionary<string, string> applications, bool restore) { return Review(icons, applications, null, restore); }
         // icons holds artwork for one format; applications holds artwork for every file an app opens; unlisted holds an app's
         // artwork for the file types outside the index, which a pack has only where its author opted in (FileArtwork.Unlisted).
+        // Artwork that can't be used is null in them, and what it draws keeps the icon it has now.
         public List<ProjectIconChange> Review(IDictionary<string, string> icons, IDictionary<string, string> applications, IDictionary<string, string> unlisted, bool restore)
         {
             PackLibrary.RegularPath(root);
@@ -556,16 +569,19 @@ namespace BetterIcon.Tray
                 var seen = new HashSet<string>(IgnoreCase);
                 foreach (string target in ProjectFormat.ClassNames.Concat(openWith).Concat(ProjectFormat.All.Select(f => f.Key)).Concat(BackupTargets())) {
                     if (!seen.Add(target)) continue;
-                    var backup = Backup(target);
-                    if (backup == null) continue;
-                    if (!FixedTarget(backup.Target)) identified.Add(backup.Target);
+                    bool damaged;
+                    var backup = Backup(target, out damaged);
+                    if (backup == null && !damaged) continue;
+                    // Without a readable record only the file's name tells the target, and a long one is there as its digest.
+                    if (damaged) backup = new ProjectIconBackup { Target = target, Extensions = target.StartsWith("#", StringComparison.Ordinal) ? "Another file type" : null };
+                    else if (!FixedTarget(backup.Target)) identified.Add(backup.Target);
                     List<string> linked;
                     // A class no extension opens with now shows the file types it had when BetterIcon changed it.
                     string extensions = used.TryGetValue(target, out linked) ? String.Join(", ", linked.OrderBy(n => n))
                         : ProjectFormat.All.Where(f => f.Key == target || f.Opens(target)).Select(f => f.Key).DefaultIfEmpty(String.IsNullOrEmpty(backup.Extensions) ? target : backup.Extensions).First();
                     // The backup names the key exactly as it was written.
                     result.Add(Check(new ProjectIconChange { Target = backup.Target, Extensions = extensions, Application = TargetApplication(backup.Target) ?? backup.Application,
-                        Unlisted = backup.Unlisted == true }, backup, true));
+                        Unlisted = backup.Unlisted == true, Reason = damaged ? UnreadableRecord : null }, backup, true));
                 }
                 return result;
             }
@@ -576,6 +592,7 @@ namespace BetterIcon.Tray
                 List<string> linked;
                 if (!used.TryGetValue(id, out linked)) continue;
                 string application = ClassApplication(id, false), icon = null;
+                bool drawn = false;
                 ProjectFormat chosen = null;
                 ProjectFormat[] formats = null;
                 // Windows changes the icon of every extension of the class together. When none of them is listed, it is a
@@ -590,21 +607,24 @@ namespace BetterIcon.Tray
                     formats = ProjectFormat.All.Where(f => (picked != null || f.Opens(id)) && linked.Any(f.Has)).ToArray();
                     // Windows shows one icon for the class. Prefer art for an extension it currently opens.
                     chosen = formats.FirstOrDefault(f => icons.ContainsKey(f.Key));
-                    if (chosen != null) icon = icons[chosen.Key];
+                    if (chosen != null) drawn = icons.TryGetValue(chosen.Key, out icon);
                     else {
                         chosen = formats.FirstOrDefault(f => f.Fallback != null && icons.ContainsKey(f.Fallback));
-                        if (chosen != null) icon = icons[chosen.Fallback];
-                        else applications.TryGetValue(picked ?? ProjectFormat.Classes[id], out icon);
+                        drawn = chosen != null ? icons.TryGetValue(chosen.Fallback, out icon) : applications.TryGetValue(picked ?? ProjectFormat.Classes[id], out icon);
                     }
                 }
                 // An Open with entry counts here only while it runs the app's installed program.
-                else if (ClassApplication(id, true) != null) unlisted.TryGetValue(application, out icon);
-                if (icon == null) continue;
+                else if (ClassApplication(id, true) != null) drawn = unlisted.TryGetValue(application, out icon);
+                if (!drawn) continue;
                 if (catchAll) identified.Add(id);
                 foreach (string ext in linked) themed.Add(ext);
                 var change = new ProjectIconChange { Target = id, Icon = icon, Extensions = String.Join(", ", linked.OrderBy(n => n)), Application = application, Unlisted = catchAll };
                 if (chosen != null && linked.Any(ext => !formats.Any(f => f.Has(ext)))) change.Reason = "Shares an icon with another file format";
-                result.Add(Check(change, Backup(id), false));
+                if (icon == null) change.Reason = LostArtwork;
+                bool damaged;
+                var backup = Backup(id, out damaged);
+                if (damaged) change.Reason = UnreadableRecord;
+                result.Add(Check(change, backup, false));
             }
             // Only a listed format ever writes an extension's own key.
             foreach (ProjectFormat f in ProjectFormat.All) {
@@ -617,28 +637,37 @@ namespace BetterIcon.Tray
                 if (!free && (f.Extensions.Any(themed.Contains) || ProjectFormat.All.Any(other => other.Fallback == f.Key
                     && themed.Contains(other.Key)))) continue;
                 var change = new ProjectIconChange { Target = f.Key, Icon = icon, Extensions = f.Key, Application = f.Application };
+                bool damaged;
+                var backup = Backup(f.Key, out damaged);
                 if (!free) change.Reason = f.Extensions.All(ext => Unassigned(handlers[ext], ext)) ? "No default application" : "Uses another default application";
-                result.Add(Check(change, Backup(f.Key), false));
+                else if (damaged) change.Reason = UnreadableRecord;
+                else if (icon == null) change.Reason = LostArtwork;
+                result.Add(Check(change, backup, false));
             }
             return result;
         }
         // The targets of the backups in the folder that name a class BetterIcon may change, each under exactly its own file
-        // name. Any other file is not one of BetterIcon's backups and is left alone.
+        // name, and those of damaged backups by that name. Any other file is not one of BetterIcon's backups and is left alone.
         IEnumerable<string> BackupTargets()
         {
             if (!Directory.Exists(root)) yield break;
             foreach (string file in Directory.EnumerateFiles(root, "*.json")) {
                 string target = null;
+                bool read = false;
                 try {
                     if (new FileInfo(file).Length > 1024 * 1024) continue;
-                    var b = json.Deserialize<ProjectIconBackup>(File.ReadAllText(file));
+                    var fields = json.DeserializeObject(SavedFile.Read(file) ?? "") as Dictionary<string, object>;
+                    var b = fields == null ? null : json.ConvertToType<ProjectIconBackup>(fields);
+                    read = b != null;
                     if (b != null && b.Target != null && (FixedTarget(b.Target) || AcceptedClass(b.Target)) &&
                         IgnoreCase.Equals(Path.GetFileName(BackupPath(b.Target)), Path.GetFileName(file))) target = b.Target;
                 }
-                catch (ArgumentException) { }
-                catch (InvalidOperationException) { }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
+                // The serializer throws whatever the conversion of a value of the wrong type throws.
+                catch (Exception error) { System.Diagnostics.Trace.WriteLine("BetterIcon file icon record " + Path.GetFileName(file) + ": " + error.Message); }
+                if (!read) {
+                    string name = Path.GetFileNameWithoutExtension(file).Replace("%2B", "+");
+                    if (Regex.IsMatch(name, @"^#[a-f0-9]{64}\z") || AcceptedClass(name)) target = name;
+                }
                 if (target != null) yield return target;
             }
         }
@@ -677,8 +706,9 @@ namespace BetterIcon.Tray
                 bool touched = false;
                 try {
                     foreach (var row in fresh.Where(r => r.CanChange)) {
-                        if (!AllowedTarget(row.Target) || !Current(row.Target).Matches(row.Before)) throw new IOException("File icons changed during the update.");
-                        var b = Backup(row.Target);
+                        bool damaged;
+                        var b = Backup(row.Target, out damaged);
+                        if (damaged || !AllowedTarget(row.Target) || !Current(row.Target).Matches(row.Before)) throw new IOException("File icons changed during the update.");
                         if (restore) {
                             if (b == null) throw new IOException("The original icon backup is missing.");
                             touched = true; RestoreValue(b); File.Delete(BackupPath(row.Target));
@@ -718,7 +748,9 @@ namespace BetterIcon.Tray
                 try {
                     var openWith = PackLibrary.Applications.Select(app => "Applications\\" + app + ".exe");
                     foreach (string name in ProjectFormat.ClassNames.Concat(openWith).Concat(ProjectFormat.All.Select(f => f.Key)).Concat(BackupTargets()).Distinct(IgnoreCase)) {
-                        var b = Backup(name);
+                        bool damaged;
+                        var b = Backup(name, out damaged);
+                        if (damaged) { rows.Add(new ProjectReconcileRow { Target = name, Application = TargetApplication(name), Status = "Unreadable" }); continue; }
                         if (b == null || String.IsNullOrEmpty(b.Applied)) continue;
                         // A class outside the index's names counts only as BetterIcon recorded it, as a catch-all class.
                         bool catchAll = !FixedTarget(b.Target) && b.Unlisted == true && AcceptedClass(b.Target);

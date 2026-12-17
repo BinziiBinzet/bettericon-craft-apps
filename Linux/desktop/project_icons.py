@@ -10,9 +10,10 @@ from xml.etree import ElementTree as ET
 
 from gi.repository import GdkPixbuf, Gio, GLib
 
-from catalog import CRAFT, DEFAULT_GROUP, DesktopIcons, atomic, canonical, digest, locked, log, save_json
+from catalog import (CRAFT, DEFAULT_GROUP, DesktopIcons, asides, atomic, canonical, digest, locked, log, save_json,
+                     set_aside)
 from icon_themes import PNG, IconThemes, fit, refresh, svg, unwrap
-from packs import format_label, read_image
+from packs import format_label, read_image, stored_image
 
 NS = "http://www.freedesktop.org/standards/shared-mime-info"
 ET.register_namespace("", NS)
@@ -30,6 +31,8 @@ HEX = re.compile(r"[0-9a-f]{64}")
 # The weight of BetterIcon's own globs: below the default 50, so a type an app registers for the same suffix later wins
 # at once, while BetterIcon runs and after it was uninstalled. A glob that must beat a common type keeps 50.
 WEIGHT = "10"
+# Stands for a design whose artwork is gone (packs.Pack.lost).
+LOST = Path()
 CHANGED = "The file icon registration was changed outside BetterIcon. It was preserved."
 NO_MIME = "The desktop needs shared-mime-info to apply file icons."
 NEWER = "These file icons were applied by a newer version of BetterIcon. Update BetterIcon to change them."
@@ -154,6 +157,7 @@ class Result:
                                                     # opens them by default
     back: list = field(default_factory=list)        # labels a check gave the icon back: that app opens them again
     error: object = None                            # the exception the file icon part of a check stopped with, or None
+    spared: object = None                           # where a record that could not be read went before a new one was made
 
 
 class ProjectIcons:
@@ -171,8 +175,10 @@ class ProjectIcons:
         # BetterIcon's own copy of each fitted image, so placements never need the pack again.
         self.store = data / "file-icons"
         self.apps = root / "applications"
+        # Where this run set a record aside that could not be read (see _save).
+        self.spared = None
 
-    def targets(self, documents, apps=None, table=None, unlisted=None):
+    def targets(self, documents, apps=None, table=None, unlisted=None, lost=None):
         """The MIME types a pack's artwork changes, and the designs it leaves alone.
 
         documents maps a format to its design. apps maps an app to the design for all its file types.
@@ -182,8 +188,18 @@ class ProjectIcons:
         unlisted maps an app to its design for the file types outside the list it opens by default (see
         unlisted_types): such a type changes only while that app is its default application, and never one a
         listed format uses. Rows of types that depend on their default application name it as 'opener'.
+        lost names the artwork of the pack that is gone, in maps of the same three kinds (packs.Pack.lost). The types it
+        would draw are left out, whatever other design the pack has for them, and _apply leaves them as they are.
         """
-        apps = apps or {}
+        ready, skipped = self._designs(documents, apps, table, unlisted, lost)
+        return {kind: row for kind, row in ready.items() if row["source"] is not LOST}, skipped
+
+    def _designs(self, documents, apps=None, table=None, unlisted=None, lost=None):
+        """What targets returns, with the types of lost artwork among them: their source is LOST."""
+        lost = lost or {}
+        documents = {**documents, **dict.fromkeys(lost.get("documents", ()), LOST)}
+        apps = {**(apps or {}), **dict.fromkeys(lost.get("app_files", ()), LOST)}
+        unlisted = {**(unlisted or {}), **dict.fromkeys(lost.get("unlisted", ()), LOST)}
         table = self._globs() if table is None else table
         ready, skipped = {}, []
         for key, fmt in self.formats.items():
@@ -496,14 +512,15 @@ class ProjectIcons:
             return sorted(self.restorable())
         return sorted({row["label"] for row in self.targets(documents, apps, unlisted=unlisted)[0].values()})
 
-    def apply(self, documents, apps=None, themes=(), installed=None, unlisted=None, reviewed=None):
+    def apply(self, documents, apps=None, themes=(), installed=None, unlisted=None, reviewed=None, lost=None):
         """Register the pack's icons and place them in every installed icon theme and the current ones. installed
         names the ArtCraft apps that are installed now, so a later check can tell the apps installed since. unlisted
         maps an app to its design for the file types outside the list it opens by default. reviewed lists the labels
         the review showed: when the file types to change are no longer those, as after another program changed a
-        default app while the review was open, nothing is written and ReviewChanged is raised."""
+        default app while the review was open, nothing is written and ReviewChanged is raised. lost names the pack's
+        artwork that is gone, see targets."""
         with locked(self.record):
-            return self._apply(documents, apps, themes, installed, unlisted, reviewed)
+            return self._apply(documents, apps, themes, installed, unlisted, reviewed, lost)
 
     def restore(self, themes=()):
         return self.apply({}, themes=themes)
@@ -558,27 +575,46 @@ class ProjectIcons:
             return row["label"]
         return format_label(self.formats[row["key"]]) if row["key"] in self.formats else row["key"]
 
-    def _apply(self, documents, apps, themes, installed=None, unlisted=None, reviewed=None):
+    def _apply(self, documents, apps, themes, installed=None, unlisted=None, reviewed=None, lost=None):
         prior = self._prior()
         current, ours = self._current(prior)
         if not ours:
             raise ValueError(CHANGED)
         table = self._globs()
-        ready = self.targets(documents, apps, table, unlisted=unlisted)[0]
+        designs = self._designs(documents, apps, table, unlisted, lost)[0]
+        ready = {kind: row for kind, row in designs.items() if row["source"] is not LOST}
         keys = sorted({row["label"] for row in ready.values()})
         if reviewed is not None and keys != sorted(set(reviewed)):
             # A file type the review did not list, or one with other globs, would change for every file of that type.
             raise ReviewChanged()
         types, art = {}, {}
         for kind, row in sorted(ready.items()):
-            b = read_image(row["source"])
+            b = stored_image(row["source"])
             name = self._name(row, b)
             types[kind] = self._record_row(row, name)
             if name not in art:
                 stored = self._read(self.store / (name + ".png"))
                 art[name] = stored if stored and digest(stored) == prior.get("art", {}).get(name) else fit(b)
+        missing = ()
+        if len(ready) < len(designs):
+            # The types of artwork that is gone keep the icon they have, if any: nobody asked for another one or for none.
+            kept = self._registered(prior, current)
+            self._unsteal(kept, table)
+            kept = {kind: row for kind, row in kept.items() if kind in designs and kind not in types}
+            types.update(kept)
+            images, missing = self._art(kept, prior, ())
+            art.update(images)
+            keys = sorted({*keys, *(self._label(row) for row in kept.values())})
         base = prior.get("apps") if installed is None else sorted({app for app in installed if isinstance(app, str)})
-        return self._commit(prior, current, self._package(types, table), types, keys, themes, art, base=base)
+        return self._commit(prior, current, self._package(types, table), types, keys, themes, art, missing, base)
+
+    def _registered(self, prior, current):
+        """The rows of the types that are applied now, copied. 1.28.0 recorded only {hash, keys}, and a lost record
+        nothing: the registration itself then tells."""
+        if "version" not in prior:
+            return self._parse(current) if current else {}
+        return {kind: dict(row, globs=list(row["globs"]), suffixes=list(row["suffixes"]))
+                for kind, row in prior.get("types", {}).items()}
 
     def _reconcile(self, themes, sources, fresh):
         try:
@@ -592,16 +628,14 @@ class ProjectIcons:
             log("BetterIcon:", CHANGED, "File icons were left as they are.")
             return Result(labels=prior.get("keys", []))
         if "version" in prior:
-            types = {kind: dict(row, globs=list(row["globs"]), suffixes=list(row["suffixes"]))
-                     for kind, row in prior.get("types", {}).items()}
+            types = self._registered(prior, current)
             suspended = {kind: dict(row, globs=list(row["globs"]), suffixes=list(row["suffixes"]))
                          for kind, row in prior.get("suspended", {}).items() if kind not in types}
         elif current is None and not prior.get("hash") and not prior.get("files") and not self._legacy():
             return Result()
         else:
-            # 1.28.0 recorded only {hash, keys}, and a lost record nothing. The package keeps its names, so open
-            # windows need no F5.
-            types, suspended = (self._parse(current) if current else {}), {}
+            # The package keeps its names, so open windows need no F5.
+            types, suspended = self._registered(prior, current), {}
         table = self._globs()
         self._unsteal(types, table)
         # A common format and a file type outside the list keep the pack's icon only while the ArtCraft app that opened
@@ -645,7 +679,7 @@ class ProjectIcons:
         if not documents and not apps and not unlisted:
             return {}, {}, []
         try:
-            ready = self.targets(documents, apps, table, unlisted=unlisted)[0]
+            ready = self.targets(documents, apps, table, unlisted=unlisted, lost=fresh.get("lost"))[0]
             new = {kind: row for kind, row in ready.items()
                    if kind not in types and kind not in suspended and row["app"] not in prior["apps"]}
             tails = {row["icon"][-16:] for row in (*types.values(), *suspended.values())}
@@ -654,7 +688,7 @@ class ProjectIcons:
                 return {}, {}, []
             rows, images = {}, {}
             for kind, row in sorted(new.items()):
-                image = read_image(row["source"])
+                image = stored_image(row["source"])
                 name = self._name(row, image)
                 rows[kind] = self._record_row(row, name)
                 if name not in images:
@@ -762,6 +796,24 @@ class ProjectIcons:
         if "created" in checked:
             checked["created"] = [rel for rel in checked["created"] if self._valid(rel, file=False)]
         return checked
+
+    def _save(self, record):
+        """Write the record. One that is there but counts as lost is set aside first, so it is never written over."""
+        if os.path.lexists(self.record) and not self._load():
+            self.spared = set_aside(self.record)
+            log(f"BetterIcon: {self.record.name} can't be read. It is kept as {self.spared}.")
+        save_json(self.record, record)
+
+    def named(self):
+        """The record's text, for the artwork its icons are named by. Raises ValueError when there is a record this
+        version can't read, or one that was set aside."""
+        if asides(self.record):
+            raise ValueError(f"what {asides(self.record)[0].name} names is not known")
+        if not os.path.lexists(self.record):
+            return ""
+        if not self._load():
+            raise ValueError(f"{self.record.name} can't be read.")
+        return self.record.read_text(encoding="utf-8")
 
     def _valid(self, rel, file=True):
         """Whether a record path is one BetterIcon writes: relative, below a theme root, without '.' or '..', and for a
@@ -929,7 +981,7 @@ class ProjectIcons:
             # Nothing to do writes nothing, which also ends the loop through GtkIconTheme::changed.
             final = record(ours, {rel for rel in created if self._real(self.base / rel)})
             if final != prior:
-                save_json(self.record, final)
+                self._save(final)
             return self._finish(result, final, foreign, failed, stuck)
         # A Restore needs no MIME tool to remove its files; the database is updated by a later run.
         if package and data is not None and not shutil.which("update-mime-database"):
@@ -947,7 +999,7 @@ class ProjectIcons:
         intent.update(hash=digest(current) if current is not None else "",
                       pending=digest(data) if data is not None else "",
                       writing={rel: digest(content[rel]) for rel in sorted(writes)}, refresh=sorted(roots))
-        save_json(self.record, intent)
+        self._save(intent)
         # 2. The store, so the icon files can always be made again.
         for icon in store:
             atomic(self.store / (icon + ".png"), art[icon])
@@ -1052,7 +1104,7 @@ class ProjectIcons:
         final = record(ours, created)
         if unregistered is not None:
             final["pending"] = final["hash"]
-        save_json(self.record, final)
+        self._save(final)
         result.changed = True
         self._finish(result, final, foreign, failed, stuck)
         if unregistered is not None:
@@ -1065,6 +1117,7 @@ class ProjectIcons:
         result.failed = sorted(failed)
         result.overridden = self.overrides({kind: row["icon"] for kind, row in final["types"].items()})
         result.files = {str(self.base / rel) for rel in final["files"]}
+        result.spared, self.spared = self.spared, None
         return result
 
     def _current(self, prior):

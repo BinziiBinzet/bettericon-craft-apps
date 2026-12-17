@@ -9,6 +9,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using BetterIcon.Windows;
 
 namespace BetterIcon.Tray
 {
@@ -134,11 +135,12 @@ namespace BetterIcon.Tray
         [DllImport("user32.dll")] static extern bool GetComboBoxInfo(IntPtr combo, ref ComboInfo info);
         [DllImport("user32.dll")] static extern bool TrackMouseEvent(ref MouseTracking tracking);
         [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window, ref Point point);
+        [DllImport("user32.dll")] static extern bool InvalidateRect(IntPtr window, IntPtr area, bool erase);
         [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr w, IntPtr l);
         [DllImport("user32.dll", EntryPoint = "SendMessageW")] static extern IntPtr GetItemRect(IntPtr hwnd, int msg, IntPtr index, ref Rect rect);
         readonly Rows rows;
         PackHoverPreview hover;
-        bool browsing, updating;
+        bool browsing, updating, labelsWait;
         object accepted;
         public event EventHandler PackChosen;
         public PackPicker() { rows = new Rows(this); }
@@ -176,6 +178,15 @@ namespace BetterIcon.Tray
                 var theme = Hit(pointer.Value, out bounds) as ThemeEntry;
                 picker.hover.Hover(theme, bounds);
             }
+            // The wheel moves the rows under a pointer that rests. The row that is there now is the one previewed, and the one
+            // Enter takes: Windows leaves the list's current row where it was, which may be out of sight.
+            public void FollowWheel()
+            {
+                RefreshHover();
+                Rectangle bounds;
+                object row = pointer.HasValue && picker.browsing ? Hit(pointer.Value, out bounds) : null;
+                if (row != null) SendMessage(Handle, 0x0186, (IntPtr)picker.Items.IndexOf(row), IntPtr.Zero); // LB_SETCURSEL
+            }
             protected override void WndProc(ref Message m)
             {
                 object clicked = null;
@@ -193,7 +204,8 @@ namespace BetterIcon.Tray
                         pointer = m.LParam; RefreshHover(); break;
                     case 0x02A3: case 0x00A0: // WM_MOUSELEAVE, WM_NCMOUSEMOVE (scrollbar)
                         ResetHover(); break;
-                    case 0x0115: case 0x020A: case 0x0197: // WM_VSCROLL, WM_MOUSEWHEEL, LB_SETTOPINDEX
+                    case 0x020A: FollowWheel(); break; // WM_MOUSEWHEEL
+                    case 0x0115: case 0x0197: // WM_VSCROLL, LB_SETTOPINDEX
                         RefreshHover(); break;
                 }
             }
@@ -220,6 +232,7 @@ namespace BetterIcon.Tray
             rows.ResetHover();
             if (!updating) SetSilently(accepted);
             base.OnDropDownClosed(e);
+            if (labelsWait) RefreshLabels();
         }
         void SetSilently(object item)
         {
@@ -234,7 +247,7 @@ namespace BetterIcon.Tray
             accepted = item;
             if (DroppedDown) DroppedDown = false;
             SetSilently(item);
-            if (changed || (pack != null && pack.UpdateAvailable)) NotifyChoice();
+            if (changed || (pack != null && (pack.UpdateAvailable || pack.CanRepair))) NotifyChoice();
         }
         protected override void OnSelectedIndexChanged(EventArgs e)
         {
@@ -264,10 +277,15 @@ namespace BetterIcon.Tray
         {
             if (browsing && m.Msg == 0x0100 && m.WParam.ToInt32() == (int)Keys.Enter) { ConfirmRow(); return; }
             base.WndProc(ref m);
-            if (browsing && (m.Msg == 0x020A || m.Msg == 0x0100 || m.Msg == 0x0115)) rows.RefreshHover();
+            if (browsing && m.Msg == 0x020A) rows.FollowWheel();
+            if (browsing && (m.Msg == 0x0100 || m.Msg == 0x0115)) rows.RefreshHover();
         }
         public void RefreshLabels()
         {
+            // Filling the list again takes it to the pack in use, and the rows under a pointer that is about to click are others
+            // then. An open list draws its rows from the packs themselves, so it only has to be painted.
+            labelsWait = browsing && rows.Handle != IntPtr.Zero;
+            if (labelsWait) { InvalidateRect(rows.Handle, IntPtr.Zero, false); return; }
             object selected = SelectedItem;
             updating = true;
             try { RefreshItems(); SelectedItem = selected; } finally { updating = false; }
@@ -563,10 +581,10 @@ namespace BetterIcon.Tray
             UpdateIndicator(loadingPanel, loadingMessage, loadingProgress, true, null);
             loadingPanel.BringToFront();
         }
-        static string PackActivity(ThemeEntry theme)
+        static string PackActivity(ThemeEntry theme, bool fetched = false)
         {
             if (theme == null) return "Loading original file icons...";
-            return (theme.HasDownload ? "Downloading " : "Loading ") + theme.DisplayName + "...";
+            return (fetched ? "Loading " : theme.HasDownload ? "Downloading " : theme.CanRepair ? "Repairing " : "Loading ") + theme.DisplayName + "...";
         }
         void SelectPack()
         {
@@ -582,47 +600,109 @@ namespace BetterIcon.Tray
 
         sealed class ArtworkRequest
         {
-            public string Path, Name, Tooltip;
+            // Item is how a pack's list of left-out items names it. An app's own icon has none: it is never left out.
+            public string Path, Name, Tooltip, Item;
             public int Index;
             public object Tag;
         }
         sealed class PreparedArtwork : IDisposable
         {
-            public readonly List<ArtworkRequest> Items;
+            public readonly List<ArtworkRequest> Items = new List<ArtworkRequest>();
             public readonly List<Bitmap> Images = new List<Bitmap>();
             public readonly List<ArtworkSource> Sources = new List<ArtworkSource>();
-            public PreparedArtwork(List<ArtworkRequest> requests) { Items = requests; }
+            // Items of a pack whose image can't be drawn.
+            public readonly List<ArtworkRequest> Unreadable = new List<ArtworkRequest>();
+            public void Add(ArtworkRequest request, ArtworkSource source, Bitmap image) { Items.Add(request); Sources.Add(source); Images.Add(image); }
             public void Dispose() { foreach (Bitmap image in Images) image.Dispose(); }
         }
         // Decode off the window thread so painting and the progress animation continue.
         static PreparedArtwork Prepare(List<ArtworkRequest> requests, int size, Icon fallback, ThumbnailCache cache)
         {
-            PreparedArtwork result = new PreparedArtwork(requests);
+            PreparedArtwork result = new PreparedArtwork();
             try {
                 foreach (ArtworkRequest request in requests) {
                     ArtworkSource source = DescribeCachedArtwork(cache, request.Path, request.Index);
-                    result.Sources.Add(source); result.Images.Add(CachedThumbnail(cache, source, fallback, DecodedSize(size, source)));
+                    int decoded = DecodedSize(size, source);
+                    Bitmap image = CachedThumbnail(cache, source, decoded);
+                    if (image == null && request.Item != null && CanOpen(request.Path)) result.Unreadable.Add(request);
+                    else result.Add(request, source, image ?? FallbackThumbnail(fallback, decoded));
                 }
                 return result;
             }
             catch { result.Dispose(); throw; }
         }
+        // False for a file that another program has open: nothing is known to be wrong with it. One that is gone counts as open.
+        static bool CanOpen(string path)
+        {
+            try { using (File.OpenRead(path)) return true; }
+            catch (IOException) { return !File.Exists(path); }
+            catch (UnauthorizedAccessException) { return false; }
+            catch (ArgumentException) { return true; }
+            catch (NotSupportedException) { return true; }
+        }
+        // Items whose image can't be drawn leave the pack, which names them with the reason, as it does WebP artwork that this
+        // PC can't read.
+        static void LeaveOut(ThemeEntry theme, bool files, List<ArtworkRequest> unreadable)
+        {
+            if (theme == null || unreadable.Count == 0) return;
+            HashSet<string> paths = new HashSet<string>(unreadable.Select(item => item.Path ?? ""), StringComparer.OrdinalIgnoreCase);
+            Func<Dictionary<string, string>, Dictionary<string, string>> rest = icons => icons == null ? null : icons.Where(icon => !paths.Contains(icon.Value)).ToDictionary(icon => icon.Key, icon => icon.Value);
+            if (files) { theme.FileIcons = rest(theme.FileIcons); theme.AppFileIcons = rest(theme.AppFileIcons); theme.UnlistedFileIcons = rest(theme.UnlistedFileIcons); }
+            else { theme.Icons = theme.Icons.Where(icon => !paths.Contains(PreviewPath(icon))).ToArray(); theme.IconCount = theme.Icons.Length; }
+            theme.LeftOut = (theme.LeftOut ?? new LeftOutItem[0]).Concat(unreadable.Select(item => new LeftOutItem { Item = item.Item, Kind = files ? "File" : "App", Reason = LeftOutReason(theme, item.Path) })).ToArray();
+        }
+        static string LeftOutReason(ThemeEntry theme, string path)
+        {
+            if (theme.Managed) return PackLibrary.LostImage;
+            return (path.EndsWith(".webp", StringComparison.OrdinalIgnoreCase) ? WebpArtwork.Problem(path, true) : null) ?? ArtworkFile.Damaged(path);
+        }
+        // A chosen pack's artwork, ready to show. Its files are fetched first when they are not on this PC, when there is an
+        // update, and when some are damaged, which a file that is whole from outside shows only when it is drawn. A pack that
+        // is here stays usable when that fails: failure then gets the sentence that says so. Null once the window is gone.
+        async Task<PreparedArtwork> PrepareChosen(ThemeEntry pack, bool files, Func<List<ArtworkRequest>> requests, int size, Action<string> failure)
+        {
+            bool fetched = false;
+            while (true) {
+                if (!fetched && pack != null && (pack.HasDownload || pack.CanRepair)) {
+                    fetched = true;
+                    bool repair = !pack.HasDownload;
+                    status.Text = PackActivity(pack); ShowLoading(true, status.Text);
+                    try { await DownloadTheme(pack, files); }
+                    catch (Exception error) {
+                        if (IsDisposed || Disposing) return null;
+                        if (pack.NeedsDownload || !(files ? pack.HasFileIcons : pack.IconCount > 0)) throw;
+                        System.Diagnostics.Trace.WriteLine("BetterIcon pack download: " + error.Message);
+                        // The list of left-out items says why a damaged pack was not repaired.
+                        if (repair) pack.RepairFailure = DownloadTexts.RepairFailed(pack, error.Message);
+                        else failure(DownloadTexts.UpdateFailed(pack, error.Message));
+                    }
+                    if (IsDisposed || Disposing) return null;
+                    status.Text = PackActivity(pack, true); ShowLoading(true, status.Text);
+                }
+                ThumbnailCache cache = thumbnails;
+                PreparedArtwork prepared;
+                using (Icon fallback = (Icon)Icon.Clone()) prepared = await Task.Run(() => Prepare(requests(), size, fallback, cache));
+                if (IsDisposed || Disposing) { prepared.Dispose(); return null; }
+                LeaveOut(pack, files, prepared.Unreadable);
+                if (fetched || pack == null || !pack.CanRepair) return prepared;
+                prepared.Dispose();
+            }
+        }
         // A pack whose artwork is all in the thumbnail cache, ready at once on the window thread. Null when an image would
         // have to be decoded or the pack can't be read: the loading path then does that work, and reports what goes wrong.
         PreparedArtwork PrepareFromCache(Func<List<ArtworkRequest>> requests, int size)
         {
-            PreparedArtwork result = null;
+            PreparedArtwork result = new PreparedArtwork();
             try {
-                result = new PreparedArtwork(requests());
-                foreach (ArtworkRequest request in result.Items) {
+                foreach (ArtworkRequest request in requests()) {
                     ArtworkSource source = DescribeCachedArtwork(thumbnails, request.Path, request.Index);
                     Bitmap image = thumbnails.Find(ThumbnailCache.Key(source.Stamp, source.Index, DecodedSize(size, source)));
                     if (image == null) { result.Dispose(); return null; }
-                    result.Sources.Add(source); result.Images.Add(image);
+                    result.Add(request, source, image);
                 }
                 return result;
             }
-            catch (Exception) { if (result != null) result.Dispose(); return null; }
+            catch (Exception) { result.Dispose(); return null; }
         }
         // After one grid gets new artwork, that grid is drawn at the icon size. The others stay as they are unless the new
         // artwork changed the largest size on offer, and with it the shared icon size.
@@ -638,15 +718,20 @@ namespace BetterIcon.Tray
         static List<ArtworkRequest> PackRequests(ThemeEntry theme, AppEntry[] installed)
         {
             List<ArtworkRequest> result = new List<ArtworkRequest>();
-            if (theme.IsDefault) foreach (AppEntry app in installed.GroupBy(app => app.Application).Select(group => group.First()).OrderBy(app => !AppOrder.Leads(app.Application)).ThenBy(app => app.Application))
-                result.Add(new ArtworkRequest { Path = app.OriginalIconPath, Index = app.OriginalIconIndex, Name = app.Application, Tooltip = app.Application + " - ArtCraft default", Tag = app.Application });
-            else foreach (ThemeIcon art in theme.Icons.OrderBy(icon => !AppOrder.Leads(icon.Application)).ThenBy(icon => icon.Application))
-                result.Add(new ArtworkRequest { Path = PreviewPath(art), Name = art.Application, Tooltip = art.Application, Tag = art.Application });
+            string hint = Environment.NewLine + Tips.PreviewTile;
+            if (theme.IsDefault) foreach (AppEntry app in installed.GroupBy(app => app.Application).Select(group => group.First()).OrderBy(app => !AppOrder.Leads(app.Application)).ThenBy(app => app.Application)) {
+                string name = AppNames.Display(app.Application);
+                result.Add(new ArtworkRequest { Path = app.OriginalIconPath, Index = app.OriginalIconIndex, Name = name, Tooltip = name + " - ArtCraft default" + hint, Tag = app.Application });
+            }
+            else foreach (ThemeIcon art in theme.Icons.OrderBy(icon => !AppOrder.Leads(icon.Application)).ThenBy(icon => icon.Application)) {
+                string name = AppNames.Display(art.Application);
+                result.Add(new ArtworkRequest { Path = PreviewPath(art), Name = name, Tooltip = name + hint, Tag = art.Application, Item = name });
+            }
             return result;
         }
         static List<ArtworkRequest> FileRequests(ThemeEntry theme)
         {
-            return ProjectFormat.Artwork(theme).Tiles().Select(tile => new ArtworkRequest { Path = tile.Path, Name = tile.Name, Tooltip = tile.Tooltip }).ToList();
+            return ProjectFormat.Artwork(theme).Tiles().Select(tile => new ArtworkRequest { Path = tile.Path, Name = tile.Name, Tooltip = tile.Tooltip, Item = tile.Item }).ToList();
         }
         static void Display(IconGridView grid, List<Bitmap> artwork, List<ArtworkSource> sources, PreparedArtwork prepared)
         {
@@ -660,7 +745,7 @@ namespace BetterIcon.Tray
         }
         static string PackDetails(ThemeEntry theme)
         {
-            return theme == null ? "No packs. Import or create one." : theme.IsDefault ? "Original icons for your installed apps." : theme.IconCount + " icons / " + (theme.Managed ? "Personal pack" : "Built-in pack");
+            return theme == null ? "No packs. Import or create one." : theme.IsDefault ? "Original icons for your installed apps." : theme.IconCount + (theme.IconCount == 1 ? " icon / " : " icons / ") + (theme.Managed ? "Personal pack" : "Built-in pack");
         }
         static string FilePackDetails(ThemeEntry theme)
         {
@@ -673,7 +758,7 @@ namespace BetterIcon.Tray
         async Task DownloadTheme(ThemeEntry theme, bool? loadingFiles = null)
         {
             await PackSweepEnded();
-            bool update = theme.UpdateAvailable;
+            bool repair = theme.CanRepair, update = theme.UpdateAvailable || repair;
             var reply = await worker.Run(new WorkerRequest { Action = "DownloadPack", Theme = theme.Id }, false);
             if (reply.DownloadedIcons == null || reply.DownloadedFileIcons == null) throw new IOException("Incomplete downloaded icon pack.");
             theme.Icons = reply.DownloadedIcons;
@@ -683,8 +768,10 @@ namespace BetterIcon.Tray
             theme.UnlistedFileIconApps = reply.DownloadedUnlistedFileIconApps ?? new string[0];
             theme.LeftOut = reply.DownloadedLeftOut ?? new LeftOutItem[0];
             theme.NeedsDownload = false; theme.UpdateAvailable = false; theme.Downloaded = true;
+            // Every file now has its published checksum. An item that still can't be drawn was published that way.
+            theme.Repaired = true; PackArtworkChanged();
             themes.RefreshLabels(); fileThemes.RefreshLabels(); BuildTrayMenu();
-            // An update removes the copy the pack was drawn from. What else shows this pack is drawn again from the new
+            // An update or a repair replaces the copy the pack was drawn from. What else shows this pack is drawn again from the new
             // copy, before a larger icon size reads a file that is gone: the Launcher when this is the applied pack, and
             // the other list's grid when the pack is chosen there too.
             if (!update || loadingFiles == null || IsDisposed || Disposing) return;
@@ -703,24 +790,17 @@ namespace BetterIcon.Tray
             int size = preferences.IconSize;
             PreparedArtwork prepared = null;
             bool loading = false;
+            string failure = null;
             try {
                 // A pack seen before is still in the thumbnail cache. It appears at once, without the loading state.
-                if (!selected.HasDownload) prepared = PrepareFromCache(() => PackRequests(selected, installed), size);
+                if (!selected.HasDownload && !selected.CanRepair) prepared = PrepareFromCache(() => PackRequests(selected, installed), size);
                 if (prepared == null) {
                     loading = true; loadingTheme = selected; SetBusy(true, PackActivity(selected));
                     // Show feedback immediately, then keep file I/O and decoding off the
                     // window thread so painting and the progress animation can continue.
                     await Task.Yield();
-                    if (selected.HasDownload) {
-                        await DownloadTheme(selected, false);
-                        if (IsDisposed || Disposing) return;
-                        status.Text = PackActivity(selected);
-                        ShowLoading(true, status.Text);
-                    }
-                    ThumbnailCache cache = thumbnails;
-                    using (Icon fallback = (Icon)Icon.Clone())
-                        prepared = await Task.Run(() => Prepare(PackRequests(selected, installed), size, fallback, cache));
-                    if (IsDisposed || Disposing) return;
+                    prepared = await PrepareChosen(selected, false, () => PackRequests(selected, installed), size, text => failure = text);
+                    if (prepared == null) return;
                 }
                 packPreview.BeginUpdate();
                 try {
@@ -735,7 +815,7 @@ namespace BetterIcon.Tray
                 wantedThemeId = null;
                 SavePreferences(); BuildTrayMenu();
                 // Items left out of the pack, with their cause, and the offer of WebP support when that would fix it.
-                status.Text = selected.IsDefault ? "ArtCraft default preview loaded." : PackLoadedText(selected, false);
+                status.Text = selected.IsDefault ? "ArtCraft default preview loaded." : NotUpdatedText(failure, selected, false) ?? PackLoadedText(selected, false);
                 KeepWebPDismissals(); UpdateWebPOffer();
             }
             catch (Exception error) {
@@ -805,6 +885,8 @@ namespace BetterIcon.Tray
             // Once: the timer ends before the worker is asked, whatever its answer.
             packSweepTimer.Stop(); packSweepTimer.Dispose(); packSweepTimer = null;
             packSweeps++;
+            // Artwork of personal packs that were removed or edited, also by an earlier version.
+            RemoveUnusedArtwork();
             try {
                 Task<WorkerReply> asked = worker.Run(new WorkerRequest { Action = "RemoveSupersededPacks" }, false);
                 packSweep = asked;
@@ -854,28 +936,22 @@ namespace BetterIcon.Tray
             int size = preferences.IconSize;
             PreparedArtwork prepared = null;
             bool loading = false;
+            string failure = null;
             try {
                 // A pack seen before is still in the thumbnail cache. It appears at once, without the loading state.
-                if (selected == null || !selected.HasDownload) prepared = PrepareFromCache(() => FileRequests(selected), size);
+                if (selected == null || (!selected.HasDownload && !selected.CanRepair)) prepared = PrepareFromCache(() => FileRequests(selected), size);
                 if (prepared == null) {
                     loading = true; loadingFileTheme = fileThemes.SelectedItem; SetBusy(true, PackActivity(selected));
                     await Task.Yield();
-                    if (selected != null && selected.HasDownload) {
-                        await DownloadTheme(selected, true);
-                        if (IsDisposed || Disposing) return;
-                        status.Text = PackActivity(selected);
-                        ShowLoading(true, status.Text);
-                    }
-                    ThumbnailCache cache = thumbnails;
-                    using (Icon fallback = (Icon)Icon.Clone())
-                        prepared = await Task.Run(() => Prepare(FileRequests(selected), size, fallback, cache));
-                    if (IsDisposed || Disposing) return;
+                    prepared = await PrepareChosen(selected, true, () => FileRequests(selected), size, text => failure = text);
+                    if (prepared == null) return;
                 }
                 DisplayFilePack(selected, prepared);
                 renderedFileThemeId = selected == null ? null : selected.Id;
                 preferences.FileTheme = renderedFileThemeId;
                 SavePreferences();
-                status.Text = selected == null ? "Original file icons selected. Choose Restore file icons to undo BetterIcon changes." : PackLoadedText(selected, true);
+                status.Text = selected == null ? "Original file icons selected. Choose Restore file icons to undo BetterIcon changes."
+                    : NotUpdatedText(failure, selected, true) ?? PackLoadedText(selected, true);
                 KeepWebPDismissals(); UpdateWebPOffer();
             }
             catch (Exception error) {

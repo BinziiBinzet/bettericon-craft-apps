@@ -5,6 +5,7 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -442,9 +443,9 @@ static class SettingsTests
             check(!(bool)Call(form, "ManageIconSizeWheel", back.Handle, 120) && live.IconSize == size, "Ctrl and the mouse wheel change no icon size on the Settings page");
 
             // What the page offers follows what applies. These states are set by hand, and nothing runs while they are.
-            string[] always = { "LauncherShortcutSetting", "HiddenAppsSetting", "AppOrderSetting", "InstalledAppsSetting", "AvailablePacksSetting", "BuiltInPacksSetting" };
+            string[] always = { "LauncherShortcutSetting", "CheckForUpdatesSetting", "HiddenAppsSetting", "AppOrderSetting", "InstalledAppsSetting", "AvailablePacksSetting", "BuiltInPacksSetting" };
             string[] sometimes = { "DeveloperBuildsSetting", "DevTagSetting", "SharedShortcutsSetting", "WebPSupportSetting", "SetupDownloadsSetting" };
-            string[] every = always.Concat(sometimes).Concat(new[] { "OpenAtLoginSetting", "AutomaticSharedSetting" }).ToArray();
+            string[] every = always.Concat(sometimes).Concat(new[] { "OpenAtLoginSetting", "AutomaticSharedSetting", "NewVersionSetting" }).ToArray();
             Func<string, bool> shown = name => SettingsPage.Offered(form, name) && SettingsPage.Any(form, name).Panel.Visible;
             Func<string, bool> gone = name => !SettingsPage.Offered(form, name) && !SettingsPage.Any(form, name).Panel.Visible;
             Func<string, bool> section = name => view.Controls.Find(name, true).Single().Visible;
@@ -741,5 +742,76 @@ static class LauncherChoiceTests
             pages.SelectedIndex = previousPage;
             if (!wasVisible) form.Hide();
         }
+    }
+}
+
+// An open pack list: which row Enter takes.
+static class PackListTests
+{
+    [StructLayout(LayoutKind.Sequential)] struct Area { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] struct ComboInfo { public int Size; public Area Item, Button; public int ButtonState; public IntPtr Combo, Edit, List; }
+    [DllImport("user32.dll")] static extern bool GetComboBoxInfo(IntPtr combo, ref ComboInfo info);
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")] static extern IntPtr RowArea(IntPtr window, int message, IntPtr row, ref Area area);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window, ref Point point);
+
+    public static void Run(string root, string source, Action<bool, string> check)
+    {
+        FixtureConfig fixture = AppUpdateTests.Fixture(root, "pack-list", null);
+        // Personal packs, at the end of the list, with room above and below: taking one downloads nothing.
+        PackLibrary library = new PackLibrary(Path.Combine(fixture.StateDirectory, "packs"));
+        string art = Path.Combine(root, "pack-list.png"); using (Bitmap bitmap = new Bitmap(32, 32)) bitmap.Save(art, System.Drawing.Imaging.ImageFormat.Png);
+        for (int number = 10; number < 70; number++) library.Save("Mine " + number, new Dictionary<string, string> { { "PhotoCraft", art } }, null, "zz");
+        AppUpdateTests.Session(source, fixture, false, async form => {
+            form.ShowManager(); ((TabControl)AppUpdateTests.Field(form, "pages")).SelectedIndex = 1; await Task.Delay(100);
+            ComboBox picker = (ComboBox)AppUpdateTests.Field(form, "themes"); object hover = picker.GetType().GetField("hover", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(picker);
+            Func<object> previewed = () => hover.GetType().GetField("current", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(hover);
+            List<string> wrong = new List<string>(); bool goesOn = true;
+            // The wheel reaches the list under the pointer, or, as Windows can be set, the box that has the focus.
+            foreach (bool toList in new[] { true, false }) foreach (int notch in new[] { -120, 120 }) {
+                picker.Focus(); picker.DroppedDown = true; Application.DoEvents();
+                ComboInfo info = new ComboInfo { Size = Marshal.SizeOf(typeof(ComboInfo)) }; GetComboBoxInfo(picker.Handle, ref info); IntPtr list = info.List;
+                Func<int> current = () => SendMessage(list, 0x0188, IntPtr.Zero, IntPtr.Zero).ToInt32(); // LB_GETCURSEL
+                SendMessage(list, 0x0197, new IntPtr(picker.Items.Count - 45), IntPtr.Zero); // LB_SETTOPINDEX
+                int row = SendMessage(list, 0x018E, IntPtr.Zero, IntPtr.Zero).ToInt32() + 3; Area area = new Area(); RowArea(list, 0x0198, new IntPtr(row), ref area);
+                // Windows takes no notice of a pointer that is where it was when the list was last open.
+                Point middle = new Point((area.Left + area.Right) / 2 + (toList ? 0 : 40) + notch / 12, (area.Top + area.Bottom) / 2), screen = middle; ClientToScreen(list, ref screen);
+                IntPtr inside = new IntPtr((middle.Y << 16) | middle.X), onScreen = new IntPtr((screen.Y << 16) | (screen.X & 0xFFFF));
+                SendMessage(list, 0x0200, IntPtr.Zero, inside); int before = current();
+                SendMessage(toList ? list : picker.Handle, 0x020A, new IntPtr(notch << 16), onScreen);
+                int under = SendMessage(list, 0x01A9, IntPtr.Zero, inside).ToInt32() & 0xFFFF; // LB_ITEMFROMPOINT
+                object there = picker.Items[under]; bool shown = previewed() == there;
+                SendMessage(picker.Handle, 0x0100, new IntPtr((int)Keys.Down), IntPtr.Zero); goesOn &= current() == under + 1;
+                SendMessage(picker.Handle, 0x0100, new IntPtr((int)Keys.Up), IntPtr.Zero); goesOn &= current() == under;
+                SendMessage(picker.Handle, 0x0100, new IntPtr((int)Keys.Enter), IntPtr.Zero);
+                await AppUpdateTests.Until(() => !picker.DroppedDown && ((Task)AppUpdateTests.Field(form, "packLoadTask")).IsCompleted && !(bool)AppUpdateTests.Field(form, "busy"), 30);
+                if (before != row || under == row || !shown || picker.SelectedItem != there) wrong.Add("pointer on " + row + ", current " + before + ", after the wheel on " + under + ", taken " + picker.SelectedIndex);
+            }
+            check(wrong.Count == 0, "After the wheel has moved an open pack list under a pointer that rests, Enter takes the row that is there now, whose preview shows (" + String.Join("; ", wrong) + ")");
+            check(goesOn, "The arrow keys go on from that row");
+            // A pack that Setup downloads arrives while the list is open and the pointer rests on a row.
+            picker.Focus(); picker.DroppedDown = true; Application.DoEvents();
+            ComboInfo open = new ComboInfo { Size = Marshal.SizeOf(typeof(ComboInfo)) }; GetComboBoxInfo(picker.Handle, ref open);
+            SendMessage(open.List, 0x0197, new IntPtr(4), IntPtr.Zero);
+            Func<int> top = () => SendMessage(open.List, 0x018E, IntPtr.Zero, IntPtr.Zero).ToInt32(); // LB_GETTOPINDEX
+            int first = top(), listed = picker.Items.Count; object chosenNow = picker.SelectedItem;
+            var refresh = picker.GetType().GetMethod("RefreshLabels"); refresh.Invoke(picker, null); Application.DoEvents();
+            int afterArrival = top(); bool stillOpen = picker.DroppedDown;
+            SendMessage(picker.Handle, 0x0100, new IntPtr((int)Keys.Escape), IntPtr.Zero); Application.DoEvents();
+            bool filled = !picker.DroppedDown && !(bool)picker.GetType().GetField("labelsWait", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(picker) && picker.Items.Count == listed;
+            check(first > 0 && afterArrival == first && stillOpen && filled && picker.SelectedItem == chosenNow, "An open pack list stays where it was scrolled to when a pack arrives, and has the new labels once it closes (" + first + ", " + afterArrival + ", " + stillOpen + ", " + filled + ")");
+            // Work takes the keys from the control that has them, and gives them back.
+            MethodInfo busy = typeof(LauncherForm).GetMethod("SetBusy", BindingFlags.Instance | BindingFlags.NonPublic);
+            Control button = (Control)AppUpdateTests.Field(form, "apply"), link = (Control)AppUpdateTests.Field(form, "appVersion"); form.Activate(); button.Focus();
+            bool had = button.Focused; busy.Invoke(form, new object[] { true, "Working..." }); bool nothing = form.ActiveControl == null && !link.Focused;
+            busy.Invoke(form, new object[] { false, null }); bool back = button.Focused;
+            busy.Invoke(form, new object[] { true, "Working..." }); picker.Focus(); form.ActiveControl = link; busy.Invoke(form, new object[] { false, null }); bool elsewhere = form.ActiveControl == link;
+            check(had && nothing && back && elsewhere, "Work takes the keys from a button without giving them to the link beside it, and gives them back unless somebody has gone on (" + had + ", " + nothing + ", " + back + ", " + elsewhere + ")");
+            picker.Focus(); picker.DroppedDown = true; Application.DoEvents();
+            SendMessage(picker.Handle, 0x0100, new IntPtr((int)Keys.Up), IntPtr.Zero); SendMessage(picker.Handle, 0x0100, new IntPtr((int)Keys.Enter), IntPtr.Zero);
+            await AppUpdateTests.Until(() => !picker.DroppedDown && ((Task)AppUpdateTests.Field(form, "packLoadTask")).IsCompleted && !(bool)AppUpdateTests.Field(form, "busy"), 30);
+            check(picker.SelectedItem != chosenNow && picker.Focused, "After a pack was chosen with Enter the keys stay on the pack list");
+            return false;
+        });
     }
 }

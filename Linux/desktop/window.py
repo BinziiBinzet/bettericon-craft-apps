@@ -11,6 +11,9 @@ from catalog import MINIMUM, PROJECT, frame_at, larger, tab_size
 WAYLAND = os.environ.get("XDG_SESSION_TYPE") == "wayland" or bool(os.environ.get("WAYLAND_DISPLAY"))
 TRANSPARENT = Gtk.CssProvider()
 TRANSPARENT.load_from_data(b"window { background-color: rgba(0, 0, 0, 0); }")
+# What a dialog leaves free of the work area's width and height, which holds the frame and the title bar a window manager
+# gives it, and the least height and the inner margin of a list that scrolls in one, in pixels.
+SPARE, LEAST, INSET = (24, 72), 72, 8
 
 
 class Popup:
@@ -23,6 +26,8 @@ class Popup:
         self.settings_from = None
         self.ready = self.modal = self.native = False
         self.resize_timer = self.dismisser = 0
+        # Whether the window had the focus since it was last shown, and whether it is yet to be seen where it was put.
+        self.focused = self.placing = False
         self.desired = self.remember = None
         self.drag = None
         self.assets = {}
@@ -144,7 +149,7 @@ class Popup:
             name = obj.pop("action")
             self.action(name, obj)
         except Exception as exc:
-            self.report(str(exc))
+            self.report(exc)
 
     def hide(self):
         if not (self.modal or self.native):
@@ -152,17 +157,25 @@ class Popup:
             self.win.hide()
         return True
 
-    def focus_in(self, *_):
+    def stay(self):
         if self.dismisser:
             GLib.source_remove(self.dismisser)
             self.dismisser = 0
+
+    def focus_in(self, *_):
+        self.focused = True
+        self.stay()
         return False
 
     def focus_out(self, *_):
-        self.focus_in()
+        self.stay()
+        if not self.focused:
+            return False
         def dismiss():
             self.dismisser = 0
-            if not self.win.is_active() and self.drag is None:
+            # A message of BetterIcon's own that nothing waits for, as at a start, opens beside the window and takes the focus.
+            messages = [win for win in Gtk.Window.list_toplevels() if isinstance(win, Gtk.Dialog)]
+            if not any(win.is_active() for win in (self.win, *messages)) and self.drag is None:
                 self.hide()
             return False
         self.dismisser = GLib.timeout_add(180, dismiss)
@@ -196,6 +209,52 @@ class Popup:
                 else:
                     bottom = min(bottom, rect.y - 2)
         return left, top, max(1, right - left), max(1, bottom - top)
+
+    def fit(self, dialog, listing, note):
+        """Keep a message dialog with a long list for its text inside the work area of the monitor the window is on. One
+        that fits stays as it is. Otherwise the list gets an area of its own that scrolls, by the wheel and the keys, and
+        note takes the place of the text, so the title, the note and the buttons are always in view."""
+        x, y, w, h = self.bounds()
+        left, top, width, height = self.limit((x + w // 2, y + h // 2))
+        width, height = width - SPARE[0], height - SPARE[1]
+        size = dialog.get_preferred_size()[1]
+        if size.width <= width and size.height <= height:
+            return
+        wide = dialog.get_message_area().get_children()[-1].get_preferred_width()[1] + 2 * INSET
+        dialog.format_secondary_text(note)
+        view = Gtk.TextView(editable=False, cursor_visible=False, accepts_tab=False, wrap_mode=Gtk.WrapMode.WORD_CHAR,
+                            left_margin=INSET, right_margin=INSET, top_margin=INSET, bottom_margin=INSET)
+        view.get_accessible().set_name(dialog.get_property("text"))
+        # By Unicode's rules no line starts with a point, so ".psd, .png" would be split inside the names. A space without
+        # width before each point allows it.
+        view.get_buffer().set_text(listing.replace(" .", " \u200b."))
+        view.get_buffer().place_cursor(view.get_buffer().get_start_iter())
+        area = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, shadow_type=Gtk.ShadowType.IN, overlay_scrolling=False)
+        area.add(view)
+
+        def ends(_, event):
+            """The first and the last line. GTK keeps these keys for the cursor, which a list does not show."""
+            reach = area.get_vadjustment()
+            if event.keyval in (Gdk.KEY_Home, Gdk.KEY_KP_Home):
+                reach.set_value(reach.get_lower())
+            elif event.keyval in (Gdk.KEY_End, Gdk.KEY_KP_End):
+                reach.set_value(reach.get_upper())
+            else:
+                return False
+            return True
+        view.connect("key-press-event", ends)
+        dialog.get_message_area().pack_start(area, True, True, 0)
+        area.set_min_content_width(wide)
+        area.set_min_content_height(LEAST)
+        area.show_all()
+        # What the dialog needs around the list tells how much is left for it.
+        size = dialog.get_preferred_size()[1]
+        area.set_min_content_width(min(wide, wide + width - size.width))
+        area.set_min_content_height(max(LEAST, LEAST + height - size.height))
+        size = dialog.get_preferred_size()[1]
+        dialog.move(max(left, min(x + (w - size.width) // 2, left + width - size.width)),
+                    max(top, min(y + (h - size.height) // 2, top + height - size.height)))
+        view.grab_focus()
 
     def place(self, tab, join, work):
         self.tab = tab
@@ -326,6 +385,10 @@ class Popup:
         self.place(tab, (x, top), work)
         if self.before_show:
             self.before_show()
+        # The focus the window lost as it was closed a moment ago must not close it again, whenever word of that comes.
+        self.stay()
+        self.focused = self.win.get_visible() and self.focused
+        self.placing = not self.win.get_visible()
         self.win.show()
         self.win.present_with_time(Gdk.CURRENT_TIME)
         self.web.grab_focus()
@@ -381,6 +444,10 @@ class Popup:
         if self.drag is not None or not self.win.get_visible():
             return False
         if self.desired is not None and (event.width, event.height) == self.desired[2:]:
+            # A window manager can put a window that was shown before back where it was then. Once is enough to say again.
+            if self.placing and self.win.get_position() != tuple(self.desired[:2]):
+                self.win.move(*self.desired[:2])
+            self.placing = False
             self.remember = None
             return False
         self.queue_resize((event.width, event.height))

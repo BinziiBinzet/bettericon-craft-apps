@@ -800,12 +800,15 @@ namespace BetterIcon.Tray
             // The popup's resize margin and pages share one surface. A contrasting
             // rectangular inner panel otherwise appears to cut through its curves.
             control.BackColor = control is LauncherForm && !palette.HighContrast ? palette.Surface : control is Form ? palette.Background : control is TabPage || control is ListView || control.Name.EndsWith("Section", StringComparison.Ordinal) ? palette.Surface : parent;
-            control.ForeColor = role == "ErrorText" ? palette.Error : role == "SecondaryText" ? palette.Muted : palette.Text;
+            control.ForeColor = role == "ErrorText" ? palette.Error : role == "SecondaryText" ? palette.Muted
+                : role == "AccentTag" ? palette.AccentText : palette.Text;
             LinkLabel link = control as LinkLabel;
             if (link != null) {
                 link.LinkColor = link.VisitedLinkColor = control.ForeColor;
                 link.ActiveLinkColor = palette.Text;
                 link.DisabledLinkColor = palette.HighContrast ? SystemColors.GrayText : palette.Muted;
+                // A filled tag (UpdateTag): its words keep the color that reads on the accent.
+                if (role == "AccentTag") link.ActiveLinkColor = link.DisabledLinkColor = control.ForeColor;
             }
             Button button = control as Button;
             if (button != null) {
@@ -873,7 +876,7 @@ namespace BetterIcon.Tray
             }
             // Windows' scroll bars take the theme's colors from a skin laid over them (ScrollSkin): a list's, a scrolling
             // panel's, a table's (its scroll bar controls) and a list dropdown's.
-            if (control is ListView || (control is Panel && ((Panel)control).AutoScroll)) Skin(hook, control, control.Handle, false);
+            if (control is ListView || control is RichTextBox || (control is Panel && ((Panel)control).AutoScroll)) Skin(hook, control, control.Handle, false);
             else if (control is ScrollBar) Skin(hook, control, control.Handle, true);
             else if (control is ComboBox) {
                 ComboInfo info = new ComboInfo { Size = Marshal.SizeOf(typeof(ComboInfo)) };
@@ -1200,13 +1203,25 @@ namespace BetterIcon.Tray
             using (Form dialog = new Form { Text = title, Font = owner.Font, StartPosition = FormStartPosition.CenterParent, ClientSize = new Size(480, 190), MinimumSize = new Size(400, 200), MinimizeBox = false, MaximizeBox = false, Icon = owner.Icon }) {
                 TableLayoutPanel layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(20), ColumnCount = 1, RowCount = 2 };
                 layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-                layout.Controls.Add(new Label { Text = message, Dock = DockStyle.Fill }, 0, 0);
+                Label note = new Label { Text = message, Dock = DockStyle.Fill };
+                layout.Controls.Add(note, 0, 0);
                 FlowLayoutPanel buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, AutoSize = true };
                 Button ok = new Button { Text = cancel ? "Continue" : "OK", DialogResult = DialogResult.OK, AutoSize = true, MinimumSize = new Size(100, 32), Tag = "PrimaryAction" };
                 if (cancel) { Button no = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true, MinimumSize = new Size(100, 32) }; buttons.Controls.Add(no); dialog.CancelButton = no; }
                 buttons.Controls.Add(ok); layout.Controls.Add(buttons, 0, 1); dialog.Controls.Add(layout); dialog.AcceptButton = ok;
-                Apply(dialog, palette); return dialog.ShowDialog(owner) == DialogResult.OK;
+                Apply(dialog, palette); FitText(owner, dialog, layout, note, buttons);
+                return dialog.ShowDialog(owner) == DialogResult.OK;
             }
+        }
+        // A longer text gets the height its lines take, as far as the display has it.
+        static void FitText(Form owner, Form dialog, TableLayoutPanel layout, Label note, Control buttons)
+        {
+            int width = dialog.ClientSize.Width - layout.Padding.Horizontal;
+            // With large text the buttons take a second row.
+            int around = layout.Padding.Vertical + note.Margin.Vertical + buttons.GetPreferredSize(new Size(width - buttons.Margin.Horizontal, 0)).Height + buttons.Margin.Vertical + 8;
+            int lines = note.GetPreferredSize(new Size(width - note.Margin.Horizontal, 0)).Height;
+            int most = Screen.FromControl(owner).WorkingArea.Height - (dialog.Height - dialog.ClientSize.Height);
+            dialog.ClientSize = new Size(dialog.ClientSize.Width, Math.Max(dialog.ClientSize.Height, Math.Min(most, lines + around)));
         }
         // A question with several answers, each a button with its tooltip, and Cancel. Answers the index of the chosen answer,
         // or -1 for Cancel. The first answer is the default.
@@ -1216,7 +1231,8 @@ namespace BetterIcon.Tray
             using (ToolTip tooltips = new ToolTip()) {
                 TableLayoutPanel layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(20), ColumnCount = 1, RowCount = 2 };
                 layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-                layout.Controls.Add(new Label { Text = message, Dock = DockStyle.Fill }, 0, 0);
+                Label note = new Label { Text = message, Dock = DockStyle.Fill };
+                layout.Controls.Add(note, 0, 0);
                 FlowLayoutPanel buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, AutoSize = true };
                 Button no = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true, MinimumSize = new Size(100, 32) };
                 tooltips.SetToolTip(no, "Keep the pack as it is.");
@@ -1232,7 +1248,7 @@ namespace BetterIcon.Tray
                     if (i == 0) first = answer;
                 }
                 layout.Controls.Add(buttons, 0, 1); dialog.Controls.Add(layout); dialog.AcceptButton = first;
-                Apply(dialog, palette);
+                Apply(dialog, palette); FitText(owner, dialog, layout, note, buttons);
                 return dialog.ShowDialog(owner) == DialogResult.OK ? chosen : -1;
             }
         }
@@ -1457,6 +1473,7 @@ namespace BetterIcon.Tray
             if (appIconButton.Image != null) { appIconButton.Image.Dispose(); appIconButton.Image = null; }
             if (appearanceModeButton.Image != null) { appearanceModeButton.Image.Dispose(); appearanceModeButton.Image = null; }
             foreach (Button gear in new[] { launcherSettings, manageSettings }) if (gear.Image != null) { gear.Image.Dispose(); gear.Image = null; }
+            if (hideApp.Image != null) { hideApp.Image.Dispose(); hideApp.Image = null; }
             if (!appIconMenu.IsDisposed) {
                 foreach (ToolStripItem item in appIconMenu.Items) if (item.Image != null) { item.Image.Dispose(); item.Image = null; }
                 appIconMenu.Dispose();

@@ -8,15 +8,53 @@ struct Problem: LocalizedError {
 
 let fm = FileManager.default
 func digest(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+/// A file of BetterIcon's own data that is there and cannot be read: cut short, emptied or changed by something else.
+/// Nothing writes over it. The app offers at its start to go on with a new one, and keeps it under another name.
+struct DamagedFile: LocalizedError {
+    let url: URL
+    let cause: Error
+    var errorDescription: String? {
+        "The file \(url.lastPathComponent) is damaged. Quit BetterIcon if it is open, then open it: it offers to start with a new file and keeps the damaged one."
+    }
+}
 func saved<T: Decodable>(_ type: T.Type, at url: URL, fallback: T) throws -> T {
     guard fm.fileExists(atPath: url.path) else { return fallback }
-    return try JSONDecoder().decode(type, from: Data(contentsOf: url))
+    do { return try JSONDecoder().decode(type, from: Data(contentsOf: url)) } catch { throw DamagedFile(url: url, cause: error) }
 }
 func save<T: Encodable>(_ value: T, at url: URL) throws {
     try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
     try encoder.encode(value).write(to: url, options: .atomic)
+}
+/// Put a new file in the place of a damaged one, which stays beside it under another name, such as
+/// preferences.damaged.json: that name. When the new file cannot be written, the damaged one goes back to its place.
+func replaceDamaged<T: Encodable>(_ url: URL, with value: T) throws -> String {
+    let folder = url.deletingLastPathComponent(), stem = url.deletingPathExtension().lastPathComponent + ".damaged"
+    var kept = folder.appendingPathComponent(stem + "." + url.pathExtension)
+    var n = 2
+    while fm.fileExists(atPath: kept.path) {
+        kept = folder.appendingPathComponent(stem + "-\(n)." + url.pathExtension)
+        n += 1
+    }
+    try fm.moveItem(at: url, to: kept)
+    do { try save(value, at: url) } catch {
+        try? fm.moveItem(at: kept, to: url)
+        throw error
+    }
+    return kept.lastPathComponent
+}
+/// The files in one of BetterIcon's folders that are not its own: what was set aside there because it was damaged, by
+/// BetterIcon as above or by hand under any name. While macOS saves a file of BetterIcon's, the new one is beside it for a
+/// moment, as in library.json.sb-2ebc1421-2ufmHJ.
+func setAside(in folder: URL, own: Set<String>) -> [URL] {
+    let names = ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? []).filter { name in
+        !name.hasPrefix(".") && !own.contains { name == $0 || name.hasPrefix($0 + ".sb-") }
+    }
+    return names.map { folder.appendingPathComponent($0) }.filter {
+        var st = stat()
+        return lstat($0.path, &st) == 0 && st.st_mode & S_IFMT == S_IFREG
+    }
 }
 
 enum Craft {
@@ -465,6 +503,16 @@ struct Pack {
     var unlisted = [String: URL]()
     /// Items none of whose files can be used, so they are left out: how lists name the item, and why.
     var leftOut = [String: String]()
+    /// The same items by the keys of the artwork above. The pack has them, so what they drew stays as it is until their
+    /// artwork can be used again: nothing is taken off for them, and no other design takes their place.
+    struct Lost {
+        var icons = Set<String>(), documents = Set<String>(), appFiles = Set<String>(), unlisted = Set<String>()
+        /// As a personal pack stores them and the editor names them.
+        var items: Set<String> { icons.union(documents).union(unlisted.map { sharedFileArt + $0 }) }
+    }
+    var lost = Lost()
+    /// Why an app or a file gets nothing from a pack that has lost its artwork for it.
+    static let lostReason = "Its artwork in this pack is missing or can’t be read"
     var canPreview: Bool { hasPreview || !icons.isEmpty || !documents.isEmpty || !appFiles.isEmpty }
     /// The file type list shows a pack's file artwork. A pack of file artwork alone has one published strip.
     var canFilePreview: Bool {
@@ -599,6 +647,10 @@ struct Preferences: Codable {
     /// the apps are in their usual order.
     var hiddenApps: [String]?
     var appOrder: [String]?
+    /// Whether BetterIcon looks for a newer version of itself. Nil is on.
+    var checkForUpdates: Bool?
+    /// A version the user chose to skip. Update available stays away until a later one comes out.
+    var skippedUpdate: String?
     /// The pack a build that carried every pack opened with. A saved choice of it may never have been made by the user.
     static let openingPack = "Craft-Icons-Zach/Cardboard"
     var selected = Preferences.openingPack
@@ -615,6 +667,17 @@ struct Preferences: Codable {
     var launcherWindowSize: NSSize?
     var manageWindowSize: NSSize?
 
+    /// What BetterIcon starts with when the saved preferences could not be read. Which pack was applied, and where, is
+    /// not known any more, so none counts as applied: until the next Apply, BetterIcon gives no app or file an icon by
+    /// itself. The icons applied before stay, with their records and backups, which are all Restore needs.
+    static var afterDamage: Preferences {
+        var fresh = Preferences()
+        fresh.appliedPack = Pack.defaults.id
+        fresh.appliedScopes = []
+        fresh.appliedFolders = []
+        fresh.checkForUpdates = false
+        return fresh
+    }
     func windowSize(for tab: PopupTab) -> NSSize {
         // On upgrade each tab starts at the user's last shared window size.
         let legacy = NSSize(width: width > 0 ? width : 900, height: height > 0 ? height : 818)
@@ -712,19 +775,26 @@ struct Choices: Codable {
     /// The saved choices, or nil when none were saved. A file that cannot be read counts as choices made, with opening at
     /// login off, so it never leads to a registration.
     static func load(_ state: URL) -> Choices? {
-        let file = url(state)
-        guard fm.fileExists(atPath: file.path) else { return nil }
-        guard let data = try? Data(contentsOf: file), let value = try? JSONDecoder().decode(Choices.self, from: data) else {
-            return Choices(openAtLogin: false, locationsKnown: true)
-        }
-        return value
+        guard fm.fileExists(atPath: url(state).path) else { return nil }
+        return (try? saved(Choices.self, at: url(state), fallback: Choices())) ?? Choices(openAtLogin: false, locationsKnown: true)
     }
     @discardableResult static func update(_ state: URL, _ change: (inout Choices) -> Void) throws -> Choices {
         try withStateLock(state.appendingPathComponent("preferences.lock")) {
             var value = load(state) ?? Choices()
             change(&value)
-            try save(value, at: url(state))
+            if unreadable(state) { _ = try replaceDamaged(url(state), with: value) } else { try save(value, at: url(state)) }
             return value
+        }
+    }
+    static func unreadable(_ state: URL) -> Bool {
+        (try? saved(Choices.self, at: url(state), fallback: Choices())) == nil
+    }
+    /// Make a new file of choices when the saved one cannot be read, and give the name the damaged one is kept under. What
+    /// `load` makes of it holds, and BetterIcon follows what macOS says about opening at login, so nobody is asked.
+    static func renew(_ state: URL) throws -> String? {
+        try withStateLock(state.appendingPathComponent("preferences.lock")) {
+            guard unreadable(state), let value = load(state) else { return nil }
+            return try replaceDamaged(url(state), with: value)
         }
     }
 }
