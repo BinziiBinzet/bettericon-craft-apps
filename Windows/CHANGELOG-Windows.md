@@ -1,6 +1,6 @@
 # Windows installer changelog
 
-## 1.37.0 - not released yet
+## 1.37.0 - 2026-12-17
 
 - **BetterIcon tells you when a new version is out, and updates itself.** **Update available** appears beside the version at the foot of Manage Icons and of Settings. Click it to see what is new since your version, and choose **Update now**, **Later** or **Skip this update**. **Update now** downloads Setup, checks it, closes BetterIcon, installs the new version and opens BetterIcon again. BetterIcon looks for a new version when it starts and every four hours. **Check for BetterIcon updates** in **Settings** turns that off.
 - **See your hidden apps in the Launcher.** The new eye beside the gear shows them faintly at their places among the others. Right-click one and choose **Show in Launcher** to bring it back. Click the eye again to tuck away the rest. It is closed each time the Launcher opens.
