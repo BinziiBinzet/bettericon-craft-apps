@@ -122,6 +122,42 @@ try {
             Write-PackSnapshot (Join-Path (Join-Path $state 'pack-catalog/installed') ((Get-PathId (Join-Path $state $pack.Id)) + '.tsv')) ([string[]](@(('b' * 40)) + $pack.Rows.ToArray()))
         }
     } (Join-Path $output 'optin-packs-state') $optinArt
+    # For Test-Packs.cs: app packs downloaded to a state of its own, and the published files in a folder a test fetches from.
+    # Worn is here as it is published, Later with an icon of an earlier revision, and New was never downloaded.
+    $published = [ordered]@{}; $downloaded = [ordered]@{}
+    $random = [Random]::new(7)
+    foreach ($file in 'Worn/ArtCraftLauncher.png', 'Worn/FilmCraft.png', 'Worn/PhotoCraft.png', 'Worn/FileTypes/pcraft.png', 'Worn/FileTypes/psd.png', 'Later/FilmCraft.png', 'Later/PhotoCraft.png', 'Later/earlier', 'New/PhotoCraft.png') {
+        # Noise, so that half a file is far from the whole picture.
+        $bitmap = [Drawing.Bitmap]::new(48, 48); $stream = [IO.MemoryStream]::new()
+        try {
+            for ($y = 0; $y -lt 48; $y++) { for ($x = 0; $x -lt 48; $x++) { $bitmap.SetPixel($x, $y, [Drawing.Color]::FromArgb($random.Next(256), $random.Next(256), $random.Next(256))) } }
+            $bitmap.Save($stream, [Drawing.Imaging.ImageFormat]::Png); $art = $stream.ToArray()
+        }
+        finally { $stream.Dispose(); $bitmap.Dispose() }
+        if ($file -eq 'Later/earlier') { $downloaded['Craft-Icons-RepairFixture/Later/PhotoCraft.png'] = $art; continue }
+        $published['Craft-Icons-RepairFixture/' + $file] = $art
+        if ($file -notlike 'New/*') { $downloaded['Craft-Icons-RepairFixture/' + $file] = $art }
+    }
+    & $webpModule {
+        param($state, $tree, $published, $downloaded)
+        $seed = [IO.File]::ReadAllLines((Get-SeedCatalogPath))[0]
+        $sha = [Security.Cryptography.SHA1]::Create()
+        $rows = { param($art) ConvertTo-PackCatalogRows @(foreach ($path in $art.Keys) { $bytes = $art[$path]
+            [pscustomobject]@{ path = $path; sha = [BitConverter]::ToString($sha.ComputeHash([byte[]]([Text.Encoding]::ASCII.GetBytes('blob ' + $bytes.Length + [char]0) + $bytes))).Replace('-','').ToLowerInvariant(); type = 'blob'; mode = '100644'; size = $bytes.Length } }) }
+        foreach ($path in $published.Keys) {
+            $file = Join-Path $tree $path.Replace('/', '\'); [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file)); [IO.File]::WriteAllBytes($file, $published[$path])
+        }
+        Write-PackSnapshot (Join-Path $state 'pack-catalog\latest.tsv') ([string[]](@(('c' * 40) + [char]9 + $seed) + @(& $rows $published)))
+        foreach ($pack in @((Read-PackSnapshot ([string[]](@(('d' * 40) + [char]9 + $seed) + @(& $rows $downloaded))) $state).Values)) {
+            foreach ($asset in $pack.Assets.Values) {
+                $file = Join-Path $pack.Path $asset.File
+                [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file)); [IO.File]::WriteAllBytes($file, $downloaded[$asset.Source])
+            }
+            [IO.File]::WriteAllText((Join-Path $pack.Path '.complete'), 'd' * 40)
+            Write-PackSnapshot (Join-Path (Join-Path $state 'pack-catalog/installed') ((Get-PathId (Join-Path $state $pack.Id)) + '.tsv')) ([string[]](@('d' * 40) + $pack.Rows.ToArray()))
+        }
+        $sha.Dispose()
+    } (Join-Path $output 'repair-packs-state') (Join-Path $output 'repair-packs-source') $published $downloaded
 }
 finally { Remove-Module $webpModule }
 $test = Join-Path $output 'TrayTests.exe'

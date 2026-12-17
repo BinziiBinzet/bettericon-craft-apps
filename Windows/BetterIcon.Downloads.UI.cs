@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using BetterIcon.Windows;
 
 namespace BetterIcon.Tray
 {
@@ -38,6 +39,21 @@ namespace BetterIcon.Tray
         public const string SetupDismissTip = "Forget what Setup still had to download. Each pack still downloads when you choose it.";
         public const string SetupStop = "Stop";
         public const string SetupStopTip = "Stops after the pack that is downloading now. BetterIcon offers the rest again.";
+        public const string RepairLater = "Choose the pack again while online to repair it.";
+        // For a pack that is shown as it is on this PC, because its update could not be fetched.
+        public static string UpdateFailed(ThemeEntry pack, string message) { return "Couldn't update " + pack.FullTitle + ": " + Cause(pack, message) + " The copy on this PC is shown."; }
+        // For one whose damaged files could not be fetched again. Null without a connection, which RepairLater is for.
+        public static string RepairFailed(ThemeEntry pack, string message)
+        {
+            string cause = Cause(pack, message);
+            return cause.StartsWith("BetterIcon couldn't reach GitHub", StringComparison.Ordinal) ? null : "Couldn't repair it: " + cause;
+        }
+        // The worker's sentence starts with what it could not download.
+        static string Cause(ThemeEntry pack, string message)
+        {
+            string start = "Couldn't download " + pack.FullTitle + ": ";
+            return message.StartsWith(start, StringComparison.Ordinal) ? message.Substring(start.Length) : message;
+        }
     }
 
     // Setup's choices, kept in the state folder until they are downloaded or the user declines them.
@@ -187,19 +203,31 @@ namespace BetterIcon.Tray
         internal static string LeftOutText(ThemeEntry theme, bool files)
         {
             if (theme == null || theme.LeftOut == null) return null;
-            return LeftOutText(theme.LeftOut.Where(item => item.IsFile == files).ToArray());
+            LeftOutItem[] items = theme.LeftOut.Where(item => item.IsFile == files).ToArray();
+            if (!theme.CanRepair || !items.Any(item => ArtworkFile.IsDamage(item.Reason))) return LeftOutText(items);
+            // Damaged files come first, as the reason given is that of the first item.
+            // Why they could not be repaired stands in for what is wrong with them, so the line says it before it ends.
+            items = items.OrderBy(item => !ArtworkFile.IsDamage(item.Reason)).ToArray();
+            return theme.RepairFailure == null ? LeftOutText(items) + " " + DownloadTexts.RepairLater : "Left out: " + Names(items) + ". " + theme.RepairFailure;
         }
         internal static string LeftOutText(LeftOutItem[] items)
         {
-            if (items == null || items.Length == 0) return null;
+            return items == null || items.Length == 0 ? null : "Left out: " + Names(items) + ". " + items[0].Reason;
+        }
+        static string Names(LeftOutItem[] items)
+        {
             string names = String.Join(", ", items.Take(3).Select(item => item.Item));
-            if (items.Length > 3) names += " and " + (items.Length - 3).ToString(CultureInfo.InvariantCulture) + " more";
-            return "Left out: " + names + ". " + items[0].Reason;
+            return items.Length > 3 ? names + " and " + (items.Length - 3).ToString(CultureInfo.InvariantCulture) + " more" : names;
         }
         string PackLoadedText(ThemeEntry theme, bool files)
         {
+            return theme + " loaded. " + (LeftOutText(theme, files) ?? (files ? "Choose Apply file icons to change Windows file types." : "Choose Apply icons to change Windows shortcuts."));
+        }
+        // For a pack whose update could not be fetched, or null for any other. What it leaves out is said as well.
+        static string NotUpdatedText(string failure, ThemeEntry theme, bool files)
+        {
             string leftOut = LeftOutText(theme, files);
-            return theme + " loaded. " + (leftOut == null ? "" : leftOut + " ") + (files ? "Choose Apply file icons to change Windows file types." : "Choose Apply icons to change Windows shortcuts.");
+            return failure == null || leftOut == null ? failure : failure + " " + leftOut;
         }
         // After the packs are read again: what the chosen app pack, then the chosen file type pack, leaves out and why.
         string LeftOutStatus() { return LeftOutText(SelectedTheme, false) ?? LeftOutText(SelectedFileTheme, true); }

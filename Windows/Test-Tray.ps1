@@ -76,6 +76,40 @@ try {
         $badApplication = Run-Worker -Action Restore -Application $invalidApplication -StateHash $restorePreview.StateHash
         Assert (-not $badApplication.Success -and (Get-FileHash -LiteralPath $manifest).Hash -ceq $beforeManifestHash -and (Get-FileHash -LiteralPath $solidPath).Hash -ceq $solidHash) 'Tray rejects invalid or empty application without restoring all apps'
     }
+    # Records that can't be read cost a preview of both locations only their own one. Asked for alone, it fails and says why.
+    $sharedSide = @{ SharedShortcutDirectory = @(Join-Path $root 'shared links'); SharedStateDirectory = (Join-Path $root 'shared state') }
+    $null = [IO.Directory]::CreateDirectory($sharedSide.SharedShortcutDirectory[0]); $null = [IO.Directory]::CreateDirectory($sharedSide.SharedStateDirectory)
+    $cutManifest = [byte[]]$manifestBytes[0..([int]($manifestBytes.Length / 2))]
+    [IO.File]::WriteAllBytes((Join-Path $sharedSide.SharedStateDirectory 'manifest.json'), $cutManifest)
+    $sharedDamaged = Run-Worker -Action RestorePreview -Scope Both -Extra $sharedSide
+    [IO.File]::WriteAllBytes($manifest, $cutManifest)
+    $bothDamaged = Run-Worker -Action RestorePreview -Scope Both -Extra $sharedSide
+    $aloneDamaged = Run-Worker 'RestorePreview'; $planDamaged = Run-Worker 'Preview'
+    $badDamaged = Run-Worker -Action RestorePreview -Scope Both -Application 'NotAnApp' -Extra $sharedSide
+    $stayed = [Convert]::ToBase64String([IO.File]::ReadAllBytes($manifest)) -ceq [Convert]::ToBase64String($cutManifest)
+    [IO.File]::WriteAllBytes($manifest, $manifestBytes)
+    $unread = 'Cannot read the backup manifest (manifest.json)*'
+    $sharedRow = @($sharedDamaged.Results | Where-Object Scope -eq 'AllUsers'); $ownRow = @($bothDamaged.Results | Where-Object Scope -eq 'CurrentUser')
+    Assert ($sharedDamaged.Success -and $sharedDamaged.Results.Count -eq 3 -and @($sharedDamaged.Results | Where-Object { $_.Scope -eq 'CurrentUser' -and $_.Status -eq 'Preview' }).Count -eq 2 -and
+        $sharedRow.Count -eq 1 -and $sharedRow[0].Status -eq 'Unreadable' -and $sharedRow[0].Message -like $unread) 'With Everywhere, shared records that cannot be read leave the own ones to be restored and are named'
+    Assert ($bothDamaged.Success -and $bothDamaged.Results.Count -eq 2 -and $ownRow.Count -eq 1 -and $ownRow[0].Status -eq 'Unreadable' -and -not $badDamaged.Success -and
+        -not $aloneDamaged.Success -and $aloneDamaged.Error -like $unread -and $planDamaged.Success -and $planDamaged.Plan.Count -eq 2 -and @($planDamaged.Plan | Where-Object { $_.Status -ne 'Unreadable' -or $_.Reason -notlike $unread }).Count -eq 0 -and $stayed) `
+        'Records that cannot be read are named before an Apply or a Restore is confirmed, and stay as they are'
+    # With Everywhere, one location or both may have nothing to change or to restore.
+    $noLinks = Join-Path $root 'no links'; $null = [IO.Directory]::CreateDirectory($noLinks)
+    $sharedCopy = Join-Path $root 'shared copy'; Copy-Item -LiteralPath $state -Destination $sharedCopy -Recurse
+    [IO.File]::WriteAllText((Join-Path $sharedCopy 'manifest.json'), [IO.File]::ReadAllText($manifest).Replace('"CurrentUser"', '"AllUsers"'))
+    $nothing = @{ ShortcutDirectory = @($noLinks); StateDirectory = (Join-Path $root 'no state'); SharedShortcutDirectory = @($noLinks); SharedStateDirectory = (Join-Path $root 'no shared state') }
+    $ownSide = $nothing.Clone(); $ownSide.ShortcutDirectory = @($links); $ownSide.StateDirectory = $state
+    $otherSide = $nothing.Clone(); $otherSide.SharedShortcutDirectory = @($links); $otherSide.SharedStateDirectory = $sharedCopy
+    $found = @(foreach ($side in $ownSide, $otherSide, $nothing) {
+        foreach ($action in 'Preview', 'RestorePreview') {
+            $reply = Run-Worker -Action $action -Scope Both -Extra $side
+            $rows = @($(if ($action -eq 'Preview') { $reply.Plan } else { $reply.Results }) | Where-Object { $_ } | ForEach-Object { $_.Scope })
+            if ($reply.Success) { "$($rows.Count) $($rows | Select-Object -Unique)".TrimEnd() } else { $reply.Error }
+        }
+    }) -join ', '
+    Assert ($found -ceq '2 CurrentUser, 2 CurrentUser, 2 AllUsers, 2 AllUsers, 0, 0') "Everywhere previews what there is where a location has nothing to change or to restore ($found)"
     $individualRestore = Run-Worker -Action Restore -Application PhotoCraft -StateHash $individualPreview.StateHash
     $remainingManifest = Get-Content -LiteralPath $manifest -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert ($individualRestore.Success -and $individualRestore.Results.Count -eq 1 -and $individualRestore.Results[0].Status -eq 'Restored' -and $remainingManifest.Entries.Count -eq 1 -and $remainingManifest.Entries[0].Path -eq $solidPath -and (Get-FileHash -LiteralPath $solidPath).Hash -ceq $solidHash) 'Tray restores only selected app and leaves other app managed and unchanged'

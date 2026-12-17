@@ -420,14 +420,20 @@ namespace BetterIcon.Tray
             int at = Enumerable.Range(0, keys.Length).Where(index => keys[index] == '+' && index > 0 && index < keys.Length - 1).OrderBy(index => Math.Abs(2 * index + 1 - keys.Length)).DefaultIfEmpty(-1).First() + 1;
             return new[] { "Launcher shortcut \u00b7 " + keys, "Shortcut \u00b7 " + keys, keys, !available ? "Shortcut unavailable" : at == 0 ? keys : keys.Substring(0, at) + "\n" + keys.Substring(at) };
         }
-        string ShortcutText(int room)
+        // What stands in its place while a typed filter narrows the apps, the longest first as well.
+        static string[] FilterTexts(string filter)
+        {
+            string typed = "\u2018" + (filter.Length > 24 ? filter.Substring(0, 23) + "\u2026" : filter) + "\u2019", all = " \u00b7 Escape shows all";
+            return new[] { "Apps starting with " + typed + all, "Starting with " + typed + all, typed + all, typed };
+        }
+        string FooterText(string[] forms, int room)
         {
             Font font = launcherShortcut.Font;
             Func<string, bool> fits = text => { List<string> lines = WrappedLines(text, font, room); return lines.Count <= 2 && lines.All(line => LineWidth(line, font) <= room); };
-            return shortcutForms.FirstOrDefault(fits) ?? shortcutForms.Last();
+            return forms.FirstOrDefault(fits) ?? forms.Last();
         }
-        // The shortcut link on the left, and on the right the eye that shows the hidden apps and the Settings gear, which stands as
-        // in Manage Icons. The text takes the lines it needs in the width they leave.
+        // The shortcut link on the left, or the filter that was typed, and on the right the eye that shows the hidden apps and the
+        // Settings gear, which stands as in Manage Icons. The text takes the lines it needs in the width they leave.
         void PlaceLauncherFooter()
         {
             if (placingLauncherFooter || launcherFooter.ClientSize.Width <= 0) return;
@@ -439,8 +445,16 @@ namespace BetterIcon.Tray
                 Size link = launcherSettings.Size;
                 // The shortcut takes the lines it needs beside the gear, and the two share their middle.
                 int room = Math.Max(1, width - inset - link.Width - FooterGap - launcherEye.Width - gap);
-                string words = shortcutForms.Length == 0 ? launcherShortcut.Text : ShortcutText(room);
+                bool filtered = filterText.Length > 0;
+                string[] forms = filtered ? FilterTexts(filterText) : shortcutForms;
+                string words = forms.Length == 0 ? launcherShortcut.Text : FooterText(forms, room);
                 if (launcherShortcut.Text != words) launcherShortcut.Text = words;
+                // The filter is words to read, the shortcut a link to change it.
+                LinkArea area = filtered ? new LinkArea(0, 0) : new LinkArea(0, words.Length);
+                if (!launcherShortcut.LinkArea.Equals(area)) launcherShortcut.LinkArea = area;
+                string about = filtered ? "" : LauncherTexts.ShortcutTip;
+                if (forms.Length > 0) launcherShortcut.AccessibleName = forms[0];
+                if (launcherShortcut.AccessibleDescription != about) { launcherShortcut.AccessibleDescription = about; appearanceTips.SetToolTip(launcherShortcut, about); }
                 launcherShortcut.MaximumSize = new Size(room, 0);
                 Size text = launcherShortcut.GetPreferredSize(Size.Empty);
                 int height = Math.Max(text.Height, link.Height);

@@ -10,6 +10,47 @@
 - **Setup follows Windows' light or dark theme.**
 - Apps you opened from BetterIcon right after Setup could not use folders that are junctions, such as a Documents folder moved to another drive that way, until you restarted BetterIcon. They can now.
 - Setup takes BetterIcon's own Start menu shortcut for its own also when your account's folder has letters from another script.
+- **What you type in the Launcher shows at its foot**, in the shortcut's place: `Apps starting with ‘ph’ · Escape shows all`.
+- While the pointer lights up another app, a frame marks the one **Enter** opens.
+- **Escape** while you drag an app puts it back and does nothing else. It used to close the Launcher.
+- **Damaged settings are kept and named.** BetterIcon used to write over a settings file it couldn't read, without a word. It now keeps it as `tray-preferences.damaged-<date>.json`, starts with new settings and tells you once. **Open at login** stays as it was, and **Check for BetterIcon updates** is off until you turn it on again.
+- **One damaged personal pack costs only that pack.** It used to leave the Launcher and both pack lists empty. The status line names the pack. A damaged list of your packs is kept as `library.damaged-<date>.json` and made again from the packs' own folders.
+- A personal pack with a missing or damaged image shows its other icons. The status line and **Edit pack** say which image to choose again, also after you save another change to the pack.
+- **Apply file icons** leaves a file type as it is when the pack's artwork for it is missing or damaged, and the review says so.
+- **Edit pack** lists an app's icon for file types outside BetterIcon's list, such as **Other PhotoCraft files**, so you can replace or clear it.
+- **A damaged file of a downloaded pack is repaired when you choose the pack again while online.** Until then its icon is left out, and the status line says so. When the repair fails, it says why.
+- Without a connection, a pack marked **Update available** can be chosen as it is on this PC.
+- When a pack or the pack list can't be downloaded, the message says why and what to do.
+- An import takes an icon's next file when one can't be read, and names the icon when none can. A damaged ZIP gets a plain message too.
+- **Export ZIP** remembers the file types you cleared in a pack, so an import no longer fills them again.
+- The images that editing or removing a personal pack leaves behind are deleted once nothing uses them. The folder of a pack that is not in your list stays.
+- **Everywhere works where only one location has something to change or to restore.** With no shared shortcuts, or none with a backup, it used to stop with an error message.
+- When BetterIcon can't read its record of changed shortcuts, it says so before you confirm **Apply icons** or a restore. With **Everywhere**, the location whose record can be read still changes.
+- One damaged record of a file icon no longer stops **Apply file icons** and **Restore file icons** for the other file types.
+- After the mouse wheel has moved an open pack list, **Enter** takes the pack under the pointer, the one whose preview shows.
+- Pack previews, the pack editor and messages say ArtCraft Launcher and Craft Anything, not `ArtCraftLauncher` and `CraftAnything`, and a pack with one icon says "1 icon".
+- Messages name circleb's pack as the pack list does. They used to call it "Root".
+- A longer message is shown whole instead of being cut off, also with larger text, and the status line takes a second line when it needs one.
+- **The keyboard stays where it was.** After **Apply icons...**, a pack or a refresh, **Enter** used to open BetterIcon's page on GitHub, because the version's link had the focus.
+- An open pack list stays in place when a pack arrives. It used to jump, so a click could take another pack.
+- **Enter** held down on **Apply icons...** no longer goes on through the review.
+- A size you are typing stays as you type it while packs arrive.
+- The review of **Apply icons...** says beforehand which of the pack's images can't be used.
+- A new app whose image in your pack is damaged gets its icon once the pack is repaired.
+- The question before a personal pack is removed says that its images are deleted.
+- `Install-Windows.cmd` and `Restore-Windows.cmd` know the apps ArtCraft brings out later, as the Launcher does. With `-WhatIf`, `install.ps1` and `uninstall.ps1` only show what would change. They used to change it.
+- **On the Mac and Linux, Return in Pack name or Author saves the pack.** It used to throw the draft away. A name that is taken keeps the editor open with everything in it.
+- On Linux, the seven file and folder actions, such as **Import…**, **Export ZIP…** and **Choose icon…**, open their chooser again.
+- On the Mac and Linux, Return and Space press the button that has the focus in the offer of icon packs. They used to open an app.
+- On Linux, a review of **Apply icons…** that is too long for the screen keeps its buttons in view, and its list scrolls.
+- **One damaged personal pack or settings file costs only itself** on the Mac and Linux too. BetterIcon keeps the damaged file under another name and says so. On the Mac a damaged list of your packs is made again from the packs' own folders.
+- On the Mac and Linux, Shift+F10 and the Menu key open an app's menu in the Launcher, as a right-click does.
+- On the Mac, `--app` knows the apps ArtCraft Launcher's catalog adds.
+- On the Mac and Linux, the images that editing or removing a personal pack leaves behind are deleted once nothing uses them.
+- On Linux, a download that fails offline says that GitHub couldn't be reached, and what to do. An import takes an icon's next file when one can't be read, and a ZIP with a wrong description is refused in plain words. A personal pack named Root keeps its name.
+- **On Linux, a damaged file of a downloaded pack is fetched again when you choose the pack**, as on the Mac. On both, the packs in use are looked at after each start, so a damaged file replaces no icon by itself, and a personal pack with a missing image keeps its other icons while the status line names the one to choose again.
+- On the Mac, with apps in one location only, the review of **Apply icons…** opens at once for that location. On Linux, **Edit pack** shows the names of the files the artwork came from.
+- On Linux, the installer of a newer version no longer waits for a BetterIcon that stopped answering. The window opens at the pointer each time: opened again soon after it was closed, it could close by itself or appear where it was before.
 
 ## 1.36.2 - 2026-12-15
 

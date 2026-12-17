@@ -1,5 +1,19 @@
 # Windows validation
 
+## 1.37.0: the findings of the QA session - 2026-12-16
+
+**What Windows had too.** Of the 14 bugs the QA session found on the Mac and Linux (`BetterIcon QA 2026-12-16/FIX_HANDOFF.md` in the workspace), BI-05, BI-06, BI-09, BI-11, BI-12 and BI-14, and BI-08, BI-10 and BI-13 in a related form. Of the usability points UX-01, UX-02, UX-03 and UX-06, and Escape during a drag. All are fixed, as on the other two systems.
+
+**What the reviews found.** Two reviews by somebody who had not written the fixes found 28 more faults, real ones all, and all fixed. Among them: after every piece of work the keys were on the version's link, so Return opened GitHub, and an open pack list jumped when a pack arrived, both since earlier versions; the clean-up would have deleted the only good copy of an image a personal pack had lost; a new app whose image in the pack was damaged got Windows' refusal as its reason; and a whole SVG from Illustrator, a PNG named `.ico` and a ZIP with a password were called damaged.
+
+**Also in 1.36.2, fixed.** **Everywhere** stopped with an error when one location had nothing to change. `install.ps1 -WhatIf` and `uninstall.ps1 -WhatIf` changed shortcuts. Return held down on **Apply icons...** went on through the review. With larger text the question before a downloaded pack is removed was cut off.
+
+**Checks.** The whole run on the final state, `Test-TrayUI.ps1` 1,189, `Test-Tray.ps1` 33, `Test-Windows.ps1` 198, `Test-AppInstaller.ps1` 488, `Test-PackEditions.ps1` 110 and 21 with `-Refresh`, `Test-PackCatalog.ps1` 80, `Test-ProjectFileIcons.ps1` 94, `Test-TaskbarPins.ps1` 14 and `Test-TaskbarWindows.ps1` 22, none failing. The reviewers' own probes ran against it again: the keys after work, a pack arriving under the pointer, the editor by keyboard, every message at 100 to 250% scaling, whole each time.
+
+**Known and left.** A downloaded file is judged by its beginning and its end, so one that changed in the middle is still taken for good. Linux and the Mac read the whole file.
+
+**Not checked:** Narrator, a real high contrast theme, and scaling of 150% or more on a screen.
+
 ## 1.37.0: hidden apps in the Launcher - 2026-12-16
 
 **The eye.** `EyeToggle` in `BetterIcon.Eye.cs` is a check box drawn as a button, 8 pixels left of the gear and as large. Its state, `revealHidden`, belongs to the open window: `ShowPopup` closes it, and nothing saves it. A click filters the tiles there are and repaints. It reads no app or artwork, writes no preference and does not build the tray menu.

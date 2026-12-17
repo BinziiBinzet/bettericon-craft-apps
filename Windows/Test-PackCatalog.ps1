@@ -658,9 +658,24 @@ try {
         $lockedHeld = Locked-Pack
         $lockedStages = Locked-Stages
         Lock-Files $lockedState $false
-        if ($lockedFailure -cnotlike 'Could not download Set.*') { Write-Output ('  Failed update from a read-only copy: ' + $lockedFailure) }
-        Check ($lockedFailure -clike 'Could not download Set.*' -and $lockedFree -and $lockedStages -eq 0 -and $lockedHeld.Downloaded -and $lockedHeld.UpdateAvailable -and
+        $unreached = "Couldn't download Set / Locked: BetterIcon couldn't reach GitHub. Check your internet connection, then choose the pack again."
+        if ($lockedFailure -cne $unreached) { Write-Output ('  Failed update from a read-only copy: ' + $lockedFailure) }
+        Check ($lockedFailure -ceq $unreached -and $lockedFree -and $lockedStages -eq 0 -and $lockedHeld.Downloaded -and $lockedHeld.UpdateAvailable -and
             $lockedHeld.Path -eq $lockedSecond.Path) 'An update that fails after taking read-only files reports its own error, leaves no download folder and releases its lock'
+        # A repair, whose new files would be in place but for another program that has one of the old ones open.
+        SetTree ('7' * 40) @($lockedTwo, $lockedFilm); Update-BetterIconPackCatalog
+        $env:BETTERICON_PACK_SOURCE = $lockedSecondSource
+        $lockedPhoto = Join-Path $lockedSecond.Path 'PhotoCraft.png'; [IO.File]::WriteAllText($lockedPhoto, 'damaged')
+        $lockedOpen = [IO.File]::Open((Join-Path $lockedSecond.Path 'FilmCraft.png'), 'Open', 'Read', 'Read')
+        $lockedRepair = ''
+        try { Install-BetterIconDownloadedPack -Theme $lockedId } catch { $lockedRepair = $_.Exception.Message } finally { $lockedOpen.Dispose() }
+        $lockedKept = [IO.File]::ReadAllText($lockedPhoto); $lockedLeft = Locked-Stages
+        Install-BetterIconDownloadedPack -Theme $lockedId
+        if ($lockedRepair) { Write-Output ('  Repair while a file is open: ' + $lockedRepair) }
+        Check ($lockedRepair -ceq "Couldn't download Set / Locked: another program may have one of its files open. Choose the pack again to retry." -and $lockedKept -ceq 'damaged' -and $lockedLeft -eq 0 -and
+            [IO.File]::ReadAllText($lockedPhoto) -ceq 'locked two' -and [IO.File]::ReadAllText((Join-Path $lockedSecond.Path 'FilmCraft.png')) -ceq 'locked film') 'A repair that another program''s open file stops says so in plain words, leaves the pack as it was, and works once the file is closed'
+        $fileCause = { param($code) & $module { param($code) $record = $null; try { throw [IO.IOException]::new('Access to the path D:\somewhere is denied.', $code) } catch { $record = $_ }; Get-FileCause $record } $code }
+        Check ((& $fileCause 0x80070070) -ceq 'the disk is full' -and (& $fileCause 0x80070027) -ceq 'the disk is full' -and (& $fileCause 0x80070005) -ceq (& $fileCause 0x80070020) -and (& $fileCause 0x80070005) -notlike '*path*') 'A full disk and a file that is in use are named in plain words, not in Windows'' own'
     } finally { $env:BETTERICON_PACK_SOURCE = $priorSource; $env:BETTERICON_WEBP_DECODER = $priorDecoder }
 
     # Setup's optional downloads: only packs that are not on this computer, with the sizes the package measured.

@@ -7,7 +7,10 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 namespace BetterIcon.Tray
@@ -18,6 +21,7 @@ namespace BetterIcon.Tray
         readonly TextBox packAuthor = new TextBox();
         readonly DataGridView grid = new DataGridView();
         readonly Dictionary<string, string> files = new Dictionary<string, string>();
+        readonly HashSet<string> lost = new HashSet<string>();
         public ThemeEntry Saved { get; private set; }
         // Why the last save failed, or null.
         public Exception LastError { get; private set; }
@@ -30,13 +34,14 @@ namespace BetterIcon.Tray
             FlowLayoutPanel nameRow = new FlowLayoutPanel { Dock = DockStyle.Fill };
             nameRow.Controls.Add(new Label { Text = "Pack name", AutoSize = true, Margin = new Padding(0, 6, 12, 0) });
             packName.Width = 450; packName.MaxLength = 64; packName.AccessibleName = "Pack name";
-            packName.Text = edit ? basis.Name : basis == null ? "My icon pack" : basis.Name + " custom"; nameRow.Controls.Add(packName);
+            packName.Text = edit ? basis.Name : PackLibrary.CopyName(basis); nameRow.Controls.Add(packName);
             layout.Controls.Add(nameRow, 0, 0);
             FlowLayoutPanel authorRow = new FlowLayoutPanel { Dock = DockStyle.Fill };
             authorRow.Controls.Add(new Label { Text = "Author", Width = 79, Margin = new Padding(0, 6, 12, 0) });
             packAuthor.Width = 450; packAuthor.MaxLength = 64; packAuthor.AccessibleName = "Pack author"; packAuthor.Text = basis == null ? "" : basis.Author;
             authorRow.Controls.Add(packAuthor); layout.Controls.Add(authorRow, 0, 1);
-            layout.Controls.Add(new Label { Text = "Choose artwork for apps and for the file types they open. You can apply each separately in Manage Icons.", Dock = DockStyle.Fill }, 0, 2);
+            Label note = new Label { Text = "Choose artwork for apps and for the file types they open. You can apply each separately in Manage Icons.", Dock = DockStyle.Fill };
+            layout.Controls.Add(note, 0, 2);
             grid.Dock = DockStyle.Fill; grid.AllowUserToAddRows = grid.AllowUserToDeleteRows = grid.AllowUserToResizeRows = false; grid.RowHeadersVisible = false; grid.AutoGenerateColumns = false; grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect; grid.MultiSelect = false;
             grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "App", HeaderText = "App or file type", Width = 250, ReadOnly = true });
             grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Artwork", HeaderText = "Artwork", AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill, ReadOnly = true });
@@ -45,35 +50,59 @@ namespace BetterIcon.Tray
             if (basis != null) foreach (ThemeIcon icon in basis.Icons) files[icon.Application] = String.IsNullOrEmpty(icon.PreviewPath) ? icon.Path : icon.PreviewPath;
             // A personal pack keeps one entry for each format, so every icon can be replaced on its own.
             if (basis != null) foreach (var icon in ProjectFormat.Artwork(basis).Expanded()) files[icon.Key] = icon.Value;
-            // Art for the file types outside BetterIcon's list stays with the pack through every edit. The grid does not list it.
-            if (basis != null) foreach (var icon in ProjectFormat.Artwork(basis).Unlisted) files[PackLibrary.UnlistedKey(icon.Key)] = icon.Value;
-            foreach (string app in PackLibrary.Applications.OrderBy(a => a)) grid.Rows.Add(app, files.ContainsKey(app) ? Path.GetFileName(files[app]) : "Not assigned");
+            // Art for the file types outside BetterIcon's list, where the pack has it.
+            if (basis != null) foreach (var icon in ProjectFormat.Artwork(basis).Unlisted.Where(icon => icon.Value != null)) files[PackLibrary.UnlistedKey(icon.Key)] = icon.Value;
+            // A personal pack's image that is gone or damaged is to be chosen again. Its item stays in the pack until it is, or until
+            // its row is cleared. Each row is tagged with its item's key.
+            if (basis != null && basis.Managed) lost.UnionWith(basis.Lost);
+            string[] damaged = basis == null || basis.Managed ? new string[0] : basis.Lost;
+            Func<string, string> artwork = key => files.ContainsKey(key) ? Path.GetFileName(files[key]) : lost.Contains(key) ? "Missing. Choose it again." : damaged.Contains(key) ? "Can't be used in " + basis.PackTitle : "Not assigned";
+            foreach (string app in PackLibrary.Applications.OrderBy(AppNames.Display)) grid.Rows[grid.Rows.Add(AppNames.Display(app), artwork(app))].Tag = app;
             foreach (var type in ProjectFormat.All) {
-                int row = grid.Rows.Add(type.Label + " (" + type.Application + ")", files.ContainsKey(type.Key) ? Path.GetFileName(files[type.Key]) : "Not assigned");
+                int row = grid.Rows.Add(type.Label + " (" + AppNames.Display(type.Application) + ")", artwork(type.Key));
                 grid.Rows[row].Tag = type.Key;
                 grid.Rows[row].Cells[0].ToolTipText = String.Join(", ", type.Extensions);
             }
+            foreach (string app in PackLibrary.Applications.Where(app => files.ContainsKey(PackLibrary.UnlistedKey(app)) || lost.Contains(PackLibrary.UnlistedKey(app))).OrderBy(AppNames.Display)) {
+                int row = grid.Rows.Add("Other " + AppNames.Display(app) + " files", artwork(PackLibrary.UnlistedKey(app)));
+                grid.Rows[row].Tag = PackLibrary.UnlistedKey(app);
+                grid.Rows[row].Cells[0].ToolTipText = "File types outside BetterIcon's list that " + AppNames.Display(app) + " opens";
+            }
             grid.CellContentClick += delegate(object sender, DataGridViewCellEventArgs e) {
                 if (e.RowIndex < 0) return;
-                string app = (string)(grid.Rows[e.RowIndex].Tag ?? grid.Rows[e.RowIndex].Cells[0].Value);
-                if (e.ColumnIndex == 2) using (OpenFileDialog picker = new OpenFileDialog { Title = "Icon for " + app, Filter = "Icon artwork (*.svg;*.png;*.ico;*.webp)|*.svg;*.png;*.ico;*.webp", CheckFileExists = true }) {
-                    if (picker.ShowDialog(this) == DialogResult.OK) { files[app] = picker.FileName; grid.Rows[e.RowIndex].Cells[1].Value = Path.GetFileName(picker.FileName); }
+                string item = (string)grid.Rows[e.RowIndex].Tag;
+                if (e.ColumnIndex == 2) using (OpenFileDialog picker = new OpenFileDialog { Title = "Icon for " + (item.StartsWith(".", StringComparison.Ordinal) ? item : ((string)grid.Rows[e.RowIndex].Cells[0].Value).Replace("Other ", "other ")), Filter = "Icon artwork (*.svg;*.png;*.ico;*.webp)|*.svg;*.png;*.ico;*.webp", CheckFileExists = true }) {
+                    if (picker.ShowDialog(this) == DialogResult.OK) { files[item] = picker.FileName; grid.Rows[e.RowIndex].Cells[1].Value = Path.GetFileName(picker.FileName); }
                 }
-                if (e.ColumnIndex == 3) { files.Remove(app); grid.Rows[e.RowIndex].Cells[1].Value = "Not assigned"; }
+                if (e.ColumnIndex == 3) { files.Remove(item); lost.Remove(item); grid.Rows[e.RowIndex].Cells[1].Value = "Not assigned"; }
             };
             layout.Controls.Add(grid, 0, 3);
             Label error = new Label { Dock = DockStyle.Fill, ForeColor = Color.Firebrick, Tag = "ErrorText" }; layout.Controls.Add(error, 0, 4);
+            // The note and a message get the height their lines take, which the display's scaling makes more.
+            float noteHeight = layout.RowStyles[2].Height, errorHeight = layout.RowStyles[4].Height;
+            Action fit = delegate {
+                int width = layout.ClientSize.Width - layout.Padding.Horizontal - note.Margin.Horizontal;
+                if (width <= 0) return;
+                layout.RowStyles[2].Height = Math.Max(noteHeight, note.GetPreferredSize(new Size(width, 0)).Height + 6);
+                layout.RowStyles[4].Height = Math.Max(errorHeight, error.GetPreferredSize(new Size(width, 0)).Height + 6);
+            };
+            layout.SizeChanged += delegate { fit(); }; error.TextChanged += delegate { fit(); }; Load += delegate { fit(); };
             FlowLayoutPanel buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft };
             Button cancel = new Button { Text = "Cancel", Width = 100, Height = 32, DialogResult = DialogResult.Cancel };
             Button save = new Button { Text = "Save pack", Width = 120, Height = 32, Tag = "PrimaryAction" };
             save.Click += async delegate {
+                // The keys go back to the field they were in when the pack can't be saved, and to the name after a click on Save.
+                Control held = ActiveControl == null || ActiveControl == save ? packName : ActiveControl;
                 save.Enabled = cancel.Enabled = grid.Enabled = packName.Enabled = packAuthor.Enabled = ControlBox = false;
                 try {
-                    string name = packName.Text, author = packAuthor.Text; Dictionary<string, string> chosen = new Dictionary<string, string>(files);
-                    Saved = await Task.Run(() => library.Save(name, chosen, edit ? basis.LibraryId : null, author)); DialogResult = DialogResult.OK; Close();
+                    string name = packName.Text, author = packAuthor.Text; Dictionary<string, string> chosen = new Dictionary<string, string>(files); string[] missing = lost.ToArray();
+                    Saved = await Task.Run(() => library.Save(name, chosen, edit ? basis.LibraryId : null, author, missing)); DialogResult = DialogResult.OK; Close();
                 }
                 catch (Exception failure) { LastError = failure; error.Text = failure.Message; }
-                finally { save.Enabled = cancel.Enabled = grid.Enabled = packName.Enabled = packAuthor.Enabled = ControlBox = true; }
+                finally {
+                    save.Enabled = cancel.Enabled = grid.Enabled = packName.Enabled = packAuthor.Enabled = ControlBox = true;
+                    if (DialogResult != DialogResult.OK && held.CanFocus) held.Focus();
+                }
             };
             buttons.Controls.Add(cancel); buttons.Controls.Add(save); layout.Controls.Add(buttons, 0, 5);
             ToolTip tips = new ToolTip(); Disposed += delegate { tips.Dispose(); };
@@ -216,7 +245,7 @@ namespace BetterIcon.Tray
         // What each control and menu item does, shown when the pointer rests on it.
         internal static class Tips
         {
-            public const string LauncherTab = "Your installed ArtCraft apps. Click one to open it, or type part of its name and press Enter.";
+            public const string LauncherTab = "Your installed ArtCraft apps. Click one to open it, or type the start of its name and press Enter.";
             public const string ManageTab = "Choose icon packs for your apps and files, apply them, or put the original icons back.";
             public const string AppPack = "The icons your apps get from Apply icons. Click to choose another pack; hover a name to see sample icons. Right-click for more.";
             public const string FilePack = "The icons your files get from Apply file icons. Click to choose another pack; hover a name to see sample icons. Right-click for more.";
@@ -472,9 +501,10 @@ namespace BetterIcon.Tray
             catch (IOException) { status.Text = "Launcher icon size changed for this session, but could not be saved."; }
             catch (UnauthorizedAccessException) { status.Text = "Launcher icon size changed for this session, but could not be saved."; }
         }
-        void SyncIconSizeValue()
+        void SyncIconSizeValue(bool redrawn = false)
         {
-            iconSizeValue.Text = iconSizeSlider.Value.ToString(CultureInfo.InvariantCulture);
+            // A size being typed is left alone when packs that arrive draw the page again.
+            if (!redrawn || !iconSizeValue.Focused || !iconSizeValue.Modified) iconSizeValue.Text = iconSizeSlider.Value.ToString(CultureInfo.InvariantCulture);
             iconSizeValue.AccessibleDescription = "Enter a whole number from " + iconSizeSlider.Minimum + " to " + iconSizeSlider.Maximum + " pixels. Enter applies; Escape cancels. Updates both tabs.";
         }
         void CommitIconSizeValue()
@@ -525,6 +555,14 @@ namespace BetterIcon.Tray
             }
         }
         ManageWheelFilter manageWheel;
+        // Return held down on Apply icons... would press the first button of each dialog that opens then, through to the end of
+        // the review. It answers only what was there as it was pressed.
+        sealed class HeldReturnFilter : IMessageFilter
+        {
+            // WM_KEYDOWN of Return, with the bit that says the key was down already.
+            public bool PreFilterMessage(ref Message message) { return message.Msg == 0x0100 && message.WParam.ToInt64() == 0x0D && (message.LParam.ToInt64() & 0x40000000) != 0; }
+        }
+        readonly HeldReturnFilter heldReturn = new HeldReturnFilter();
         [DllImport("user32.dll")] static extern bool IsChild(IntPtr parent, IntPtr window);
         // Answers whether the wheel message was this page's. A pack list's dropdown and a dialog are windows of their own
         // and keep theirs.
@@ -752,7 +790,8 @@ namespace BetterIcon.Tray
             status.Text = testing ? "Test library and shortcuts only." : ReviewedText;
             status.AutoSize = false; status.Height = Font.Height + 10; status.Dock = DockStyle.Top; status.AutoEllipsis = true;
             status.Margin = new Padding(4, 8, 4, 0); status.AccessibleName = "Status";
-            status.TextChanged += delegate { StatusTextChanged(); };
+            status.TextChanged += delegate { StatusTextChanged(); FitStatus(); };
+            status.SizeChanged += delegate { FitStatus(); };
             SettingsRow(shortcuts, status);
             // The row for shared shortcuts that wait for administrator access joins this section the first time it is needed.
             shortcutsSection = shortcuts;
@@ -790,6 +829,14 @@ namespace BetterIcon.Tray
             VisibleChanged += delegate { if (Visible) PrepareManageIcons(); };
             FormClosed += delegate { if (manageReady != null) { manageReady.Stop(); manageReady.Dispose(); } };
         }
+        // The status line takes a second line when its text needs one.
+        void FitStatus()
+        {
+            if (status.Width <= 0) return;
+            bool two = TextRenderer.MeasureText(status.Text, status.Font, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width > status.Width;
+            int height = (two ? 2 : 1) * status.Font.Height + 10;
+            if (status.Height != height) status.Height = height;
+        }
         void LayoutManageIcons()
         {
             if (arrangingManageIcons || settingsContent.Controls.Count < 4 || settingsScroll.ClientSize.Width <= 0) return;
@@ -824,7 +871,7 @@ namespace BetterIcon.Tray
             string chosen = catalog.CurrentPackId(selectId ?? wantedThemeId ?? (SelectedTheme == null ? preferences.Theme : SelectedTheme.Id));
             preferences.FileTheme = catalog.CurrentPackId(selectFileId ?? preferences.FileTheme);
             ThemeEntry defaults = new ThemeEntry { Id = ThemeEntry.DefaultThemeId, Name = "ArtCraft default", IsDefault = true, Icons = new ThemeIcon[0], IconCount = catalog.Apps.Select(a => a.Application).Distinct().Count() };
-            ThemeEntry[] visible = library.VisibleThemes(bundledThemes).Where(t => !t.IsDefault)
+            ThemeEntry[] visible = ListedPacks().Where(t => !t.IsDefault)
                 .OrderBy(t => t.ListAuthor, StringComparer.CurrentCultureIgnoreCase).ThenBy(t => t.Name, StringComparer.CurrentCultureIgnoreCase)
                 .ThenBy(t => t.Id, StringComparer.Ordinal).ToArray();
             // A pack whose app icons are all left out stays listed, so its reason and the WebP offer can be seen.
@@ -833,6 +880,8 @@ namespace BetterIcon.Tray
             // computer after an upgrade. It stays the saved choice until it has been downloaded again.
             ThemeEntry wanted = catalog.Themes.FirstOrDefault(t => t.Id == chosen && t.NeedsDownload);
             wantedThemeId = wanted != null && wanted.Id != ThemeEntry.OpeningThemeId ? wanted.Id : null;
+            // A personal pack stays the saved choice while the list of them can't be read.
+            if (personalPacksUnread && chosen != null && chosen.StartsWith("User/", StringComparison.Ordinal)) wantedThemeId = chosen;
             fillingThemes = true;
             try { themes.Items.Clear(); themes.Items.AddRange(catalog.Themes); themes.SelectedItem = catalog.Themes.FirstOrDefault(t => t.Id == chosen && !t.NeedsDownload) ?? catalog.Themes.FirstOrDefault(t => t.Name == "Cardboard" && !t.NeedsDownload) ?? defaults; }
             finally { fillingThemes = false; }
@@ -847,6 +896,60 @@ namespace BetterIcon.Tray
             RenderSelection(); SavePreferences(); BuildTrayMenu();
             UpdateWebPOffer();
         }
+        // The list of personal packs is there and can't be read just now.
+        bool personalPacksUnread;
+        // The published packs that are not hidden, and the personal ones. Whatever is wrong with the list of those, the
+        // published packs are there to use.
+        ThemeEntry[] ListedPacks()
+        {
+            ThemeEntry[] packs;
+            personalPacksUnread = false;
+            try { packs = library.VisibleThemes(bundledThemes); }
+            catch (Exception error) { Trace.WriteLine("BetterIcon personal packs: " + error.Message); personalPacksUnread = true; packs = bundledThemes; }
+            string news = library.TakeNews();
+            if (news != null) TellWhenUp("BetterIcon's list of your icon packs", news);
+            return packs;
+        }
+        // Which personal packs are left out of the lists, and why, or null.
+        string PersonalPacksText()
+        {
+            if (personalPacksUnread) return "BetterIcon can't open the list of your icon packs (library.json), so they are not shown. If another program uses it, close that program and refresh the installed apps in Settings.";
+            string[] names = library.UnusablePacks.Select(name => name.Length == 0 ? "one without a name" : name).ToArray();
+            if (names.Length == 0) return null;
+            return names.Length == 1 ? "A personal icon pack can't be read, so it is left out: " + names[0] + ". Its record stays as it is in library.json."
+                : names.Length + " personal icon packs can't be read, so they are left out: " + AppNames.Join(names) + ". Their records stay as they are in library.json.";
+        }
+        // Artwork that a removal or an edit left behind goes, in the background, once nothing refers to it: not the packs in
+        // the list, the artwork recorded at the last Apply, a chosen pack, or the records of changed shortcuts, from which
+        // new shortcuts and the administrator pass get their icons. While any of those can't be read, or an earlier one of
+        // them lies beside it, all of it stays.
+        Task unusedArtwork = Task.FromResult(0);
+        void RemoveUnusedArtwork()
+        {
+            if (settingsTrouble != null || personalPacksUnread || !unusedArtwork.IsCompleted) return;
+            string[] files = preferences.AppliedArtwork == null ? new string[0] : preferences.AppliedArtwork.Values.Where(path => path != null).ToArray();
+            string chosen = String.Join("\n", new[] { preferences.Theme, preferences.AppliedTheme, preferences.FileTheme, wantedThemeId, SelectedTheme == null ? null : SelectedTheme.Id, SelectedFileTheme == null ? null : SelectedFileTheme.Id });
+            List<string> records = new List<string> { Path.Combine(stateDirectory, "manifest.json") };
+            string shared = fixtureSettings == null ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "BetterIcon-Craft Apps") : fixtureSettings.SharedStateDirectory;
+            if (!String.IsNullOrEmpty(shared)) records.Add(Path.Combine(shared, "manifest.json"));
+            unusedArtwork = Task.Run(() => {
+                try {
+                    if (records.Concat(new[] { preferencesPath }).Any(file => SavedFile.AnotherBeside(file))) return;
+                    StringBuilder named = new StringBuilder(chosen);
+                    foreach (string record in records) {
+                        string text = SavedFile.Read(record);
+                        if (text == null) continue;
+                        var read = new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue }.DeserializeObject(text) as Dictionary<string, object>;
+                        if (read == null || !read.ContainsKey("Entries")) throw new IOException("The records in " + record + " can't be read.");
+                        named.Append('\n').Append(text);
+                    }
+                    HashSet<string> revisions = new HashSet<string>(Regex.Matches(named.ToString(), "[a-f0-9]{32}/[a-f0-9]{32}").Cast<Match>().Select(match => match.Value));
+                    library.RemoveUnused(files, revisions);
+                }
+                // Nothing is lost by artwork that stays: the next clean-up looks again.
+                catch (Exception error) { Trace.WriteLine("BetterIcon unused artwork: " + error.Message); }
+            });
+        }
         void ClearFileArtwork() { foreach (Bitmap image in fileArtwork) image.Dispose(); fileArtwork.Clear(); fileSources.Clear(); }
         void ShowFilePreview(bool visible)
         {
@@ -858,16 +961,10 @@ namespace BetterIcon.Tray
         void RenderFilePack()
         {
             ThemeEntry theme = SelectedFileTheme;
-            filePackDetails.Text = FilePackDetails(theme);
             filePreview.BeginUpdate();
             try {
-                filePreview.Items.Clear(); ClearFileArtwork();
-                List<ArtworkRequest> tiles = FileRequests(theme);
-                DecodeAhead(tiles.Select(tile => new KeyValuePair<string, int>(tile.Path, 0)));
-                foreach (ArtworkRequest tile in tiles) {
-                    AddArtwork(fileArtwork, fileSources, tile.Path, 0);
-                    filePreview.Items.Add(new ListViewItem(tile.Name, fileArtwork.Count - 1) { ToolTipText = tile.Tooltip });
-                }
+                DrawPack(filePreview, fileArtwork, fileSources, theme, true, FileRequests(theme));
+                filePackDetails.Text = FilePackDetails(theme);
                 if (!renderingArtwork) { UpdateIconSizeLimit(); ResizeFileIcons(); }
             }
             finally { filePreview.EndUpdate(); }
@@ -899,25 +996,23 @@ namespace BetterIcon.Tray
         void RenderPack()
         {
             ThemeEntry theme = SelectedTheme;
-            packDetails.Text = PackDetails(theme);
             packPreview.BeginUpdate();
             try {
-                packPreview.Items.Clear(); ClearPackArtwork();
-                if (theme != null) DecodeAhead(theme.IsDefault
-                    ? catalog.Apps.GroupBy(a => a.Application).Select(g => new KeyValuePair<string, int>(g.First().OriginalIconPath, g.First().OriginalIconIndex))
-                    : theme.Icons.Select(icon => new KeyValuePair<string, int>(PreviewPath(icon), 0)));
-                if (theme != null && theme.IsDefault) foreach (AppEntry app in catalog.Apps.GroupBy(a => a.Application).Select(g => g.First()).OrderBy(a => !AppOrder.Leads(a.Application)).ThenBy(a => a.Application)) {
-                    AddArtwork(packArtwork, packSources, app.OriginalIconPath, app.OriginalIconIndex);
-                    packPreview.Items.Add(new ListViewItem(app.Application, packArtwork.Count - 1) { Tag = app.Application, ToolTipText = app.Application + " - ArtCraft default" + Environment.NewLine + Tips.PreviewTile });
-                }
-                else if (theme != null) foreach (ThemeIcon icon in theme.Icons.OrderBy(i => !AppOrder.Leads(i.Application)).ThenBy(i => i.Application)) {
-                    AddArtwork(packArtwork, packSources, PreviewPath(icon), 0);
-                    packPreview.Items.Add(new ListViewItem(icon.Application, packArtwork.Count - 1) { Tag = icon.Application, ToolTipText = icon.Application + Environment.NewLine + Tips.PreviewTile });
-                }
+                DrawPack(packPreview, packArtwork, packSources, theme, false, theme == null ? new List<ArtworkRequest>() : PackRequests(theme, catalog.Apps));
+                packDetails.Text = PackDetails(theme);
                 if (!renderingArtwork) { UpdateIconSizeLimit(); ResizePackIcons(); }
             }
             finally { packPreview.EndUpdate(); }
             UpdatePackButtons();
+        }
+        // Draws a pack's grid at once, as after a start. Choosing a pack prepares it off the window thread (PrepareChosen).
+        void DrawPack(IconGridView grid, List<Bitmap> images, List<ArtworkSource> sources, ThemeEntry theme, bool files, List<ArtworkRequest> tiles)
+        {
+            DecodeAhead(tiles.Select(tile => new KeyValuePair<string, int>(tile.Path, tile.Index)));
+            using (PreparedArtwork prepared = Prepare(tiles, preferences.IconSize, Icon, thumbnails)) {
+                LeaveOut(theme, files, prepared.Unreadable);
+                Display(grid, images, sources, prepared);
+            }
         }
         void ClearPackArtwork() { foreach (Bitmap image in packArtwork) image.Dispose(); packArtwork.Clear(); packSources.Clear(); }
         void ResizePackIcons(bool keepArtwork = false)
@@ -969,7 +1064,7 @@ namespace BetterIcon.Tray
         async Task ChooseAppIcon(AppEntry target)
         {
             if (busy || !PackLibrary.Applications.Contains(target.Application)) return;
-            using (OpenFileDialog picker = new OpenFileDialog { Title = "Choose icon for " + target.Application, Filter = "Icon artwork (*.svg;*.png;*.ico;*.webp)|*.svg;*.png;*.ico;*.webp", CheckFileExists = true, Multiselect = false, RestoreDirectory = true }) {
+            using (OpenFileDialog picker = new OpenFileDialog { Title = "Choose icon for " + AppNames.Display(target.Application), Filter = "Icon artwork (*.svg;*.png;*.ico;*.webp)|*.svg;*.png;*.ico;*.webp", CheckFileExists = true, Multiselect = false, RestoreDirectory = true }) {
                 if (picker.ShowDialog(this) != DialogResult.OK) return;
                 try { await ChangeAppIcon(target, picker.FileName); }
                 catch (Exception error) { NoteWebPFailure(error); Report(error); }
@@ -979,7 +1074,7 @@ namespace BetterIcon.Tray
         {
             if (busy) return;
             ThemeEntry basis = SelectedTheme;
-            SetBusy(true, "Saving icon for " + target.Application + "...");
+            SetBusy(true, "Saving icon for " + AppNames.Display(target.Application) + "...");
             try {
                 ThemeEntry saved = await Task.Run(() => library.ReplaceAppIcon(basis, target.Application, path));
                 // A freshly chosen image replaces this app's remembered default
@@ -988,9 +1083,19 @@ namespace BetterIcon.Tray
                 preferences.DefaultShortcuts = (preferences.DefaultShortcuts ?? new string[0]).Where(shortcut => !shortcuts.Contains(shortcut)).ToArray();
                 bool filesUsePack = SelectedFileTheme != null && SelectedFileTheme.Managed && SelectedFileTheme.LibraryId == saved.LibraryId;
                 ReloadPacks(saved.Id, filesUsePack ? saved.Id : null);
-                status.Text = "Saved " + target.Application + " icon in " + saved.Name + ". Choose Apply icons to change Windows shortcuts.";
+                RemoveUnusedArtwork(); PackArtworkChanged();
+                status.Text = "Saved " + AppNames.Display(target.Application) + " icon in " + saved.Name + "." + StillLeftOut(saved) + NotCopied(basis, saved) + " Choose Apply icons to change Windows shortcuts.";
             }
             finally { SetBusy(false, null); }
+        }
+        // A personal copy of a published pack has none of the items whose artwork could not be used there.
+        static string NotCopied(ThemeEntry basis, ThemeEntry saved)
+        {
+            if (basis == null || basis.Managed || basis.LeftOut == null) return "";
+            HashSet<string> has = new HashSet<string>(saved.Icons.Select(icon => AppNames.Display(icon.Application)).Concat((saved.FileIcons ?? new Dictionary<string, string>()).Keys)
+                .Concat((saved.UnlistedFileIcons ?? new Dictionary<string, string>()).Keys.Select(app => AppNames.Display(app) + " files")));
+            LeftOutItem[] items = basis.LeftOut.Where(item => !has.Contains(item.Item)).ToArray();
+            return items.Length == 0 ? "" : " Not in it: " + Names(items) + ". " + items[0].Reason;
         }
         async void ImportPack(bool zip)
         {
@@ -1025,15 +1130,18 @@ namespace BetterIcon.Tray
         void EditPack(bool useSelected, bool edit)
         {
             if (busy || (useSelected && (SelectedTheme == null || SelectedTheme.IsDefault)) || (edit && !SelectedTheme.Managed)) return;
+            string before = status.Text;
             SetBusy(true, "Editing icon pack...");
             try {
                 using (PackEditor editor = new PackEditor(library, useSelected ? SelectedTheme : null, edit)) {
                     ApplyDialogAppearance(editor);
-                    if (editor.ShowDialog(this) == DialogResult.OK) ShowSavedPack(editor.Saved);
+                    ThemeEntry basis = useSelected ? SelectedTheme : null;
+                    if (editor.ShowDialog(this) == DialogResult.OK) { ShowSavedPack(editor.Saved); status.Text += NotCopied(basis, editor.Saved); }
                     // The editor named a WebP this PC can't read: WebP support is offered beside the status line.
-                    else NoteWebPFailure(editor.LastError);
+                    else { status.Text = before; NoteWebPFailure(editor.LastError); }
                 }
             }
+            catch (Exception error) { Report(error); }
             finally { SetBusy(false, null); }
         }
         // Remove app pack and Remove file pack. A published pack downloaded to this PC asks whether to clear only its local
@@ -1049,7 +1157,7 @@ namespace BetterIcon.Tray
             if (!local) {
                 string note = "Remove " + selected + " from your library? Applied icons will stay as they are."
                     + (both ? " It leaves both the app and the file type list." : "")
-                    + (selected.Managed ? "" : " You can restore built-in packs later.");
+                    + (selected.Managed ? " Its images are deleted from this PC once nothing uses them. Export the pack first if you want to keep it." : " You can restore built-in packs later.");
                 if (AppAppearance.Message(this, "Remove icon pack", note, appearancePalette, true)) HidePack(selected, "Pack removed from your library.");
                 return;
             }
@@ -1084,6 +1192,7 @@ namespace BetterIcon.Tray
                 library.Remove(selected);
                 if (preferences.FileTheme == selected.Id) preferences.FileTheme = null;
                 ReloadLibrary(null); status.Text = done;
+                if (selected.Managed) RemoveUnusedArtwork();
             }
             catch (Exception error) { Report(error); }
         }
@@ -1121,8 +1230,16 @@ namespace BetterIcon.Tray
         {
             ThemeEntry selected = SelectedFileTheme;
             if (busy || selected == null || (edit && !selected.Managed)) return;
+            string before = status.Text;
             SetBusy(true, "Editing icon pack...");
-            try { using (PackEditor editor = new PackEditor(library, selected, edit)) { ApplyDialogAppearance(editor); if (editor.ShowDialog(this) == DialogResult.OK) ShowSavedPack(editor.Saved, true); } }
+            try {
+                using (PackEditor editor = new PackEditor(library, selected, edit)) {
+                    ApplyDialogAppearance(editor);
+                    if (editor.ShowDialog(this) == DialogResult.OK) { ShowSavedPack(editor.Saved, true); status.Text += NotCopied(selected, editor.Saved); }
+                    else { status.Text = before; NoteWebPFailure(editor.LastError); }
+                }
+            }
+            catch (Exception error) { Report(error); }
             finally { SetBusy(false, null); }
         }
     }

@@ -236,7 +236,21 @@ $m = Import-Module $Module -Force -PassThru
     [IO.File]::WriteAllText((Join-Path $fixtureTheme 'PhotoCraft.ico'), 'not an icon')
     $invalidState = Join-Path $testRoot 'invalid state'
     $invalid = @(Install-BetterIconTheme -Theme Theme -Repository $fixtureRepository -ShortcutDirectory $links -StateDirectory $invalidState -Confirm:$false)
-    Assert (@($invalid | Where-Object Status -eq 'Failed').Count -eq 2 -and (Digest $paths[0]) -ceq $editedHash) 'Invalid ICO files cannot change shortcuts'
+    Assert (@($invalid | Where-Object { $_.Status -eq 'Missing icon' -and $_.Message -ceq 'The ICO file is damaged or incomplete.' }).Count -eq 2 -and (Digest $paths[0]) -ceq $editedHash) 'Invalid ICO files cannot change shortcuts'
+    # Artwork that was cut short. Windows would draw the part of a PNG that is there.
+    $cutRepository = Join-Path $testRoot 'cut repository'; $cutTheme = Join-Path $cutRepository 'Mine\Cut'; $cutLinks = Join-Path $testRoot 'cut links'
+    $null = [IO.Directory]::CreateDirectory($cutTheme)
+    $cutArt = @{ 'PhotoCraft.png' = [IO.File]::ReadAllBytes($sourceIcon); 'WordCraft.ico' = $sourceBytes; 'FilmCraft.svg' = [Text.Encoding]::UTF8.GetBytes('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" fill="red"/><circle cx="16" cy="16" r="8"/></svg>') }
+    $cutOriginals = @{}
+    foreach ($name in $cutArt.Keys) {
+        $bytes = $cutArt[$name]; [IO.File]::WriteAllBytes((Join-Path $cutTheme $name), [byte[]]$bytes[0..([int]($bytes.Length * 0.7))])
+        $link = New-TestLink $cutLinks ([IO.Path]::GetFileNameWithoutExtension($name)); $cutOriginals[$link] = Digest $link
+    }
+    $cutResults = @(Install-BetterIconTheme -Theme 'Mine/Cut' -Repository $cutRepository -ShortcutDirectory $cutLinks -StateDirectory (Join-Path $testRoot 'cut state') -Confirm:$false)
+    $cutSaid = (@($cutResults | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_.Shortcut) + ' ' + $_.Status + ': ' + $_.Message } | Sort-Object) -join ' | ')
+    $cutPlan = (@(Get-BetterIconPlan -Theme 'Mine/Cut' -Repository $cutRepository -ShortcutDirectory $cutLinks | ForEach-Object { $_.Application + ' ' + $_.Status + ': ' + $_.Reason } | Sort-Object) -join ' | ')
+    Assert ($cutPlan -ceq $cutSaid -and $cutSaid -ceq 'FilmCraft Missing icon: The SVG file is damaged or incomplete. | PhotoCraft Missing icon: The PNG file is damaged or incomplete. | WordCraft Missing icon: The ICO file is damaged or incomplete.' -and
+        @($cutOriginals.Keys | Where-Object { (Digest $_) -cne $cutOriginals[$_] }).Count -eq 0) "Artwork that was cut short is not applied, and the reason is said in plain words ($cutSaid)"
     $rejected = $false
     try { $null = Get-BetterIconPlan -Theme 'This theme does not exist' -ShortcutDirectory $links } catch { $rejected = $true }
     Assert $rejected 'Unknown themes fail clearly'
@@ -1182,6 +1196,25 @@ public static class BetterIconTestAppId
     Assert ($offered.Count -eq 1 -and $offered[0].Change -eq 'New' -and $rows.Count -eq 0 -and (Digest $newLink) -ceq $installed) 'A new shortcut of an app the user restored one at a time in the tray is left alone'
     $rows = @(Invoke-BetterIconReapply -StateDirectory $u.State -ShortcutDirectory $u.Links -Skip @(@{ Path = $newLink; Hash = '' }))
     Assert ($rows.Count -eq 1 -and $rows[0].Status -eq 'Skipped' -and (Digest $newLink) -ceq $installed -and -not (Get-Record $u.State $newLink)) 'A new shortcut the tray asks to skip is left alone'
+    # The applied pack is a personal one, and its image for the app was damaged since. Then it is chosen again in the editor.
+    $hurt = New-UpdateFixture 'u20d'
+    $hurtLink = New-AppLink (Join-Path $hurt.Links 'MailCraft.lnk') (New-Program (Join-Path $hurt.Root 'apps\MailCraft\mailcraft.exe')) $mailIcon; Set-Installed $hurtLink
+    Set-LastApply $hurt.State 10; Set-InstallerSessions @((New-InstallerSession $mailPackage))
+    $own = Join-Path $hurt.Root 'own packs'; $packId = 'a' * 32; $oldRevision = 'b' * 32; $newRevision = 'c' * 32
+    $whole = [IO.File]::ReadAllBytes([IO.Path]::ChangeExtension((Get-BetterIconThemeIcon -Theme Cardboard | Where-Object Application -eq 'PhotoCraft').Path, '.png'))
+    foreach ($revision in $oldRevision, $newRevision) { $null = [IO.Directory]::CreateDirectory((Join-Path $own "$packId\$revision")) }
+    [IO.File]::WriteAllBytes((Join-Path $own "$packId\$oldRevision\MailCraft.png"), [byte[]]$whole[0..([int]($whole.Length * 0.6))])
+    $manifest = Read-Manifest $hurt.State; $manifest.LastApply.Theme = "$packId/$oldRevision"; Write-Manifest $manifest $hurt.State
+    $before = Digest $hurtLink; $hurtRun = @{ StateDirectory = $hurt.State; ShortcutDirectory = $hurt.Links; PackDirectory = $own }
+    $said = @(foreach ($list in '', "$oldRevision", 'a list that does not read') {
+        if ($list) { [IO.File]::WriteAllText((Join-Path $own 'library.json'), $(if ($list.Length -eq 32) { @{ Schema = 1; Packs = @(@{ Id = $packId; Revision = $list; Name = 'Mine'; Removed = $false }) } | ConvertTo-Json -Depth 5 } else { '{' })) }
+        @(Get-BetterIconReapplyPlan @hurtRun) + @(Invoke-BetterIconReapply @hurtRun) | ForEach-Object { "$($_.Status): $($_.Message)" }
+    })
+    $waits = $said.Count -eq 6 -and @($said | Where-Object { $_ -cne "Damaged: Installed after the last Apply. The applied pack's icon for it can't be used: The PNG file is damaged or incomplete." }).Count -eq 0 -and (Digest $hurtLink) -ceq $before -and -not (Get-Record $hurt.State $hurtLink)
+    [IO.File]::WriteAllBytes((Join-Path $own "$packId\$newRevision\MailCraft.png"), $whole)
+    [IO.File]::WriteAllText((Join-Path $own 'library.json'), (@{ Schema = 1; Packs = @(@{ Id = $packId; Revision = $newRevision; Name = 'Mine'; Removed = $false }) } | ConvertTo-Json -Depth 5))
+    $rows = @(Invoke-BetterIconReapply @hurtRun); $record = Get-Record $hurt.State $hurtLink
+    Assert ($waits -and $rows.Count -eq 1 -and $rows[0].Status -eq 'Applied' -and $record.Theme -ceq "$packId/$newRevision") "A new shortcut whose image in the applied pack is damaged waits, which Windows did not refuse, and gets the image the pack has once it was chosen again ($(@($said | Select-Object -Unique) -join '; '))"
     # A plain shortcut, as an MSI writes one that is not advertised: no icon of its own.
     [IO.File]::Delete($newLink)
     $newLink = New-AppLink (Join-Path $u.Links 'MailCraft.lnk') $mailExe; Set-Installed $newLink
@@ -1258,6 +1291,19 @@ public static class BetterIconTestAppId
     try { $null = Restore-BetterIcon -StateDirectory $u.State -Confirm:$false } catch { $rejected = $_.Exception.Message -like 'Cannot read the backup manifest*' }
     try { $null = Invoke-Reapply $u } catch { $planRejected = $_.Exception.Message -like 'Cannot read the backup manifest*' }
     Assert ($rejected -and $planRejected -and (Digest $u.Link) -ceq $themed) 'A damaged record of an earlier update is refused before anything changes'
+    # A manifest that was cut short. The plan of an Apply says so before anything is confirmed, and the file stays.
+    $u = New-UpdateFixture 'u24'
+    $other = New-AppLink (Join-Path $u.Links 'FilmCraft.lnk') $u.Exe
+    $manifestFile = Join-Path $u.State 'manifest.json'
+    $whole = [IO.File]::ReadAllText($manifestFile); [IO.File]::WriteAllText($manifestFile, $whole.Substring(0, [int]($whole.Length / 2)))
+    $cut = Digest $manifestFile; $themed = Digest $u.Link; $own = Digest $other
+    $said = "Cannot read the backup manifest (manifest.json), BetterIcon's record of the shortcuts it changed. Nothing was changed. The original shortcuts are still in the backups folder beside it."
+    $refusal = try { $null = Restore-BetterIcon -StateDirectory $u.State -Confirm:$false; '' } catch { $_.Exception.Message }
+    $planned = @(Get-BetterIconPlan -Theme Cardboard -ShortcutDirectory $u.Links -StateDirectory $u.State)
+    $refused = @(Install-BetterIconTheme -Theme Cardboard -ShortcutDirectory $u.Links -StateDirectory $u.State -Confirm:$false)
+    Assert ($refusal -ceq $said -and $planned.Count -eq 2 -and @($planned | Where-Object { $_.Status -cne 'Unreadable' -or $_.Reason -cne $said }).Count -eq 0 -and
+        $refused.Count -eq 2 -and @($refused | Where-Object { $_.Status -cne 'Unreadable' -or $_.Message -cne $said }).Count -eq 0 -and
+        (Digest $manifestFile) -ceq $cut -and (Digest $u.Link) -ceq $themed -and (Digest $other) -ceq $own) 'A damaged manifest is named in plain words, already in the plan of an Apply, and nothing is changed'
 
     # ---- What the user chose stays chosen, and nothing a person made is taken for an installer's work ----------
     Reset-Seams
@@ -1371,7 +1417,7 @@ public static class BetterIconTestAppId
     [IO.File]::WriteAllBytes((Join-Path $brokenRepository 'Mine\Broken\PhotoCraft.png'), [byte[]](1..64))
     $failed = @(Install-BetterIconTheme -Theme 'Mine/Broken' -Repository $brokenRepository -ShortcutDirectory $u.Links -StateDirectory $u.State -Confirm:$false)
     $rows = Invoke-Reapply $u
-    Assert ($failed.Count -eq 1 -and $failed[0].Status -eq 'Failed' -and @($rows | Where-Object { $_.Status -in 'Reapplied','Applied' }).Count -eq 0 -and (Digest $u.Link) -ceq $handHash) 'A failed Apply after a shortcut was set back by hand leaves no earlier pack waiting to come back'
+    Assert ($failed.Count -eq 1 -and $failed[0].Status -eq 'Missing icon' -and @($rows | Where-Object { $_.Status -in 'Reapplied','Applied' }).Count -eq 0 -and (Digest $u.Link) -ceq $handHash) 'A failed Apply after a shortcut was set back by hand leaves no earlier pack waiting to come back'
 
     # Shared records written by an earlier version, which left BetterIcon's shared folder writable by every
     # account. Before the first protected pass another account plants an icon named after its own digest and
@@ -1494,6 +1540,37 @@ public static class BetterIconTestAppId
     Assert (-not $logError -and $logged.Count -ge $begun.Count -and @($packages | Where-Object { $firstNames -notcontains $_ }).Count -eq 0 -and
         @($logged | Where-Object { $_.End -lt $_.Start -or @($_.Names).Count -eq 0 -or -not @($_.Names)[0] }).Count -eq 0) 'The Windows Installer log is read without administrator rights, one session per transaction with its package'
     Write-Host "Windows Installer transactions in the last 30 days: $($begun.Count) logged, $($logged.Count) read."
+
+    # Install-Windows.cmd and Restore-Windows.cmd know the apps of the published list that the tray keeps. Each script runs in a
+    # PowerShell of its own, on disposable shortcuts, and tells how it knows the app and whether its preview left them alone.
+    Reset-Seams
+    $cli = New-UpdateFixture 'scripts' -NoApply
+    $further = New-AppLink (Join-Path $cli.Links 'QuiltCraft.lnk') $cli.Exe
+    $null = New-AppLink (Join-Path $cli.Links 'ArtCraft Launcher.lnk') $cli.Exe
+    $published = Join-Path $cli.State 'pack-catalog\published'
+    $null = [IO.Directory]::CreateDirectory($published)
+    [IO.File]::WriteAllText((Join-Path $published 'ArtCraftApps.json'), '[{"Name":"PhotoCraft"},{"Name":"QuiltCraft"},{"Name":"Not an app"},{"Name":7}]')
+    $runScript = {
+        param([string]$Name, [string]$Arguments)
+        $command = "& '" + (Join-Path $PSScriptRoot $Name) + "' " + $Arguments + " -StateDirectory '" + $cli.State + "' -PassThru 6>`$null | ForEach-Object { `$_.Status + ' ' + [IO.Path]::GetFileName(`$_.Shortcut) + ' ' + `$_.Message }; " +
+            "'Knows ' + (& (Get-Module BetterIcon.Windows) { Get-AppName 'QuiltCraft' }) + (& (Get-Module BetterIcon.Windows) { Get-AppName 'Not an app' })"
+        @(& (Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe') -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command $command)
+    }
+    $named = $env:BETTERICON_APPS; $env:BETTERICON_APPS = $null
+    try {
+        $photo = Digest $cli.Link; $quilt = Digest $further
+        $shown = & $runScript 'install.ps1' "-Theme Cardboard -WhatIf -ShortcutDirectory '$($cli.Links)'"
+        $previewed = (Digest $cli.Link) -ceq $photo -and -not (Test-Path -LiteralPath (Join-Path $cli.State 'manifest.json'))
+        $null = @(Install-BetterIconTheme -Theme Cardboard -ShortcutDirectory $cli.Links -StateDirectory $cli.State -Confirm:$false)
+        $themed = Digest $cli.Link
+        $undone = & $runScript 'uninstall.ps1' '-WhatIf'
+        $kept = $themed -cne $photo -and (Digest $cli.Link) -ceq $themed
+    }
+    finally { $env:BETTERICON_APPS = $named }
+    Assert (($shown -join '|') -clike '*Missing icon QuiltCraft.lnk No SVG, ICO, WebP or PNG found for QuiltCraft.*' -and @($shown)[-1] -ceq 'Knows QuiltCraft' -and @($undone)[-1] -ceq 'Knows QuiltCraft' -and (Digest $further) -ceq $quilt) `
+        "The command-line scripts know the apps of the published list, and no name that is not an app ($($shown -join '|'))"
+    Assert (@($shown | Where-Object { $_ -cmatch '^ArtCraft Launcher +(Ready|Missing icon) ' }).Count -eq 1 -and ($shown -join '|') -cnotmatch 'ArtCraftLauncher') 'The table of install.ps1 names apps as people do'
+    Assert ($previewed -and $kept -and ($shown -join '|') -clike '*Preview PhotoCraft.lnk*' -and ($undone -join '|') -clike '*Preview PhotoCraft.lnk*') "With -WhatIf the command-line scripts change nothing ($($undone -join '|'))"
 
     if ($TestInstalledCopies) {
         $copied = Join-Path $testRoot 'installed shortcut copies'

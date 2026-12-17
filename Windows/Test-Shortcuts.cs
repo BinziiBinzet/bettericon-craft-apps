@@ -42,7 +42,7 @@ static class ShortcutScopeTests
         return Children(dialog).OfType<ListView>().Single().Items.Cast<ListViewItem>().Select(item => item.SubItems.Cast<ListViewItem.ListViewSubItem>().Select(cell => cell.Text).ToArray()).ToArray();
     }
     static string Labels(Form dialog) { return String.Join(" ", Children(dialog).OfType<Label>().Select(label => label.Text)); }
-    static void Operation(LauncherForm form, string action, string scope, bool confirm, Action<ShortcutScopeDialog> inspect, Action<Form> review, Action<Form> results = null)
+    static void Operation(LauncherForm form, string action, string scope, bool confirm, Action<ShortcutScopeDialog> inspect, Action<Form> review, Action<Form> results = null, string application = null)
     {
         Exception failure = null; int prompts = 0;
         DateTime deadline = DateTime.UtcNow.AddSeconds(45);
@@ -68,7 +68,7 @@ static class ShortcutScopeTests
                 catch (Exception error) { failure = error; if (dialog != null) dialog.DialogResult = DialogResult.Cancel; }
             };
             timer.Start();
-            Task task = (Task)typeof(LauncherForm).GetMethod(action, Instance).Invoke(form, action == "RestoreIcons" ? new object[] { null } : null);
+            Task task = (Task)typeof(LauncherForm).GetMethod(action, Instance).Invoke(form, action == "RestoreIcons" ? new object[] { application } : null);
             while (!task.IsCompleted && DateTime.UtcNow < deadline.AddSeconds(2)) { Application.DoEvents(); Thread.Sleep(10); }
             timer.Stop(); if (failure != null) throw failure;
             if (!task.IsCompleted) throw new Exception("Shortcut operation did not finish.");
@@ -196,6 +196,39 @@ static class ShortcutScopeTests
         }
     }
     static string EncodingText(byte[] bytes) { return System.Text.Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF'); }
+    // BetterIcon's records of changed shortcuts, cut short: what each review says before anything is confirmed.
+    public static void DamagedRecords(string root, string source, JavaScriptSerializer json, Action<bool, string> check)
+    {
+        string links = Path.Combine(root, "damaged-links"), shared = Path.Combine(root, "damaged-shared"), state = Path.Combine(root, "damaged-state"), sharedState = Path.Combine(root, "damaged-shared-state");
+        foreach (string folder in new[] { links, shared, state, sharedState }) Directory.CreateDirectory(folder);
+        string photo = Path.Combine(links, "PhotoCraft.lnk"), launcher = Path.Combine(links, "ArtCraft Launcher.lnk"), word = Path.Combine(shared, "WordCraft.lnk"), manifest = Path.Combine(state, "manifest.json"), sharedManifest = Path.Combine(sharedState, "manifest.json");
+        foreach (string link in new[] { photo, launcher, word }) File.Copy(Path.Combine(root, "PhotoCraft.lnk"), link);
+        byte[] original = File.ReadAllBytes(photo);
+        ReapplyTests.Apply(source, new FixtureConfig { ShortcutDirectory = new[] { links }, StateDirectory = state });
+        byte[] good = File.ReadAllBytes(manifest), cut = good.Take(good.Length / 2).ToArray(), themed = File.ReadAllBytes(photo);
+        File.WriteAllBytes(sharedManifest, cut);
+        File.WriteAllText(Path.Combine(state, "tray-preferences.json"), json.Serialize(new Preferences { Theme = "Craft-Icons-Zach/Satin", IconSize = 48, Hotkey = new HotkeySettings { Enabled = false } }));
+        FixtureConfig fixture = new FixtureConfig { ShortcutDirectory = new[] { links }, StateDirectory = state, SharedShortcutDirectory = new[] { shared }, SharedStateDirectory = sharedState, KeepOpenForAutomation = true };
+        const string unread = "Cannot read the backup manifest (manifest.json), BetterIcon's record of the shortcuts it changed. Nothing was changed. The original shortcuts are still in the backups folder beside it.";
+        const string own = "Your Desktop and Start menu", others = "The shared Desktop and Start menu";
+        ReapplyTests.WithForm(source, fixture, form => {
+            string note = null, summary = null; string[][] listed = null, rows = null; bool offered = false;
+            Action<Form> review = dialog => { note = Labels(dialog); listed = Rows(dialog); offered = Children(dialog).OfType<Button>().Any(button => button.DialogResult == DialogResult.OK && button.Enabled); };
+            Action<Form> results = dialog => { rows = Rows(dialog); summary = Labels(dialog); };
+            Operation(form, "RestoreIcons", "Both", false, null, review, null, "ArtCraftLauncher");
+            check(note.StartsWith("Restore only ArtCraft Launcher shortcuts in ", StringComparison.Ordinal) && listed.Any(row => row[1] == launcher) && !listed.Any(row => row[1] == photo), "Restoring one app names it as people do (" + note + ")");
+            Operation(form, "RestoreIcons", "Both", true, null, review, results);
+            check(offered && note.Contains(unread) && listed.Length == 3 && listed.Any(row => row[0] == "Unreadable" && row[1] == others) && File.ReadAllBytes(photo).SequenceEqual(original) && rows.Count(row => row[0] == "Restored") == 2 &&
+                rows.Any(row => row[0] == "Unreadable" && row[1] == others && row[2] == unread) && File.ReadAllBytes(sharedManifest).SequenceEqual(cut) && ReapplyTests.ExactEvents(state, "Elevation requested") == 0,
+                "With Everywhere, shared records that can't be read are named and left alone, the own shortcuts are restored, and no administrator access is asked for (" + summary + ")");
+            File.WriteAllBytes(manifest, cut); File.WriteAllBytes(photo, themed);
+            Operation(form, "RestoreIcons", "Both", false, null, review);
+            check(!offered && note.Contains(unread) && listed.Length == 2 && listed.All(row => row[0] == "Unreadable") && listed.Select(row => row[1]).SequenceEqual(new[] { own, others }), "With no records that can be read there is nothing to confirm");
+            Operation(form, "ApplyTheme", "Both", false, null, review);
+            check(!offered && note.Contains(unread) && listed.Length == 3 && listed.All(row => row[0] == "Unreadable") && File.ReadAllBytes(manifest).SequenceEqual(cut) && File.ReadAllBytes(photo).SequenceEqual(themed),
+                "The review of an Apply says that the records can't be read, before anything is confirmed");
+        });
+    }
     // Everywhere with shared shortcuts. Disposable folders stand in for the shared Desktop and Start menu, and the fixture's
     // elevation probe for Windows' answer: nothing here is elevated or reaches a real shared shortcut.
     public static void Everywhere(string root, string source, JavaScriptSerializer json, Action<bool, string> check)
@@ -257,6 +290,15 @@ static class ShortcutScopeTests
             Operation(form, "RestoreIcons", "Both", true, null, null, results);
             check(summary.Contains("Original icons restored. 1 shortcut(s).") && rows.Length == 1 && rows[0][1] == word && rows[0][0] == "Restored" && asked() == 4,
                 "With only shared backups left, Everywhere restores through the administrator request alone");
+            // Nothing is shared at all, as where ArtCraft's apps are installed for this account only.
+            File.Delete(word); Directory.Delete(sharedState, true);
+            string review = null; Action<Form> read = dialog => review = Labels(dialog);
+            Operation(form, "ApplyTheme", "Both", true, null, read, results);
+            bool applied = review.Contains("2 shortcut(s) everywhere") && review.Contains("none in the shared Desktop and Start menu") && !review.Contains("administrator") && rows.Length == 2 && rows.All(row => row[0] == "Applied") &&
+                !File.ReadAllBytes(photo).SequenceEqual(originalPhoto) && !File.ReadAllBytes(film).SequenceEqual(originalFilm);
+            Operation(form, "RestoreIcons", "Both", true, null, read, results);
+            check(applied && !review.Contains("administrator") && rows.Length == 2 && rows.All(row => row[0] == "Restored") && File.ReadAllBytes(photo).SequenceEqual(originalPhoto) && File.ReadAllBytes(film).SequenceEqual(originalFilm) && asked() == 4,
+                "Where nothing is shared, Everywhere changes and restores the user's own shortcuts without an administrator request");
         });
     }
 }
@@ -909,7 +951,7 @@ static class ReapplyFixTests
                 Reply(form, Row("", "Unreadable", "CurrentUser", "", "Cannot lock state directory 'fixture'. Another operation may be running, or the directory is not writable."));
                 status.Text = "Marker";
                 Reply(form, Row("", "Unreadable", "CurrentUser", "", "Cannot read the backup manifest. Nothing was changed. Invalid file digest."));
-                return status.Text == "BetterIcon couldn't read its record of changed shortcuts. Nothing was changed.";
+                return status.Text == "BetterIcon couldn't read its record of changed shortcuts (manifest.json). Nothing was changed.";
             });
             Try(check, "A shared shortcut set back by hand is written down once, not at every check", () => {
                 string preferences = Path.Combine(a.State, "tray-preferences.json");
@@ -1088,5 +1130,35 @@ static class ReapplyFixTests
             });
         }
         finally { RemoveHive(hive); }
+
+        // A record that was cut short costs only its own file type.
+        ReapplyTests.Bench d = ReapplyTests.Prepare(root, source, "fix-files-damaged", json, false);
+        string second = FileIconHive(d.State), record = Path.Combine(d.State, "project-file-icons", "SoundCraft.Session.json");
+        const string sound = @"C:\fixture\SoundCraft\soundcraft.exe,1", back = "PhotoCraft files got their icons back after an update.", unread = "BetterIcon can't read its record of the original icon for SoundCraft files, so it leaves that icon as it is.";
+        try {
+            SetHive(second, @"Photocraft.Document\shell\open\command", "\"C:\\fixture\\PhotoCraft\\photocraft.exe\" \"%1\"");
+            SetHive(second, @"Photocraft.Document\DefaultIcon", own);
+            SetHive(second, @"SoundCraft.Session\shell\open\command", "\"C:\\fixture\\SoundCraft\\soundcraft.exe\" \"%1\"");
+            SetHive(second, @"SoundCraft.Session\DefaultIcon", sound);
+            foreach (string target in new[] { "Photocraft.Document", "SoundCraft.Session" })
+                WriteFileIconBackup(d.State, target, applied, new ProjectIconValue { Text = target == "SoundCraft.Session" ? sound : own, Kind = RegistryValueKind.String, KeyExisted = true, ParentExisted = true }, json);
+            byte[] cut = File.ReadAllBytes(record).Take(40).ToArray(); File.WriteAllBytes(record, cut);
+            ReapplyTests.WithForm(source, d.Fixture, form => {
+                Label status = (Label)Field(form, "status");
+                Func<string> tip = () => ((ToolTip)Field(form, "appearanceTips")).GetToolTip(status) ?? "";
+                Try(check, "A damaged record of a file icon leaves that icon alone and is named, and the other file icons come back after an update", () => {
+                    bool done = ReapplyTests.WaitFor(() => ReapplyTests.Events(d.State, Finished) >= 1 && !ReapplyTests.Running(form), 90);
+                    return done && status.Text == back && tip().Contains(back) && tip().Contains(unread) && GetHive(second, @"Photocraft.Document\DefaultIcon") == applied &&
+                        GetHive(second, @"SoundCraft.Session\DefaultIcon") == sound && File.ReadAllBytes(record).SequenceEqual(cut);
+                });
+                ReapplyTests.WaitQuiet(form);
+                Try(check, "It is named once, not at every check", () => {
+                    int seen = ReapplyTests.Events(d.State, Finished); SetHive(second, @"Photocraft.Document\DefaultIcon", own);
+                    ReapplyTests.Overflow(form);
+                    return ReapplyTests.WaitFor(() => ReapplyTests.Events(d.State, Finished) > seen && !ReapplyTests.Running(form), 40) && GetHive(second, @"Photocraft.Document\DefaultIcon") == applied && !tip().Contains(unread);
+                });
+            });
+        }
+        finally { RemoveHive(second); }
     }
 }

@@ -21,7 +21,9 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 try {
-    Import-Module (Join-Path $PSScriptRoot 'BetterIcon.Windows.psm1') -Force
+    $module = Import-Module (Join-Path $PSScriptRoot 'BetterIcon.Windows.psm1') -Force -PassThru
+    # The tray names the apps that ArtCraft brought out after this version. Here they come from the lists it reads.
+    if (-not $env:BETTERICON_APPS) { & $module { param($State) Use-BetterIconApplications (Get-SavedApplicationNames $State) } $StateDirectory }
     Write-Host "BetterIcon-Craft Apps - Windows $(Get-BetterIconVersion)"
     if ($ListThemes) {
         Get-BetterIconTheme | Select-Object Id,Author,IconCount,Status | Format-Table -AutoSize | Out-Host
@@ -42,9 +44,9 @@ try {
     if ($Scope -eq 'CurrentUser' -and -not $ShortcutDirectory) {
         Write-Host 'Apps installed for everyone: run as administrator with -Scope AllUsers.'
     }
-    $plan = @(Get-BetterIconPlan -Theme $Theme -Scope $Scope -ShortcutDirectory $ShortcutDirectory)
+    $plan = @(Get-BetterIconPlan -Theme $Theme -Scope $Scope -ShortcutDirectory $ShortcutDirectory -StateDirectory $StateDirectory)
     if (-not $plan.Count) { Write-Host 'No matching Craft shortcuts found in these locations.'; return }
-    $plan | Select-Object Application,Status,Shortcut,Reason | Format-Table -Wrap -AutoSize | Out-Host
+    $plan | Select-Object @{ Name = 'Application'; Expression = { & $module { param($App) Get-AppDisplayName $App } $_.Application } },Status,Shortcut,Reason | Format-Table -Wrap -AutoSize | Out-Host
     $ready = @($plan | Where-Object Status -eq 'Ready').Count
     if (-not $ready) { Write-Host 'No shortcuts are ready to change.'; exit 1 }
     if (-not $Yes -and -not $WhatIfPreference -and -not $PSBoundParameters.ContainsKey('Confirm')) {
@@ -53,6 +55,8 @@ try {
     $options = @{ Theme = $Theme; Scope = $Scope; ShortcutDirectory = $ShortcutDirectory; ExpectedPlan = $plan }
     if ($StateDirectory) { $options.StateDirectory = $StateDirectory }
     if ($PSBoundParameters.ContainsKey('Confirm')) { $options.Confirm = $PSBoundParameters.Confirm }
+    # A module does not see the preference of the script that calls it: without this a preview would change the shortcuts.
+    if ($WhatIfPreference) { $options.WhatIf = $true }
     $results = @(Install-BetterIconTheme @options)
     foreach ($result in $results) { Write-Host ('{0}: {1}' -f $result.Status, $result.Shortcut); Write-Host ('    ' + $result.Message) }
     if ($PassThru) { $results }

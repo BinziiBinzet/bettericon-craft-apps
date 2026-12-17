@@ -67,6 +67,8 @@ namespace BetterIcon.Tray
         {
             width = 0; height = 0;
             if (head == null || length < 30 || length > MaxBytes || head.Length < 30) return Damaged;
+            // Written but never on the disk, as after a power cut.
+            if (Array.TrueForAll(head, value => value == 0)) return Damaged;
             if (head[0] != 'R' || head[1] != 'I' || head[2] != 'F' || head[3] != 'F' || head[8] != 'W' || head[9] != 'E' || head[10] != 'B' || head[11] != 'P') return NotWebP;
             if ((long)BitConverter.ToUInt32(head, 4) + 8 > length) return Damaged;
             string chunk = Encoding.ASCII.GetString(head, 12, 4);
@@ -123,13 +125,19 @@ namespace BetterIcon.Tray
             try {
                 FileInfo file = new FileInfo(path);
                 if (!file.Exists || file.Length < 1 || file.Length > MaxBytes) return Damaged;
-                byte[] head = new byte[30];
-                int read = 0;
+                byte[] head = new byte[30], end = new byte[64];
+                int read = 0, last = 0;
                 using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)) {
                     int count;
                     while (read < head.Length && (count = stream.Read(head, read, head.Length - read)) > 0) read += count;
+                    if (file.Length >= 2 * end.Length) {
+                        stream.Seek(-end.Length, SeekOrigin.End);
+                        while (last < end.Length && (count = stream.Read(end, last, end.Length - last)) > 0) last += count;
+                    }
                 }
                 if (read < head.Length) return Damaged;
+                // The end never reached the disk, as after a power cut. Packed pictures don't end like that, but decoders draw it.
+                if (last == end.Length && Array.TrueForAll(end, value => value == 0)) return Damaged;
                 int width, height;
                 string cause = HeaderProblem(head, file.Length, out width, out height);
                 if (cause != null) return cause;

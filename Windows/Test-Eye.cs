@@ -306,6 +306,89 @@ static class LauncherEyeTests
         });
     }
 
+    // The keyboard in the Launcher: what was typed shows at its foot, the app Return opens is marked, and Escape puts back an
+    // app that is being carried.
+    public static void Keyboard(string root, string source, Action<bool, string> check)
+    {
+        FixtureConfig fixture = Fixture(root, "keys", new string[0]);
+        Func<int> opened = () => Directory.GetFiles(root, "launches.txt.*.launched").Length;
+        AppUpdateTests.Session(source, fixture, false, async form => {
+            ListView grid = Grid(form); LinkLabel link = (LinkLabel)Field(form, "launcherShortcut"); Control foot = link.Parent, gear = (Control)Field(form, "launcherSettings"); EyeToggle eye = Eye(form);
+            ToolTip tips = (ToolTip)Field(form, "appearanceTips"); TabControl pages = (TabControl)Field(form, "pages"); Label status = (Label)Field(form, "status");
+            AppUpdateTests.Set(form, "trayAnchor", (Point?)Screen.PrimaryScreen.WorkingArea.Location);
+            form.ShowManager(); form.TopMost = true; pages.SelectedIndex = 0; await Task.Delay(200);
+            Func<string, Task> type = async text => { foreach (char letter in text) PostMessage(grid.Handle, 0x0102, new IntPtr(letter), IntPtr.Zero); await Task.Delay(150); };
+            Func<bool> fits = () => {
+                Application.DoEvents();
+                return foot.ClientRectangle.Contains(link.Bounds) && link.Right <= eye.Left && link.GetPreferredSize(link.MaximumSize).Height <= link.Height && link.Height <= 2 * link.Font.Height + 4 && eye.Bounds.Right <= gear.Left &&
+                    link.Text.Split(' ').All(word => TextRenderer.MeasureText(word, link.Font, Size.Empty, TextFormatFlags.NoPrefix).Width <= link.MaximumSize.Width);
+            };
+            Func<bool> dialogOpen = () => form.OwnedForms.Any(other => other.Visible);
+
+            // The filter stands in the shortcut's place while there is one.
+            string shortcut = link.Text, tip = tips.GetToolTip(link); bool asLink = link.LinkArea.Length == link.Text.Length && link.TabStop && tip.Length > 0;
+            await type("ph");
+            string typed = link.Text; int height = foot.Height;
+            bool asWords = link.LinkArea.Length == 0 && link.Links.Count == 0 && !link.TabStop && tips.GetToolTip(link) == "" && link.AccessibleName == typed && fits();
+            double contrast = AppAppearance.Contrast(link.ForeColor, foot.BackColor);
+            await Click(link, new Point(link.Width / 2, link.Height / 2)); bool opens = dialogOpen();
+            check(asLink && Shown(form).SequenceEqual(new[] { "PhotoCraft" }) && typed == "Apps starting with \u2018ph\u2019 \u00b7 Escape shows all" && asWords && contrast >= 4.5 && !opens && height == foot.Height,
+                "What was typed stands at the Launcher's foot in the shortcut's place, as words and not as a link (" + typed + ", contrast " + contrast.ToString("0.0") + ")");
+            form.Size = new Size(300, 260); string narrow = link.Text; bool narrowFits = fits() && grid.Items[0].Bounds.Bottom <= grid.ClientSize.Height;
+            await type("otocraft from a very long name"); string unmatched = link.Text; bool longFits = fits() && grid.Items.Count == 0;
+            form.Size = new Size(1000, 640); Application.DoEvents(); string cut = link.Text; bool cutFits = fits();
+            check(narrowFits && narrow.Length < typed.Length && narrow.Contains("\u2018ph\u2019") && longFits && cutFits && unmatched.StartsWith("\u2018photocraft", StringComparison.Ordinal) && cut.Contains("\u2026\u2019"),
+                "In the smallest window the typed text is said more shortly, a long one is cut, and neither reaches the eye (" + narrow + " / " + unmatched + " / " + cut + ")");
+            await Key(grid, Keys.Escape);
+            check(form.Visible && Shown(form).Length == 24 && link.Text == shortcut && link.LinkArea.Length == shortcut.Length && link.TabStop && tips.GetToolTip(link) == tip && link.AccessibleName == shortcut, "Escape shows all apps and the shortcut again, and leaves the window open");
+            check(pages.TabPages[0].ToolTipText.Contains("type the start of its name") && !pages.TabPages[0].ToolTipText.Contains("part of"), "The tab's tooltip says what typing does: " + pages.TabPages[0].ToolTipText);
+            link.Focus(); SendMessage(link.Handle, 0x0102, new IntPtr(' '), IntPtr.Zero); Application.DoEvents();
+            check(link.Focused && Shown(form).Length == 24, "Space leaves the focus on the shortcut's link");
+
+            // The app Return opens, while the pointer lights up another one.
+            grid.Focus(); foreach (ListViewItem item in grid.Items) item.Selected = item.Focused = false;
+            SendMessage(grid.Handle, 0x02A3, IntPtr.Zero, IntPtr.Zero); Application.DoEvents();
+            LauncherTile chosen = Tile(form, "DesignCraft"), under = Tile(form, "FigCraft");
+            Func<LauncherTile, Bitmap, Bitmap, int> around = (tile, one, other) => {
+                Rectangle icon = tile.GetBounds(ItemBoundsPortion.Icon); int side = ((Preferences)Field(form, "preferences")).IconSize;
+                Rectangle art = new Rectangle(icon.Left + (icon.Width - side) / 2, icon.Top + (icon.Height - side) / 2, side, side), ring = Rectangle.Inflate(art, 6, 6); int count = 0;
+                for (int y = ring.Top; y < ring.Bottom; y++) for (int x = ring.Left; x < ring.Right; x++) if (!art.Contains(x, y) && x >= 0 && y >= 0 && one.GetPixel(x, y) != other.GetPixel(x, y)) count++;
+                return count;
+            };
+            // Without another round of messages: the real pointer is elsewhere, so Windows takes the highlight away again.
+            int none, framed, lit, hoveredOnly, unfocused;
+            using (Bitmap plain = Picture(grid)) {
+                chosen.Selected = chosen.Focused = true; using (Bitmap picture = Picture(grid)) none = around(chosen, plain, picture);
+                SendMessage(grid.Handle, 0x0200, IntPtr.Zero, At(Middle(form, "FigCraft")));
+                using (Bitmap picture = Picture(grid)) { framed = around(chosen, plain, picture); lit = around(under, plain, picture); }
+                gear.Focus(); SendMessage(grid.Handle, 0x0200, IntPtr.Zero, At(Middle(form, "FigCraft"))); using (Bitmap picture = Picture(grid)) unfocused = around(chosen, plain, picture);
+                grid.Focus(); chosen.Selected = false; SendMessage(grid.Handle, 0x0200, IntPtr.Zero, At(Middle(form, "FigCraft"))); using (Bitmap picture = Picture(grid)) hoveredOnly = around(chosen, plain, picture);
+            }
+            check(framed > 100 && none == 0 && lit == 0 && unfocused == 0 && hoveredOnly == 0, "The app Return opens keeps a frame while the pointer lights up another one, and only then (" + String.Join(", ", new[] { framed, none, lit, unfocused, hoveredOnly }) + " pixels)");
+            chosen.Selected = chosen.Focused = true; SendMessage(grid.Handle, 0x0200, IntPtr.Zero, At(Middle(form, "FigCraft"))); int receipts = opened();
+            await Key(grid, Keys.Enter);
+            check(await AppUpdateTests.Until(() => opened() == receipts + 1, 20) && status.Text == "Opened DesignCraft.", "Return opens the app with the frame, not the one under the pointer (" + status.Text + ")");
+
+            // Escape while an app is carried.
+            if (!form.Visible) { form.ShowManager(); pages.SelectedIndex = 0; } await Settled(); Application.DoEvents();
+            string[] order = Shown(form); receipts = opened(); bool moved = false; IntPtr away = At(Middle(form, "AniCraft")), from = At(Middle(form, "FilmCraft")), window = grid.Handle;
+            Func<bool> carrying = () => (bool)grid.GetType().GetProperty("Reordering").GetValue(grid, null);
+            using (System.Windows.Forms.Timer whileDown = new System.Windows.Forms.Timer { Interval = 40 }) {
+                whileDown.Tick += delegate { whileDown.Stop(); moved = true; PostMessage(window, 0x0200, new IntPtr(1), away); };
+                ThreadPool.QueueUserWorkItem(delegate { Thread.Sleep(3000); if (!moved) PostMessage(window, 0x0202, IntPtr.Zero, from); });
+                whileDown.Start(); SendMessage(window, 0x0201, new IntPtr(1), from);
+            }
+            bool began = carrying(); await Key(grid, Keys.Escape); bool ended = !carrying() && !grid.Capture && form.Visible;
+            SendMessage(window, 0x0200, new IntPtr(1), away); SendMessage(window, 0x0202, IntPtr.Zero, away); await Task.Delay(2 * SystemInformation.DoubleClickTime);
+            check(began && ended && !carrying() && form.Visible && Shown(form).SequenceEqual(order) && AppUpdateTests.Saved(fixture).AppOrder.Length == 0 && opened() == receipts,
+                "Escape while an app is carried puts it back and does nothing else: the window stays, the order too, and letting go opens nothing (" + began + ", " + ended + ")");
+            await Click(grid, Middle(form, "PdfCraft")); bool again = await AppUpdateTests.Until(() => opened() == receipts + 1, 20);
+            if (!form.Visible) { form.ShowManager(); pages.SelectedIndex = 0; } await Key(grid, Keys.Escape);
+            check(again && !form.Visible, "The next click opens an app as ever, and the next Escape closes the Launcher");
+            return false;
+        });
+    }
+
     // Two flat pictures for hidden apps, one white and one black: drawn faintly, each is much closer to the background than it was.
     static bool Contrasts(LauncherForm form, string root)
     {

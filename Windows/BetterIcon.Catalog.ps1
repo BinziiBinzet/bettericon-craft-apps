@@ -5,6 +5,52 @@ $script:PublishedPackApi = 'https://api.github.com/repos/BinziiBinzet/bettericon
 $script:PublishedPackRefs = 'https://github.com/BinziiBinzet/bettericon-craft-apps.git/info/refs?service=git-upload-pack'
 $script:PublishedRefsText = $null
 $script:PublishedRefsRead = [DateTime]::MinValue
+# Why nothing arrived when GitHub gave no answer: no connection, no answer in time, or a proxy or certificate in the way.
+$script:GitHubUnreachable = "BetterIcon couldn't reach GitHub"
+
+function Get-CurlCause([int]$Code, [string]$Status) {
+    # Why curl brought no file, in a few plain words.
+    if ($Code -eq 22 -and $Status -match '^\d{3}$') { return 'GitHub answered with HTTP ' + $Status }
+    if ($Code -eq 23) { return "the file couldn't be saved on this PC" }
+    if ($Code -eq 63) { return 'the file is larger than it should be' }
+    $script:GitHubUnreachable
+}
+
+function Get-WebCause($Record) {
+    # The same for .NET's own request, where Windows has no curl.
+    $failure = $Record.Exception
+    while ($null -ne $failure -and $failure -isnot [Net.WebException]) { $failure = $failure.InnerException }
+    if ($null -eq $failure) { return Get-FailureText $Record }
+    if ($failure.Response -is [Net.HttpWebResponse]) { return 'GitHub answered with HTTP ' + [int]$failure.Response.StatusCode }
+    $script:GitHubUnreachable
+}
+
+function Get-FileCause($Record) {
+    # Why a pack's files on this PC could not be changed. Windows' own words name a path and no cause a person could use.
+    $failure = $Record.Exception
+    while ($failure.InnerException) { $failure = $failure.InnerException }
+    $code = '{0:X8}' -f $failure.HResult
+    if ($code -in '80070027', '80070070') { return 'the disk is full' }
+    # A folder can't be renamed while a file in it is open. Windows calls that access denied.
+    if ($code -in '80070005', '80070020', '80070021') { return 'another program may have one of its files open' }
+    Get-FailureText $Record
+}
+
+function Get-FetchFailure([string]$What, [string]$Cause, [string]$Again) {
+    # "Couldn't download Ink / Zach: BetterIcon couldn't reach GitHub. Check your internet connection, then choose the pack
+    # again.": what failed, why in a few words and what to do about it, as the Mac and Linux apps say it.
+    if ($Cause -ceq $script:GitHubUnreachable) { return "${What}: $Cause. Check your internet connection, then $Again again." }
+    $Cause = $Cause.Trim().TrimEnd('.')
+    # The sentence goes on after the colon: "The service" becomes "the service", "HTTP" stays.
+    if ($Cause -cmatch '^[A-Z][a-z]' -and -not $Cause.StartsWith('GitHub')) { $Cause = $Cause.Substring(0, 1).ToLowerInvariant() + $Cause.Substring(1) }
+    "${What}: $Cause. " + $Again.Substring(0, 1).ToUpperInvariant() + $Again.Substring(1) + ' again to retry.'
+}
+
+function Get-PackTitle($Pack) {
+    # A pack's name and author, as lists show them. A pack that is its artist's whole folder has no name of its own.
+    if ($Pack.Name -ceq 'Root') { return [string]$Pack.Author }
+    if ($Pack.Author) { $Pack.Name + ' / ' + $Pack.Author } else { [string]$Pack.Name }
+}
 
 function Get-BetterIconPackAliases {
     $flat = 'Craft-Icons-VimiummuimiV/Modern Flat'
@@ -228,17 +274,17 @@ function Get-PublishedPackText([string]$Url) {
         try {
             # Compressed where this curl can: the list of every published file is 1.4 MB as it is and 0.2 MB compressed.
             # The curl Windows 10 first came with cannot, and says so by ending with 2. It is then asked plainly.
-            & $curl --disable --silent --fail --compressed --proto '=https' --user-agent 'BetterIcon' --connect-timeout 6 --max-time 25 --max-filesize 8388608 --output $temp $Url
+            $status = & $curl --disable --silent --fail --compressed --proto '=https' --user-agent 'BetterIcon' --connect-timeout 6 --max-time 25 --max-filesize 8388608 --write-out '%{http_code}' --output $temp $Url
             if ($LASTEXITCODE -eq 2) {
-                & $curl --disable --silent --fail --proto '=https' --user-agent 'BetterIcon' --connect-timeout 6 --max-time 25 --max-filesize 8388608 --output $temp $Url
+                $status = & $curl --disable --silent --fail --proto '=https' --user-agent 'BetterIcon' --connect-timeout 6 --max-time 25 --max-filesize 8388608 --write-out '%{http_code}' --output $temp $Url
             }
-            if ($LASTEXITCODE) { throw 'Could not reach the published pack list. Try refreshing again.' }
+            if ($LASTEXITCODE) { throw (Get-CurlCause $LASTEXITCODE ([string]$status)) }
             return [IO.File]::ReadAllText($temp,[Text.Encoding]::UTF8)
         } finally { [IO.File]::Delete($temp) }
     }
     $request = [Net.HttpWebRequest]::Create($Url)
     $request.UserAgent='BetterIcon'; $request.Timeout=$request.ReadWriteTimeout=25000
-    $response=$request.GetResponse()
+    try { $response=$request.GetResponse() } catch { throw (Get-WebCause $_) }
     try {
         $reader=[IO.StreamReader]::new($response.GetResponseStream(),[Text.Encoding]::UTF8)
         try {
@@ -277,7 +323,7 @@ function Get-PublishedPackRevision { Get-PublishedBranchRevision 'main' }
 
 function Get-PublishedPackSnapshot([string]$Revision, [string]$Seed, [string]$State) {
     $tree = Get-PublishedPackText ($script:PublishedPackApi + '/trees/' + $Revision + '?recursive=1') | ConvertFrom-Json
-    if ($tree.truncated -ne $false -or !$tree.tree) { throw 'The published pack list was incomplete. Try refreshing again.' }
+    if ($tree.truncated -ne $false -or !$tree.tree) { throw 'The published pack list was incomplete.' }
     $lines = [string[]](@($Revision + [char]9 + $Seed) + @(ConvertTo-PackCatalogRows $tree.tree))
     $packs = Read-PackSnapshot $lines $State
     [pscustomobject]@{ Lines=$lines; Packs=$packs }
@@ -319,6 +365,38 @@ function Get-BetterIconPackUpdates {
         if (!$known -or $known.Signature -cne $pack.Signature) { $result.Count++ }
     }
     return $result
+}
+
+function Get-SavedApplicationNames([string]$StateDirectory) {
+    # The further apps the tray would name (BETTERICON_APPS), for a command line that no tray tells: those of ArtCraft
+    # Launcher's own catalog, then those of the published list the tray keeps beside the pack list. Nothing here checks a
+    # name; Use-BetterIconApplications does. A run with a state folder of its own reads nothing else of this account.
+    $names = [Collections.Generic.List[string]]::new()
+    try {
+        $catalog = if ($StateDirectory) { '' } else { Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'ArtCraft Launcher\launcher-catalog.json' }
+        if ($catalog -and [IO.File]::Exists($catalog) -and ([IO.FileInfo]::new($catalog)).Length -le 8MB) {
+            $document = [IO.File]::ReadAllText($catalog) | ConvertFrom-Json
+            $inside = $false
+            # The name of each [[apps]] table of the catalog's TOML. Keys of an app's own tables are not the app's.
+            if ($document.PSObject.Properties['catalog'] -and $document.catalog -is [string]) {
+                foreach ($line in $document.catalog.Split([char]10)) {
+                    $line = $line.Trim()
+                    if ($line.StartsWith('[')) { $inside = $line -ceq '[[apps]]' }
+                    elseif ($inside -and $line -cmatch '^name\s*=\s*"([^"\\]*)"\s*(?:#.*)?\z') { $names.Add($Matches[1]); $inside = $false }
+                }
+            }
+        }
+    } catch { Write-Verbose ("ArtCraft Launcher's catalog was not read: " + $_.Exception.Message) }
+    try {
+        $state = if ($StateDirectory) { $StateDirectory } else { Get-BetterIconStateDirectory }
+        $published = Join-Path $state 'pack-catalog\published\ArtCraftApps.json'
+        if ([IO.File]::Exists($published) -and ([IO.FileInfo]::new($published)).Length -le 1MB) {
+            foreach ($entry in ([IO.File]::ReadAllText($published) | ConvertFrom-Json)) {
+                if ($null -ne $entry -and $entry.PSObject.Properties['Name'] -and $entry.Name -is [string]) { $names.Add($entry.Name) }
+            }
+        }
+    } catch { Write-Verbose ('The published list of apps was not read: ' + $_.Exception.Message) }
+    $names -join [char]10
 }
 
 function Get-KnownListsFingerprint {
@@ -399,7 +477,9 @@ function Update-BetterIconPackCatalog {
     [void][IO.Directory]::CreateDirectory($folder)
     try { $lock = [IO.File]::Open($lockPath,'OpenOrCreate','ReadWrite','None') }
     catch [IO.IOException] { throw 'A pack refresh is already in progress. Try again in a moment.' }
-    try { Update-PackSnapshot $state $folder } finally { $lock.Dispose() }
+    try { Update-PackSnapshot $state $folder }
+    catch { throw (Get-FetchFailure "Couldn't refresh the icon packs" (Get-FailureText $_) 'refresh') }
+    finally { $lock.Dispose() }
 }
 
 function Update-PackSnapshot([string]$State,[string]$Folder) {

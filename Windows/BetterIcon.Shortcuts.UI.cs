@@ -302,6 +302,7 @@ namespace BetterIcon.Tray
         public const string SharedFailed = "Couldn't put the shared icons back. {0}";
         public const string SharedFailedNew = "Couldn't apply your icons to the shared shortcuts. {0}";
         public const string Refused = "Windows refused to let BetterIcon change {0}'s shortcut, so it keeps the app's icon. BetterIcon won't try again until that shortcut changes.";
+        public const string DamagedNew = "{0} has a new shortcut, but your pack's icon for it is damaged. Once the pack is repaired, BetterIcon gives it the icon.";
         public const string RateLimited = "{0}'s shortcut keeps changing back. BetterIcon stopped putting its icon back; choose Apply icons to try again.";
         public const string Reverted = "{0}'s shortcut shows its own icon again. BetterIcon now treats it as restored.";
         public const string ChangedOutside = "{0}'s shortcut was changed outside BetterIcon. BetterIcon left it as it is.";
@@ -310,12 +311,13 @@ namespace BetterIcon.Tray
         public const string Stale = "{0}'s shortcut points to a program that is not installed now.";
         public const string StalePin = "Your taskbar pin for {0} points to an earlier install. Unpin it and pin {0} again from Start.";
         public const string IconMissing = "BetterIcon's saved icon for {0} is missing. Choose Apply icons to pick it again.";
-        public const string Unreadable = "BetterIcon couldn't read its record of changed shortcuts. Nothing was changed.";
+        public const string Unreadable = "BetterIcon couldn't read its record of changed shortcuts (manifest.json). Nothing was changed.";
         public const string AutomaticFailed = "Windows didn't let BetterIcon put the shared icons back by itself. Choose Apply your icons to shared shortcuts... to try again.";
         public const string AutomaticFailedNew = "Windows didn't let BetterIcon update the shared shortcuts by itself. Choose Apply your icons to shared shortcuts... to try again.";
         public const string FilesBack = "{0} files got their icons back after an update.";
         public const string FilesBackMany = "File icons came back for {0} after their updates.";
         public const string FilesChanged = "The icon for {0} files was changed outside BetterIcon. BetterIcon left it as it is.";
+        public const string FilesUnreadable = "BetterIcon can't read its record of the original icon for {0} files, so it leaves that icon as it is.";
         public const string Waiting = "Finishing a check for app updates...";
         public const string SharedBusy = "Putting your icons back on shared shortcuts...";
         public const string SharedBusyNew = "Applying your icons to shared shortcuts...";
@@ -426,6 +428,8 @@ namespace BetterIcon.Tray
                 // A ZIP or source copy adds nothing by itself. Setup's copy turns this on once, and later
                 // starts only point an existing entry at this version. An earlier "off" in Windows' Startup
                 // apps stays as it is.
+                // When the settings were lost, the entry that exists, or its absence, is what the user chose.
+                if (settingsTrouble != null && preferences.OpenAtLogin == null) preferences.OpenAtLogin = loginItem.Command() != null;
                 if (InstalledBySetup()) {
                     if (preferences.OpenAtLogin == null) {
                         loginItem.Write(LoginCommand());
@@ -734,6 +738,9 @@ namespace BetterIcon.Tray
                 if (!seen.Contains(key) && scopes.Any(scope => key.StartsWith(scope + "|", StringComparison.Ordinal))) inFlux.Remove(key);
             if (retry != int.MaxValue) ScheduleReconcile(TimeSpan.FromSeconds(retry), false);
         }
+        // A new shortcut waits for a good image in the pack. A repaired or an edited pack may have it.
+        bool waitsForArtwork;
+        void PackArtworkChanged() { if (waitsForArtwork) { waitsForArtwork = false; ScheduleReconcile(TimeSpan.FromSeconds(1), false); } }
         List<Notice> HandleReapplyReply(WorkerReply reply)
         {
             UpdateAppsFromReply(reply.Apps);
@@ -757,6 +764,11 @@ namespace BetterIcon.Tray
                     case "Refused":
                         item = Item(row, true); if (item != null) item.RefusedHash = row.Hash;
                         if (Once(row, "Refused")) notices.Add(Note(2, String.Format(ReapplyTexts.Refused, app)));
+                        break;
+                    case "Damaged":
+                        // Looked at again with every check, so the icon follows once the pack has a good one.
+                        waitsForArtwork = true;
+                        if (Once(row, "Damaged")) notices.Add(Note(2, String.Format(ReapplyTexts.DamagedNew, app)));
                         break;
                     case "Skipped":
                         item = Item(row, false);
@@ -1106,6 +1118,10 @@ namespace BetterIcon.Tray
             foreach (ProjectReconcileRow row in rows.Where(r => r.Status == "Changed")) {
                 ResultItem key = new ResultItem { Scope = "CurrentUser", Shortcut = "files\\" + row.Target, Hash = row.Value ?? "" };
                 if (reapplyStore == null || Once(key, "FilesChanged")) notices.Add(Note(7, String.Format(ReapplyTexts.FilesChanged, AppNames.Display(row.Application ?? row.Target))));
+            }
+            foreach (ProjectReconcileRow row in rows.Where(r => r.Status == "Unreadable")) {
+                ResultItem key = new ResultItem { Scope = "CurrentUser", Shortcut = "files\\" + row.Target, Hash = "" };
+                if (reapplyStore == null || Once(key, "FilesUnreadable")) notices.Add(Note(10, String.Format(ReapplyTexts.FilesUnreadable, row.Application == null ? "some" : AppNames.Display(row.Application))));
             }
             if (reapplyStore != null) reapplyStore.Save();
             return notices;

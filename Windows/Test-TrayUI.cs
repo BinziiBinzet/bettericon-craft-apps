@@ -845,6 +845,20 @@ static class TrayTests
         rememberApplied.Invoke(form, new object[] { high });
         typeof(LauncherForm).GetMethod("ReloadLibrary", instance).Invoke(form, new object[] { high.Id }); slider.Value = 512;
     }
+    // Return held down on a button that opens a dialog: the dialog's first button gets the repeats.
+    static void CheckHeldReturn()
+    {
+        int pressed = 0, held;
+        using (Form dialog = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Location = new Point(40, 40), Size = new Size(220, 130) })
+        using (Button apply = new Button { Text = "Apply" }) {
+            apply.Click += delegate { pressed++; };
+            dialog.Controls.Add(apply); dialog.AcceptButton = apply; dialog.Show(); apply.Focus(); Application.DoEvents();
+            for (int again = 0; again < 3; again++) PostMessage(apply.Handle, 0x0100, new IntPtr(0x0D), new IntPtr(0x401C0001));
+            Application.DoEvents(); held = pressed;
+            PostMessage(apply.Handle, 0x0100, new IntPtr(0x0D), new IntPtr(0x001C0001)); Application.DoEvents();
+        }
+        Check(held == 0 && pressed == 1, "Return held down answers one question, not the next one as well (" + held + ", " + pressed + ")");
+    }
     static void CheckIconSizeEditing(LauncherForm form, string preferencesPath, JavaScriptSerializer json)
     {
         BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
@@ -897,6 +911,18 @@ static class TrayTests
             Check(command(Keys.Escape) && synchronized(91) && form.Visible && pages.SelectedIndex == 1
                 && GridImages(launcher) == launcherImages && GridImages(preview) == previewImages,
                 "Escape cancels size editing without changing artwork, leaving Manage Icons, or closing the popup");
+            editor.Focus(); editor.SelectAll();
+            SendMessage(editor.Handle, 0x0102, new IntPtr('1'), new IntPtr(1));
+            typeof(LauncherForm).GetMethod("RenderSelection", instance).Invoke(form, null);
+            SendMessage(editor.Handle, 0x0102, new IntPtr('0'), new IntPtr(1));
+            typeof(LauncherForm).GetMethod("RenderSelection", instance).Invoke(form, null);
+            SendMessage(editor.Handle, 0x0102, new IntPtr('7'), new IntPtr(1));
+            string typed = editor.Text;
+            Check(editor.Focused && typed == "107" && command(Keys.Escape) && editor.Text == "91" && slider.Value == 91,
+                "A size that is typed while packs arrive stays as it is typed (" + typed + ")");
+            launcherImages = GridImages(launcher); previewImages = GridImages(preview);
+            CheckHeldReturn();
+            editor.Focus();
             bool invalidUnchanged = true;
             foreach (string invalid in new[] { "", "not a size", "999999999999999999999" }) {
                 editor.Text = invalid;
@@ -1254,7 +1280,7 @@ static class TrayTests
                 && placeOf("Craft-Icons-Mains/Stained Glass") < placeOf(mikeDark) && placeOf(mikeDark) < placeOf("Craft-Icons-Zach/Cardboard")
                 && placeOf("Craft-Icons-Zach/Cardboard") < placeOf("Craft-Icons-Zach/Ink"), "Packs are listed by author, then by name");
             Check(((ThemeEntry)themes.SelectedItem).Id == "Craft-Icons-Zach/Cardboard" && packPreview.Items.Count == 24
-                && packPreview.Items.Cast<ListViewItem>().Take(3).Select(item => item.Text).SequenceEqual(new[] { "ArtCraftLauncher", "AniCraft", "CADCraft" }),
+                && packPreview.Items.Cast<ListViewItem>().Take(3).Select(item => item.Text).SequenceEqual(new[] { "ArtCraft Launcher", "AniCraft", "CADCraft" }),
                 "ArtCraft Launcher leads a pack's icons when the pack draws it");
             Catalog leadCatalog = new Catalog { Apps = new[] { "AniCraft", "PhotoCraft", "ArtCraftLauncher", "FilmCraft" }.Select(name => new AppEntry { Application = name, Name = name }).ToArray() };
             Check(leadCatalog.Apps.Select(app => app.Application).SequenceEqual(new[] { "ArtCraftLauncher", "AniCraft", "PhotoCraft", "FilmCraft" }),
@@ -1875,6 +1901,7 @@ static class TrayTests
             StartupTests.Run(root, args[1], json, Check);
             ShortcutScopeTests.Run(root, args[1], json, Check);
             ShortcutScopeTests.Everywhere(root, args[1], json, Check);
+            ShortcutScopeTests.DamagedRecords(root, args[1], json, Check);
             CheckButtonRows();
             FileTypeTests.RunLists(root, Check);
             FileTypeTests.Run(root, args[1], json, Check);
@@ -1884,6 +1911,9 @@ static class TrayTests
             WebPTests.Run(root, args[1], json, Check);
             AppUpdateTests.Run(root, args[1], Check);
             LauncherEyeTests.Run(root, args[1], Check);
+            LauncherEyeTests.Keyboard(root, args[1], Check);
+            PackListTests.Run(root, args[1], Check);
+            SavedDataTests.Run(root, args[1], Check);
         }
         catch (Exception error) { failure = error.ToString(); Console.Error.WriteLine(failure); }
         finally { File.WriteAllText(Path.Combine(root, "results.json"), new JavaScriptSerializer().Serialize(new { Passed = failure == null, Error = failure, Checks = checks, ArtifactDirectory = root })); }

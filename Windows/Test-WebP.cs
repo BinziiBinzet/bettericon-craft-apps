@@ -124,7 +124,7 @@ static class WebPTests
                         choose(fixture);
                         string text = (string)Call(form, "PackLoadedText", fixture, false);
                         LinkLabel link = offered() ? offerRow().Controls.OfType<LinkLabel>().FirstOrDefault(control => control.Name == "WebPSupportLink") : null;
-                        check(text == fixture + " loaded. Left out: PhotoCraft. " + WebpArtwork.NoDecoder + " Choose Apply icons to change Windows shortcuts."
+                        check(text == fixture + " loaded. Left out: PhotoCraft. " + WebpArtwork.NoDecoder
                             && offered() && link != null && link.Text == String.Format("Install WebP support ({0})", LauncherFormSize(LibWebP.DownloadBytes(LibWebP.NeededArchitectures)))
                             && offerRow().Parent == status.Parent && inSettings("WebPSupportItem") && form.OwnedForms.Length == 0,
                             "A pack whose WebP-only artwork this PC can't read offers WebP support beside the status line and on the Settings page, never in a dialog");

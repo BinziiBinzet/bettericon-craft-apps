@@ -114,6 +114,7 @@ namespace BetterIcon.Tray
             public const string Hidden = "{0} is hidden from the Launcher. The eye beside Settings still shows it.", Shown = "{0} is back in the Launcher.";
             public const string ShownAll = "Every app is back in the Launcher.", Ordered = "The Launcher keeps your order. Settings resets it.", OrderReset = "The Launcher's apps are back in their usual order.";
             public const string NotSaved = " This could not be saved.";
+            public const string ShortcutTip = "Change the keyboard shortcut that opens the launcher.";
             // The eye, and the tiles it shows.
             public const string Eye = "Show hidden apps", EyeOpen = "Hide hidden apps again", EyeNone = "No hidden apps";
             public const string HiddenTile = "Hidden. Right-click and choose Show in Launcher.", HiddenName = ", hidden", AllHidden = "All apps are hidden. Click the eye beside Settings to see them.", TrayHidden = "All apps are hidden";

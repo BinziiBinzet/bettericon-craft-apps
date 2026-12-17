@@ -15,6 +15,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using BetterIcon.Windows;
 
 namespace BetterIcon.Tray
 {
@@ -45,13 +46,25 @@ namespace BetterIcon.Tray
     }
     public sealed class ThemeIcon { public string Application { get; set; } public string Path { get; set; } public string PreviewPath { get; set; } }
     // An item of a pack on this computer that is not shown or applied, because its only artwork is WebP that cannot be
-    // used here. Item is a display name (PhotoCraft, .pcraft, PhotoCraft files); Kind is App or File.
+    // used here or an image that can't be drawn. Item is a display name (PhotoCraft, .pcraft, PhotoCraft files); Kind is
+    // App or File.
     public sealed class LeftOutItem
     {
         public string Item { get; set; }
         public string Reason { get; set; }
         public string Kind { get; set; }
         public bool IsFile { get { return Kind == "File"; } }
+        // The item as PackLibrary.Save names it: an app, a file type, or PackLibrary.UnlistedKey for an app's art for all of its
+        // files. Null for an app that is none.
+        [ScriptIgnore] public string Key
+        {
+            get {
+                const string files = " files";
+                if (Item == null || (IsFile && Item.StartsWith(".", StringComparison.Ordinal))) return Item;
+                string app = PackLibrary.Applications.FirstOrDefault(key => Item == ArtCraftApps.Display(key) + (IsFile ? files : ""));
+                return app != null && IsFile ? PackLibrary.UnlistedKey(app) : app;
+            }
+        }
     }
     static class AppOrder
     {
@@ -124,22 +137,31 @@ namespace BetterIcon.Tray
         public bool HasFileIcons { get { return FileIconCount > 0 || (FileIcons != null && FileIcons.Count > 0) || (AppFileIcons != null && AppFileIcons.Count > 0); } }
         // A pack downloaded before it gained file artwork is still a file type pack: choosing it downloads the update.
         public int PublishedFileIconCount { get; set; }
-        // Items left out because their only artwork is WebP that cannot be used here.
+        // Items left out because their only artwork is WebP that cannot be used here, or an image that can't be drawn.
         public LeftOutItem[] LeftOut { get; set; }
+        // The same items by their keys. The pack has them, so what they drew stays as it is until their artwork can be used again.
+        [ScriptIgnore] public string[] Lost { get { return (LeftOut ?? new LeftOutItem[0]).Select(item => item.Key).Where(key => key != null).Distinct().ToArray(); } }
+        // A download ends with every file as it was published. Until then, choosing a downloaded pack with damaged files
+        // fetches those again. RepairFailure says why that did not work the last time, when it was not for want of a connection.
+        internal bool Repaired;
+        internal string RepairFailure;
+        [ScriptIgnore] public bool CanRepair { get { return Downloaded && !Managed && !Withdrawn && !Repaired && !HasDownload && LeftOut != null && LeftOut.Any(item => ArtworkFile.IsDamage(item.Reason)); } }
         // A pack stays in its list while every item is left out, so its reason and the WebP offer can be seen.
         public bool OffersFileIcons { get { return HasFileIcons || (UpdateAvailable && PublishedFileIconCount > 0) || (LeftOut != null && LeftOut.Any(item => item.IsFile)); } }
         public bool OffersAppIcons { get { return IconCount > 0 || (LeftOut != null && LeftOut.Any(item => !item.IsFile)); } }
         // Lists show each author's packs together, by name.
         public string ListAuthor { get { return Author ?? (Managed ? "" : (Pack ?? "").Replace("Craft-Icons-", "")); } }
-        public string DisplayName
+        // The name a pack goes by. A published pack that is its artist's whole folder has none of its own.
+        public string PackTitle { get { return Name == "Root" && !Managed ? ListAuthor : Name; } }
+        // The name with its author, as messages name a pack.
+        public string FullTitle
         {
             get {
                 if (IsDefault) return "ArtCraft default";
-                string author = ListAuthor;
-                string title = Name == "Root" && !Managed ? author : Name + (String.IsNullOrWhiteSpace(author) ? "" : " / " + author);
-                return title + (Managed ? " (personal)" : "");
+                return PackTitle + ((Name == "Root" && !Managed) || String.IsNullOrWhiteSpace(ListAuthor) ? "" : " / " + ListAuthor);
             }
         }
+        public string DisplayName { get { return FullTitle + (Managed ? " (personal)" : ""); } }
         public override string ToString()
         {
             return IsDefault || Managed ? DisplayName : DisplayName + " (" + (UpdateAvailable ? "Update available" : NeedsDownload ? "Download" : Withdrawn ? "No longer offered" : Downloaded ? "Downloaded" : "Included") + ")";
@@ -594,6 +616,9 @@ namespace BetterIcon.Tray
             if (Capture) Capture = false;
             if (item != null && item.ListView == this) Invalidate(item.Bounds);
         }
+        // The carried app goes back to its place. The button is still down, and letting go of it then opens nothing.
+        bool dragCancelled;
+        public void CancelDrag() { if (dragged == null) return; dragCancelled = true; EndDrag(); SetPressed(null); }
         protected override void OnItemDrag(ItemDragEventArgs e)
         {
             base.OnItemDrag(e);
@@ -607,7 +632,7 @@ namespace BetterIcon.Tray
         // Letting go of a dragged app is not a click on the app under the pointer.
         protected override void OnItemActivate(EventArgs e)
         {
-            bool meant = !strayPress; strayPress = false;
+            bool meant = !strayPress && !dragCancelled; strayPress = false;
             if (dragged == null && Since(droppedAt) > 250 && meant) base.OnItemActivate(e);
         }
         // Milliseconds since then. The clock they are read from is negative for 25 days at a time, so the difference is taken
@@ -768,10 +793,11 @@ namespace BetterIcon.Tray
                 base.WndProc(ref message);
                 return;
             }
+            if (dragCancelled && message.Msg == 0x0202) { dragCancelled = false; droppedAt = Environment.TickCount; }
             // The native list handles a left press in its own loop. It returns once the button
             // is up or the press became a drag, so the press is over either way.
             if (message.Msg == 0x0201 || message.Msg == 0x0203) {
-                strayPress = JustSettled;
+                strayPress = JustSettled; dragCancelled = false;
                 try { base.WndProc(ref message); }
                 finally { SetPressed(null); }
                 return;
@@ -818,6 +844,8 @@ namespace BetterIcon.Tray
             bool hidden = tile != null && tile.Hidden;
             bool down = !hidden && !InputBlocked && (pressed == e.Item || dragged == e.Item);
             bool active = !down && !InputBlocked && (hovered == null ? e.Item.Selected : hovered == e.Item);
+            // Return opens the selected app also while the pointer lights up another one: a frame tells it from the rest.
+            bool framed = hidden ? active : !down && !active && !InputBlocked && e.Item.Selected && ContainsFocus;
             int index = e.Item.ImageIndex;
             if (index >= 0 && index < artwork.Count) {
                 Bitmap image = artwork[index];
@@ -831,7 +859,7 @@ namespace BetterIcon.Tray
                 if (showDevTag && entry != null && entry.DeveloperBuild)
                     DevTag.Draw(e.Graphics, destination, IconSize, hidden ? AppAppearance.Mix(BackColor, devTagFill, 0.4) : devTagFill, hidden ? FadedText : devTagText, BackColor);
                 // Hidden, an app stays as faint under the pointer and in focus. A frame marks it there.
-                if (hidden && active) {
+                if (framed) {
                     Rectangle frame = Rectangle.Intersect(Rectangle.Inflate(destination, 5, 5), e.Bounds);
                     SmoothingMode before = e.Graphics.SmoothingMode;
                     e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
@@ -934,7 +962,9 @@ namespace BetterIcon.Tray
             trayMenu.Opening += delegate { ShowCurrentDeveloperBuilds(); };
             library = new PackLibrary(Path.Combine(state, "packs"));
             if (fixture != null) fixtureLog = Path.Combine(state, "tray-events.jsonl");
-            try { if (File.Exists(preferencesPath)) preferences = new JavaScriptSerializer().Deserialize<Preferences>(File.ReadAllText(preferencesPath)) ?? preferences; } catch (Exception) { }
+            preferences = ReadPreferences() ?? preferences;
+            // What would act by itself stays off with new settings in the place of the user's own (see also InitializeLoginItem).
+            if (settingsTrouble != null) { preferences.AutoReapplyShared = false; preferences.CheckForUpdates = false; }
             if (preferences.Hotkey == null) preferences.Hotkey = new HotkeySettings();
             // Earlier versions showed the chosen pack in the Launcher. Keep that look after an upgrade.
             // With no chosen pack nothing was applied. The empty name records that, so a pack that is
@@ -971,9 +1001,9 @@ namespace BetterIcon.Tray
             // Any balloon of BetterIcon's opens Manage Icons, where its message is on the status line.
             tray.BalloonTipClicked += delegate { ShowSettings(); };
             Deactivate += delegate { TraceFixture("Deactivated"); if (Visible) dismissTimer.Start(); };
-            Activated += delegate { dismissTimer.Stop(); TraceFixture("Activated"); };
+            Activated += delegate { dismissTimer.Stop(); TraceFixture("Activated"); TellWaiting(); };
             // A window that hides leaves the Settings page: it opens on its tabs again.
-            VisibleChanged += delegate { if (!Visible) { dismissTimer.Stop(); CloseAppSettings(false); } TraceFixture(Visible ? "Shown" : "Hidden"); };
+            VisibleChanged += delegate { if (!Visible) { dismissTimer.Stop(); CloseAppSettings(false); } TraceFixture(Visible ? "Shown" : "Hidden"); TellWaiting(); };
             signalTimer.Interval = 250;
             signalTimer.Tick += delegate {
                 if (showEvent.WaitOne(0)) {
@@ -1039,7 +1069,7 @@ namespace BetterIcon.Tray
         protected override void Dispose(bool disposing)
         {
             if (disposing && runningTaskbarIcons != null) runningTaskbarIcons.Dispose();
-            if (disposing && manageWheel != null) { Application.RemoveMessageFilter(manageWheel); manageWheel = null; }
+            if (disposing && manageWheel != null) { Application.RemoveMessageFilter(manageWheel); Application.RemoveMessageFilter(heldReturn); manageWheel = null; }
             if (disposing) { packCheckTimer.Dispose(); StopUpdateChecks(); catalogSaveTimer.Dispose(); if (packSweepTimer != null) packSweepTimer.Dispose(); loadingDelay.Dispose(); StopUpdateWatch(); DisposeRoundedWindow(); if (hotkey != null) hotkey.Dispose(); DisposeAppearance(); ClearAppArtwork(); ClearPackArtwork(); ClearFileArtwork(); thumbnails.Clear(); }
             base.Dispose(disposing);
         }
@@ -1078,11 +1108,11 @@ namespace BetterIcon.Tray
             apps.BorderStyle = BorderStyle.None; apps.BackColor = Color.White; apps.ShowItemToolTips = true; apps.AccessibleName = "Installed ArtCraft apps";
             apps.ItemActivate += delegate { LaunchSelected(); };
             apps.IconSizeWheel += ChangeIconSizeFromWheel;
-            manageWheel = new ManageWheelFilter(this); Application.AddMessageFilter(manageWheel);
+            manageWheel = new ManageWheelFilter(this); Application.AddMessageFilter(manageWheel); Application.AddMessageFilter(heldReturn);
             filterHint.Dock = DockStyle.Top; filterHint.Height = 42; filterHint.Text = "Finding installed apps...";
             filterHint.TextAlign = ContentAlignment.MiddleLeft;
             filterHint.SizeChanged += delegate { FitFilterHint(); };
-            ConfigureFooterLink(launcherShortcut, "Change the keyboard shortcut that opens the launcher.");
+            ConfigureFooterLink(launcherShortcut, LauncherTexts.ShortcutTip);
             launcherShortcut.Margin = Padding.Empty;
             launcherShortcut.LinkClicked += delegate { ChangeHotkey(); };
             // Its shortcut on the left, and the eye and the Settings gear on the right, placed by PlaceLauncherFooter.
@@ -1128,8 +1158,38 @@ namespace BetterIcon.Tray
         // A dialog lies over the window. It is disabled in Windows then, while WinForms' own Enabled still says true.
         bool DialogOpen { get { return !Enabled || (IsHandleCreated && !IsWindowEnabled(Handle)); } }
         static bool IsAdministrator() { return new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator); }
+        // What had the keys as work began. Work disables that control, and Windows then hands the keys to the next one that can
+        // take them, such as the link that opens the project's page. So nothing has them meanwhile, and they are given back.
+        Control keysBefore;
+        [DllImport("user32.dll")] static extern IntPtr GetActiveWindow();
+        Control KeysAt()
+        {
+            Control at = ActiveControl;
+            for (var inner = at as ContainerControl; inner != null && inner.ActiveControl != null; inner = at as ContainerControl) at = inner.ActiveControl;
+            return at;
+        }
+        void GiveKeysBack()
+        {
+            Control held = keysBefore;
+            if (held == null || busy || !IsHandleCreated || GetActiveWindow() != Handle) return;
+            keysBefore = null;
+            // Whoever went on to something else meanwhile stays there.
+            if (KeysAt() != null) return;
+            if (!held.CanFocus) held = pages.SelectedTab == launcherPage ? (Control)apps : pages.SelectedTab == settingsPage ? (Control)appSettingsBack : themes;
+            if (held.CanFocus) held.Focus();
+        }
+        // When the window comes back and nothing had the keys, as after a dialog of that work, Windows Forms gives them to the first
+        // control there is.
+        bool leftWithoutKeys;
+        protected override void OnDeactivate(EventArgs e) { leftWithoutKeys = ActiveControl == null; base.OnDeactivate(e); }
+        protected override void OnActivated(EventArgs e)
+        {
+            if (leftWithoutKeys && keysBefore != null) { ActiveControl = null; Focus(); }
+            base.OnActivated(e); GiveKeysBack();
+        }
         void SetBusy(bool value, string message)
         {
+            Control held = value && !busy ? KeysAt() : null;
             busy = value; apply.Enabled = restore.Enabled = themes.Enabled = fileThemes.Enabled = !value;
             // An operation may change the apps and packs. A reading in the background starts again once it is over
             // (ConfirmCatalog), and what it leaves on screen is kept for the next start.
@@ -1151,9 +1211,33 @@ namespace BetterIcon.Tray
             // WS_DISABLED paints native list views in system colors. Pause input
             // instead so artwork, labels and theme updates keep their normal paint.
             apps.InputBlocked = packPreview.InputBlocked = filePreview.InputBlocked = value;
+            if (held != null && !held.CanFocus && held.Visible) {
+                bool here = ContainsFocus;
+                keysBefore = held; ActiveControl = null;
+                if (here) Focus();
+            }
+            else if (!value) GiveKeysBack();
             ShowLoading(value, message);
             // WebP support that arrived during this operation: the packs are read again now that it is over.
             if (!value && reloadPending && IsHandleCreated && !IsDisposed) BeginInvoke(new Action(async delegate { await ReloadWhenIdle(); }));
+            if (!value) TellWaiting();
+        }
+        // What became of BetterIcon's own files that could not be read, by title and text. The user is told of each once, when
+        // the window is up and nothing else is open or under way, so a start at login waits with it.
+        readonly Queue<KeyValuePair<string, string>> toTell = new Queue<KeyValuePair<string, string>>();
+        bool telling;
+        void TellWhenUp(string title, string text) { toTell.Enqueue(new KeyValuePair<string, string>(title, text)); TellWaiting(); }
+        void TellWaiting()
+        {
+            if (toTell.Count == 0 || !IsHandleCreated || IsDisposed || Disposing) return;
+            BeginInvoke(new Action(delegate {
+                while (toTell.Count > 0 && Visible && !busy && !DialogOpen && !IsDisposed && !Disposing) {
+                    KeyValuePair<string, string> told = toTell.Dequeue();
+                    telling = true;
+                    try { AppAppearance.Message(this, told.Key, told.Value, appearancePalette, false); }
+                    finally { telling = false; }
+                }
+            }));
         }
         public void ToggleAboveTray(Point anchor)
         {
@@ -1284,9 +1368,10 @@ namespace BetterIcon.Tray
             // Setup must not interrupt an icon operation or discard an editor.
             // Common file dialogs disable their owner without joining OwnedForms.
             // Refuse this request silently; the caller has its own bounded wait. A Setup that BetterIcon itself started for an
-            // update is waited for: everything else has ended by then.
+            // update is waited for: everything else has ended by then. A message about a file that could not be read (TellWaiting)
+            // is nothing to wait for either.
             if (CloseForUpdate()) return;
-            if (busy || !Enabled || (IsHandleCreated && !IsWindowEnabled(Handle)) || OwnedForms.Any(form => form.Visible && form.Modal)) return;
+            if (busy || (!telling && (!Enabled || (IsHandleCreated && !IsWindowEnabled(Handle)) || OwnedForms.Any(form => form.Visible && form.Modal)))) return;
             ExitLauncher();
         }
         void UpdateHotkeyHint()
@@ -1294,7 +1379,7 @@ namespace BetterIcon.Tray
             bool registered = hotkey != null && hotkey.IsRegistered;
             string shortcut = preferences.Hotkey.Enabled ? preferences.Hotkey.ToString() : "Disabled";
             shortcutForms = ShortcutTexts(shortcut, !preferences.Hotkey.Enabled || registered);
-            launcherShortcut.Text = launcherShortcut.AccessibleName = shortcutForms[0];
+            if (filterText.Length == 0) launcherShortcut.Text = shortcutForms[0];
             PlaceLauncherFooter();
             string hint = !preferences.Hotkey.Enabled ? "Global hotkey disabled." : registered ? preferences.Hotkey + " opens at your cursor." : "Hotkey unavailable. Choose another combination.";
             subtitle.Text = (fixtureLog == null ? "" : "Test shortcuts only. ") + hint;
@@ -1340,16 +1425,51 @@ namespace BetterIcon.Tray
             UpdateHotkeyHint();
             return null;
         }
+        // Set when this session runs on new settings although there is a file with the user's own: "Lost" when that file was
+        // damaged and is kept under another name, "Unread" when it is still there and must not be written over.
+        string settingsTrouble;
+        // The saved settings, or null when there are none or they can't be read.
+        Preferences ReadPreferences()
+        {
+            string name = Path.GetFileName(preferencesPath), text;
+            const string stays = "Your own packs, the icons you applied and their backups stay as they are, and you can still restore the original icons.";
+            // The shortcut is on again: it does nothing until it is pressed, and then it opens the window that says so.
+            string shortcut = new HotkeySettings().ToString(), unsaved = "\r\n\r\nUntil BetterIcon is opened again, it saves no settings, doesn't check for its own updates, and " + shortcut + " opens the Launcher.";
+            try { text = SavedFile.Read(preferencesPath); }
+            catch (Exception error) {
+                if (!(error is IOException) && !(error is UnauthorizedAccessException)) throw;
+                // Locked is not damaged: the file is left alone.
+                Trace.WriteLine("BetterIcon settings: " + error.Message);
+                settingsTrouble = "Unread";
+                toTell.Enqueue(new KeyValuePair<string, string>("BetterIcon started with new settings", "BetterIcon couldn't open its settings file, " + name +
+                    ", perhaps because another program is using it. Your settings are still in it. Close that program, then exit BetterIcon and open it again." + unsaved + " " + stays));
+                return null;
+            }
+            if (text == null) return null;
+            try {
+                JavaScriptSerializer json = new JavaScriptSerializer();
+                var fields = json.DeserializeObject(text) as Dictionary<string, object>;
+                // BetterIcon never saves an object without a single setting.
+                if (fields != null && typeof(Preferences).GetProperties().Any(setting => fields.Keys.Contains(setting.Name, StringComparer.OrdinalIgnoreCase))) return json.Deserialize<Preferences>(text);
+            }
+            // The serializer throws whatever the conversion of a value of the wrong type throws.
+            catch (Exception error) { Trace.WriteLine("BetterIcon settings: " + error.Message); }
+            string kept = SavedFile.DamagedName(preferencesPath), told;
+            try { File.Move(preferencesPath, kept); settingsTrouble = "Lost"; told = " The damaged file is kept as " + Path.GetFileName(kept) + "."; }
+            catch (Exception error) {
+                if (!(error is IOException) && !(error is UnauthorizedAccessException)) throw;
+                settingsTrouble = "Unread"; told = " The damaged file, " + name + ", can't be renamed, so it is left as it is." + unsaved;
+            }
+            toTell.Enqueue(new KeyValuePair<string, string>("BetterIcon started with new settings", "BetterIcon couldn't read its settings file." + told + "\r\n\r\n" + stays + " Open at login is as it was."
+                + (settingsTrouble == "Unread" ? "" : " The shortcut that opens the Launcher is " + shortcut + " again. BetterIcon no longer checks for its own updates"
+                    + (WindowsElevatesWithoutAsking(false) ? " or applies icons to shared shortcuts by itself" : "") + ". You can change all of this in Settings.")));
+            return null;
+        }
         void WritePreferences()
         {
+            if (settingsTrouble == "Unread") throw new IOException("BetterIcon couldn't read its settings file when it started. Exit BetterIcon and open it again.");
             Directory.CreateDirectory(Path.GetDirectoryName(preferencesPath));
-            string temporary = preferencesPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try {
-                File.WriteAllText(temporary, new JavaScriptSerializer().Serialize(preferences), new UTF8Encoding(false));
-                if (File.Exists(preferencesPath)) File.Replace(temporary, preferencesPath, null);
-                else File.Move(temporary, preferencesPath);
-            }
-            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            SavedFile.Write(preferencesPath, new JavaScriptSerializer().Serialize(preferences));
         }
         void SavePreferences()
         {
@@ -1439,7 +1559,9 @@ namespace BetterIcon.Tray
             }
             catch (Exception error) {
                 if (!IsDisposed && !Disposing) {
-                    if (online) PackRefreshResult("Couldn't refresh icon packs. " + error.Message, ToolTipIcon.Warning);
+                    // The worker says what kept a refresh from GitHub in a sentence of its own.
+                    const string failed = "Couldn't refresh the icon packs";
+                    if (online) PackRefreshResult(error.Message.StartsWith(failed, StringComparison.Ordinal) ? error.Message : failed + ". " + error.Message, ToolTipIcon.Warning);
                     else Report(error);
                 }
                 return false;
@@ -1459,8 +1581,9 @@ namespace BetterIcon.Tray
             if (confirmed) ShowTaskbarIcons();
             bundledThemes = catalog.Themes;
             ReloadLibrary(null);
-            // What the chosen packs leave out, and why, comes first: the WebP offer beside it may be the way to fix it.
-            string leftOut = LeftOutStatus();
+            // A personal pack that can't be read comes first, then what the chosen packs leave out, and why: the WebP offer
+            // beside it may be the way to fix it.
+            string leftOut = PersonalPacksText() ?? LeftOutStatus();
             status.Text = leftOut ?? (catalog.Apps.Length == 0 ? "No ArtCraft shortcuts found. Install an app, then refresh the installed apps in Settings." : ReviewedText);
             Text = "BetterIcon for ArtCraft  " + catalog.Version;
             if (confirmed) KeepCatalogSoon();
@@ -1494,11 +1617,13 @@ namespace BetterIcon.Tray
             return image;
         }
         // Null when the file can't be read as artwork.
-        static Bitmap TryThumbnail(string path, int size, int iconIndex)
+        internal static Bitmap TryThumbnail(string path, int size, int iconIndex)
         {
             Bitmap image = new Bitmap(size, size);
             try {
                 if (String.IsNullOrEmpty(path) || !File.Exists(path)) throw new IOException();
+                // Windows draws the upper part of a PNG that was cut short.
+                if ((path.EndsWith(".png", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".svg", StringComparison.OrdinalIgnoreCase)) && ArtworkFile.Problem(path) != null) throw new IOException();
                 Image loaded;
                 // The Shell decodes compressed ICO frames as well as indexed EXE/DLL resources.
                 if (new[] { ".ico", ".exe", ".dll", ".icl" }.Contains(Path.GetExtension(path).ToLowerInvariant())) {
@@ -1527,15 +1652,14 @@ namespace BetterIcon.Tray
             catch (Exception) { image.Dispose(); return null; }
         }
         // Artwork decoded at one of the cache sizes, from the thumbnail cache when the same file was decoded at that size
-        // before. Artwork that can't be read shows the fallback icon and is not kept.
-        static Bitmap CachedThumbnail(ThumbnailCache cache, ArtworkSource source, Icon fallback, int size)
+        // before. Null for artwork that can't be read.
+        static Bitmap CachedThumbnail(ThumbnailCache cache, ArtworkSource source, int size)
         {
             string key = ThumbnailCache.Key(source.Stamp, source.Index, size);
             Bitmap image = cache.Find(key);
             if (image != null) return image;
             image = TryThumbnail(source.Path, size, source.Index);
-            if (image == null) return FallbackThumbnail(fallback, size);
-            cache.Keep(key, image);
+            if (image != null) cache.Keep(key, image);
             return image;
         }
         // Artwork is decoded at 128, 256, 512 or more pixels, the first of these at or above the icon size, and never above
@@ -1603,12 +1727,13 @@ namespace BetterIcon.Tray
         {
             // Read straight at the size the grids show, rather than at 128 px and again larger.
             ArtworkSource source = DescribeCachedArtwork(thumbnails, path, index);
-            sources.Add(source); images.Add(CachedThumbnail(thumbnails, source, Icon, DecodedSize(preferences.IconSize, source)));
+            int size = DecodedSize(preferences.IconSize, source);
+            sources.Add(source); images.Add(CachedThumbnail(thumbnails, source, size) ?? FallbackThumbnail(Icon, size));
         }
         // A grid adds its artwork one piece at a time. Before it does, the pieces it is about to add are decoded on
         // every processor at once and kept in the thumbnail cache, where the grid then finds them. SVG artwork is left
         // to the grid: its renderer draws one image at a time. A piece that cannot be read is also left to the grid,
-        // which shows the fallback icon for it.
+        // which leaves it out or shows the fallback icon for it.
         void DecodeAhead(IEnumerable<KeyValuePair<string, int>> artwork)
         {
             if (Environment.ProcessorCount < 2) return;
@@ -1635,7 +1760,7 @@ namespace BetterIcon.Tray
             for (int i = 0; i < images.Count; i++) {
                 int needed = DecodedSize(size, sources[i]);
                 if (images[i].Width >= needed) continue;
-                Bitmap replacement = CachedThumbnail(thumbnails, sources[i], Icon, needed);
+                Bitmap replacement = CachedThumbnail(thumbnails, sources[i], needed) ?? FallbackThumbnail(Icon, needed);
                 images[i].Dispose(); images[i] = replacement;
             }
         }
@@ -1655,7 +1780,7 @@ namespace BetterIcon.Tray
             int requested = Math.Min(preferences.IconSize, maximum);
             iconSizeSlider.Maximum = maximum; iconSizeSlider.Value = requested;
             // TrackBar.Maximum can clamp Value without raising ValueChanged.
-            preferences.IconSize = iconSizeSlider.Value; SyncIconSizeValue();
+            preferences.IconSize = iconSizeSlider.Value; SyncIconSizeValue(true);
             if (previous != preferences.IconSize) SavePreferences();
             iconSizeSlider.AccessibleDescription = "Size in pixels, from 24 to " + maximum + ", based on available artwork. Updates both tabs.";
         }
@@ -1667,15 +1792,22 @@ namespace BetterIcon.Tray
             string id = catalog.CurrentPackId(preferences.AppliedTheme);
             return catalog.Themes.Concat(bundledThemes).FirstOrDefault(theme => theme.Id == id && !theme.NeedsDownload);
         }
-        // The artwork recorded when the pack was applied stays in use while its file is there, as after a personal pack is
-        // edited. An update of a published pack removes the copy it replaces: the pack's artwork as it is now then stands in.
-        // Without either, show the shortcut's own icon.
+        // The artwork recorded when the pack was applied stays in use while its file is there and whole, as after a personal
+        // pack is edited. An update of a published pack removes the copy it replaces: the pack's artwork as it is now then
+        // stands in. Without either, show the shortcut's own icon.
         string AppliedArtwork(ThemeEntry applied, AppEntry entry)
         {
             string path;
-            if (preferences.AppliedArtwork != null && preferences.AppliedArtwork.TryGetValue(entry.Application, out path) && File.Exists(path)) return path;
+            if (preferences.AppliedArtwork != null && preferences.AppliedArtwork.TryGetValue(entry.Application, out path) && Usable(path)) return path;
             ThemeIcon artwork = applied == null ? null : applied.Icons.FirstOrDefault(icon => icon.Application == entry.Application);
-            return artwork == null ? null : PreviewPath(artwork);
+            return artwork == null || !Usable(PreviewPath(artwork)) ? null : PreviewPath(artwork);
+        }
+        static bool Usable(string path)
+        {
+            try { return File.Exists(path) && (path.EndsWith(".webp", StringComparison.OrdinalIgnoreCase) ? WebpArtwork.Problem(path, false) : ArtworkFile.Problem(path)) == null; }
+            // Another program has it open: nothing is known to be wrong with it.
+            catch (IOException) { return true; }
+            catch (UnauthorizedAccessException) { return true; }
         }
         void RememberAppliedTheme(ThemeEntry theme)
         {
@@ -1887,6 +2019,8 @@ namespace BetterIcon.Tray
                 apps.AccessibleDescription = (filterText.Length == 0 ? "Type an app name to filter. Click or press Enter to open. Escape closes." : "Filter: " + filterText + ". " + apps.Items.Count + " matches. Escape clears.") + " Ctrl+mouse wheel changes icon size.";
             }
             finally { apps.EndUpdate(); }
+            // What was typed shows in the shortcut's place at the foot.
+            PlaceLauncherFooter();
             if (keepPlace) apps.ScrollTop = scrolled;
         }
         void SetFilter(string value) { filterText = value; FilterApps(); }
@@ -1901,6 +2035,8 @@ namespace BetterIcon.Tray
         bool CanFilter { get { return CanChangeIconSize && pages.SelectedTab == launcherPage; } }
         bool HandlePopupKey(Keys key)
         {
+            // While an app is carried, Escape puts it back and does nothing else.
+            if (key == Keys.Escape && apps.Reordering) { apps.CancelDrag(); return true; }
             // On the Settings page Escape goes back, as its Back button does also while an operation runs, and every other
             // key is the page's own.
             if (AppSettingsOpen) {
@@ -1940,8 +2076,8 @@ namespace BetterIcon.Tray
         }
         protected override void OnKeyPress(KeyPressEventArgs e)
         {
-            // Space is for a button that has the focus, not for the filter.
-            bool pressing = e.KeyChar == ' ' && (launcherEye.Focused || launcherSettings.Focused);
+            // Space is for a button or link that has the focus, not for the filter.
+            bool pressing = e.KeyChar == ' ' && (launcherEye.Focused || launcherSettings.Focused || launcherShortcut.Focused);
             if (CanFilter && !pressing && (ModifierKeys & (Keys.Control | Keys.Alt)) == Keys.None && !Char.IsControl(e.KeyChar)) {
                 if (filterText.Length < 120 && (filterText.Length > 0 || !Char.IsWhiteSpace(e.KeyChar))) SetFilter(filterText + e.KeyChar);
                 apps.Focus(); e.Handled = true; return;
@@ -1981,9 +2117,10 @@ namespace BetterIcon.Tray
             hideApp.Enabled = grid == apps;
             DescribeHiding(target, grid == apps);
             chooseAppIcon.Enabled = !developer && PackLibrary.Applications.Contains(target.Application);
-            chooseAppIcon.ToolTipText = developer ? "A developer build shows the icon of its app." : "Choose an SVG, PNG or ICO for " + target.Application + ". Built-in packs are saved as a personal copy.";
+            string name = AppNames.Display(target.Application);
+            chooseAppIcon.ToolTipText = developer ? "A developer build shows the icon of its app." : "Choose an SVG, PNG or ICO for " + name + ". Built-in packs are saved as a personal copy.";
             restoreIconDefault.Enabled = !developer && catalog.Apps.Any(app => app.Application == target.Application && app.CanRestoreDefault);
-            restoreIconDefault.ToolTipText = restoreIconDefault.Enabled ? "Restore only " + target.Application + ". Choose everywhere, current user or all users before reviewing the shortcuts." : "No BetterIcon backup or existing default to restore for this app.";
+            restoreIconDefault.ToolTipText = restoreIconDefault.Enabled ? "Restore only " + name + ". Choose everywhere, current user or all users before reviewing the shortcuts." : "No BetterIcon backup or existing default to restore for this app.";
             Point anchor = point ?? new Point(item.Bounds.Left + item.Bounds.Width / 2, item.Bounds.Bottom);
             iconMenu.Show(grid, anchor);
         }
@@ -2063,11 +2200,20 @@ namespace BetterIcon.Tray
                 return dialog.ShowDialog(this) == DialogResult.OK;
             }
         }
+        // A record of changed shortcuts that can't be read keeps a whole location from being changed. The list has no room for
+        // the reason, so the note above it says it in full.
+        static string UnreadRecords(IEnumerable<string> reasons)
+        {
+            string reason = reasons.FirstOrDefault(text => text != null && text.StartsWith("Cannot read the backup manifest", StringComparison.Ordinal));
+            return reason == null ? "" : "\r\n" + reason;
+        }
         async Task ApplyTheme()
         {
             if (busy || SelectedTheme == null) return;
             if (SelectedTheme.IsDefault) { await RestoreIcons(); return; }
             ThemeEntry selected = SelectedTheme;
+            // Every image of the pack is lost: the line says which, and what to do.
+            if (!selected.NeedsDownload && selected.IconCount == 0) { status.Text = LeftOutText(selected, false) ?? "This pack has no app icons."; return; }
             string theme = selected.Id, scope = ChooseShortcutScope(false);
             if (scope == null) { status.Text = "Cancelled. No icons changed."; return; }
             bool refresh = false;
@@ -2089,7 +2235,8 @@ namespace BetterIcon.Tray
                     : scope == "CurrentUser" ? "in your Desktop and Start menu, including matching taskbar pins" + test
                     : "everywhere" + test + ": " + some(ownCount) + " in your Desktop and Start menu, including matching taskbar pins, and " + some(sharedCount) + " in the shared Desktop and Start menu";
                 string note = "Apply " + selected + " to " + count + " shortcut(s) " + where + ". Original shortcuts are backed up.\r\n" +
-                    (scope == "AllUsers" ? "Windows will request administrator access. " : sharedCount > 0 ? "Windows will request administrator access for the shared shortcuts. " : "") + "Missing or ambiguous artwork is skipped.";
+                    (scope == "AllUsers" ? "Windows will request administrator access. " : sharedCount > 0 ? "Windows will request administrator access for the shared shortcuts. " : "") + "Missing or ambiguous artwork is skipped." +
+                    UnreadRecords(preview.Plan.Where(p => p.Status == "Unreadable").Select(p => p.Reason));
                 if (!Review("Review icon changes", note, preview.Plan.Select(p => new[] { listed(p), p.Shortcut, p.Reason }), count > 0, "Apply theme")) { status.Text = "Cancelled. No icons changed."; return; }
                 status.Text = "Applying theme...";
                 var results = new List<ResultItem>();
@@ -2190,7 +2337,7 @@ namespace BetterIcon.Tray
             if (busy) return;
             bool refresh = false;
             AppEntry[] fresh = null;
-            string scope = ChooseShortcutScope(true, application);
+            string scope = ChooseShortcutScope(true, application), name = application == null ? null : AppNames.Display(application);
             if (scope == null) { status.Text = "Cancelled. No icons changed."; return; }
             SetBusy(true, "Checking original shortcut backups...");
             try {
@@ -2203,22 +2350,25 @@ namespace BetterIcon.Tray
                         if (!matches.Any(app => app.RestoreAvailable) && matches.Any(app => app.UsingDefaultIcon)) {
                             RememberRestoredShortcuts(matches.Where(app => app.UsingDefaultIcon).Select(app => new ResultItem { Shortcut = app.Shortcut, Status = "Restored" }).ToArray(), true);
                             RenderSelection();
-                            status.Text = (application == "ArtCraftLauncher" ? "ArtCraft Launcher" : application) + " is using its ArtCraft default icon. Its Windows shortcut was already at the default.";
+                            status.Text = name + " is using its ArtCraft default icon. Its Windows shortcut was already at the default.";
                             return;
                         }
                     }
                     // Asking for every default returns the Launcher to the original icons as well.
                     if (application == null && preferences.AppliedTheme != ThemeEntry.DefaultThemeId) { RememberAppliedTheme(null); SavePreferences(); RenderSelection(); }
-                    status.Text = "No BetterIcon changes to restore" + (application == null ? "" : " for " + application) + " in these locations.";
+                    status.Text = "No BetterIcon changes to restore" + (application == null ? "" : " for " + name) + " in these locations.";
                     return;
                 }
                 // Everywhere previews both scopes in one list, each row with its scope. Each scope is then restored on its own.
-                ResultItem[] own = preview.Results.Where(r => scope == "CurrentUser" || (scope == "Both" && r.Scope != "AllUsers")).ToArray();
-                ResultItem[] shared = preview.Results.Where(r => scope == "AllUsers" || (scope == "Both" && r.Scope == "AllUsers")).ToArray();
+                // One whose records can't be read is a single row that says so, and stays as it is.
+                ResultItem[] unread = preview.Results.Where(r => r.Status == "Unreadable").ToArray(), readable = preview.Results.Except(unread).ToArray();
+                foreach (ResultItem row in unread) row.Shortcut = row.Scope == "AllUsers" ? "The shared Desktop and Start menu" : "Your Desktop and Start menu";
+                ResultItem[] own = readable.Where(r => scope == "CurrentUser" || (scope == "Both" && r.Scope != "AllUsers")).ToArray();
+                ResultItem[] shared = readable.Where(r => scope == "AllUsers" || (scope == "Both" && r.Scope == "AllUsers")).ToArray();
                 string where = scope == "AllUsers" ? "shared locations (administrator access required)." : scope == "CurrentUser" ? "your locations."
                     : "your locations and the shared locations" + (shared.Length > 0 ? " (administrator access required for the shared ones)." : ".");
-                string note = "Restore " + (application == null ? "all original ArtCraft shortcuts" : "only " + application + " shortcuts") + " in " + where + (fixtureLog != null ? " Test shortcuts only." : "") + "\r\nLater user edits and app updates are preserved. Backups and icon files remain available for recovery.";
-                if (!Review("Review restoration", note, preview.Results.Select(r => new[] { r.Status, r.Shortcut, r.Message }), true, "Restore original icons")) { status.Text = "Cancelled. No icons changed."; return; }
+                string note = "Restore " + (application == null ? "all original ArtCraft shortcuts" : "only " + name + " shortcuts") + " in " + where + (fixtureLog != null ? " Test shortcuts only." : "") + "\r\nLater user edits and app updates are preserved. Backups and icon files remain available for recovery." + UnreadRecords(unread.Select(r => r.Message));
+                if (!Review("Review restoration", note, preview.Results.Select(r => new[] { r.Status, r.Shortcut, r.Message }), readable.Length > 0, "Restore original icons")) { status.Text = "Cancelled. No icons changed."; return; }
                 status.Text = "Restoring original icons...";
                 var results = new List<ResultItem>();
                 string summary = null;
@@ -2250,6 +2400,7 @@ namespace BetterIcon.Tray
                         results.AddRange(shared.Select(r => new ResultItem { Shortcut = r.Shortcut, Status = "Not changed", Message = SharedReason(error) }));
                     }
                 }
+                results.AddRange(unread);
                 ShowResults(results.ToArray(), "Original icons restored", summary);
             }
             catch (Exception error) { Report(error); }
