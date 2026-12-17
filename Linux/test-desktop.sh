@@ -118,8 +118,105 @@ else
     echo "FAIL $marker_title; after the first installation: $first_marker, after the second: $([[ -f "$root/upgraded" ]] && echo yes || echo no)"
     [[ "${BETTERICON_TEST_PROBE:-}" == 1 ]] || exit 1
 fi
+# A BetterIcon that runs while the installer replaces its files. Versions up to 1.36.2 stayed without a window after a start
+# that failed and never answered --quit. A stand-in for one is made the installed version: it keeps every command line, so
+# whoever sent one waits, or with "answers" it answers and stays, as while a dialog is open.
+verdict() {
+    if [[ $1 == 0 ]]; then
+        echo "PASS $2"
+    else
+        echo "FAIL $2; $3"
+        [[ "${BETTERICON_TEST_PROBE:-}" == 1 ]] || exit 1
+    fi
+}
+newest=$(readlink -f "$root/current")
+stand_in="$root/versions/0.0.0-stand-in"
+mkdir -p "$stand_in/desktop" "$fixture/elsewhere/desktop"
+cat > "$fixture/elsewhere/desktop/bettericon.py" <<'PY'
+import sys
+from gi.repository import Gio
+
+
+class StandIn(Gio.Application):
+    def __init__(self):
+        super().__init__(application_id="com.omegadarling.BetterIcon", flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+        self.kept = []
+
+    def do_startup(self):
+        Gio.Application.do_startup(self)
+        self.hold()
+
+    def do_command_line(self, command):
+        if "answers" not in sys.argv:
+            self.kept.append(command)
+        return 0
+
+
+raise SystemExit(StandIn().run(sys.argv))
+PY
+cp "$fixture/elsewhere/desktop/bettericon.py" "$stand_in/desktop/bettericon.py"
+# Start a program that takes BetterIcon's name on the bus, run the installer beside it, and note what became of both.
+install_beside() {
+    "$@" > "$fixture/stand-in.log" 2>&1 &
+    other=$!
+    for i in {1..90}; do
+        if gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner com.omegadarling.BetterIcon | grep -q true; then break; fi
+        sleep .1
+    done
+    said=$("$package/install.sh" --no-start 2>&1) && code=0 || code=$?
+    sleep .3
+    if kill -0 "$other" 2>/dev/null; then
+        alive=yes
+        kill "$other"
+    else
+        alive=no
+    fi
+    wait "$other" 2>/dev/null || true
+    now=$(readlink -f "$root/current")
+    outcome="exit code $code, still running $alive, installed $(basename "$now"): $said"
+}
+ln -sfn "$stand_in" "$root/current"
+install_beside "$bin" --tray answers
+[[ $code == 1 && $alive == yes && $now == "$stand_in" && $said == *"Close the active BetterIcon dialog"* ]] && good=0 || good=1
+verdict $good "the installer changes nothing while a BetterIcon that answers stays open, and asks to close its dialog" "$outcome"
+install_beside "$bin" --tray
+[[ $code == 0 && $alive == no && $now == "$newest" && ! -e $stand_in ]] && good=0 || good=1
+verdict $good "a BetterIcon that doesn't answer, as versions up to 1.36.2 after a start that failed, is ended and replaced by the installer" "$outcome"
+# While it writes icons it holds this lock and answers nothing either.
+mkdir -p "$stand_in/desktop"
+cp "$fixture/elsewhere/desktop/bettericon.py" "$stand_in/desktop/bettericon.py"
+ln -sfn "$stand_in" "$root/current"
+owned() { gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner com.omegadarling.BetterIcon | grep -q true; }
+export -f owned
+flock "$XDG_DATA_HOME/bettericon/desktop-backups.lock" bash -c 'sleep 14; if owned; then echo yes; else echo no; fi > "$1"' _ "$fixture/waited" &
+writer=$!
+install_beside "$bin" --tray
+wait "$writer"
+[[ $code == 0 && $alive == no && $now == "$newest" && $(cat "$fixture/waited") == yes ]] && good=0 || good=1
+verdict $good "the installer ends no BetterIcon that is writing icons: it waits until that is done" "$outcome, still there as the writing ended: $(cat "$fixture/waited")"
+ln -sfn "$newest" "$root/current"
+install_beside "$root/venv/bin/python" "$fixture/elsewhere/desktop/bettericon.py"
+[[ $code == 1 && $alive == yes && $said == *"End process $other and try again."* ]] && good=0 || good=1
+verdict $good "a program that has BetterIcon's name but isn't the installed app is never ended, and the installer names it" "$outcome"
+# A session that ended, or a BetterIcon that had to be ended, left the Launcher's shortcut in GNOME's settings.
+keys=org.gnome.settings-daemon.plugins.media-keys
+other=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/other/
+own=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/bettericon/
+if gsettings list-schemas 2>/dev/null | grep -qx "$keys"; then
+    export GSETTINGS_BACKEND=keyfile
+    gsettings set $keys custom-keybindings "['$other', '$own']"
+    for path in $other $own; do gsettings set $keys.custom-keybinding:$path command "$([[ $path == "$own" ]] && echo "$bin" || echo mine) --launcher"; done
+fi
 uninstalled=$("$package/uninstall.sh")
 echo "$uninstalled"
+if [[ $GSETTINGS_BACKEND == keyfile ]]; then
+    outcome="$(gsettings get $keys custom-keybindings), $(gsettings get $keys.custom-keybinding:$own command), $(gsettings get $keys.custom-keybinding:$other command)"
+    [[ $outcome == "['$other'], '', 'mine --launcher'" ]] && good=0 || good=1
+    verdict $good "uninstalling takes the Launcher's shortcut out of GNOME's settings and leaves other shortcuts there" "$outcome"
+    export GSETTINGS_BACKEND=memory
+else
+    echo "GNOME's shortcut settings are not on this computer, so taking the shortcut back is not checked."
+fi
 [[ ! -e "$bin" && ! -e "$root" && ! -e "$XDG_CONFIG_HOME/autostart/com.omegadarling.BetterIcon.desktop" ]]
 [[ -f "$XDG_CONFIG_HOME/bettericon/preferences.json" && -d "$XDG_DATA_HOME/bettericon/personal" ]]
 echo 'PASS installed application quits, reinstalls and uninstalls while preserving preferences and personal artwork'

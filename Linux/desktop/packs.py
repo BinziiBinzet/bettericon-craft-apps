@@ -4,11 +4,14 @@ import json
 import os
 import re
 import platform
+import struct
 import subprocess
 import threading
 import uuid
 import zipfile
+import zlib
 from dataclasses import dataclass, field
+from itertools import islice
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -16,14 +19,40 @@ from gi.repository import GdkPixbuf, GLib
 
 import webp
 from catalog import (APP_NAMES, CRAFT, DEFAULT_ID, EXTRA_APPS, LEAD, atomic, canonical, digest, further_formats, list_entries,
-                     load_json, save_json, spelling)
+                     load_json, log, reason, save_json, short_path, spare, spelling)
+from icon_themes import PNG
 
 FORMATS = (".png", ".svg", ".ico", ".icns", ".jpg", ".jpeg", ".webp")
 # The order a personal import tries one item's files in: WebP before a PNG of the same icon, then as before.
 ORDER = (".webp", ".png", ".svg", ".ico", ".icns", ".jpg", ".jpeg")
 LIMIT = 16 * 1024 * 1024
-# Marks imported artwork for all of one app's file types until it is stored per format.
+# Marks imported artwork for all of one app's file types until it is stored per format. A personal pack's artwork for the
+# file types outside the list goes by the same mark in the editor, as "*PhotoCraft".
 SHARED = "*"
+# What Python has in place of the bytes of a file name that are no UTF-8. No file can be written with it.
+UNWRITABLE = re.compile("[\ud800-\udfff]")
+# A personal pack's image is named by the sha256 of its own bytes.
+HASH = re.compile(r"[0-9a-f]{64}")
+# The checksums any text names, and the starts of those that BetterIcon's file icons are named by (ProjectIcons._name).
+NAMED = re.compile(r"(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])")
+NAMED_ICON = re.compile(r"bettericon-project-[a-z0-9]+-([0-9a-f]{16})(?![0-9a-f])")
+# Why an item is left out, for a downloaded file that is not WebP and for a personal pack's image.
+DAMAGED = "The artwork file is damaged or incomplete."
+GONE = "The saved artwork is missing or damaged."
+LOST = GONE + " Edit the pack to choose new artwork."
+# What the pack editor calls artwork saved before packs kept the names of the files it came from, and artwork that is gone.
+UNNAMED = "Saved artwork"
+MISSING = "Missing or damaged"
+# GdkPixbuf's loaders that tell a damaged pack file from a sound one, on a computer that has them. Its loader for .ico
+# also refuses sound files, those that hold a PNG.
+LOADERS = {".png": "png", ".svg": "svg"}
+# Full decodes of pack files but WebP, which webp.verify keeps: by (path, size, mtime in ns), None or the cause.
+_decoded = {}
+
+
+def nothing_lost():
+    """Pack.lost for a pack that has all of its artwork."""
+    return {"icons": {}, "documents": {}, "app_files": {}, "unlisted": {}}
 
 
 @dataclass
@@ -45,20 +74,47 @@ class Pack:
     has_file_preview: bool = False
     # Items no file of which can be used, by list ("apps" or "files"): {display name: cause}, in display order.
     left_out: dict = field(default_factory=lambda: {"apps": {}, "files": {}})
+    # The same items by the keys of the artwork above: {key: the checksum a personal pack's record names, or None}. The pack
+    # has them, so what they drew stays as it is until their artwork can be used again: nothing is taken off for them, and
+    # no other design takes their place.
+    lost: dict = field(default_factory=nothing_lost)
     # Every file of each item of a published pack, best first: {(map, key): [paths]}.
     choices: dict = field(default_factory=dict)
     # {app: artwork} for the file types outside the list that app opens by default. A published pack names the apps
     # whose FileTypes art is published as <App>-files; a personal pack keeps such art from its import.
     unlisted: dict = field(default_factory=dict)
+    # {item: the name of the file its artwork came from}, for a personal pack's editor. Its images are stored by checksum.
+    names: dict = field(default_factory=dict)
 
     @property
     def order(self):
         """Lists show the default first, then each author's packs together by name."""
         return (self.id != DEFAULT_ID, self.author.casefold(), self.name.casefold(), self.id)
 
+    @property
+    def rooted(self):
+        """Whether this is a published pack that lies in its author's folder itself. It has no name of its own, so the
+        helper calls it Root and lists show its author. A personal pack may be called Root like anything else."""
+        return self.name == "Root" and not self.personal
+
+    @property
+    def gone(self):
+        """The lost items of a personal pack as its editor and Packs.save name them: {item: checksum}, in display order."""
+        items = {**self.lost["icons"], **self.lost["documents"],
+                 **{SHARED + app: sha for app, sha in self.lost["unlisted"].items()}}
+        order = [*self.left_out["apps"], *self.left_out["files"]]
+        return {item: items[item] for item in sorted(items, key=lambda item: order.index(item_label(item)))}
+
+    @property
+    def lacking(self):
+        """The items a downloaded pack leaves out as the editor of a copy names them: {item: cause}, in display order."""
+        items = {item_label(item): item for item in (*self.lost["icons"], *self.lost["documents"],
+                                                     *(SHARED + app for app in self.lost["app_files"]))}
+        return {items[name]: cause for causes in self.left_out.values() for name, cause in causes.items() if name in items}
+
     def model(self):
-        title = self.author if self.name == "Root" else self.name
-        if self.author and self.name != "Root":
+        title = self.author if self.rooted else self.name
+        if self.author and not self.rooted:
             title += " / " + self.author
         files = self.documents or self.app_files or self.unlisted
         return dict(id=self.id, title=title + (" (personal)" if self.personal else ""),
@@ -82,6 +138,12 @@ def app_name(craft):
     return APP_NAMES.get(craft, craft)
 
 
+def writable(name):
+    """A name as it can be shown and saved. One that an older system wrote, or a drive mounted with another encoding, can
+    hold bytes that are no UTF-8."""
+    return UNWRITABLE.sub("\ufffd", name)
+
+
 def left_out_text(items):
     """'Left out: PhotoCraft, .pcraft and 2 more. {cause}' for the items one list leaves out ({name: cause}, in display
     order), with the cause of the first, or ''."""
@@ -90,6 +152,25 @@ def left_out_text(items):
     names = list(items)
     shown = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
     return f"Left out: {shown}. {items[names[0]]}"
+
+
+def damaged_text(damaged, folder):
+    """The status line's words for the personal packs Packs.reload could not read ({file name: pack name or ''}), or ''."""
+    if not damaged:
+        return ""
+    packs = [f"“{name}” ({file})" if name else file for file, name in damaged.items()]
+    shown = ", ".join(packs[:3]) + (f" and {len(packs) - 3} more" if len(packs) > 3 else "")
+    if len(packs) == 1:
+        return (f"A personal icon pack can’t be read, so it is left out: {shown}. "
+                f"Its file stays as it is in {short_path(folder)}.")
+    return (f"{len(packs)} personal icon packs can’t be read, so they are left out: {shown}. "
+            f"Their files stay as they are in {short_path(folder)}.")
+
+
+def item_label(craft):
+    """An imported item as a message names it: 'ArtCraft Launcher', '.pcraft', or 'PhotoCraft files' for the artwork for
+    all of an app's files."""
+    return app_name(craft[1:]) + " files" if craft.startswith(SHARED) else app_name(craft)
 
 
 def all_files(stem, craft):
@@ -129,7 +210,11 @@ def image_bytes(data, ext):
     if ext == ".svg":
         if re.search(br"<!DOCTYPE|<!ENTITY", data, re.I):
             raise ValueError("Choose a self-contained static SVG.")
-        root = ElementTree.fromstring(data)
+        try:
+            root = ElementTree.fromstring(data)
+        except (ElementTree.ParseError, LookupError, ValueError) as exc:
+            # A LookupError or ValueError comes from an encoding the file names that Python can't read.
+            raise ValueError("The SVG file is damaged or incomplete.") from exc
         for node in root.iter():
             if node.tag.split("}")[-1] in ("script", "foreignObject", "image", "style", "animate", "set"):
                 raise ValueError("Choose a self-contained static SVG.")
@@ -162,6 +247,17 @@ def read_image(path):
     return image_bytes(path.read_bytes(), path.suffix.lower())
 
 
+def stored_image(path):
+    """A pack's artwork as PNG data, for use. An image BetterIcon stored itself counts whatever its size: the limit is for
+    files that are chosen, and a large WebP grows as it is stored."""
+    path = Path(path)
+    if path.suffix == ".png" and HASH.fullmatch(path.stem) and path.is_file() and not path.is_symlink():
+        data = path.read_bytes()
+        if digest(data) == path.stem:
+            return data
+    return read_image(path)
+
+
 def scaled(path, size=None):
     """A pack image as a GdkPixbuf, scaled to fit size by size when size is given, keeping its shape. WebP goes through
     BetterIcon's own decoder, so no GdkPixbuf WebP loader is needed. Raises ValueError, OSError or GLib.Error."""
@@ -179,9 +275,106 @@ def scaled(path, size=None):
     return image
 
 
+def draws(data):
+    """Whether GdkPixbuf's loader, which GTK reads icons with, draws an image whole."""
+    loader = GdkPixbuf.PixbufLoader.new()
+    try:
+        loader.write(data)
+        loader.close()
+    except GLib.Error:
+        return False
+    return loader.get_pixbuf() is not None and (data[:8] != PNG or _rows_there(data))
+
+
+def _rows_there(png):
+    """Whether a PNG the loader accepted holds its whole picture. The loader draws what there is of one that was cut short.
+    One that lacks only what follows the picture, such as its end mark or the last checksum, is still whole."""
+    at, stream = 8, []
+    while at + 8 <= len(png):
+        size, kind = int.from_bytes(png[at:at + 4], "big"), png[at + 4:at + 8]
+        if kind == b"IEND":
+            return True
+        if kind == b"IDAT":
+            stream.append(png[at + 8:at + 8 + size])
+        at += 12 + size
+    # Without the end mark the rows are counted: each is a filter byte and its pixels, in one pass or in Adam7's seven.
+    width, height, depth, color, _, _, interlaced = struct.unpack(">IIBBBBB", png[16:29])
+    bits, total = depth * {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[color], 0
+    for left, top, right, down in (((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2),
+                                    (0, 1, 1, 2)) if interlaced else ((0, 0, 1, 1),)):
+        across, rows = (width - left + right - 1) // right, (height - top + down - 1) // down
+        total += rows * (1 + (across * bits + 7) // 8) if across > 0 and rows > 0 else 0
+    try:
+        return len(zlib.decompressobj().decompress(b"".join(stream), total)) == total
+    except zlib.error:
+        return False
+
+
+def _state(path):
+    """What tells one state of a file from a later one."""
+    info = os.stat(path)
+    return str(path), info.st_size, info.st_mtime_ns
+
+
+def verify_file(path):
+    """Decode a downloaded pack file in full, once while it stays the same: None when it can be used, or its cause."""
+    path = Path(path)
+    if path.suffix.lower() == ".webp":
+        return webp.verify(path)
+    try:
+        state = _state(path)
+    except OSError:
+        return DAMAGED
+    if state not in _decoded:
+        judged = LOADERS.get(path.suffix.lower()) in {f.get_name() for f in GdkPixbuf.Pixbuf.get_formats()}
+        try:
+            _decoded[state] = DAMAGED if judged and not draws(path.read_bytes()) else None
+        except OSError:
+            return DAMAGED
+    return _decoded[state]
+
+
+def file_verdict(path):
+    """Whether a downloaded pack file can be used as far as is known without decoding it now: None, or its cause."""
+    path = Path(path)
+    if path.suffix.lower() == ".webp":
+        return webp.verdict(path)
+    try:
+        return _decoded.get(_state(path))
+    except OSError:
+        return DAMAGED
+
+
+def row_files(row):
+    """The files the helper lists for a pack: each item's own, then the ones that can stand in for it."""
+    fallbacks = row.get("Fallbacks") or {}
+    for name in ("Icons", "FileIcons", "AppFileIcons"):
+        for first in (row.get(name) or {}).values():
+            yield first
+            yield from fallbacks.get(first, [])
+
+
+def zip_member(archive, item):
+    """One file of an imported ZIP or folder. Raises ValueError with a readable cause."""
+    try:
+        return archive.read(item)
+    except Exception as exc:  # noqa: BLE001 - zipfile passes on whatever the way the file is packed raises
+        raise ValueError("The file can’t be read. It is damaged or protected with a password.") from exc
+
+
 class Packs:
     def __init__(self, resources, data):
         self.store = data / "personal"
+        # The images of every personal pack, each named by its checksum, so packs that share one store it once.
+        self.images = self.store / "images"
+        # The personal packs the last reload could not read: {file name: pack name or ''}.
+        self.damaged = {}
+        # Full reads of stored images, by their state: whether the image still is what its name says, or draws whole.
+        self._intact = {}
+        # The images BetterIcon took out of use itself (see _mark), and a lock held while the records or the images
+        # change: packs are removed on the main thread, and saved and cleaned up after on the worker.
+        self.unused = data / "unused-artwork.json"
+        self._changing = threading.Lock()
         self.resources = resources
         self.cache = data / "pack-cache"
         arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine(), platform.machine())
@@ -352,11 +545,12 @@ class Packs:
         self.reload()
 
     def use_pack(self, pack):
-        """One published pack built again, with every other pack as it was. Both dictionaries are replaced whole, as
-        use_catalog and reload replace them, so code holding the earlier ones keeps a consistent view."""
-        if pack.id not in self.builtin:
+        """One pack built again, with every other pack as it was. Both dictionaries are replaced whole, as use_catalog and
+        reload replace them, so code holding the earlier ones keeps a consistent view."""
+        if pack.id not in self.all:
             return
-        self.builtin = {**self.builtin, pack.id: pack}
+        if not pack.personal:
+            self.builtin = {**self.builtin, pack.id: pack}
         self.all = {**self.all, pack.id: pack}
 
     def build(self, row):
@@ -371,7 +565,7 @@ class Packs:
                 choices[(kind, key)] = [Path(c) for c in candidates]
                 cause = None
                 for candidate in candidates:
-                    found = webp.verdict(candidate)
+                    found = file_verdict(candidate)
                     if found is None:
                         chosen[key] = Path(candidate)
                         break
@@ -384,13 +578,24 @@ class Packs:
         documents = resolve("FileIcons", row["FileIcons"], "files", lambda key: key)
         app_files = resolve("AppFileIcons", row["AppFileIcons"], "files", lambda app: app_name(app) + " files")
         # The opt-in counts only with the app's art on this computer: a pack not downloaded yet lists its apps already.
-        unlisted = {app: app_files[app] for app in row.get("UnlistedFileIconApps") or [] if app in app_files}
-        ordered = {group: {name: cause for name, (_, cause) in sorted(items.items(), key=lambda item: item[1][0])}
-                   for group, items in left.items()}
+        opted = row.get("UnlistedFileIconApps") or []
+        unlisted = {app: app_files[app] for app in opted if app in app_files}
+
+        def without(paths, chosen):
+            return dict.fromkeys(key for key in paths if key not in chosen)
+        lost = dict(icons=without(row["Icons"], icons), documents=without(row["FileIcons"], documents),
+                    app_files=without(row["AppFileIcons"], app_files),
+                    unlisted=without((app for app in opted if app in row["AppFileIcons"]), unlisted))
         return Pack(row["ID"], row["Name"], row["Author"], icons, documents=documents, status=row["Status"],
                     can_apps=row["CanApps"], can_files=row["CanFiles"], has_preview=row["HasPreview"],
-                    app_files=app_files, has_file_preview=row.get("HasFilePreview", False), left_out=ordered,
-                    choices=choices, unlisted=unlisted)
+                    app_files=app_files, has_file_preview=row.get("HasFilePreview", False), left_out=self._ordered(left),
+                    lost=lost, choices=choices, unlisted=unlisted)
+
+    @staticmethod
+    def _ordered(left):
+        """The items left out of each list, {name: (place, cause)}, as {name: cause} in display order."""
+        return {group: {name: cause for name, (_, cause) in sorted(items.items(), key=lambda item: item[1][0])}
+                for group, items in left.items()}
 
     def _order(self, kind, key):
         """Where a left-out item stands in its list: ArtCraft Launcher first and the other apps by name, and in the file
@@ -404,16 +609,17 @@ class Packs:
         return (app.casefold(), 1, keys.index(key) if key in keys else len(keys))
 
     def verify(self, rows):
-        """Decode every WebP file of rows in full, once while it stays the same, on the worker thread. The next
-        use_catalog then gives way to the next file of an item whose WebP fails, and leaves out an item none of whose
-        files can be used."""
+        """Decode every file of rows in full, once while it stays the same, on the worker thread. The next use_catalog
+        then gives way to the next file of an item whose first one fails, and leaves out an item none of whose files can
+        be used."""
         for row in rows or ():
-            fallbacks = row.get("Fallbacks") or {}
-            for name in ("Icons", "FileIcons", "AppFileIcons"):
-                for first in (row.get(name) or {}).values():
-                    for candidate in [first, *fallbacks.get(first, [])]:
-                        if Path(candidate).suffix.lower() == ".webp":
-                            webp.verify(candidate)
+            for file in row_files(row):
+                verify_file(file)
+
+    def incomplete(self, row):
+        """Whether verify found a file of this download that can't be used. acquire then fetches the ones that no longer
+        hold what was published and keeps the others."""
+        return any(file_verdict(file) not in (None, webp.NO_DECODER) for file in row_files(row))
 
     def preview(self, pack, file_list=False):
         """The hover strip for a pack: its app icons, or in the file type list its file artwork."""
@@ -427,12 +633,14 @@ class Packs:
                     # A strip that cannot be fetched gives way to the pack's own artwork when it is here.
                     if not (pack.documents or pack.app_files):
                         raise
-            files = [tile["path"] for tile in self.file_tiles(pack)[:3]]
+            files = [tile["path"] for tile in self.file_tiles(pack)]
         elif pack.has_preview:
             return self.run("preview", pack.id)
         else:
             art = pack.icons or pack.documents or pack.app_files
-            files = [art[k] for k in sorted(art, key=lambda k: (k != LEAD, k))[:3]]
+            files = [art[k] for k in sorted(art, key=lambda k: (k != LEAD, k))]
+        # One that can't be read leaves its place to the next.
+        files = list(islice(filter(self.usable, files), 3))
         if not files:
             return None
         identity = "\n".join(f"{f}:{f.stat().st_mtime_ns}" for f in files)
@@ -449,7 +657,8 @@ class Packs:
 
     def file_art(self, pack):
         """The designs shown in the picker and copied for editing."""
-        art = {key: pack.documents.get(key) or (pack.app_files.get(f["Application"]) if not f.get("Fallback") else None)
+        art = {key: pack.documents.get(key) or (pack.app_files.get(f["Application"]) if not f.get("Fallback") and
+                                                key not in pack.lost["documents"] else None)
                for key, f in self.formats.items()}
         return {key: path for key, path in art.items() if path}
 
@@ -468,90 +677,308 @@ class Packs:
 
     def file_tiles(self, pack):
         """The designs in a file type pack, by app: the one for all of an app's files, then each format's own."""
-        drawn = [f for key, f in self.formats.items() if key in pack.documents]
+        drawn, own = [f for key, f in self.formats.items() if key in pack.documents], {**pack.documents, **pack.lost["documents"]}
         tiles = []
         for app in sorted(set(pack.app_files) | set(pack.unlisted) | {f["Application"] for f in drawn}, key=str.casefold):
             if app in pack.app_files or app in pack.unlisted:
-                covered = [format_label(f) for key, f in self.formats.items()
-                           if f["Application"] == app and key not in pack.documents
-                           and f.get("Fallback") not in pack.documents] if app in pack.app_files else []
+                covered = [format_label(f) for key, f in self.formats.items() if f["Application"] == app and key not in own
+                           and f.get("Fallback") not in own] if app in pack.app_files else []
                 other = ["Other file types " + app_name(app) + " opens by default"] if app in pack.unlisted else []
-                tiles.append(dict(name=app, hint="\n".join([app + " files"] + covered + other),
+                tiles.append(dict(name=app_name(app), hint="\n".join([app_name(app) + " files"] + covered + other),
                                   path=pack.app_files.get(app) or pack.unlisted[app]))
             for f in drawn:
                 if f["Application"] == app:
-                    tiles.append(dict(name=f["Key"], hint=format_label(f) + "\n" + app, path=pack.documents[f["Key"]]))
+                    tiles.append(dict(name=f["Key"], hint=format_label(f) + "\n" + app_name(app),
+                                      path=pack.documents[f["Key"]]))
         return tiles
 
     def reload(self):
-        packs = dict(self.builtin)
-        for p in self.store.glob("*.json"):
-            meta = load_json(p, {})
-            files = {craft: self.store / "images" / (sha + ".png") for craft, sha in meta["icons"].items()
-                     if (craft in CRAFT or craft in self.formats) and re.fullmatch("[a-f0-9]{64}", sha)}
-            stored = meta.get("unlistedFiles")
-            # A pack stored by an earlier version has no such art, so it never themes file types outside the list.
-            unlisted = {app: self.store / "images" / (sha + ".png") for app, sha in stored.items()
-                        if app in CRAFT and isinstance(sha, str) and re.fullmatch("[a-f0-9]{64}", sha)} \
-                if isinstance(stored, dict) else {}
-            key = "Personal/" + p.stem
-            apps = {k: v for k, v in files.items() if k in CRAFT}
-            docs = {k: v for k, v in files.items() if k in self.formats}
-            packs[key] = Pack(key, meta["Name"], meta["Author"], apps, True, docs, can_apps=bool(apps),
-                              can_files=bool(docs or unlisted), unlisted=unlisted)
+        """The personal packs, read again. Each record stands for itself: one that can't be read costs only its own pack.
+        It is noted in damaged, and its file stays as it is."""
+        packs, damaged = dict(self.builtin), {}
+        for path in sorted(self.store.glob("*.json")):
+            try:
+                pack = self.personal(path)
+                packs[pack.id] = pack
+            except (OSError, ValueError, RecursionError) as exc:
+                if path.name not in self.damaged:
+                    log(f"BetterIcon: the personal pack {path.name} can't be read:", reason(exc))
+                damaged[path.name] = self._name_in(path)
         # Replaced whole, so a reader on another thread never sees a list being filled.
-        self.all = packs
+        self.all, self.damaged = packs, damaged
 
-    def save(self, name, author, files, editing=None, unlisted=None, reload=True):
-        """Store a personal pack and return its key. unlisted maps an app to its art for the file types outside the list;
-        while editing it defaults to the pack's own. With reload false the list is left for the caller to read again,
-        as on the main thread after the work ran on the worker thread."""
-        name, author = name.strip(), author.strip()
+    def personal(self, path, verify=False):
+        """The pack a personal record describes. Raises ValueError or OSError when the file is no such record: an object
+        with a text name and author, whose icons give the apps and file types known here the checksums of their images.
+        An item whose image is gone or damaged is left out, as in a downloaded pack. verify reads every image in full to
+        tell, once while it stays the same. Without it, what an earlier look found counts."""
+        meta = load_json(path, None)
+        icons = meta.get("icons") if isinstance(meta, dict) else None
+        if not isinstance(icons, dict) or not all(isinstance(meta.get(field), str) for field in ("Name", "Author")):
+            raise ValueError("It is no icon pack's record.")
+        icons = {craft: sha for craft, sha in icons.items() if craft in CRAFT or craft in self.formats}
+        if not all(isinstance(sha, str) and HASH.fullmatch(sha) for sha in icons.values()):
+            raise ValueError("It names artwork that is none of BetterIcon's.")
+        stored, names = meta.get("unlistedFiles"), meta.get("names")
+        # A pack stored by an earlier version has no such art, so it never themes file types outside the list.
+        others = {app: sha for app, sha in stored.items() if app in CRAFT and isinstance(sha, str) and HASH.fullmatch(sha)} \
+            if isinstance(stored, dict) else {}
+        apps = {k: v for k, v in icons.items() if k in CRAFT}
+        docs = {k: v for k, v in icons.items() if k in self.formats}
+        left, lost = {"apps": {}, "files": {}}, nothing_lost()
+
+        def images(kind, items, group, name, art):
+            found = {}
+            for key, sha in items.items():
+                if self.intact(self.images / (sha + ".png"), verify):
+                    found[key] = self.images / (sha + ".png")
+                else:
+                    left[group][name(key)], lost[art][key] = (self._order(kind, key), LOST), sha
+            return found
+        return Pack("Personal/" + path.stem, meta["Name"], meta["Author"], images("Icons", apps, "apps", app_name, "icons"), True,
+                    images("FileIcons", docs, "files", str, "documents"), can_apps=bool(apps), can_files=bool(docs or others),
+                    unlisted=images("AppFileIcons", others, "files", lambda app: app_name(app) + " files", "unlisted"),
+                    left_out=self._ordered(left), lost=lost,
+                    names={k: v for k, v in names.items() if isinstance(v, str)} if isinstance(names, dict) else {})
+
+    def record(self, pack):
+        """Where a personal pack is stored."""
+        return self.store / (pack.id.split("/")[1] + ".json")
+
+    def checked(self, pack):
+        """A personal pack with every image read in full, so one that is damaged is left out before the pack is used.
+        Raises ValueError when its record can't be read any more."""
+        try:
+            return self.personal(self.record(pack), verify=True)
+        except (OSError, ValueError, RecursionError) as exc:
+            log(f"BetterIcon: the personal pack {self.record(pack).name} can't be read:", reason(exc))
+            raise ValueError(f"{pack.model()['title']} can’t be read. Its file is {short_path(self.record(pack))}.") from exc
+
+    @staticmethod
+    def _name_in(path):
+        """The pack's name in a record that can't be read, when that much of it still can, or ''."""
+        try:
+            found = re.search(r'"Name":\s*("(?:[^"\\]|\\.)*")', path.read_text(encoding="utf-8", errors="replace"))
+            return json.loads(found.group(1))[:64] if found else ""
+        except (OSError, ValueError):
+            return ""
+
+    def intact(self, image, full=False):
+        """Whether a stored image is there and whole: as far as is known, or with full by reading it, once while it stays the
+        same. It is whole when it holds what its name is the checksum of, and also when it still draws whole without."""
+        try:
+            state = _state(image)
+            if full and state not in self._intact:
+                data = image.read_bytes()
+                self._intact[state] = digest(data) == image.stem or draws(data)
+        except OSError:
+            return False
+        return state[1] > 0 and self._intact.get(state, True)
+
+    def usable(self, file):
+        """Whether a pack's file can be drawn, by a look at the whole of it, on a worker thread."""
+        file = Path(file)
+        return self.intact(file, True) if file.parent == self.images else verify_file(file) is None
+
+    def file_name(self, source):
+        """The name of the file an item's artwork comes from, as it can be shown and saved, or None where the artwork itself
+        does not tell: bytes, and an image stored under its checksum."""
+        return None if isinstance(source, bytes) or Path(source).parent == self.images else writable(Path(source).name)
+
+    def known(self, item):
+        """Whether a pack can have artwork for an item: an app, a listed file type, or SHARED and an app for that app's
+        artwork for the file types outside the list."""
+        return item.removeprefix(SHARED) in CRAFT or item in self.formats
+
+    def save(self, name, author, files, editing=None, unlisted=None, reload=True, names=None, lost=None):
+        """Store a personal pack and return its key. unlisted maps an app to its art for the file types outside the list,
+        names an item to the name of the file its artwork came from, where file_name can't tell, and lost the items whose
+        artwork is gone to its checksum (Pack.gone): they stay in the pack, so that artwork can be chosen for them later.
+        While editing the three default to the pack's own. With reload false the list is left for the caller to read
+        again, as on the main thread after the work ran on the worker thread. A save that fails leaves nothing behind."""
+        name, author = writable(name.strip()), writable(author.strip())
         if not name or max(len(name), len(author)) > 64 or any(ord(c) < 32 for c in name + author):
             raise ValueError("Enter a pack name and use up to 64 characters per field.")
         if not files and not unlisted:
             raise ValueError("Choose at least one icon for the pack.")
         if editing and (editing not in self.all or not self.all[editing].personal):
             raise ValueError("Choose a personal pack to edit.")
-        if unlisted is None:
-            unlisted = dict(self.all[editing].unlisted) if editing else {}
-        image_map, unlisted_map = {}, {}
+        own = self.all[editing] if editing else Pack("", "", "")
+        unlisted = own.unlisted if unlisted is None else unlisted
+        names = own.names if names is None else names
+        images, image_map, unlisted_map = {}, {}, {}
         for target, sources, allowed in ((image_map, files, lambda k: k in CRAFT or k in self.formats),
                                          (unlisted_map, unlisted, lambda k: k in CRAFT)):
             for craft, source in sources.items():
                 if not allowed(craft):
                     raise ValueError("Unknown ArtCraft app.")
                 try:
-                    data = source if isinstance(source, bytes) else read_image(Path(source))
+                    data = source if isinstance(source, bytes) else stored_image(source)
                 except ValueError as exc:
                     # A file the user chose: the cause alone, and a still image asked for after an animated one.
                     raise ValueError(webp.chooser_cause(str(exc))) from exc
-                sha = digest(data)
-                asset = self.store / "images" / (sha + ".png")
-                if not asset.is_file():
-                    atomic(asset, data)
-                target[craft] = sha
+                target[craft] = digest(data)
+                images[target[craft]] = data
+        for item, sha in (own.gone if lost is None else lost).items():
+            target, craft = (unlisted_map, item[1:]) if item.startswith(SHARED) else (image_map, item)
+            target.setdefault(craft, sha)
         key = editing or "Personal/" + uuid.uuid4().hex
-        meta = dict(Name=name, Author=author, icons=image_map)
-        if unlisted_map:
-            meta["unlistedFiles"] = unlisted_map
-        save_json(self.store / (key.split("/")[1] + ".json"), meta)
+        record, fresh = self.store / (key.split("/")[1] + ".json"), []
+        with self._changing:
+            unused, before = self._unused(), self._record(record) if editing else {}
+            # What the record holds for an app or a file type that no list names now, as while ArtCraft Launcher's catalog
+            # is away, stays in it. The editor can't show it.
+            for field_name, target in (("icons", image_map), ("unlistedFiles", unlisted_map)):
+                if isinstance(before.get(field_name), dict):
+                    target.update({item: sha for item, sha in before[field_name].items() if not self.known(item)})
+            meta = dict(Name=name, Author=author, icons=image_map)
+            if unlisted_map:
+                meta["unlistedFiles"] = unlisted_map
+            # Only the editor reads the names. Earlier versions leave them alone.
+            sources = {**files, **{SHARED + app: source for app, source in unlisted.items()}}
+            shown = {item: item in sources and self.file_name(sources[item]) or names.get(item)
+                     for item in (*image_map, *(SHARED + app for app in unlisted_map))}
+            if any(shown.values()):
+                meta["names"] = {item: writable(shown[item]) for item in shown if shown[item]}
+            try:
+                for sha, data in images.items():
+                    asset = self.images / (sha + ".png")
+                    # A damaged image is written again, so choosing the same artwork mends it.
+                    if not asset.is_file() or digest(asset.read_bytes()) != sha:
+                        if not asset.exists():
+                            fresh.append(asset)
+                        atomic(asset, data)
+                save_json(record, meta)
+            except Exception:
+                for asset in fresh:
+                    asset.unlink(missing_ok=True)
+                # The folder was written to, so the note needs its new date to count on.
+                self._mark(unused)
+                raise
+            self._mark((unused | self._drawn_by(before)) - self._drawn_by(meta))
         if reload:
             self.reload()
         return key
 
+    @staticmethod
+    def _record(path):
+        """What a personal pack's record holds, or {} when it can't be read."""
+        try:
+            found = load_json(path, {})
+            return found if isinstance(found, dict) else {}
+        except (OSError, ValueError, RecursionError):
+            return {}
+
+    @staticmethod
+    def _drawn_by(record):
+        """The checksums of the images a record's items have."""
+        return {sha for name in ("icons", "unlistedFiles") if isinstance(record.get(name), dict)
+                for sha in record[name].values() if isinstance(sha, str) and HASH.fullmatch(sha)}
+
     def remove(self, pack):
+        """Delete a personal pack's record. Its artwork goes with the next clean, unless something still uses it."""
         if not pack.personal:
             raise ValueError("Select a personal pack.")
-        (self.store / (pack.id.split("/")[1] + ".json")).unlink()
+        with self._changing:
+            unused, before = self._unused(), self._record(self.record(pack))
+            self.record(pack).unlink()
+            self._mark(unused | self._drawn_by(before))
         self.reload()
 
+    def _mark(self, images):
+        """Note the images BetterIcon took out of use itself, by an edit or a removal of a pack: all that clean may delete.
+        Any other image nothing names can be the artwork of a pack whose record was damaged and moved away, and nobody can
+        tell. The folder's time goes with the note, so once something else has changed a record, as an earlier version
+        does, the note no longer counts: an image it names may have been used again since, by a pack that was then lost."""
+        try:
+            if images or os.path.lexists(self.unused):
+                spare(self.unused)
+            if images:
+                save_json(self.unused, dict(images=sorted(images), folder=self.store.stat().st_mtime_ns))
+            else:
+                self.unused.unlink(missing_ok=True)
+        except OSError as exc:
+            log("BetterIcon: which artwork no pack uses any more could not be noted:", reason(exc))
+
+    def _unused(self):
+        """The images _mark noted, while that note counts."""
+        try:
+            found = load_json(self.unused, {})
+            if found["folder"] == self.store.stat().st_mtime_ns:
+                return {sha for sha in found["images"] if isinstance(sha, str) and HASH.fullmatch(sha)}
+        except (OSError, ValueError, LookupError, TypeError, RecursionError):
+            pass
+        return set()
+
+    def clean(self, used):
+        """Delete the images BetterIcon took out of use (_mark) that nothing refers to any more, and return how many went.
+        The personal packs' records are read here, and whatever else lies beside them, as a record somebody set aside;
+        used is the text of everything else that can name an image. One also stays while an applied file icon is named by
+        it, which is made from it again when its copy is lost. Raises, with nothing deleted, when a record can't be read."""
+        def refuse(exc):
+            # A folder that can't be listed, which a glob would pass over.
+            raise exc
+        with self._changing:
+            unused, texts = self._unused(), list(used)
+            if not unused:
+                return 0
+            for path in (Path(folder) / name for folder, _, names in os.walk(self.store, onerror=refuse) for name in names):
+                if path.parent == self.images or path.name.startswith(".") or not path.is_file():
+                    continue
+                if path.parent == self.store and path.suffix == ".json":
+                    self.personal(path)
+                elif self._record(path) == {}:
+                    raise ValueError(f"{path.name}, beside the personal packs, can't be read.")
+                texts.append(path.read_text(encoding="utf-8"))
+            named, icons, kept, gone = set(), set(), set(unused), 0
+            for text in texts:
+                named.update(NAMED.findall(text))
+                icons.update(NAMED_ICON.findall(text))
+            try:
+                for sha in sorted(unused - named):
+                    image = self.images / (sha + ".png")
+                    if sha[:16] in icons:
+                        continue
+                    if image.is_file() and not image.is_symlink():
+                        image.unlink()
+                        gone += 1
+                    kept.discard(sha)
+            finally:
+                if kept != unused:
+                    self._mark(kept)
+            return gone
+
+    @staticmethod
+    def _description(archive, item):
+        """An imported pack's bettericon-pack.json: (its name, its author, the file types its ClearedFileTypes list). The
+        file may come from anywhere, so each field is checked before it is used."""
+        try:
+            data = zip_member(archive, item)
+        except ValueError as exc:
+            raise ValueError(f"{Path(item.filename).name}: {exc}") from exc
+        try:
+            found = json.loads(data)
+        except (ValueError, RecursionError):
+            found = None
+        if not isinstance(found, dict) or not all(isinstance(found.get(field), (str, type(None))) for field in ("Name", "Author")):
+            raise ValueError("The pack’s description, bettericon-pack.json, is damaged. Get a new copy of the pack.")
+        if found.get("Format") != "BetterIcon.IconPack" or found.get("Version") != 1:
+            raise ValueError("Unsupported BetterIcon pack format.")
+        cleared = found.get("ClearedFileTypes")
+        if not isinstance(cleared, list) or not all(isinstance(key, str) for key in cleared):
+            cleared = []
+        return (found.get("Name") or "").strip(), found.get("Author") or "", set(cleared)
+
     def import_from(self, source, reload=True):
-        with zipfile.ZipFile(source) if source.is_file() else _Folder(source) as archive:
+        try:
+            opened = zipfile.ZipFile(source) if source.is_file() else _Folder(source)
+        except (zipfile.BadZipFile, NotImplementedError, UnicodeDecodeError) as exc:
+            raise ValueError("The file is no ZIP archive, or it is damaged.") from exc
+        with opened as archive:
             items = archive.infolist()
             if len(items) > 512 or sum(x.file_size for x in items) > 160 * 1024 * 1024:
                 raise ValueError("Pack exceeds the size limit.")
-            candidates, metadata = {}, {}
+            candidates, metadata = {}, None
             for item in items:
                 path = Path(item.filename)
                 if path.is_absolute() or ".." in path.parts or "\\" in item.filename:
@@ -561,9 +988,7 @@ class Packs:
                 if path.name.casefold() == "bettericon-pack.json":
                     if item.file_size > 65536 or metadata:
                         raise ValueError("Invalid pack metadata.")
-                    metadata = json.loads(archive.read(item))
-                    if metadata.get("Format") != "BetterIcon.IconPack" or metadata.get("Version") != 1:
-                        raise ValueError("Unsupported BetterIcon pack format.")
+                    metadata = self._description(archive, item)
                     continue
                 ext = path.suffix.lower()
                 craft = canonical(path.stem)
@@ -576,9 +1001,9 @@ class Packs:
                     continue
                 found = candidates.setdefault(craft, {})
                 if ext in found:
-                    raise ValueError(f"Multiple {ext} icons for {craft.lstrip(SHARED)}.")
+                    raise ValueError(f"Multiple {ext} icons for {app_name(craft.lstrip(SHARED))}.")
                 found[ext] = item
-            files, shared, unlisted = {}, {}, {}
+            files, shared, unlisted, names = {}, {}, {}, {}
             for craft, found in candidates.items():
                 # Each item keeps the first of its files that converts, WebP first. WebP is stored as PNG.
                 data, cause = None, None
@@ -589,13 +1014,13 @@ class Packs:
                         cause = cause or "An icon exceeds 16 MB."
                         continue
                     try:
-                        data = image_bytes(archive.read(item), ext)
+                        data = image_bytes(zip_member(archive, item), ext)
+                        names[craft] = Path(item.filename).name
                         break
                     except ValueError as exc:
                         cause = cause or str(exc)
                 if data is None:
-                    label = craft[1:] + " files" if craft.startswith(SHARED) else craft
-                    raise ValueError(f"{label}: {webp.chooser_cause(cause)}")
+                    raise ValueError(f"{item_label(craft)}: {webp.chooser_cause(cause)}")
                 if craft.startswith(SHARED):
                     app = craft[1:]
                     shared[app] = data
@@ -605,17 +1030,32 @@ class Packs:
                         unlisted[app] = data
                 else:
                     files[craft] = data
-            # A personal pack stores one image per format, so each can later be replaced on its own.
+            name, author, cleared = metadata or ("", "", set())
+            # A personal pack stores one image per format, so each can later be replaced on its own. A format that was
+            # cleared in the pack the ZIP was made from stays without artwork.
             for key, fmt in self.formats.items():
-                if not fmt.get("Fallback") and key not in files and fmt["Application"] in shared:
-                    files[key] = shared[fmt["Application"]]
-            return self.save(metadata.get("Name", source.stem), metadata.get("Author", ""), files, unlisted=unlisted,
-                             reload=reload)
+                app = fmt["Application"]
+                if not fmt.get("Fallback") and key not in files and key not in cleared and app in shared:
+                    files[key], names[key] = shared[app], names[SHARED + app]
+            if not files and not unlisted:
+                raise ValueError("No artwork in it is named for an ArtCraft app or a file type, as PhotoCraft.png is.")
+            return self.save(name or source.stem, author, files, unlisted=unlisted, reload=reload, names=names)
+
+    def cleared(self, pack):
+        """The listed file types a pack has no artwork for although it carries their app's artwork for all of its files,
+        which an import would give them. One whose image is missing was not cleared."""
+        return [key for key, fmt in self.formats.items() if not fmt.get("Fallback") and fmt["Application"] in pack.unlisted
+                and key not in pack.documents and key not in pack.left_out["files"]]
 
     def export(self, pack, path):
+        """Write a personal pack as a ZIP and return it as it was written, without an image that is missing or damaged."""
+        pack = self.checked(pack)
         data = io.BytesIO()
         with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as archive:
             meta = dict(Format="BetterIcon.IconPack", Version=1, Name=pack.name, Author=pack.author)
+            cleared = self.cleared(pack)
+            if cleared:
+                meta["ClearedFileTypes"] = cleared
             archive.writestr("bettericon-pack.json", json.dumps(meta))
             for craft, asset in sorted(pack.icons.items()):
                 archive.write(asset, craft + asset.suffix.lower())
@@ -625,6 +1065,7 @@ class Packs:
             for app, asset in sorted(pack.unlisted.items()):
                 archive.write(asset, "FileTypes/" + app + "-files" + asset.suffix.lower())
         atomic(path, data.getvalue(), 0o644)
+        return pack
 
 
 class _Folder:

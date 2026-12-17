@@ -145,10 +145,20 @@ final class FolderIcons {
         artwork(for: file, in: art) != nil || (!unlisted.isEmpty && isUnlistedType(file)) || carriesUnlisted(file)
     }
 
+    /// Whether the pack has lost its artwork for this file: `lost` has the file's type, or "*" and the app that opens it by
+    /// default, for a file of a type outside the list. Such a file stays as it is until the artwork is back.
+    private func isLost(_ file: URL, _ lost: Set<String>, _ openers: FileOpeners) -> Bool {
+        guard !lost.isEmpty else { return false }
+        if let design = designs["." + file.pathExtension.lowercased()] { return lost.contains(design) }
+        guard isUnlistedType(file), let craft = openers.craft(for: file) else { return false }
+        return lost.contains(sharedFileArt + craft)
+    }
+
     /// What a pass over a folder would do now, for the confirmation: how many files it gives the pack's icons, those that
     /// show them already included, and how many lose the icon BetterIcon gave them as files of other types.
     func preview(
-        _ folder: URL, art: [String: URL], unlisted: [String: URL], openers: FileOpeners, skipping: Set<String> = []
+        _ folder: URL, art: [String: URL], unlisted: [String: URL], lost: Set<String> = [], openers: FileOpeners,
+        skipping: Set<String> = []
     ) -> (covered: Int, removed: Int) {
         var covered = 0, removed = 0
         walk(folder, skipping: skipping, { inScope($0, art: art, unlisted: unlisted) }) { file in
@@ -163,7 +173,7 @@ final class FolderIcons {
                     return true
                 }
             }
-            if (try? ownsUnlistedIcon(file)) == true { removed += 1 }
+            if (try? ownsUnlistedIcon(file)) == true, !isLost(file, lost, openers) { removed += 1 }
             return true
         }
         return (covered, removed)
@@ -181,12 +191,13 @@ final class FolderIcons {
 
     /// Put the pack's icons on the matching files in a folder, or on one file. A file of a type outside the list takes
     /// the pack's art for the ArtCraft app that opens it by default (`unlisted`, by app), and loses BetterIcon's icon once
-    /// its opener gets no art; such removals count as restored. One `openers` serves the whole pass. The folders in
+    /// its opener gets no art; such removals count as restored. A file whose artwork the pack has lost (`lost`, see
+    /// PublishedPacks.lostFileArt) stays as it is. One `openers` serves the whole pass. The folders in
     /// `skipping` (watched folders inside this one, which keep their own pack) are left out. `gate`, asked before each
     /// file, lets a pass for a watched folder give way to the user's own Apply or Restore and stop once its job is over.
     func apply(
-        _ folder: URL, art: [String: URL], unlisted: [String: URL] = [:], openers: FileOpeners = FileOpeners(),
-        skipping: Set<String> = [], gate: ((URL) -> Gate)? = nil
+        _ folder: URL, art: [String: URL], unlisted: [String: URL] = [:], lost: Set<String> = [],
+        openers: FileOpeners = FileOpeners(), skipping: Set<String> = [], gate: ((URL) -> Gate)? = nil
     ) -> FolderIconResult {
         var result = FolderIconResult()
         walk(folder, skipping: skipping, { inScope($0, art: art, unlisted: unlisted) }) { file in
@@ -197,7 +208,7 @@ final class FolderIcons {
                 case .go: break
                 }
                 do {
-                    switch try pass(file, art: art, unlisted: unlisted, openers: openers) {
+                    switch try pass(file, art: art, unlisted: unlisted, lost: lost, openers: openers) {
                     case .changed?: result.changed += 1
                     case .current?: result.current += 1
                     case .kept?: result.kept += 1
@@ -251,9 +262,12 @@ final class FolderIcons {
     /// One file of a pass: Apply, the watcher or the catch-up at start. A listed format takes its design, as always. A
     /// file of another type takes the pack's art for the ArtCraft app that opens it by default. Once that no longer holds
     /// (its opener changed, or the pack has no such art now), BetterIcon takes its icon off again, while it is still
-    /// BetterIcon's. Nil when there is nothing to do.
-    func pass(_ file: URL, art: [String: URL], unlisted: [String: URL], openers: FileOpeners) throws -> Outcome? {
+    /// BetterIcon's. A pack that has only lost the art still has it, so the icon stays. Nil when there is nothing to do.
+    func pass(
+        _ file: URL, art: [String: URL], unlisted: [String: URL], lost: Set<String> = [], openers: FileOpeners
+    ) throws -> Outcome? {
         if let design = artwork(for: file, in: art) { return try stamp(file, with: design) }
+        guard !isLost(file, lost, openers) else { return nil }
         // A listed format the pack has no design for, and a file without an extension, never take art for other types:
         // such an icon from BetterIcon, given before a rename or before the type joined the list, comes off.
         guard isUnlistedType(file) else { return try release(file) ? .removed : nil }
@@ -389,21 +403,39 @@ final class FolderIcons {
         try change()
     }
 
+    /// Read these artwork files anew: others took their places.
+    func reread(_ art: [URL]) {
+        lock.lock()
+        defer { lock.unlock() }
+        for file in art {
+            checksums[file.path] = nil
+            images[file.path] = nil
+        }
+    }
+
     private func checksum(_ art: URL) throws -> String {
         lock.lock()
         defer { lock.unlock() }
         if let known = checksums[art.path] { return known }
-        let value = digest(try Artwork.load(art))
+        let value = digest(try usable { try Artwork.load(art) })
         checksums[art.path] = value
         return value
+    }
+
+    /// What is wrong with the pack's image is said of the image: the name of one of the user's files goes before it.
+    private func usable<T>(_ body: () throws -> T) throws -> T {
+        do { return try body() } catch { throw Problem("The pack’s image for it can’t be used. " + error.localizedDescription) }
     }
 
     private func image(_ art: URL) throws -> NSImage {
         lock.lock()
         defer { lock.unlock() }
         if let known = images[art.path] { return known }
-        let data = try Artwork.load(art)
-        try Artwork.validate(data, ext: art.pathExtension.lowercased())
+        let data = try usable { () -> Data in
+            let data = try Artwork.load(art)
+            try Artwork.validate(data, ext: art.pathExtension.lowercased())
+            return data
+        }
         guard let source = NSImage(data: data), source.isValid else { throw Problem("The artwork could not be read.") }
         // One bitmap large enough for every size the Finder draws.
         let pixels = min(1024, max(256, Artwork.dimension(art)))

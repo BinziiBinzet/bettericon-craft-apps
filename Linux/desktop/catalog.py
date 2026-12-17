@@ -133,6 +133,79 @@ def save_json(path, obj):
     atomic(path, (json.dumps(obj, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode())
 
 
+def short_path(path):
+    """A path as a message names it, with ~ for the home folder."""
+    home, path = str(Path.home()), str(path)
+    return "~" + path[len(home):] if path.startswith(home + os.sep) else path
+
+
+def set_aside(path):
+    """Give a file of saved data that can't be read another name beside its own, preferences.damaged.json for
+    preferences.json, so that a new one is never written over it. Returns that path. Raises OSError when it can't be
+    renamed; the file then stays as it is, and nothing may be saved in its place."""
+    number, other = 1, path.with_name(f"{path.stem}.damaged{path.suffix}")
+    while os.path.lexists(other):
+        number += 1
+        other = path.with_name(f"{path.stem}.damaged-{number}{path.suffix}")
+    os.rename(path, other)
+    return other
+
+
+def asides(path):
+    """The files beside one of BetterIcon's that are named for it, such as preferences.damaged.json, which BetterIcon set
+    aside, and preferences.json.bak, which the user did. What they name may be needed again."""
+    return [file for file in path.parent.glob(path.stem + "*") if file not in (path, path.with_suffix(".lock"))]
+
+
+def spare(path):
+    """Called before a file BetterIcon can make again is saved: a file there that is no JSON object is set aside rather
+    than written over. Returns where it went, or None when there was nothing to keep."""
+    try:
+        if isinstance(load_json(path, {}), dict):
+            return None
+    except (OSError, ValueError, RecursionError):
+        pass
+    other = set_aside(path)
+    log(f"BetterIcon: {path.name} can't be read. It is kept as {other}.")
+    return other
+
+
+class Unreadable(ValueError):
+    """Saved data that can't be read and that BetterIcon can't do without. The text tells the user what it holds and
+    which file it is."""
+
+
+def _names(value):
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def _name_or_none(value):
+    return value is None or isinstance(value, str)
+
+
+# What BetterIcon saves under the preferences it uses without another look. One of another kind means the file was
+# damaged or edited by hand.
+KINDS = dict(
+    selected=lambda v: isinstance(v, str), fileSelected=_name_or_none, appliedPack=_name_or_none, fileApplied=_name_or_none,
+    appliedArt=lambda v: v is None or isinstance(v, dict) and all(map(_name_or_none, v.values())),
+    restored=lambda v: v is None or _names(v), hidden=_names, folders=_names, sizes=lambda v: isinstance(v, dict),
+    size=lambda v: type(v) is int, names=lambda v: isinstance(v, bool), color=lambda v: isinstance(v, str),
+    theme=lambda v: v in ("Dark", "Light", "System"), variant=lambda v: v in ("auto", "dark", "light"),
+    hotkey=lambda v: isinstance(v, dict) and set(DEFAULT_KEY) <= set(v) and isinstance(v["key"], str))
+
+
+def read_preferences(path):
+    """The saved preferences, {} before any were saved. Raises OSError or ValueError when the file can't be read or does
+    not hold what BetterIcon saves there."""
+    saved = load_json(path, {})
+    if not isinstance(saved, dict):
+        raise ValueError("It holds no preferences.")
+    wrong = [key for key, fine in KINDS.items() if key in saved and not fine(saved[key])]
+    if wrong:
+        raise ValueError("It holds something else under " + ", ".join(wrong) + ".")
+    return saved
+
+
 @contextmanager
 def locked(path):
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -449,17 +522,42 @@ class Catalog:
         self.data = Path(GLib.get_user_data_dir()) / "bettericon"
         self.config = Path(GLib.get_user_config_dir()) / "bettericon" / "preferences.json"
         self.apps_dir = Path(GLib.get_user_data_dir()) / "applications"
-        self.prefs = {**DEFAULTS, **load_json(self.config, {})}
+        # Where a preferences file that couldn't be read is now, until the app has told the user.
+        self.damaged = None
+        # Whether it is still in its own place, because it couldn't be renamed either. What it names then stays unknown for
+        # this whole run, whatever becomes of the file.
+        self.unknown = False
+        try:
+            self.prefs = {**DEFAULTS, **self._saved()}
+        except OSError:
+            # It couldn't be renamed either. It stays, and so nothing is saved until it can be.
+            self.prefs, self.damaged, self.unknown = dict(DEFAULTS), self.config, True
         self.prefs["sizes"] = dict(self.prefs["sizes"])
         self.entries = {}
+
+    def _saved(self):
+        """What the preferences file holds. One that can't be read never stops BetterIcon: it is set aside, and what is in
+        use goes on, at a start the new preferences."""
+        try:
+            return read_preferences(self.config)
+        except (OSError, ValueError, RecursionError) as exc:
+            log("BetterIcon: the preferences can't be read:", reason(exc))
+            self.damaged = set_aside(self.config)
+            return {}
+
+    def lost(self):
+        """Whether there are preferences besides the ones in use: those that couldn't be read at the start of this run, and
+        any set aside. What they name is not known."""
+        return self.unknown or bool(asides(self.config))
 
     def applied_at_start(self):
         """The pack the Launcher shows when no applied pack is saved.
 
         Earlier versions showed the chosen pack in the Launcher, so an upgraded installation keeps that look.
-        A new installation has applied nothing and starts from the original icons.
+        A new installation has applied nothing and starts from the original icons. So does one whose preferences were
+        lost: no pack counts as applied then, and BetterIcon gives none to an app by itself.
         """
-        return self.prefs["selected"] if self.config.is_file() else DEFAULT_ID
+        return self.prefs["selected"] if self.config.is_file() and self.damaged is None else DEFAULT_ID
 
     def new_installation(self, installed=None):
         """Whether no BetterIcon was ever set up in this account, asked before a start saves anything: no preferences, no
@@ -472,7 +570,7 @@ class Catalog:
 
     def update(self, **changes):
         with locked(self.config):
-            updated = {**self.prefs, **load_json(self.config, {}), **changes}
+            updated = {**self.prefs, **self._saved(), **changes}
             save_json(self.config, updated)
         self.prefs = updated
 
@@ -834,7 +932,8 @@ def entry_icon(data):
 
 
 def entry_name(data, fallback):
-    """A desktop entry's Name in the user's language, or fallback."""
+    """A desktop entry's Name in the user's language, or fallback, with an app's key by the app's name."""
+    fallback = APP_NAMES.get(fallback, fallback)
     keys = GLib.KeyFile()
     try:
         keys.load_from_bytes(GLib.Bytes.new(data), GLib.KeyFileFlags.NONE)
@@ -943,8 +1042,41 @@ class DesktopIcons:
         self.prepared = {}
 
     def _records(self):
-        records = load_json(self.file, {})
-        return {dest: record for dest, record in records.items() if isinstance(record, dict)} if isinstance(records, dict) else {}
+        """{entry: record}. Raises Unreadable when the file can't be read: without the original icons in it BetterIcon
+        changes no entry, so it is never written over."""
+        cause = None
+        try:
+            records = load_json(self.file, {})
+            if isinstance(records, dict) and all(isinstance(record, dict) for record in records.values()):
+                return records
+        except (OSError, ValueError, RecursionError) as exc:
+            cause = exc
+        raise Unreadable(f"BetterIcon can’t read {short_path(self.file)}, where it keeps the original icons of your apps. "
+                         "Until that file is repaired or a copy of it is put back, every app icon stays as it is.") from cause
+
+    def known_records(self):
+        """The records for a look that changes nothing: none while the file can't be read."""
+        try:
+            return self._records()
+        except Unreadable:
+            return {}
+
+    def named(self, folders=()):
+        """The texts of all that can name an image of an app icon: the records, the entries they were made from, and the
+        desktop entries in the user's folders as they are now. Raises when one of them can't be read, or was set aside."""
+        records = self._records()
+        if asides(self.file):
+            raise ValueError(f"what {asides(self.file)[0].name} names is not known")
+        found = [json.dumps(records)] + [base64.b64decode(record["original"]).decode("utf-8", "replace")
+                                         for record in records.values() if record.get("original")]
+        entries = {Path(dest) for dest in records}
+        for folder, pattern in [(self.apps, "**/*.desktop"), *((Path(folder), "*.desktop") for folder in extra_folders(folders))]:
+            if folder.is_dir():
+                # Raises for a folder that can't be listed, which the glob would pass over.
+                os.listdir(folder)
+                entries.update(folder.glob(pattern))
+        # An entry that is gone and a link to nowhere name nothing.
+        return found + [path.read_text(encoding="utf-8", errors="replace") for path in sorted(entries) if path.is_file()]
 
     def written(self, path):
         """Whether path is an entry of BetterIcon's that holds what BetterIcon wrote, so its own writes set off no
@@ -1068,8 +1200,9 @@ class DesktopIcons:
                 record = {key: value for key, value in record.items() if key != "restoring"}
             try:
                 asset, blob = self._asset(icons[craft])
-            except (ValueError, GLib.Error):
-                # A WebP whose image data is damaged behind a valid header fails only here. The others still apply.
+            except (OSError, ValueError, GLib.Error):
+                # A WebP whose image data is damaged behind a valid header fails only here, as does an image that went
+                # missing since the pack was looked at. The others still apply.
                 items.append((path, "Skip unreadable artwork", None))
                 continue
             if record is None or state == "gone":
@@ -1210,6 +1343,9 @@ class DesktopIcons:
                 finally:
                     # Also when a step failed: the entries written so far are in done.
                     synced.rebuilt, problem = self._database(records, any(self.apps in p.parents for p in done))
+        except Unreadable as exc:
+            log("BetterIcon:", self.file.name, "can't be read:", reason(exc.__cause__ or "it holds no such records"))
+            problem = str(exc)
         except (OSError, ValueError, GLib.Error) as exc:
             log("BetterIcon: BetterIcon's app entries could not be checked:", reason(exc))
         synced.note = " ".join(part for part in (failed_note(synced.failed), problem) if part)
@@ -1247,6 +1383,7 @@ class DesktopIcons:
 
     def _note(self, entries, folders=()):
         present = sorted(str(Path(folder)) for folder in extra_folders(folders) if Path(folder).is_dir())
+        spare(self.known)
         save_json(self.known, dict(known=sorted(entries), folders=present))
 
     def _adopt(self, records, prefs, synced, icons, done):
@@ -1290,6 +1427,7 @@ class DesktopIcons:
                     (synced.themed if entry.standard else synced.placed).append(entry.name)
         wanted = dict(known=sorted(set(entries) - failed), folders=present)
         if noted.get("known") != wanted["known"] or noted.get("folders") != wanted["folders"]:
+            spare(self.known)
             save_json(self.known, wanted)
 
     def _image(self, value):
@@ -1378,7 +1516,7 @@ class DesktopIcons:
                                          original) or dirty
             except (OSError, ValueError, GLib.Error) as exc:
                 log(f"BetterIcon: the app entry {path} could not be brought up to date:", reason(exc))
-                synced.failed.append((entry_name(now, craft) if now is not None else craft, reason(exc)))
+                synced.failed.append((entry_name(now or b"", craft), reason(exc)))
         if dirty:
             save_json(self.file, records)
 
@@ -1512,8 +1650,11 @@ class DesktopIcons:
         try:
             state = load_json(self.kept, {})
         except (OSError, ValueError):
+            state = None
+        if not isinstance(state, dict):
+            # Which defaults BetterIcon set is not known, so none is set or taken back, and the file stays.
+            log(f"BetterIcon: {self.kept} can't be read. The default apps stay as they are.")
             return ""
-        state = state if isinstance(state, dict) else {}
         pinned = state.get("defaults") if isinstance(state.get("defaults"), dict) else {}
         state["defaults"] = {kind: app for kind, app in pinned.items() if isinstance(kind, str) and isinstance(app, str)}
         if not kinds:

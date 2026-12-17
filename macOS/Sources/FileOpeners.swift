@@ -90,9 +90,10 @@ extension AppIcons {
     /// the ArtCraft app that opens it by default, asked file by file; a file whose icon BetterIcon set that way, and whose
     /// opener no longer gets art, has its saved icon back. With Restore, every chosen file has its saved icon back. Such a
     /// file is recorded under its own extension, so Restore finds it whatever opens it now. A file whose icon comes from a
-    /// folder BetterIcon keeps up to date is that folder's: two owners of one icon would undo each other's work.
+    /// folder BetterIcon keeps up to date is that folder's: two owners of one icon would undo each other's work. A file whose
+    /// artwork the pack has lost (`lost`, see PublishedPacks.lostFileArt) stays as it is.
     func filePlans(
-        _ urls: [URL], pack: Pack, artwork: [String: URL], formats: [ProjectFormat], restore: Bool,
+        _ urls: [URL], pack: Pack, artwork: [String: URL], lost: Set<String> = [], formats: [ProjectFormat], restore: Bool,
         unlisted: (URL) -> Bool, openers: FileOpeners
     ) -> (plans: [FilePlan], skipped: [(name: String, reason: String)]) {
         let covered = restore ? formats : formats.filter { artwork[$0.Key] != nil }
@@ -110,11 +111,11 @@ extension AppIcons {
                     "Its icon comes from a folder BetterIcon keeps up to date" + (restore ? ". Restore that folder to remove it" : "")))
                 continue
             }
-            if formats.contains(where: { $0.extensions.contains(ext) }) {
+            if let type = formats.first(where: { $0.extensions.contains(ext) }) {
                 if let format = covered.first(where: { $0.extensions.contains(ext) }) {
                     listed.append(entry(file, format.Key))
                 } else {
-                    skipped.append((file.lastPathComponent, "No artwork in this pack"))
+                    skipped.append((file.lastPathComponent, lost.contains(type.Key) ? Pack.lostReason : "No artwork in this pack"))
                 }
                 continue
             }
@@ -130,6 +131,8 @@ extension AppIcons {
             } else if !pack.unlisted.isEmpty, let craft = openers.craft(for: file), let art = pack.unlisted[craft] {
                 if let index = groups.firstIndex(where: { $0.art == art }) { groups[index].apps.append(target) }
                 else { groups.append((art, [target])) }
+            } else if let craft = openers.craft(for: file), lost.contains(sharedFileArt + craft) {
+                skipped.append((file.lastPathComponent, Pack.lostReason))
             } else if hasRecord(file.path) {
                 releasing.append(target)
             } else {

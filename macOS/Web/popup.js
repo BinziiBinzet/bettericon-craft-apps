@@ -19,8 +19,10 @@ let model,
   settingsFrom = null,
   // Asked for from the Launcher: shown once the app has changed to Manage Icons.
   settingsWanted = null;
+// Only what changes is written. A button whose content is made anew between a press and its release gets no click, and the
+// page is drawn again whenever a pack arrives.
 const text = (id, value) => {
-  el(id).textContent = value;
+  if (el(id).textContent !== value) el(id).textContent = value;
 };
 const activeDialog = () => document.querySelector("dialog[open]");
 function make(tag, content) {
@@ -42,8 +44,23 @@ function tab(name, focus = true) {
   }
   closeMenu();
   if (wanted) showSettings(wanted);
-  else if (focus) (name === "launcher" ? el("apps") : el("packs")).focus();
+  else if (focus) focusPage();
   if (name === "launcher") placeFooter();
+}
+function focusPage() {
+  (settingsFrom ? el("settingsBack") : page === "launcher" ? el("apps") : el("packs")).focus();
+}
+const onPage = (node) => Boolean(node?.isConnected && !node.disabled && node.getClientRects().length);
+// When nothing has the focus any more, or something that is hidden or disabled: the first of these that can take it does,
+// and otherwise the open dialog or the page.
+function keepFocus(...wanted) {
+  const now = document.activeElement,
+    dialog = activeDialog();
+  if (now && now !== document.body && onPage(now)) return;
+  const next = wanted.find((node) => onPage(node) && (!dialog || dialog.contains(node)));
+  if (next) next.focus({ preventScroll: true });
+  else if (dialog) dialog.querySelector("input, button")?.focus({ preventScroll: true });
+  else focusPage();
 }
 // The Settings page takes the tabs' place. It is shown over Manage Icons, so the window has that tab's size.
 function showSettings(from) {
@@ -145,8 +162,13 @@ function packActions(group = "apps") {
   if (!files) items.push(["Restore built-in packs", () => send("unhide"), true]);
   return items;
 }
+// What had the focus before a menu opened. Keys go on there once it is closed.
+let menuFrom = null;
 function closeMenu() {
+  const held = el("menu").contains(document.activeElement);
   el("menu").hidden = true;
+  if (held && menuFrom?.isConnected) menuFrom.focus({ preventScroll: true });
+  menuFrom = null;
 }
 // What each menu item does, shown when the pointer rests on it.
 const menuTips = {
@@ -165,6 +187,7 @@ const menuTips = {
 function menu(items, x, y, above = false, right = false) {
   if (working) return;
   const node = el("menu");
+  if (node.hidden) menuFrom = document.activeElement;
   node.replaceChildren();
   node.hidden = false;
   for (const [label, action, enabled = true, icon, checked] of items) {
@@ -236,6 +259,32 @@ function tileMenu(item, x, y, launcher) {
   if (launcher) items.push(["Hide from Launcher", () => send("hideApp", { key: item.key })]);
   if (items.length) menu(items, x, y);
 }
+// An app's tile has the same id each time the tiles are made anew, so assistive technology hears of another app and of
+// nothing else.
+const tileIds = new Map();
+function tileId(id, key) {
+  const name = id + "\n" + key;
+  if (!tileIds.has(name)) tileIds.set(name, id + "-tile-" + tileIds.size);
+  return tileIds.get(name);
+}
+// The tile the keys act on.
+const chosenTile = (id) => [...el(id).children].find((one) => one.dataset.key === selected[id]);
+// It is told to assistive technology: the grid has the focus, not its tiles.
+function tellSelected(id) {
+  const area = el(id),
+    tile = chosenTile(id);
+  if (!tile) area.removeAttribute("aria-activedescendant");
+  else if (area.getAttribute("aria-activedescendant") !== tile.id) area.setAttribute("aria-activedescendant", tile.id);
+}
+// The keyboard's menu: the same as a right-click opens, at the tile the keys act on.
+function chosenMenu(id) {
+  const tile = chosenTile(id),
+    item = (id === "apps" ? model.apps : model.preview).find((one) => one.id === selected[id]);
+  if (!tile || !item) return;
+  tile.scrollIntoView({ block: "nearest" });
+  const r = tile.getBoundingClientRect();
+  tileMenu(item, r.left, r.top, id === "apps");
+}
 let hoveredApp = null;
 function highlightHoveredApp(tile) {
   if (hoveredApp === tile) return;
@@ -258,7 +307,10 @@ function pressApp(tile) {
 let pressedAt = null,
   draggedApp = null,
   dropBefore = null,
-  dragEnded = 0;
+  dragEnded = 0,
+  orderSent = 0,
+  // The apps changed while a button was held on one: new tiles would lose the click, or the drag.
+  tilesWait = false;
 const dropMark = make("div");
 dropMark.id = "dropMark";
 dropMark.hidden = true;
@@ -324,13 +376,16 @@ window.addEventListener("pointerup", () => {
     tile = stopDrag();
   if (!tile || working || before === tile || tile.nextElementSibling === before) return;
   el("apps").insertBefore(tile, before);
+  orderSent = Date.now();
   send("orderApps", { keys: [...el("apps").children].map((other) => other.dataset.name) });
 });
-for (const released of ["pointerup", "pointercancel", "blur"])
-  window.addEventListener(released, () => {
-    stopDrag();
-    pressApp(null);
-  });
+function letGo() {
+  stopDrag();
+  pressApp(null);
+  // Changes that waited show after the click this ends with. A new order comes back from the app by itself.
+  if (tilesWait) setTimeout(() => { if (tilesWait && !pressedAt) grids(); }, Date.now() - orderSent < 50 ? 500 : 0);
+}
+for (const released of ["pointerup", "pointercancel", "blur"]) window.addEventListener(released, letGo);
 function grid(id, items) {
   const area = el(id),
     previous = area.scrollTop,
@@ -338,9 +393,13 @@ function grid(id, items) {
   if (id === "apps") {
     highlightHoveredApp(null);
     pressApp(null);
+    // The tiles are made anew, so an app that is being dragged is let go where it was.
+    stopDrag();
+    tilesWait = false;
   }
   const nodes = items.map((item) => {
     const b = make("button");
+    b.id = tileId(id, item.id);
     b.className = "tile";
     b.type = "button";
     b.tabIndex = -1;
@@ -370,6 +429,7 @@ function grid(id, items) {
       if (working) return;
       selected[id] = item.id;
       for (const sibling of area.children) sibling.setAttribute("aria-selected", String(sibling === b));
+      tellSelected(id);
       area.focus({ preventScroll: true });
     };
     b.onclick = id === "apps" ? e => {
@@ -387,7 +447,9 @@ function grid(id, items) {
   });
   area.replaceChildren(...nodes);
   area.scrollTop = previous;
+  tellSelected(id);
 }
+// The apps whose name starts with what was typed.
 function filtered() {
   return model.apps.filter((app) => app.name.toLowerCase().startsWith(prefix.toLowerCase()));
 }
@@ -415,6 +477,13 @@ function applyTheme(theme) {
 }
 function grids() {
   const visible = filtered();
+  // While a filter is typed, Return always has an app to open: the first, once the one it had is gone.
+  if (prefix && !visible.some((app) => app.id === selected.apps)) selected.apps = visible[0]?.id || "";
+  // The foot shows what was typed, in the shortcut's place.
+  const way = make("span", " · Escape shows all");
+  way.className = "spare";
+  el("launcherShortcut").hidden = Boolean(prefix);
+  el("filter").replaceChildren(...(prefix ? ["Apps starting with ‘" + prefix + "’", way] : []));
   grid("apps", visible);
   grid("preview", model.preview);
   el("empty").hidden = visible.length !== 0;
@@ -425,11 +494,18 @@ function grids() {
       : model.emptyMessage || "No ArtCraft apps found. Open Settings to look again or to add another apps folder.",
   );
 }
+let sizeShown = "",
+  // The size that is being chosen with the slider or the wheel, until it is on its way to be saved.
+  sizing = 0;
 function size(value) {
   const number = Math.max(24, Math.min(model.maxSize, Math.round(Number(value) || model.prefs.size)));
   model.prefs.size = number;
   el("slider").value = number;
-  el("exact").value = number;
+  // A size being typed is left alone: the page is also drawn again when a pack arrives.
+  if (document.activeElement !== el("exact") || el("exact").value === sizeShown) {
+    sizeShown = String(number);
+    el("exact").value = sizeShown;
+  }
   const css = document.documentElement.style,
     show = model.prefs.names;
   el("slider").style.setProperty("--fraction", (100 * (number - 24)) / Math.max(1, model.maxSize - 24) + "%");
@@ -449,7 +525,8 @@ const glyphs = {
   System: '<rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 22h8m-4-4v4"/>',
 };
 function update(next) {
-  const gen = ++viewGeneration;
+  const gen = ++viewGeneration,
+    held = document.activeElement;
   model = next;
   const p = model.prefs,
     pack = model.pack,
@@ -465,6 +542,9 @@ function update(next) {
   fileTiles();
   // With the original file icons chosen, the one action is to put them back.
   text("applyFiles", files.default ? "Restore original file icons…" : "Apply file icons…");
+  el("applyFiles").title = files.default
+    ? "Put your files' original icons back. You see the list before anything changes."
+    : "Give your files the chosen file type pack's icons. You see the list before anything changes.";
   el("applyFiles").classList.toggle("primary", !files.default);
   // On the Mac and Linux a pack can also draw file types outside BetterIcon's list. Its count line then comes as fileSummary.
   el("applyFiles").disabled = !files.default && !model.fileCount && !model.fileSummary;
@@ -483,13 +563,13 @@ function update(next) {
   el("apply").disabled = !pack.default && !model.preview.length;
   text(
     "detail",
-    pack.default ? "Original icons for your installed apps." : model.preview.length + " icons / " + kind(pack),
+    pack.default ? "Original icons for your installed apps." : counted(model.preview.length, "icon", "icons") + " / " + kind(pack),
   );
   el("remove").disabled = pack.default;
   el("restore").hidden = pack.default;
   el("names").checked = p.names;
   el("slider").max = model.maxSize;
-  size(p.size);
+  size(sizing || p.size);
   text("apply", pack.default ? "Restore ArtCraft defaults…" : "Apply icons…");
   el("apply").title = pack.default
     ? "Put every app's original icon back. You see the list before anything changes."
@@ -498,9 +578,13 @@ function update(next) {
   el("version").href = model.projectURL;
   showShortcut(model.shortcut);
   const variant = p.variant === "auto" ? (model.dark ? "dark" : "light") : p.variant;
-  el("brand").firstElementChild.src = model.brands[p.color + "_" + variant];
+  const brand = model.brands[p.color + "_" + variant];
+  if (el("brand").firstElementChild.getAttribute("src") !== brand) el("brand").firstElementChild.src = brand;
   el("brand").title = "Choose BetterIcon's own icon and colors.";
-  el("appearance").innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' + glyphs[p.theme] + "</svg>";
+  if (el("appearance").dataset.shown !== p.theme) {
+    el("appearance").dataset.shown = p.theme;
+    el("appearance").innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' + glyphs[p.theme] + "</svg>";
+  }
   const nextTheme = appearanceOrder[(appearanceOrder.indexOf(p.theme) + 1) % 3];
   el("appearance").title = p.theme + " appearance. Click to switch to " + nextTheme + ".";
   text("settingsVersion", el("version").textContent);
@@ -508,8 +592,16 @@ function update(next) {
   loginItem(model.loginItem);
   settings(model.settings || {});
   offer(model.downloadOffer, model.downloads);
-  grids();
-  if (gen === viewGeneration && model.status) text("status", model.status);
+  if (pressedAt) tilesWait = true;
+  else grids();
+  if (gen === viewGeneration && model.status) {
+    // After work the line is written also when it says the same as before, so it is announced.
+    if (worked) el("status").textContent = model.status;
+    else text("status", model.status);
+    worked = false;
+  }
+  // What had the focus can be gone now, as the button that removed a pack is.
+  if (held && held !== document.body && !working) keepFocus();
 }
 // Mac only: whether macOS opens BetterIcon at login. The box shows what macOS says. While macOS waits for the user to
 // allow it, a note under the tabs says where, in both tabs.
@@ -529,20 +621,27 @@ function settings(s) {
   );
   el("showAllApps").disabled = !hidden.length;
   el("hiddenApps").hidden = !hidden.length;
-  el("hiddenApps").replaceChildren(
-    ...hidden.map((app) => {
-      const row = make("div"),
-        show = make("button", "Show");
-      row.className = "hidden-app";
-      row.setAttribute("role", "listitem");
-      show.type = "button";
-      show.title = "Put " + app.name + " back in the Launcher.";
-      show.setAttribute("aria-label", "Show " + app.name);
-      show.onclick = () => send("showApp", { key: app.key });
-      row.append(make("span", app.name), show);
-      return row;
-    }),
-  );
+  const rows = JSON.stringify(hidden);
+  if (el("hiddenApps").dataset.shown !== rows) {
+    const held = [...el("hiddenApps").children].findIndex((row) => row.contains(document.activeElement));
+    el("hiddenApps").dataset.shown = rows;
+    el("hiddenApps").replaceChildren(
+      ...hidden.map((app) => {
+        const row = make("div"),
+          show = make("button", "Show");
+        row.className = "hidden-app";
+        row.setAttribute("role", "listitem");
+        show.type = "button";
+        show.title = "Put " + app.name + " back in the Launcher.";
+        show.setAttribute("aria-label", "Show " + app.name);
+        show.onclick = () => send("showApp", { key: app.key });
+        row.append(make("span", app.name), show);
+        return row;
+      }),
+    );
+    // After one was shown again the keys go on with the next.
+    if (held >= 0) el("hiddenApps").children[Math.min(held, hidden.length - 1)]?.querySelector("button").focus({ preventScroll: true });
+  }
   text("orderHint", s.ordered ? "The Launcher shows the apps in the order you gave them." : "Drag an app in the Launcher to put the apps in your own order.");
   el("resetOrder").disabled = !s.ordered;
   if (builds) {
@@ -594,6 +693,12 @@ const offerGroups = [
   ["files", "offerFiles", "All file type icon packs"],
 ];
 function offer(next, downloads) {
+  const held = el("offer").contains(document.activeElement);
+  drawOffer(next, downloads);
+  // A button that was pressed and is gone gives its focus to the page.
+  if (held) keepFocus();
+}
+function drawOffer(next, downloads) {
   const shown = Boolean(next || downloads);
   el("offer").hidden = !shown;
   document.body.classList.toggle("hasOffer", shown);
@@ -641,8 +746,19 @@ function packUpdateCount(count) {
 }
 // The bar appears only once an operation has lasted 150 ms, so a quick pack change finishes without it. It goes in the
 // same frame as the update that usually follows.
-let busyTimer = 0;
+let busyTimer = 0,
+  // What had the focus as the work began. The page takes no input meanwhile, which takes the focus away.
+  busyFrom = null,
+  // Whether there was work since the status line was written.
+  worked = false;
 function busy(message) {
+  if (message && !working) {
+    const list = el("packOptions");
+    closeMenu();
+    closePackPicker(list === document.activeElement);
+    busyFrom = document.activeElement === document.body ? null : document.activeElement;
+    worked = true;
+  }
   working = Boolean(message);
   el("refreshPacks").disabled = working;
   clearTimeout(busyTimer);
@@ -653,8 +769,17 @@ function busy(message) {
   for (const section of [el("launcher"), el("manage"), el("settings"), document.querySelector("nav"), el("offer"), el("loginNotice")])
     section.inert = working;
   for (const dialog of document.querySelectorAll("dialog[open]")) dialog.inert = working;
-  if (!working) for (const dialog of document.querySelectorAll("dialog")) dialog.inert = false;
-  if (working) { closeMenu(); closePackPicker(); }
+  if (working) return;
+  for (const dialog of document.querySelectorAll("dialog")) dialog.inert = false;
+  const from = busyFrom;
+  busyFrom = null;
+  if (from) keepFocus(from, from.closest("dialog") ? dialogFrom : null);
+}
+// What had the focus before a dialog opened. It is given back when work that began in the dialog has closed it.
+let dialogFrom = null;
+function openDialog(id) {
+  dialogFrom = document.activeElement === document.body ? null : document.activeElement;
+  el(id).showModal();
 }
 function editor(info) {
   editorFiles = { ...info.files };
@@ -684,7 +809,7 @@ function editor(info) {
     return row;
   });
   el("assignments").replaceChildren(...rows);
-  el("editor").showModal();
+  openDialog("editor");
   el("packName").focus();
   el("packName").select();
 }
@@ -724,12 +849,15 @@ function hotkey(info) {
   el("key").value = k.key;
   text("keyError", "");
   text("keyStatus", info.status);
-  el("hotkey").showModal();
+  openDialog("hotkey");
 }
 function doneDialog(id) {
   if (el(id).open) el(id).close();
 }
-for (const id of ["editor", "hotkey"]) el(id).addEventListener("close", () => send("dialogClosed", { id }));
+for (const id of ["editor", "hotkey"]) {
+  el(id).addEventListener("close", () => send("dialogClosed", { id }));
+  el(id).querySelector("button[value=cancel]").onclick = () => doneDialog(id);
+}
 // Match AppKit's whole-point divider using the tab bar's measured width.
 new ResizeObserver(([bar]) => {
   el("launcherTab").style.flexBasis = Math.floor(bar.contentRect.width / 2) + "px";
@@ -780,10 +908,14 @@ el("offerLater").onclick = el("offerSlimLater").onclick = () => send("skipPacks"
 el("offerChoose").onclick = () => requestTab("manage");
 el("offerClose").onclick = () => send("closeDownloads");
 el("loginSettings").onclick = el("loginSettingsSlim").onclick = () => send("openLoginSettings");
+el("slider").onpointerdown = () => { sizing = model ? model.prefs.size : 0; };
 el("slider").oninput = () => {
   size(el("slider").value);
+  if (sizing) sizing = model.prefs.size;
 };
 el("slider").onchange = () => send("size", { value: +el("slider").value });
+// The change comes after the button is let go.
+for (const released of ["pointerup", "pointercancel", "blur"]) window.addEventListener(released, () => setTimeout(() => { if (!zoomTimer) sizing = 0; }));
 el("exact").onfocus = () => el("exact").select();
 el("exact").onblur = () => {
   if (model && el("exact").value !== String(model.prefs.size))
@@ -804,8 +936,13 @@ el("exact").onkeydown = (e) => {
 el("reset").onclick = () => send("size", { value: 48 });
 el("appearance").onclick = () => send("appearance");
 el("brand").onclick = colorMenu;
-el("savePack").onclick = () => send("savePack", { name: el("packName").value, author: el("author").value });
-el("saveKey").onclick = () => {
+// Save, by its button or by Return in a field. The dialog stays open until the app has saved, with what was typed and chosen.
+el("editor").querySelector("form").onsubmit = (e) => {
+  e.preventDefault();
+  send("savePack", { name: el("packName").value, author: el("author").value });
+};
+el("hotkey").querySelector("form").onsubmit = (e) => {
+  e.preventDefault();
   const k = { enabled: el("keyEnabled").checked, key: el("key").value };
   for (const label of ["Control", "Option", "Shift", "Command"])
     k[label.toLowerCase()] = el("mod-" + label).checked;
@@ -814,7 +951,21 @@ el("saveKey").onclick = () => {
 document.addEventListener("pointerdown", (e) => {
   if (!el("menu").hidden && !el("menu").contains(e.target)) closeMenu();
 });
+let pressedLast = -1000;
+document.addEventListener("pointerdown", () => { pressedLast = performance.now(); }, true);
 document.addEventListener("contextmenu", (e) => e.preventDefault());
+// The system's own key for a menu, Control-Return on a Mac, asks the list that has the focus and not the tile.
+for (const id of ["apps", "preview"])
+  el(id).addEventListener("contextmenu", (e) => {
+    if (e.target === el(id) && performance.now() - pressedLast > 500) chosenMenu(id);
+  });
+// Return held down presses once. What has the focus after that is another control.
+document.addEventListener("keydown", (e) => {
+  if (e.repeat && e.key === "Enter") {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}, true);
 document.addEventListener("keydown", (e) => {
   if (activeDialog() || working || !model || !el("packOptions").hidden) return;
   if (!el("menu").hidden) {
@@ -839,8 +990,18 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   if (["INPUT", "SELECT"].includes(e.target.tagName) && e.key !== "Escape") return;
-  if ((e.target === el("launcherShortcut") || e.target.classList?.contains("gear") || e.target.getAttribute?.("role") === "tab") &&
-      (e.key === "Enter" || e.key === " ")) return;
+  // Return and Space are the focused button's own. A tile is no such button: its grid has the keys.
+  const control = e.target.closest?.("button, a");
+  if (control && !control.classList.contains("tile") && (e.key === "Enter" || e.key === " ")) return;
+  // Escape gives up a drag and leaves the window and the order as they are.
+  if (draggedApp) {
+    if (e.key === "Escape") {
+      stopDrag();
+      pressApp(null);
+    }
+    e.preventDefault();
+    return;
+  }
   if (page === "manage" && e.key === "Escape") {
     requestTab("launcher");
     e.preventDefault();
@@ -851,10 +1012,8 @@ document.addEventListener("keydown", (e) => {
   if (page === "manage" && !el("preview").contains(document.activeElement)) return;
   const items = id === "apps" ? filtered() : model.preview;
   let i = items.findIndex((item) => item.id === selected[id]);
-  if (e.key === "F10" && e.shiftKey && i >= 0) {
-    const r = el(id).children[i].getBoundingClientRect();
-    if (!items[i].dev) tileMenu(items[i], r.left, r.top);
-  } else if (e.key.startsWith("Arrow") && items.length) {
+  if (((e.key === "F10" && e.shiftKey) || e.key === "ContextMenu") && i >= 0) chosenMenu(id);
+  else if (e.key.startsWith("Arrow") && items.length) {
     const cols = Math.max(
       1,
       Math.floor(
@@ -878,6 +1037,7 @@ document.addEventListener("keydown", (e) => {
     if (tiles.length === items.length && items.every((item, n) => tiles[n].dataset.key === item.id))
       for (const tile of tiles) tile.setAttribute("aria-selected", String(tile.dataset.key === selected[id]));
     else grid(id, items);
+    tellSelected(id);
     el(id).children[i].scrollIntoView({ block: "nearest", inline: "nearest" });
   } else if (page !== "launcher") return;
   else if (e.key === "Enter" && i >= 0) send("launch", { id: items[i].id });
@@ -891,6 +1051,8 @@ document.addEventListener("keydown", (e) => {
     else if (e.key === "Backspace") prefix = Array.from(prefix).slice(0, -1).join("");
     else prefix += e.key;
     selected.apps = prefix ? filtered()[0]?.id || "" : "";
+    // What is typed is the Launcher's, so the keys go on there, whatever had the focus.
+    el("apps").focus({ preventScroll: true });
     grids();
     el("apps").scrollTop = 0;
   } else return;
@@ -908,8 +1070,12 @@ function zoom(e) {
   // As while the slider is dragged, the grid follows at once. The size is saved, and the artwork drawn at it, once
   // the wheel has stopped.
   size(Math.min(model.maxSize, Math.max(24, model.prefs.size + (e.deltaY < 0 ? 8 : -8))));
+  sizing = model.prefs.size;
   clearTimeout(zoomTimer);
-  zoomTimer = setTimeout(() => send("size", { value: model.prefs.size }), 250);
+  zoomTimer = setTimeout(() => {
+    zoomTimer = sizing = 0;
+    send("size", { value: model.prefs.size });
+  }, 250);
 }
 for (const id of ["launcher", "manage"]) el(id).addEventListener("wheel", zoom, { passive: false });
 window.betterIcon = {

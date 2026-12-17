@@ -6,6 +6,20 @@ private struct SharedPack: Codable {
     var Version = 1
     var Name: String
     var Author: String?
+    /// The listed file types the pack has no artwork for although it carries their app's artwork for all of its files, so
+    /// an import leaves them without. Versions up to 1.36.2 ignore the key.
+    var ClearedFileTypes: [String]? = nil
+}
+extension SharedPack {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        Format = try values.decode(String.self, forKey: .Format)
+        Version = try values.decode(Int.self, forKey: .Version)
+        Name = try values.decode(String.self, forKey: .Name)
+        Author = try values.decodeIfPresent(String.self, forKey: .Author)
+        // Anything but a list of texts is ignored, and the pack imports as before.
+        ClearedFileTypes = try? values.decode([String].self, forKey: .ClearedFileTypes)
+    }
 }
 private struct Personal: Codable {
     let uuid: UUID, revision: UUID
@@ -29,34 +43,253 @@ final class PackLibrary {
     var formats = [ProjectFormat]() { didSet { projectKeys = Set(formats.map(\.Key)) } }
     private(set) var projectKeys = Set<String>()
     private var index: LibraryIndex
-    init(_ root: URL) throws {
+    /// What is wrong with the saved list: it cannot be read, or it is gone while packs' folders are there. The packs are
+    /// those made again from what is left then, and nothing is saved before `renew`.
+    enum Trouble { case damaged, missing }
+    private(set) var trouble: Trouble?
+    /// Held while the list or a pack's folder changes: unused artwork is deleted beside the user's work.
+    private let changes = NSLock()
+    /// Whether each stored image can be drawn, by path, as first looked at: every look at the list asks.
+    private var drawable = [String: Bool]()
+    /// Why an item of a personal pack is left out. It follows the item's name.
+    private static let lostImage = "The image is missing or can’t be read. Edit the pack to choose it again."
+    /// The name of a pack whose own went with the list.
+    static let lostName = "Recovered icon pack"
+    /// The description a shared pack has. Each stored pack has one beside its images, so the list can be made again with the
+    /// packs' names.
+    private static let description = "bettericon-pack.json"
+    /// Empty files in the folder of a pack that is not in the list. `removedMark`: the user removed it, so its images go once
+    /// nothing uses them. `absentMark`: versions up to 1.36.2 leave no mark, so a pack the list did not name at the last
+    /// clean-up was removed there or lost with its list. Its images stay. A damaged list that is made again has neither.
+    private static let removedMark = "removed", absentMark = "absent"
+    /// In the folder of a pack of the list that was made again from it, until the pack is next edited: which of its revisions
+    /// was the one in use went with the old list, so all of them stay.
+    private static let recoveredMark = "recovered"
+    private var recovered = Set<UUID>()
+    /// Whether the list that was made again can hold packs the user had taken off it, because what said so is lost, and whether
+    /// the built-in ones among them are back.
+    private(set) var mayRelist = false, builtinsRelisted = false
+    /// With `recovering`, a list that cannot be read, or is gone, is made again as far as the packs' folders allow.
+    init(_ root: URL, recovering: Bool = false) throws {
         self.root = root
-        index = try saved(
-            LibraryIndex.self, at: root.appendingPathComponent("library.json"), fallback: LibraryIndex())
+        let file = root.appendingPathComponent("library.json")
+        do { index = try saved(LibraryIndex.self, at: file, fallback: LibraryIndex()) } catch {
+            guard recovering else { throw error }
+            index = LibraryIndex()
+            recover(file)
+            trouble = .damaged
+        }
+        if recovering && !fm.fileExists(atPath: file.path) {
+            recover(file)
+            if !index.personal.isEmpty { trouble = .missing }
+        }
     }
     private func persist(_ next: LibraryIndex) throws {
         try save(next, at: root.appendingPathComponent("library.json"))
         index = next
     }
+    /// Save the list that was made again, and give the name a damaged one is kept under.
+    func renew() throws -> String? {
+        let file = root.appendingPathComponent("library.json")
+        var kept: String?
+        if trouble == .damaged { kept = try replaceDamaged(file, with: index) } else { try save(index, at: file) }
+        trouble = nil
+        for uuid in recovered { Self.mark(root.appendingPathComponent(uuid.uuidString), Self.recoveredMark) }
+        return kept
+    }
+    /// What can be made again of a list that cannot be read, or is gone: the entries of the file that still read, so a damaged
+    /// entry costs only its own pack, and a pack for each folder that what does not read may have named. Whether these can be
+    /// packs the user had taken off the list, see `mayRelist`. A list that is gone can have been moved away to find lost packs,
+    /// so a new one has these too.
+    private func recover(_ file: URL) {
+        var list = LibraryIndex()
+        recovered = []
+        let left = (try? JSONSerialization.jsonObject(with: Data(contentsOf: file))) as? [String: Any] ?? [:]
+        let hidden = left["hidden"] as? [Any], entries = left["personal"] as? [Any]
+        list.hidden = Set((hidden ?? []).compactMap { $0 as? String })
+        // The packs of the entries that do not read, or nil when it is not known whose one is: then it can be any folder's.
+        var unread: Set<String>? = entries == nil ? nil : []
+        for entry in entries ?? [] {
+            let fields = entry as? [String: Any] ?? [:]
+            if let data = try? JSONSerialization.data(withJSONObject: fields),
+                let pack = try? JSONDecoder().decode(Personal.self, from: data)
+            {
+                if !list.personal.contains(where: { $0.uuid == pack.uuid }) { list.personal.append(pack) }
+            } else if let uuid = (fields["uuid"] as? String).flatMap(UUID.init(uuidString:)) {
+                unread?.insert(uuid.uuidString)
+            } else {
+                unread = nil
+            }
+        }
+        for folder in Self.folders(in: root)
+        where !list.personal.contains(where: { $0.uuid.uuidString == folder.lastPathComponent })
+            && (unread?.contains(folder.lastPathComponent)
+                ?? !(Self.marked(folder, Self.removedMark) || (Self.marked(folder, Self.absentMark) && fm.fileExists(atPath: file.path))))
+        {
+            // The last revision made is the one in use. Versions up to 1.36.2 leave no description beside it: the pack then goes
+            // by the name an earlier revision has.
+            let revisions = Self.folders(in: folder).sorted { Self.made($0) > Self.made($1) }
+            guard let uuid = UUID(uuidString: folder.lastPathComponent), let used = revisions.first(where: { !Self.images($0).isEmpty }),
+                let revision = UUID(uuidString: used.lastPathComponent)
+            else { continue }
+            recovered.insert(uuid)
+            var files = [String: String](), unlisted = [String: String]()
+            for name in Self.images(used) {
+                guard let item = Self.item(name) else { continue }
+                if item.hasPrefix(sharedFileArt) { unlisted[String(item.dropFirst())] = name } else { files[item] = name }
+            }
+            let about = revisions.lazy.compactMap(Self.described).first
+            list.personal.append(Personal(
+                uuid: uuid, revision: revision, name: Self.free(about?.Name ?? Self.lostName, in: list.personal), author: about?.Author ?? "",
+                files: files, unlisted: unlisted.isEmpty ? nil : unlisted))
+        }
+        index = list
+        (mayRelist, builtinsRelisted) = (hidden == nil || unread == nil, hidden == nil)
+    }
+    /// The folders BetterIcon made here, each named by a UUID the way it writes one. A link is none.
+    private static func folders(in parent: URL) -> [URL] {
+        ((try? fm.contentsOfDirectory(atPath: parent.path)) ?? []).filter { UUID(uuidString: $0)?.uuidString == $0 }.sorted()
+            .map { parent.appendingPathComponent($0) }.filter { kind($0) == S_IFDIR }
+    }
+    private static func kind(_ item: URL) -> mode_t {
+        var st = stat()
+        return lstat(item.path, &st) == 0 ? st.st_mode & S_IFMT : 0
+    }
+    /// When a revision was made: its images are all written then. They keep that date when the whole folder is copied to another
+    /// disk or Mac, where the folders themselves get dates that say nothing. One without images goes by its description, or by
+    /// the folder's own date.
+    private static func made(_ revision: URL) -> Double {
+        let names = images(revision), dates = (names.isEmpty ? [description] : names).map { written(revision.appendingPathComponent($0)) }
+        if let last = dates.max(), last > 0 { return last }
+        var st = stat()
+        guard lstat(revision.path, &st) == 0 else { return 0 }
+        return Double(st.st_birthtimespec.tv_sec) + Double(st.st_birthtimespec.tv_nsec) / 1e9
+    }
+    private static func written(_ file: URL) -> Double {
+        var st = stat()
+        guard lstat(file.path, &st) == 0 else { return 0 }
+        return Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1e9
+    }
+    private static func described(_ revision: URL) -> SharedPack? {
+        (try? Data(contentsOf: revision.appendingPathComponent(description))).flatMap { try? JSONDecoder().decode(SharedPack.self, from: $0) }
+    }
+    /// The names of the images in a revision's folder.
+    private static func images(_ revision: URL) -> [String] {
+        ((try? fm.contentsOfDirectory(atPath: revision.path)) ?? []).filter { item($0) != nil }
+    }
+    /// Whether a pack's folder has this mark. A revision made after the mark says that the pack was in the list again since, as
+    /// when an earlier version ran with an older list.
+    private static func marked(_ pack: URL, _ mark: String) -> Bool {
+        let mark = pack.appendingPathComponent(mark)
+        return kind(mark) == S_IFREG && folders(in: pack).allSatisfy { made($0) <= written(mark) }
+    }
+    private static func mark(_ pack: URL, _ mark: String) { fm.createFile(atPath: pack.appendingPathComponent(mark).path, contents: nil) }
+    private static func unmark(_ pack: URL) { for mark in [removedMark, absentMark] { unlink(pack.appendingPathComponent(mark).path) } }
+    /// The name of an item's image in a pack's folder, without its extension. An item is an app's key, a file type such as
+    /// ".pcraft", or "*" and an app's key for that app's art for the file types outside the list.
+    private static func imageName(_ item: String) -> String {
+        if item.hasPrefix(sharedFileArt) { return String(item.dropFirst()) + "-files" }
+        return item.hasPrefix(".") ? "project-" + String(item.dropFirst()) : item
+    }
+    /// The item an image in a pack's folder is for, by the exact form of the names above, or nil for any other file.
+    private static func item(_ file: String) -> String? {
+        let stem = (file as NSString).deletingPathExtension
+        guard Artwork.formats.contains((file as NSString).pathExtension),
+            stem.range(of: #"^(?:project-[a-z0-9][a-z0-9_+-]{0,23}|[A-Za-z][A-Za-z0-9]{0,39}(?:-files)?)$"#, options: .regularExpression) != nil
+        else { return nil }
+        if stem.hasPrefix("project-") { return "." + stem.dropFirst("project-".count) }
+        return stem.hasSuffix("-files") ? sharedFileArt + stem.dropLast("-files".count) : stem
+    }
+    private func folder(_ p: Personal) -> URL {
+        root.appendingPathComponent(p.uuid.uuidString).appendingPathComponent(p.revision.uuidString)
+    }
     func visible(_ builtins: [Pack]) -> [Pack] {
         let personal = index.personal.map { p -> Pack in
-            let dir = root.appendingPathComponent(p.uuid.uuidString).appendingPathComponent(p.revision.uuidString)
-            func stored(_ file: String) -> URL? {
-                guard file == (file as NSString).lastPathComponent else { return nil }
-                return dir.appendingPathComponent(file)
+            let dir = folder(p)
+            var leftOut = [String: String]()
+            /// An item's image, or nil when it cannot be drawn, which leaves out that item alone. `name` is how lists name it.
+            func stored(_ file: String, _ name: @autoclosure () -> String) -> URL? {
+                let url = dir.appendingPathComponent(file)
+                if file == (file as NSString).lastPathComponent, draws(url) { return url }
+                leftOut[name()] = Self.lostImage
+                return nil
             }
-            let urls = p.files.compactMapValues(stored)
-            let unlisted = (p.unlisted ?? [:]).filter { Craft.names.contains($0.key) }.compactMapValues(stored)
+            var urls = [String: URL](), unlisted = [String: URL]()
+            for (item, file) in p.files { urls[item] = stored(file, Craft.displayName(item)) }
+            let others = (p.unlisted ?? [:]).filter { Craft.names.contains($0.key) }
+            for (app, file) in others { unlisted[app] = stored(file, Craft.displayName(app) + " files") }
+            let gone = p.files.keys.filter { urls[$0] == nil }
             return Pack(
                 id: "User/" + p.uuid.uuidString, name: p.name, author: p.author, icons: urls.filter { !$0.key.hasPrefix(".") }, personal: true,
-                documents: urls.filter { $0.key.hasPrefix(".") }, canApps: urls.keys.contains { !$0.hasPrefix(".") },
-                canFiles: urls.keys.contains { projectKeys.contains($0) } || !unlisted.isEmpty, unlisted: unlisted)
+                documents: urls.filter { $0.key.hasPrefix(".") }, canApps: p.files.keys.contains { !$0.hasPrefix(".") },
+                canFiles: p.files.keys.contains { projectKeys.contains($0) } || !others.isEmpty, unlisted: unlisted, leftOut: leftOut,
+                lost: Pack.Lost(
+                    icons: Set(gone.filter { !$0.hasPrefix(".") }), documents: Set(gone.filter { $0.hasPrefix(".") }),
+                    unlisted: Set(others.keys.filter { unlisted[$0] == nil })))
         }
         return [.defaults]
             + (builtins.filter { !index.hidden.contains($0.id) } + personal).sorted(by: Pack.listed)
     }
+    private func draws(_ image: URL) -> Bool {
+        if let known = drawable[image.path] { return known }
+        let found = Artwork.draws(image)
+        drawable[image.path] = found
+        return found
+    }
+    /// Look at a pack's stored images again with the next look at the list, as when it is chosen.
+    func recheck(_ id: String) {
+        guard id.hasPrefix("User/") else { return }
+        let folder = root.appendingPathComponent(String(id.dropFirst("User/".count))).path + "/"
+        drawable = drawable.filter { !$0.key.hasPrefix(folder) }
+    }
+    /// Delete the artwork that an edit or a removal left behind, as far as that is sure: of a pack of the list, each revision
+    /// made before the one in use, and of a pack the user removed, every revision. Any other folder can be a lost pack's: it
+    /// stays, with a mark. So does every revision of a pack that was made again from its folder, until its next edit, and so does
+    /// a later revision, which an older list that was put back by hand does not name, and so do the
+    /// images in `used` and everything made before one of the files in `asides`, or one beside the list, was last written.
+    /// Those were set aside as damaged, so what they name is not known. Only what BetterIcon made itself goes, by its exact
+    /// form of name, and a folder once nothing is left in it. A pack stored by an earlier version gets its description here.
+    func removeUnused(keeping used: Set<String>, asides: [URL] = []) {
+        changes.lock()
+        defer { changes.unlock() }
+        guard trouble == nil else { return }
+        let used = Set(used.map(realFolderPath))
+        let known = (asides + setAside(in: root, own: ["library.json"])).map(Self.written).max() ?? 0
+        for pack in Self.folders(in: root) {
+            let current = index.personal.filter { $0.uuid.uuidString == pack.lastPathComponent }.map(folder)
+            let removed = current.isEmpty && Self.marked(pack, Self.removedMark)
+            if !current.isEmpty { Self.unmark(pack) } else if !removed { Self.mark(pack, Self.absentMark) }
+            if !current.isEmpty, Self.kind(pack.appendingPathComponent(Self.recoveredMark)) == S_IFREG { continue }
+            // An earlier revision can hold the only good copy of an image that the pack has lost.
+            if index.personal.contains(where: { $0.uuid.uuidString == pack.lastPathComponent && !whole($0) }) { continue }
+            let end = current.map(Self.made).min() ?? (removed ? .infinity : 0)
+            for revision in Self.folders(in: pack) where Self.made(revision) > known && Self.made(revision) < end {
+                for name in Self.images(revision) {
+                    let file = revision.appendingPathComponent(name)
+                    if Self.kind(file) == S_IFREG, !used.contains(realFolderPath(file.path)) { unlink(file.path) }
+                }
+                if Self.images(revision).isEmpty { unlink(revision.appendingPathComponent(Self.description).path) }
+                rmdir(revision.path)
+            }
+            if Self.folders(in: pack).isEmpty {
+                Self.unmark(pack)
+                unlink(pack.appendingPathComponent(Self.recoveredMark).path)
+                rmdir(pack.path)
+            }
+        }
+        for p in index.personal where Self.kind(folder(p)) == S_IFDIR && Self.described(folder(p)) == nil { describe(p) }
+    }
+    private func whole(_ p: Personal) -> Bool {
+        (Array(p.files.values) + Array((p.unlisted ?? [:]).values)).allSatisfy { Artwork.draws(folder(p).appendingPathComponent($0)) }
+    }
+    private func describe(_ p: Personal) {
+        try? save(SharedPack(Name: p.name, Author: p.author), at: folder(p).appendingPathComponent(Self.description))
+    }
     func remove(_ pack: Pack) throws {
+        changes.lock()
+        defer { changes.unlock() }
         guard !pack.isDefault else { throw Problem("Select a personal or built-in pack.") }
+        let gone = index.personal.filter { "User/" + $0.uuid.uuidString == pack.id }
         var next = index
         if pack.personal {
             next.personal.removeAll { "User/" + $0.uuid.uuidString == pack.id }
@@ -64,17 +297,23 @@ final class PackLibrary {
             next.hidden.insert(pack.id)
         }
         try persist(next)
+        for p in gone { Self.mark(folder(p).deletingLastPathComponent(), Self.removedMark) }
     }
     func restoreBuiltins() throws {
+        changes.lock()
+        defer { changes.unlock() }
         var next = index
         next.hidden.removeAll()
         try persist(next)
     }
     func copyName(_ pack: Pack) -> String {
-        let base = pack.isDefault ? "My icon pack" : String(pack.name.prefix(56)) + " custom"
+        Self.free(pack.isDefault ? "My icon pack" : String(pack.name.prefix(56)) + " custom", in: index.personal)
+    }
+    /// A name no personal pack has yet, made from this one.
+    private static func free(_ base: String, in packs: [Personal]) -> String {
         var name = base
         var n = 2
-        while index.personal.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+        while packs.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
             name = String(base.prefix(56)) + " (\(n))"
             n += 1
         }
@@ -88,14 +327,19 @@ final class PackLibrary {
         }
         return text
     }
-    func store(name: String, author: String, files: [String: URL], editing: Pack? = nil) throws -> String {
+    /// What the pack being edited has lost stays in it, and is still named as lost, until it gets another image here or is
+    /// among `cleared`, what the user took out.
+    func store(name: String, author: String, files: [String: URL], editing: Pack? = nil, cleared: Set<String> = []) throws -> String {
         var items = [String: (String, Data)]()
         for (craft, url) in files { items[craft] = (url.pathExtension.lowercased(), try Artwork.load(url)) }
-        return try publish(name: name, author: author, items: items, editing: editing)
+        let lost = editing?.lost.items.subtracting(files.keys).subtracting(cleared) ?? []
+        return try publish(name: name, author: author, items: items, editing: editing, lost: lost)
     }
-    private func publish(name: String, author: String, items: [String: (String, Data)], editing: Pack?) throws
-        -> String
-    {
+    private func publish(
+        name: String, author: String, items: [String: (String, Data)], editing: Pack?, lost: Set<String> = []
+    ) throws -> String {
+        changes.lock()
+        defer { changes.unlock() }
         let name = try label(name, required: true)
         let author = try label(author, required: false)
         guard !items.isEmpty, items.values.reduce(0, { $0 + $1.1.count }) <= 128 * 1024 * 1024 - 65536 else {
@@ -115,7 +359,12 @@ final class PackLibrary {
         let dir = root.appendingPathComponent(uuid.uuidString).appendingPathComponent(revision.uuidString)
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         var published = false
-        defer { if !published { try? fm.removeItem(at: dir) } }
+        defer {
+            if !published {
+                try? fm.removeItem(at: dir)
+                rmdir(dir.deletingLastPathComponent().path)
+            }
+        }
         var files = [String: String](), unlisted = [String: String]()
         for (craft, (ext, bytes)) in items {
             // "*PhotoCraft" is PhotoCraft's art for the file types outside the list.
@@ -125,15 +374,37 @@ final class PackLibrary {
             }
             try Artwork.validate(bytes, ext: ext)
             let (kind, image) = try Artwork.stored(bytes, ext: ext)
-            let file = (app.map { $0 + "-files" } ?? (craft.hasPrefix(".") ? "project-" + String(craft.dropFirst()) : craft)) + "." + kind
+            let file = Self.imageName(craft) + "." + kind
             try image.write(to: dir.appendingPathComponent(file), options: .atomic)
+            // On the disk before the list names it: the clean-up after the save deletes the images that this one replaces.
+            let written = open(dir.appendingPathComponent(file).path, O_RDONLY)
+            if written >= 0 {
+                fsync(written)
+                close(written)
+            }
             if let app { unlisted[app] = file } else { files[craft] = file }
         }
+        for item in lost {
+            let app = item.hasPrefix(sharedFileArt) ? String(item.dropFirst()) : nil
+            guard let existing, let old = app.map({ existing.unlisted?[$0] }) ?? existing.files[item] else { continue }
+            // What there is of its image goes along: the folder it is in goes with the next clean-up.
+            let ext = (old as NSString).pathExtension, image = folder(existing).appendingPathComponent(old)
+            let file = Self.imageName(item) + "." + (Artwork.formats.contains(ext) ? ext : "png")
+            if old == (old as NSString).lastPathComponent, Self.kind(image) == S_IFREG {
+                // An image that may not be read cannot be copied, but it can have a second name.
+                let kept = dir.appendingPathComponent(file)
+                if link(image.path, kept.path) != 0 { try? fm.copyItem(at: image, to: kept) }
+            }
+            if let app { unlisted[app] = file } else { files[item] = file }
+        }
+        let pack = Personal(
+            uuid: uuid, revision: revision, name: name, author: author, files: files, unlisted: unlisted.isEmpty ? nil : unlisted)
+        describe(pack)
         var next = index
         next.personal.removeAll { $0.uuid == uuid }
-        next.personal.append(Personal(
-            uuid: uuid, revision: revision, name: name, author: author, files: files, unlisted: unlisted.isEmpty ? nil : unlisted))
+        next.personal.append(pack)
         try persist(next)
+        unlink(dir.deletingLastPathComponent().appendingPathComponent(Self.recoveredMark).path)
         published = true
         return "User/" + uuid.uuidString
     }
@@ -158,7 +429,10 @@ final class PackLibrary {
                 guard metadata == nil, length <= 64 * 1024 else {
                     throw Problem("The pack description is ambiguous or too large.")
                 }
-                let desc = try JSONDecoder().decode(SharedPack.self, from: read())
+                let bytes = try read()
+                guard let desc = try? JSONDecoder().decode(SharedPack.self, from: bytes) else {
+                    throw Problem("The pack’s description (bettericon-pack.json) can’t be read. Take that file out of the pack to import its icons without it.")
+                }
                 guard desc.Format == "BetterIcon.IconPack", desc.Version == 1 else {
                     throw Problem("Unrecognized BetterIcon pack format.")
                 }
@@ -207,7 +481,8 @@ final class PackLibrary {
                 }
                 let rel = String(file.path.dropFirst(url.path.count + 1))
                 try admit(rel, v.isDirectory == true ? 0 : v.fileSize ?? 0, isDir: v.isDirectory == true) {
-                    try Artwork.load(file)
+                    // An empty file gives way to another of its item, as in a ZIP.
+                    try v.fileSize == 0 ? Data() : Artwork.load(file)
                 }
             }
             if let walkError { throw walkError }
@@ -216,7 +491,7 @@ final class PackLibrary {
         }
         var items = [String: (String, Data)]()
         for (craft, candidates) in choices {
-            let name = craft.hasPrefix(sharedFileArt) ? String(craft.dropFirst()) + " files" : craft
+            let name = craft.hasPrefix(sharedFileArt) ? Craft.displayName(String(craft.dropFirst())) + " files" : Craft.displayName(craft)
             // The formats in order of preference. The first file that can be used is kept, WebP as PNG.
             var cause: String?
             for ext in Artwork.formats {
@@ -236,10 +511,12 @@ final class PackLibrary {
             if items[craft] == nil, let cause { throw Problem("\(name): \(cause)") }
         }
         // A personal pack stores one image per format, so each can later be replaced on its own. Art named
-        // FileTypes/<App>-files also stays as the app's art for the file types outside the list.
+        // FileTypes/<App>-files also stays as the app's art for the file types outside the list. A format the pack's maker
+        // cleared stays without art.
+        let cleared = Set(metadata?.ClearedFileTypes ?? [])
         for (shared, art) in items where shared.hasPrefix(sharedFileArt) {
             if explicit[shared] != true { items[shared] = nil }
-            for format in formats where format.Fallback == nil
+            for format in formats where format.Fallback == nil && !cleared.contains(format.Key)
                 && format.Application == String(shared.dropFirst()) && items[format.Key] == nil {
                 items[format.Key] = art
             }
@@ -254,7 +531,8 @@ final class PackLibrary {
         guard let archive = archive_read_new() else { throw Problem("Could not open ZIP.") }
         defer { archive_read_free(archive) }
         func failure() -> Problem {
-            Problem(archive_error_string(archive).map { String(cString: $0) } ?? "Invalid ZIP archive.")
+            NSLog("BetterIcon could not read a ZIP: %@", archive_error_string(archive).map { String(cString: $0) } ?? "no reason given")
+            return Problem("The ZIP can’t be read. It is damaged, has a password, is packed in a way BetterIcon can’t read, or is not a ZIP file. Get a new copy, or make it again as a normal ZIP without a password.")
         }
         guard archive_read_support_format_zip(archive) == 0,
             archive_read_open_filename(archive, url.path, 65536) == 0
@@ -291,17 +569,24 @@ final class PackLibrary {
         let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: dir) }
-        let meta = "bettericon-pack.json"
-        try save(SharedPack(Name: pack.name, Author: pack.author), at: dir.appendingPathComponent(meta))
+        let meta = Self.description
+        // The formats an import would fill with their app's art for all of its files, and which have none here because the
+        // user cleared them. An image that is only missing is no such choice.
+        let cleared = formats.filter {
+            $0.Fallback == nil && pack.unlisted[$0.Application] != nil && pack.documents[$0.Key] == nil && pack.leftOut[$0.Key] == nil
+        }.map(\.Key)
+        try save(
+            SharedPack(Name: pack.name, Author: pack.author, ClearedFileTypes: cleared.isEmpty ? nil : cleared),
+            at: dir.appendingPathComponent(meta))
         var names = [meta]
         var byteCount = try Data(contentsOf: dir.appendingPathComponent(meta)).count
         // An app's art for the file types outside the list goes out as FileTypes/<App>-files, which opts it in again
         // when the ZIP is imported. Its listed formats go out with their own copies. An import also gives that art to the
-        // app's listed formats that have no art of their own, so a format cleared in the editor takes it again there.
+        // app's listed formats that have no art of their own, apart from the cleared ones the description names.
         var entries = pack.icons.merging(pack.documents, uniquingKeysWith: { _, doc in doc }).sorted(by: { $0.key < $1.key })
             .map { (stem: $0.key.hasPrefix(".") ? "FileTypes/" + String($0.key.dropFirst()) : $0.key, craft: $0.key, file: $0.value) }
         entries += pack.unlisted.sorted(by: { $0.key < $1.key }).map {
-            (stem: "FileTypes/" + $0.key + "-files", craft: $0.key + " files", file: $0.value)
+            (stem: "FileTypes/" + $0.key + "-files", craft: Craft.displayName($0.key) + " files", file: $0.value)
         }
         for (stem, craft, file) in entries {
             // Windows accepts PNG, ICO and SVG. Convert Mac-only sources on export.
@@ -314,7 +599,7 @@ final class PackLibrary {
                 guard let image = NSImage(contentsOf: file) else { throw Problem("Unreadable ICNS.") }
                 let png = try Artwork.png(image, pixels: max(256, Artwork.dimension(file)))
                 guard png.count <= Artwork.maxBytes else {
-                    throw Problem("The exported PNG for \(craft) exceeds 16 MB.")
+                    throw Problem("The exported PNG for \(Craft.displayName(craft)) exceeds 16 MB.")
                 }
                 try png.write(to: dir.appendingPathComponent(name))
             } else {

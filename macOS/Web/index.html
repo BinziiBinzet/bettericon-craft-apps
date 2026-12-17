@@ -16,7 +16,7 @@
     <div id="resizeGrip" aria-hidden="true"></div>
     <main id="popup">
       <nav role="tablist" aria-label="BetterIcon">
-        <button id="launcherTab" role="tab" aria-controls="launcher" title="Your installed ArtCraft apps. Click one to open it, or type part of its name and press Enter or Return.">Launcher</button
+        <button id="launcherTab" role="tab" aria-controls="launcher" title="Your installed ArtCraft apps. Click one to open it, or type the start of its name and press Enter or Return.">Launcher</button
         ><button id="manageTab" role="tab" aria-controls="manage" title="Choose icon packs for your apps and files, apply them, or put the original icons back.">Manage Icons</button>
       </nav>
       <!-- Mac only: while macOS waits for the user to allow BetterIcon to open at login. The Linux app never sends it. -->
@@ -42,7 +42,7 @@
             </div>
           </div>
           <div class="offer-slim">
-            <button type="button" id="offerChoose" class="link" title="Open Manage Icons to choose which packs to download now.">Download icon packs…</button
+            <button type="button" id="offerChoose" class="link" title="Open Manage Icons to choose which packs to download now.">Get <span class="spare">icon </span>packs…</button
             ><button type="button" id="offerSlimLater" class="link" title="Skip this. Each pack still downloads when you choose it.">Not now</button>
           </div>
         </div>
@@ -55,7 +55,7 @@
         <p id="empty" hidden></p>
         <div id="apps" class="grid" role="listbox" aria-label="Installed ArtCraft apps" tabindex="0"></div>
         <footer>
-          <button type="button" id="launcherShortcut" class="footer-link" aria-haspopup="dialog" aria-controls="hotkey" title="Change the keyboard shortcut that opens the launcher."></button
+          <span id="filter" role="status"></span><button type="button" id="launcherShortcut" class="footer-link" aria-haspopup="dialog" aria-controls="hotkey" title="Change the keyboard shortcut that opens the launcher."></button
           ><button type="button" id="launcherSettings" class="gear" aria-label="Settings" title="Settings: the Launcher shortcut, refreshing your apps and icon packs, and more."><svg viewBox="0 0 24 24" aria-hidden="true"><path stroke-linejoin="round" d="M19.29 10.25L21.90 10.60L21.90 13.40L19.29 13.75L18.39 15.92L19.99 18.02L18.02 19.99L15.92 18.39L13.75 19.29L13.40 21.90L10.60 21.90L10.25 19.29L8.08 18.39L5.98 19.99L4.01 18.02L5.61 15.92L4.71 13.75L2.10 13.40L2.10 10.60L4.71 10.25L5.61 8.08L4.01 5.98L5.98 4.01L8.08 5.61L10.25 4.71L10.60 2.10L13.40 2.10L13.75 4.71L15.92 5.61L18.02 4.01L19.99 5.98L18.39 8.08Z"/><circle cx="12" cy="12" r="3"/></svg></button>
         </footer>
       </section>
@@ -198,7 +198,8 @@
     <img id="hoverPreview" alt="Icon pack preview" hidden />
     <div id="menu" role="menu" hidden></div>
     <dialog id="editor">
-      <form method="dialog">
+      <!-- Return in a field presses the form's one submit button, Save. The app checks the fields and says what is missing. -->
+      <form method="dialog" novalidate>
         <h1 id="editorTitle">Create icon pack</h1>
         <label class="field" title="The name your pack has in the lists.">Pack name<input id="packName" required maxlength="64" /></label>
         <label class="field" title="Who made the pack. It shows after the pack name.">Author<input id="author" maxlength="64" /></label>
@@ -209,13 +210,13 @@
         <div id="assignments"></div>
         <p class="error" id="editorError" role="alert"></p>
         <div class="end">
-          <button value="cancel" formnovalidate title="Close without saving.">Cancel</button
-          ><button id="savePack" type="button" class="primary" title="Save the pack. It doesn't change any icons until you apply it.">Save pack</button>
+          <button type="button" value="cancel" title="Close without saving.">Cancel</button
+          ><button id="savePack" type="submit" class="primary" title="Save the pack. It doesn't change any icons until you apply it.">Save pack</button>
         </div>
       </form>
     </dialog>
     <dialog id="hotkey">
-      <form method="dialog">
+      <form method="dialog" novalidate>
         <h1>Change hotkey</h1>
         <label class="check" title="Let the keyboard shortcut open the Launcher from any app."><input type="checkbox" id="keyEnabled" />Enable system-wide hotkey</label>
         <div id="modifiers"></div>
@@ -223,8 +224,8 @@
         <p id="keyStatus" role="status"></p>
         <p class="error" id="keyError" role="alert"></p>
         <div class="end">
-          <button value="cancel" title="Close without changing the shortcut.">Cancel</button
-          ><button id="saveKey" type="button" class="primary" title="Use this keyboard shortcut.">Save</button>
+          <button type="button" value="cancel" title="Close without changing the shortcut.">Cancel</button
+          ><button id="saveKey" type="submit" class="primary" title="Use this keyboard shortcut.">Save</button>
         </div>
       </form>
     </dialog>

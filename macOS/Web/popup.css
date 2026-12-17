@@ -538,8 +538,8 @@ button.link {
    choice, the download line ends in an ellipsis, and the login note waits while the offer is shown. */
 @media (max-width: 499px), (max-height: 419px) {
   body[data-page="launcher"] .notice {
-    margin: 6px 18px 0;
-    padding: 3px 10px;
+    margin: 6px 12px 0;
+    padding: 3px 6px;
   }
   body[data-page="launcher"] .offer-full,
   body[data-page="launcher"] .notice .full,
@@ -557,6 +557,11 @@ button.link {
     flex-wrap: nowrap;
     white-space: nowrap;
   }
+  /* The way out of a note is always whole. */
+  body[data-page="launcher"] #offerSlimLater,
+  body[data-page="launcher"] #offerClose {
+    flex: none;
+  }
   body[data-page="launcher"] .notice > *,
   body[data-page="launcher"] .offer-slim > *,
   body[data-page="launcher"] #offerProgressText {
@@ -568,6 +573,18 @@ button.link {
   body.hasLoginNote[data-page="launcher"] #launcher {
     padding-top: 8px;
     padding-bottom: 12px;
+  }
+}
+/* In a narrow Launcher the line with the typed letters stays one line, so the app Return opens keeps its name in view. With a
+   system's large text the offer's link gives up a word as well. */
+@media (max-width: 380px) {
+  #filter .spare {
+    display: none;
+  }
+}
+@media (max-width: 290px) {
+  #offerChoose .spare {
+    display: none;
   }
 }
 /* A short Manage Icons window keeps its status line in view: the login note and the download line take one line there,
@@ -713,6 +730,12 @@ button.link {
 #apps:not(.pointer) .tile[aria-selected="true"] img {
   filter: invert(1) brightness(0.7) invert(1);
 }
+/* While the pointer lights up another app, the one Return opens keeps a ring. */
+#apps.pointer .tile[aria-selected="true"]:not(.hovered) img {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
 /* While the mouse button is held, the artwork is slightly smaller and darker. It returns on release. */
 #apps .tile.pressed img,
 #apps.pointer .tile.hovered.pressed img,
@@ -803,9 +826,17 @@ footer {
   justify-content: flex-start;
   padding: 6px 6px 0 0;
 }
-#launcherShortcut {
+#launcherShortcut,
+#filter {
   text-align: left;
   margin-right: auto;
+}
+/* What was typed stands in the shortcut's place. It stays in the page while it is empty, so that it is read out. */
+#filter {
+  overflow-wrap: anywhere;
+}
+#filter:empty {
+  margin: 0 -8px 0 0;
 }
 /* In Manage Icons the version is at the left. The appearance button, BetterIcon's own icon and the Settings gear are
    at the right, evenly spaced. */
@@ -996,7 +1027,8 @@ dialog p {
 
 .pack-choice {display:flex; align-items:center; justify-content:space-between; width:100%; min-height:32px; text-align:left; background:var(--input)}
 .pack-choice span {min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
-.pack-choice::after {content:"▾"; margin-left:8px}
+.pack-choice .pack-status {flex:none; padding-left:.3em}
+.pack-choice::after {content:"▾"; margin-left:auto; padding-left:8px}
 .pack-choice-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 28px;
@@ -1026,7 +1058,9 @@ dialog p {
 }
 #packOptions {position:fixed; z-index:5; overflow:auto; padding:4px; border:1px solid var(--border); background:var(--surface); border-radius:7px; box-shadow:0 8px 24px #0004}
 #packOptions [role=option] {display:flex; justify-content:space-between; align-items:center; gap:12px; padding:5px 8px; border-radius:4px; cursor:default}
-#packOptions [role=option]:hover, #packOptions [aria-selected=true], #packOptions .keyboard-choice {background:var(--selection)}
+/* The row a click or Return takes is filled. The pack in use has a bar at its left. */
+#packOptions .choice {background:var(--selection)}
+#packOptions [aria-selected=true] {box-shadow:inset 3px 0 0 var(--accent)}
 #packOptions [role=option] span {font-size:12px; color:var(--muted); white-space:nowrap}
 #hoverPreview {position:fixed; z-index:6; width:214px; height:74px; object-fit:contain; padding:4px; background:var(--surface); border:1px solid var(--border); border-radius:6px; box-shadow:0 4px 14px #0004; pointer-events:none}
 /* An app pack's square preview: 240 by 240 inside the same padding and border. */

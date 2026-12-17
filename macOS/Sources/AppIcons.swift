@@ -365,7 +365,9 @@ final class AppIcons {
     private func readRecord(_ app: AppEntry) throws -> IconRecord? {
         let url = recordURL(app)
         guard fm.fileExists(atPath: url.path) else { return nil }
-        var r = try JSONDecoder().decode(IconRecord.self, from: Data(contentsOf: url))
+        guard var r = try? JSONDecoder().decode(IconRecord.self, from: Data(contentsOf: url)) else {
+            throw Problem("BetterIcon’s record of this icon is damaged, so it is left as it is.")
+        }
         func valid(_ hash: String) -> Bool { hash.count == 64 && hash.allSatisfy(\.isHexDigit) }
         let hashes = [r.original, r.current, r.preview] + [r.pending, r.intermediate].compactMap { $0 }
         guard hashes.allSatisfy(valid) else {
@@ -380,6 +382,15 @@ final class AppIcons {
     /// Whether BetterIcon holds a record for the app at this path, present or not.
     func hasRecord(_ path: String) -> Bool {
         fm.fileExists(atPath: root.appendingPathComponent("records/\(digest(Data(path.utf8))).json").path)
+    }
+    /// Whether every record of this store can be read. What a damaged one needs is not known.
+    func recordsReadable() -> Bool {
+        let records = root.appendingPathComponent("records")
+        guard fm.fileExists(atPath: records.path) else { return true }
+        guard let names = try? fm.contentsOfDirectory(atPath: records.path) else { return false }
+        return names.filter { $0.hasSuffix(".json") }.allSatisfy { name in
+            (try? JSONDecoder().decode(IconRecord.self, from: Data(contentsOf: records.appendingPathComponent(name)))) != nil
+        }
     }
     /// Whether this store of chosen files holds a record of a file of a type outside these designs: an icon BetterIcon gave
     /// it as a file of another type. A document's record names its design, or the file's own extension for such a file.
@@ -615,7 +626,12 @@ final class AppIcons {
                     }
                 } else {
                     guard let art = pack.icons[app.craft] else {
-                        row.message = "No artwork in this pack"
+                        row.message = pack.lost.icons.contains(app.craft) ? Pack.lostReason : "No artwork in this pack"
+                        return row
+                    }
+                    // It can have been damaged since the pack was listed.
+                    guard Artwork.usable(art) else {
+                        row.message = Pack.lostReason
                         return row
                     }
                     row.art = art
@@ -937,8 +953,7 @@ final class AppIcons {
     /// only when it is that very artwork.
     private func artwork(_ rec: IconRecord, _ app: AppEntry, _ appliedArt: [String: String]?) -> URL? {
         if let id = rec.art, let kept = keptArtwork(id) { return kept }
-        guard let path = appliedArt?[app.craft], fm.isReadableFile(atPath: path) else { return nil }
-        let url = URL(fileURLWithPath: path)
+        guard let url = appliedArt?[app.craft].map({ URL(fileURLWithPath: $0) }), Artwork.usable(url) else { return nil }
         if let id = rec.art, (try? digest(Artwork.load(url))) != id { return nil }
         return url
     }

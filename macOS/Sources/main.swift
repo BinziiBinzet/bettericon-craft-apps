@@ -32,7 +32,7 @@ func startBetterIcon() throws {
     let scope = Scope(rawValue: scopeName)
     guard scope != nil || scopeName == "all" else { throw Problem("Use --scope personal, --scope shared or --scope all.") }
     let packName = try parameter("--apply")
-    let only = try parameter("--app")
+    let app = try parameter("--app")
     let restore = flag("--restore")
     let listApps = flag("--list-apps")
     let listPacks = flag("--list-packs")
@@ -40,7 +40,7 @@ func startBetterIcon() throws {
     let hidden = flag("--menu-bar-only")
     // Launch Services can supply this annotation on first launch.
     args.removeAll { $0.hasPrefix("-psn_") }
-    guard args.isEmpty, !(restore && packName != nil), only.map(Craft.names.contains) ?? true else {
+    guard args.isEmpty, !(restore && packName != nil) else {
         throw Problem("Unrecognized option or app. Use --help.")
     }
     guard let resources = Bundle.main.resourceURL else {
@@ -49,6 +49,15 @@ func startBetterIcon() throws {
     let install = try Installation(resources: resources, fixture: fixture)
     // The apps beyond BetterIcon's own: ArtCraft Launcher's catalog's and main's list's.
     Craft.useKnown(state: install.state, catalog: install.artcraftCatalog)
+    // With every app known. An app goes by its own name, with or without the spaces. --list-apps prints the names of the
+    // copies, which can differ.
+    let only = try app.map { name -> String in
+        guard let craft = Craft.names.first(where: { $0 == name || Craft.displayName($0) == name }) else {
+            let own = Craft.displayName(Craft.canonical(name) ?? "PhotoCraft")
+            throw Problem("Unrecognized app: \(name). Use the app’s own name, such as \(own), also for a copy with another name.")
+        }
+        return craft
+    }
     if listApps || listPacks || restore || packName != nil {
         let p = try saved(
             Preferences.self, at: install.state.appendingPathComponent("preferences.json"), fallback: Preferences()
@@ -121,6 +130,7 @@ func startBetterIcon() throws {
     withExtendedLifetime(delegate) { ns.run() }
 }
 do { try startBetterIcon() } catch {
-    FileHandle.standardError.write(Data(("BetterIcon: " + error.localizedDescription + "\n").utf8))
+    let place = (error as? DamagedFile).map { "\n" + $0.url.path } ?? ""
+    FileHandle.standardError.write(Data(("BetterIcon: " + error.localizedDescription + place + "\n").utf8))
     exit(1)
 }
