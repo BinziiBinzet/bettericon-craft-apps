@@ -321,6 +321,8 @@ static class ReapplyTests
         return true;
     }
     public static void Pump(double seconds) { WaitFor(() => false, seconds); }
+    // The share of their real length that the background checks' waits take in these fixtures (BackgroundTimeScale).
+    public const double Scale = 0.4;
     // Trace events whose name starts with the given text.
     public static int Events(string state, string name)
     {
@@ -390,7 +392,7 @@ static class ReapplyTests
         bench.Busy = Path.Combine(root, name + "-installer-busy");
         bench.Sessions = Path.Combine(root, name + "-installer-sessions.json");
         bench.Fixture = new FixtureConfig { ShortcutDirectory = new[] { bench.Links }, StateDirectory = bench.State, KeepOpenForAutomation = true,
-            AutomaticReconcile = true, InstallerBusyFile = bench.Busy, InstallerLogFile = bench.Sessions };
+            AutomaticReconcile = true, InstallerBusyFile = bench.Busy, InstallerLogFile = bench.Sessions, BackgroundTimeScale = Scale };
         Apply(source, bench.Fixture);
         File.WriteAllText(Path.Combine(bench.State, "tray-preferences.json"), json.Serialize(new Preferences { Theme = Pack, AppliedTheme = Pack, IconSize = 48, Hotkey = new HotkeySettings { Enabled = false } }));
         if (shared) {
@@ -481,10 +483,14 @@ static class ReapplyTests
         }
         return waited;
     }
-    public static void Run(string root, string source, JavaScriptSerializer json, Action<bool, string> check)
+    // The sessions of ShortcutScopeTests have no fixture switch for background checks: their trace shows none. Run with them.
+    public static void WithoutSwitch(string root, Action<bool, string> check)
     {
         string scopeTrace = Path.Combine(root, "scope-choice-state");
         check(Events(scopeTrace, "Shown") + Events(scopeTrace, "Activated") > 0 && Events(scopeTrace, Started) == 0, "Without the fixture switch no background check runs");
+    }
+    public static void Run(string root, string source, JavaScriptSerializer json, Action<bool, string> check)
+    {
 
         // The status line's wording: the verb follows the number of apps, "shortcut" the number of shortcuts,
         // and "put back" is said only of shortcuts an update replaced, never of new ones.
@@ -516,7 +522,7 @@ static class ReapplyTests
             int starts = Events(a.State, Started); finished = Events(a.State, Finished);
             for (int i = 0; i < 5; i++) { FakeMsiUpdate(a.Photo); Pump(0.35); }
             bool settled = WaitFor(() => Events(a.State, Finished) > finished && !Running(form), 40);
-            Pump(7);
+            Pump(7 * Scale + 1);
             check(settled && Events(a.State, Started) - starts == 1 && Themed(a, a.Photo), "A burst of shortcut changes leads to one check");
             WaitQuiet(form);
             starts = Events(a.State, Started);
@@ -526,7 +532,7 @@ static class ReapplyTests
             File.WriteAllText(a.Busy, "Windows Installer is running");
             starts = Events(a.State, Started);
             FakeMsiUpdate(a.Photo);
-            Pump(15);
+            Pump(15 * Scale + 1);
             bool waited = Events(a.State, Started) == starts;
             File.Delete(a.Busy);
             bool resumed = WaitFor(() => Events(a.State, Started) > starts, 20);

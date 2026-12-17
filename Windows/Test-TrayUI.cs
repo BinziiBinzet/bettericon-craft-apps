@@ -71,9 +71,31 @@ static class TrayTests
         try { foreach (char character in text) typeof(LauncherForm).GetMethod("OnKeyPress", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, new object[] { new KeyPressEventArgs(character) }); }
         finally { SetKeyboardState(previous); }
     }
+    // The suite in named groups, so its parts can run at once on several PCs. BETTERICON_TRAYUI_GROUPS names the groups
+    // to run, separated by commas; without it every group runs. Each check records its group and when it ended.
+    static readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+    static readonly string[] chosen = (Environment.GetEnvironmentVariable("BETTERICON_TRAYUI_GROUPS") ?? "").Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Select(name => name.Trim()).ToArray();
+    static readonly List<object> groups = new List<object>();
+    static string group = "";
+    static readonly string[] GroupNames = { "launcher", "context", "devbuilds", "startup", "scopes", "filetypes", "reapply", "login", "reapplyfix", "webp", "updates", "eye", "packlist", "saved" };
+    static bool Selected(string name)
+    {
+        if (chosen.Length > 0 && !chosen.Contains(name)) return false;
+        group = name;
+        Console.WriteLine("GROUP " + name + " starts at " + clock.Elapsed.TotalSeconds.ToString("0") + " s");
+        return true;
+    }
+    static void Ended(string name, double started) { groups.Add(new { Group = name, Seconds = Math.Round(clock.Elapsed.TotalSeconds - started, 1) }); }
+    static void Group(string name, Action run)
+    {
+        if (!Selected(name)) return;
+        double started = clock.Elapsed.TotalSeconds;
+        run();
+        Ended(name, started);
+    }
     static void Check(bool ok, string name)
     {
-        checks.Add(new { Test = name, Passed = ok });
+        checks.Add(new { Test = name, Passed = ok, Group = group, Seconds = Math.Round(clock.Elapsed.TotalSeconds, 1) });
         if (!ok) throw new Exception(name);
         Console.WriteLine("PASS: " + name);
     }
@@ -1457,6 +1479,11 @@ static class TrayTests
         // The WebP checks run their packs in a process of their own (WebPTests.RunPacks): a process loads WebP support once.
         if (args.Length > 2 && args[2] == "--webp-packs") return WebPTests.RunPacksChild(args[0], args[1]);
         try {
+            string unknown = string.Join(", ", chosen.Where(name => !GroupNames.Contains(name)));
+            if (unknown.Length > 0) throw new Exception("Unknown groups: " + unknown + ". The groups are " + string.Join(", ", GroupNames) + ".");
+            JavaScriptSerializer json = new JavaScriptSerializer();
+            double launcherStarted = clock.Elapsed.TotalSeconds;
+            if (Selected("launcher")) {
             Rectangle work = new Rectangle(0, 0, 1920, 1040);
             Rectangle bottom = PopupPlacement.AboveTray(new Size(900, 690), new Point(1850, 1060), work);
             Check(work.Contains(bottom) && bottom.Bottom <= 1040 && bottom.Right <= 1920, "Bottom taskbar placement remains above the taskbar");
@@ -1482,7 +1509,6 @@ static class TrayTests
             Check(work.Contains(PopupPlacement.CenteredOnCursor(new Size(2000, 1500), new Point(638, 478), work)), "Cursor popup shrinks to fit a small working area");
             CheckTabWindowSizes(root, args[1]);
             CheckLaunchEntries();
-            JavaScriptSerializer json = new JavaScriptSerializer();
             Preferences migrated = json.Deserialize<Preferences>("{\"Theme\":\"Satin\",\"Scope\":\"AllUsers\"}");
             Check(migrated.Hotkey.Enabled && migrated.Hotkey.ToString() == "Ctrl+Alt+Shift+A" && migrated.Theme == "Satin" && migrated.Scope == "AllUsers", "Old theme and scope preferences acquire the chosen default hotkey");
             Check(migrated.IconSize == 48 && json.Deserialize<Preferences>("{\"IconSize\":1}").IconSize == 24 && json.Deserialize<Preferences>("{\"IconSize\":99999}").IconSize == 4096 && json.Deserialize<Preferences>("{\"IconSize\":1024}").IconSize == 1024, "Older preferences keep 48-pixel icons while larger saved sizes remain supported and invalid sizes are bounded");
@@ -1895,28 +1921,33 @@ static class TrayTests
                 restart.Hotkey = first; File.WriteAllText(preferencesPath, json.Serialize(restart));
                 CheckLargeStartup(root, args[1], first);
             }
-            CheckContextRestore(root, args[1], json);
-            DevBuildTests.Run(root, args[1], json, Check);
-            Check(!File.Exists(Path.Combine(root, "state", StartupCatalog.FileName)), "A fixture that does not ask for it keeps no apps and packs for its next start");
-            StartupTests.Run(root, args[1], json, Check);
-            ShortcutScopeTests.Run(root, args[1], json, Check);
-            ShortcutScopeTests.Everywhere(root, args[1], json, Check);
-            ShortcutScopeTests.DamagedRecords(root, args[1], json, Check);
-            CheckButtonRows();
-            FileTypeTests.RunLists(root, Check);
-            FileTypeTests.Run(root, args[1], json, Check);
-            ReapplyTests.Run(root, args[1], json, Check);
-            LoginItemTests.Run(root, args[1], json, Check);
-            ReapplyFixTests.Run(root, args[1], json, Check);
-            WebPTests.Run(root, args[1], json, Check);
-            AppUpdateTests.Run(root, args[1], Check);
-            LauncherEyeTests.Run(root, args[1], Check);
-            LauncherEyeTests.Keyboard(root, args[1], Check);
-            PackListTests.Run(root, args[1], Check);
-            SavedDataTests.Run(root, args[1], Check);
+            Ended("launcher", launcherStarted);
+            }
+            Group("context", () => CheckContextRestore(root, args[1], json));
+            Group("devbuilds", () => {
+                DevBuildTests.Run(root, args[1], json, Check);
+                Check(!File.Exists(Path.Combine(root, "state", StartupCatalog.FileName)), "A fixture that does not ask for it keeps no apps and packs for its next start");
+            });
+            Group("startup", () => StartupTests.Run(root, args[1], json, Check));
+            Group("scopes", () => {
+                ShortcutScopeTests.Run(root, args[1], json, Check);
+                ShortcutScopeTests.Everywhere(root, args[1], json, Check);
+                ShortcutScopeTests.DamagedRecords(root, args[1], json, Check);
+                CheckButtonRows();
+                ReapplyTests.WithoutSwitch(root, Check);
+            });
+            Group("filetypes", () => { FileTypeTests.RunLists(root, Check); FileTypeTests.Run(root, args[1], json, Check); });
+            Group("reapply", () => ReapplyTests.Run(root, args[1], json, Check));
+            Group("login", () => LoginItemTests.Run(root, args[1], json, Check));
+            Group("reapplyfix", () => ReapplyFixTests.Run(root, args[1], json, Check));
+            Group("webp", () => WebPTests.Run(root, args[1], json, Check));
+            Group("updates", () => AppUpdateTests.Run(root, args[1], Check));
+            Group("eye", () => { LauncherEyeTests.Run(root, args[1], Check); LauncherEyeTests.Keyboard(root, args[1], Check); });
+            Group("packlist", () => PackListTests.Run(root, args[1], Check));
+            Group("saved", () => SavedDataTests.Run(root, args[1], Check));
         }
         catch (Exception error) { failure = error.ToString(); Console.Error.WriteLine(failure); }
-        finally { File.WriteAllText(Path.Combine(root, "results.json"), new JavaScriptSerializer().Serialize(new { Passed = failure == null, Error = failure, Checks = checks, ArtifactDirectory = root })); }
+        finally { File.WriteAllText(Path.Combine(root, "results.json"), new JavaScriptSerializer().Serialize(new { Passed = failure == null, Error = failure, Checks = checks, Groups = groups, Chosen = chosen, ArtifactDirectory = root })); }
         return failure == null ? 0 : 1;
     }
 }
