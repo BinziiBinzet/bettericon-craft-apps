@@ -84,6 +84,11 @@ $compilerArgs = @('/Qp', ('/DPayloadRoot=' + $payload), ('/DAppVersion=' + $vers
     ('/DOutputDir=' + $output), ('/DSetupIcon=' + $setupIcon), (Join-Path $PSScriptRoot 'BetterIcon.Setup.iss'))
 & $CompilerPath @compilerArgs | Out-Host
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $destination)) { throw 'Inno Setup compilation failed.' }
+# Copies that are out start a Setup they downloaded only when it says this about itself (IsSetupOf in BetterIcon.Updates.UI.cs).
+$about = [Diagnostics.FileVersionInfo]::GetVersionInfo($destination)
+if ("$($about.ProductName)".Trim() -cne 'BetterIcon for ArtCraft' -or "$($about.ProductVersion)".Trim() -cne $version) {
+    throw "Setup says it is '$("$($about.ProductName)".Trim())' '$("$($about.ProductVersion)".Trim())'. Copies of BetterIcon would not update to it."
+}
 $hash = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant()
 [IO.File]::WriteAllText($destination + '.sha256', "$hash  $([IO.Path]::GetFileName($destination))" + [Environment]::NewLine)
 $receipt = [pscustomobject]@{

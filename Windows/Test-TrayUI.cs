@@ -1003,7 +1003,8 @@ static class TrayTests
                         Check(!form.Visible && slider.Value == 512 && slider.Maximum == 1024 && app.Width == 512 && pack.Width == 512, "Hidden startup restores large saved icons in both native grids without a 256-pixel initialization error");
                     Check(!((IconGridView)launcher).ShowAppNames && !((IconGridView)preview).ShowAppNames && !((CheckBox)typeof(LauncherForm).GetField("showAppNames", instance).GetValue(form)).Checked && HiddenLabels(launcher) && HiddenLabels(preview), "A fresh message-loop startup restores icon-only mode in both large-image grids and Settings");
                     LinkLabel shortcutLink = (LinkLabel)typeof(LauncherForm).GetField("launcherShortcut", instance).GetValue(form);
-                    Check(shortcutLink.Enabled && shortcutLink.Text.EndsWith(unavailable + " (unavailable)"),
+                    // In a window that has not been shown yet the text itself may be one of its short forms.
+                    Check(shortcutLink.Enabled && shortcutLink.AccessibleName.EndsWith(unavailable + " (unavailable)") && shortcutLink.Text.Contains("unavailable"),
                         "Startup identifies a saved shortcut held by another window and keeps the editor accessible");
                     // This is the thread's second message loop: scroll bar skins must still follow their bars in it.
                     AppearanceTests.CheckSkinsInLaterLoop(Check);
@@ -1214,7 +1215,7 @@ static class TrayTests
             "The virtual default cannot be customized, edited, exported or removed");
         ToolTip tipTool = (ToolTip)field("appearanceTips");
         string[] untipped = new[] { "themes", "fileThemes", "refreshPacksButton", "removePackButton", "removeFilePackButton", "showAppNames",
-            "iconSizeSlider", "iconSizeValue", "resetIconSize", "apply", "restore", "applyFiles", "restoreFiles", "appIconButton", "appearanceModeButton", "launcherShortcut", "appVersion" }
+            "iconSizeSlider", "iconSizeValue", "resetIconSize", "apply", "restore", "applyFiles", "restoreFiles", "appIconButton", "appearanceModeButton", "launcherShortcut", "appVersion", "updateNote", "settingsUpdateNote" }
             .Where(name => String.IsNullOrEmpty(tipTool.GetToolTip((Control)field(name)))).ToArray();
         TabPage[] tabs = { (TabPage)field("launcherPage"), (TabPage)field("settingsPage") };
         Check(untipped.Length == 0 && tabs.All(tab => !String.IsNullOrEmpty(tab.ToolTipText)) && ((TabControl)field("pages")).ShowToolTips,
@@ -1547,6 +1548,8 @@ static class TrayTests
                         Catalog fixtureCatalog = (Catalog)catalogField.GetValue(form);
                         AppEntry photo = fixtureCatalog.Apps[0];
                         fixtureCatalog.Apps = new[] { new AppEntry { Application = "FigCraft", Name = "FigCraft", Shortcut = photo.Shortcut }, new AppEntry { Application = "FilmCraft", Name = "FilmCraft", Shortcut = photo.Shortcut }, photo };
+                        // An app that was chosen stays chosen (Test-Eye.cs). Here none is.
+                        openingGrid.SelectedItems.Clear();
                         typeof(LauncherForm).GetMethod("RenderApps", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, null);
                         ListView list = (ListView)typeof(LauncherForm).GetField("apps", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
                         Label filter = (Label)typeof(LauncherForm).GetField("filterHint", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
@@ -1572,7 +1575,7 @@ static class TrayTests
                         Check(pages.TabPages.Count == 2 && pages.TabPages[0].Text == "Launcher" && pages.TabPages[1].Text == "Manage Icons", "Launcher and Manage Icons occupy the left and right tabs");
                         TabPage launcherPage = pages.TabPages[0];
                         LinkLabel shortcutLink = Descendants(launcherPage).OfType<LinkLabel>().Single();
-                        LinkLabel versionLink = Descendants(pages.TabPages[1]).OfType<LinkLabel>().Single();
+                        LinkLabel versionLink = Descendants(pages.TabPages[1]).OfType<LinkLabel>().Single(link => !(link is UpdateTag));
                         Rectangle linkBounds = launcherPage.RectangleToClient(shortcutLink.RectangleToScreen(shortcutLink.ClientRectangle));
                         // The shortcut shares its middle with the gear beside it, which is taller.
                         Check(!filter.Visible && shortcutLink.Visible && linkBounds.Left == list.Left && linkBounds.Top >= list.Bottom &&
@@ -1879,6 +1882,8 @@ static class TrayTests
             LoginItemTests.Run(root, args[1], json, Check);
             ReapplyFixTests.Run(root, args[1], json, Check);
             WebPTests.Run(root, args[1], json, Check);
+            AppUpdateTests.Run(root, args[1], Check);
+            LauncherEyeTests.Run(root, args[1], Check);
         }
         catch (Exception error) { failure = error.ToString(); Console.Error.WriteLine(failure); }
         finally { File.WriteAllText(Path.Combine(root, "results.json"), new JavaScriptSerializer().Serialize(new { Passed = failure == null, Error = failure, Checks = checks, ArtifactDirectory = root })); }

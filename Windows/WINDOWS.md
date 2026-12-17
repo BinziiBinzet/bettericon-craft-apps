@@ -25,6 +25,16 @@ Run a newer Setup to upgrade. Finish any icon operation and close BetterIcon's d
 
 The default app location is `%LOCALAPPDATA%\Programs\BetterIcon`. Each installed version has its own payload under `versions`, so retired built-in packs cannot leak into the new catalog. Earlier owned payloads are retained until uninstall; uninstall removes the files recorded by Setup without sweeping unrelated files. User state remains separately in `%LOCALAPPDATA%\BetterIcon-Craft Apps`, and shared shortcut backups remain in `%PROGRAMDATA%\BetterIcon-Craft Apps`. Setup adds only its own per-user uninstall registration and shortcuts. The first time it starts, BetterIcon adds one login entry for your account (see **Open at login**).
 
+### Updating BetterIcon
+
+BetterIcon looks for a newer version of itself when it starts and every four hours. When there is one, **Update available** appears beside the version at the foot of Manage Icons and of Settings. Click it to see what is new in every version since yours, and choose:
+
+- **Update now** downloads Setup, checks it against the checksum published with the release, closes BetterIcon, installs the new version and opens BetterIcon again. Your settings, packs and icons stay as they are. You can cancel until Setup starts. If the update cannot be installed, the version you had opens again and says so.
+- **Later** closes the list. **Update available** stays.
+- **Skip this update** takes it away until a later version comes out. **Settings** still offers the one you skipped, under **General**. **Stop skipping** there brings **Update available** back.
+
+Turn this off with **Check for BetterIcon updates** in **Settings**. BetterIcon then asks nobody about newer versions of itself, while the checks for icon packs go on. A check reads the project's latest release, its checksums and its release notes on GitHub, and sends nothing about you or your files. An unzipped copy cannot update itself: there the dialog opens the download page instead.
+
 ### Portable ZIP or source checkout
 
 If a version older than 1.20.0 is already running, finish any edits and choose **Exit BetterIcon** from its tray menu before running Setup. Older versions do not support the protected installer shutdown request; Setup leaves them running and asks you to exit them yourself.
@@ -66,9 +76,11 @@ The tray finds existing shortcuts in both your own and the shared Desktop/Start 
 
 BetterIcon opens with the apps and icon packs it showed last and looks for changes in the background, so the window can be used at once. An app you installed or removed while BetterIcon was closed shows up a few seconds after it opens. The first start after an update looks before the window can be used.
 
-**Developer builds.** The Launcher and the tray's **Launch an ArtCraft app** menu also show the developer builds that ArtCraft Launcher installs beside your stable apps, such as **PhotoCraft Nightly**. Each sits by its name among your other apps. A developer build has no shortcut: BetterIcon reads ArtCraft Launcher's own list of them (`%LOCALAPPDATA%\ArtCraft Launcher\pre-release\v1\installed.json`) and reads it again whenever the window or the tray menu opens, so a build you install, update or remove there shows up without a refresh. BetterIcon starts a developer build with the separate settings ArtCraft Launcher keeps for it, so it never opens with your stable app's settings. It does not repeat the launcher's check of the build's signature and version first. In the Launcher a developer build shows the applied pack's artwork for its app, with a small **dev** pill at the lower right of its icon. It shows its own icon with the original icons, when the pack has no artwork for the app, or while the stable app is back at its own icon. To hide the pill, open **Settings** and turn off **Show dev tag on developer builds**. To keep developer builds out of the Launcher and the launch menu altogether, turn off **Show developer builds in the Launcher**. Both switches are in Settings while a developer build is installed, and both are on until you turn them off. **Apply icons** and **Restore** do not change developer builds, which have no shortcuts, and their tiles have no right-click menu. A shortcut you made yourself to a developer build's program is still changed by **Apply icons** like any other shortcut, but the Launcher shows the build's own tile in its place. BetterIcon does not look for the developer builds of a portable ArtCraft Launcher, which keeps them in its own folder.
+**Developer builds.** The Launcher and the tray's **Launch an ArtCraft app** menu also show the developer builds that ArtCraft Launcher installs beside your stable apps, such as **PhotoCraft Nightly**. Each sits by its name among your other apps. A developer build has no shortcut: BetterIcon reads ArtCraft Launcher's own list of them (`%LOCALAPPDATA%\ArtCraft Launcher\pre-release\v1\installed.json`) and reads it again whenever the window or the tray menu opens, so a build you install, update or remove there shows up without a refresh. BetterIcon starts a developer build with the separate settings ArtCraft Launcher keeps for it, so it never opens with your stable app's settings. It does not repeat the launcher's check of the build's signature and version first. In the Launcher a developer build shows the applied pack's artwork for its app, with a small **dev** pill at the lower right of its icon. It shows its own icon with the original icons, when the pack has no artwork for the app, or while the stable app is back at its own icon. To hide the pill, open **Settings** and turn off **Show dev tag on developer builds**. To keep developer builds out of the Launcher and the launch menu altogether, turn off **Show developer builds in the Launcher**. Both switches are in Settings while a developer build is installed, and both are on until you turn them off. **Apply icons** and **Restore** do not change developer builds, which have no shortcuts, and their right-click menu only hides them, or shows them again. A shortcut you made yourself to a developer build's program is still changed by **Apply icons** like any other shortcut, but the Launcher shows the build's own tile in its place. BetterIcon does not look for the developer builds of a portable ArtCraft Launcher, which keeps them in its own folder.
 
-**Hide and arrange.** Right-click an app in the Launcher and choose **Hide from Launcher**: it leaves the Launcher and the tray's **Launch an ArtCraft app** menu, and its shortcuts and icons stay as they are. A developer build's menu has only this item. Drag an app to another place to put the apps in your own order; a bar shows where it will go, and the tray's launch menu follows. The apps cannot be arranged while a typed filter narrows them. An app installed later goes after the ones you arranged. **Settings** brings hidden apps back and resets the order.
+**Hide and arrange.** Right-click an app in the Launcher and choose **Hide from Launcher**: it leaves the Launcher and the tray's **Launch an ArtCraft app** menu, and its shortcuts and icons stay as they are. A developer build's menu has only this item. Drag an app to another place to put the apps in your own order; a bar shows where it will go, and the tray's launch menu follows. The apps cannot be arranged while a typed filter narrows them or the eye is open. An app installed later goes after the ones you arranged. **Settings** brings hidden apps back and resets the order.
+
+**The eye** beside the gear shows your hidden apps: click it, and they appear faintly at their places among the others. A hidden app does not open. Right-click it, or press the menu key on it, and choose **Show in Launcher** to bring it back for good. Click the eye again to tuck away the ones that are still hidden. The eye itself changes nothing: the tray's launch menu goes on without them, and the eye is closed each time the Launcher opens. A hidden app keeps its place while you arrange the others. While no app is hidden, the eye is gray and cannot be clicked.
 
 Current user covers your personal Desktop, Start menu, and matching taskbar shortcuts. All users covers the shared Desktop and Start menu, visible to everyone on the computer; it does not edit other users' private profile folders. Everywhere covers both: your own shortcuts change first, without elevation, and then Windows asks once for administrator access for the shared ones. If you decline, your own shortcuts stay changed and the results list the shared ones as not changed. With no shared shortcut to change, Windows is not asked. The two scopes keep separate backups and records. Each Apply or Restore asks again, with no persistent location dropdown. No shortcuts are created for missing apps. Launchers whose names start with a supported Craft app name, such as `PhotoCraft with custom launcher`, retain their launch configuration. Uninstall/help shortcuts are excluded.
 
@@ -78,7 +90,7 @@ The launcher uses Windows PowerShell 5.1 and .NET Framework 4.8 on Windows 10/11
 
 Click the gear at the bottom right of the Launcher tab or of Manage Icons, or right-click the tray icon and choose **Settings...**. The page takes the place of the two tabs in the same window, at the size of Manage Icons. **Back** or Escape returns to the tab you came from. It holds:
 
-- **General:** **Open at login** and the **Launcher shortcut**.
+- **General:** **Open at login**, the **Launcher shortcut** and **Check for BetterIcon updates**, with **What's new...** while there is a newer version (see **Updating BetterIcon**).
 - **Launcher:** **Hidden apps**, with **Show** for each app you hid and **Show all**; **App order**, with **Reset** while the apps are in your own order; and **Show developer builds in the Launcher** and **Show dev tag on developer builds**, while a developer build is installed.
 - **Apps and icon packs:** **Refresh** for the installed apps, **Refresh** for the available icon packs, and **Restore** for the built-in packs you took off the lists.
 - **Shared shortcuts:** **Apply icons to shared shortcuts automatically**, where Windows gives administrator access without asking, and **Apply...** while shared shortcuts wait for your icons.
@@ -257,6 +269,33 @@ BetterIcon opens at login, hidden in the tray, so it can put your icons back aft
 
 The installer sends a Shell change notification. It does not kill Explorer, clear system caches, patch signed executables, or restart running apps.
 
+## Updates in place
+
+How **Update now** works, and what every later release has to keep. Copies that are already out cannot be changed: they go on asking, sending and reading what is listed here.
+
+**What a copy asks**, on github.com and without its API:
+
+1. `/releases/latest` leads to the newest release's tag, `v<version>`. A pre-release is not the latest, and neither is a draft.
+2. `/releases/download/v<version>/SHA256SUMS.txt` has a line `<SHA-256>  BetterIcon-<version>-Windows.exe`. The release is offered as soon as that line is there, so `SHA256SUMS.txt` goes up together with Setup or after it. While the newest release lacks it, nothing is offered, not even the release before.
+3. `/releases.atom` has the release notes. What stands under the heading **What's new**, up to the next heading of that size, is shown for every version since the running one. A point whose words in bold, or first sentence, name only the Mac or Linux comes after the others, and a part with a heading such as **macOS** is left out.
+4. `/releases/download/v<version>/BetterIcon-<version>-Windows.exe` is Setup. It is started only when it has the published checksum and carries the product name `BetterIcon for ArtCraft` and that version.
+
+Windows' own `curl.exe` asks first, because programs that guard the network know it, and .NET asks where that gets no answer.
+
+**What a copy sends to Setup**, which it starts in the download's own folder:
+
+```text
+/SILENT /SUPPRESSMSGBOXES /NORESTART /NOCANCEL /SP- /RELAUNCH="<the running program>" /LOG="<state>\updates\setup.log"
+```
+
+Setup closes BetterIcon as it always does (`--stop-and-wait`), installs, and opens `versions\<version>\Windows\BetterIcon-Tray.exe`. If it cannot install, it opens the program that `/RELAUNCH` names. When it refuses before BetterIcon has closed, it writes `Update refused: <reason>` to its log, and BetterIcon shows that reason. BetterIcon grants Setup's request to close although the update's dialog is open. When Setup has not asked after 30 seconds, the dialog offers to give it up.
+
+**What is left for the next start:** `<state>\app-update.json`, with the two versions and Setup's process. The next start says how the update went. A copy of the old version that is opened while Setup works waits for Setup's end and then opens the new one.
+
+**So a later release must keep** the tag and file names, the checksum line, the **What's new** heading, the product name, the answer to `/RELAUNCH`, the `Update refused:` line, and the folders under `versions`. Its Setup must also keep `RedirectionGuard=no`: programs that Setup starts inherit that protection, and apps opened from BetterIcon could then not use folders behind junctions. `Test-AppInstaller.ps1` runs Setup with the switches above, word for word, and checks what Setup has to keep. `Build-AppInstaller.ps1` stops when Setup does not carry the product name and the version. Nothing checks the tag, the file names, the checksum line and the heading of a release: look at them before you publish it.
+
+**Trying it without a release.** A fixture (`--config`) asks nobody unless its file names an `UpdateFeed`, which must be a web server on this computer that answers like GitHub. `InstalledCopy: true` makes it update as an installed copy does, and it then starts only a Setup with the product name `BetterIcon TEST`. `Test-AppUpdate.cs` has such a server. `BETTERICON_TEST_DIRECT=1` makes `Test-TrayUI.ps1` check the way without curl as well, for which a firewall may ask about the newly built test program.
+
 ## Local development and verification
 
 ```powershell
@@ -316,7 +355,7 @@ Windows code stays in the maintainer's `Windows/` folder. The Linux scripts and 
 
 The tray UI talks to `BetterIcon.TrayWorker.ps1` through JSON files with a fixed set of actions. Applying revalidates the preview; restoration verifies that the installation manifest has not changed since review. The existing module owns shortcut modification and backup/restore safety.
 
-For UI testing, the executable accepts `--config` with an absolute JSON file containing both `ShortcutDirectory` (an array of existing absolute folders) and `StateDirectory`. Fixture mode is labeled in the UI and writes `tray-events.jsonl` to that isolated state directory. An optional `KeepOpenForAutomation: true` disables focus-loss dismissal only in fixture mode, so automation tools that take focus between calls can inspect dialogs. Production startup uses neither fixture mode nor that option. `--source-folder` locates helper scripts when running a development executable from an external build directory.
+For UI testing, the executable accepts `--config` with an absolute JSON file containing both `ShortcutDirectory` (an array of existing absolute folders) and `StateDirectory`. Fixture mode is labeled in the UI and writes `tray-events.jsonl` to that isolated state directory. `UpdateFeed` and `InstalledCopy` are explained under **Updates in place**. An optional `KeepOpenForAutomation: true` disables focus-loss dismissal only in fixture mode, so automation tools that take focus between calls can inspect dialogs. Production startup uses neither fixture mode nor that option. `--source-folder` locates helper scripts when running a development executable from an external build directory.
 
 See [Windows changelog](CHANGELOG-Windows.md) and [validation record](WINDOWS-VALIDATION.md).
 

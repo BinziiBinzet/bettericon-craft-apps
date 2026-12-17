@@ -303,6 +303,7 @@ namespace BetterIcon.Tray
         readonly Button removePackButton = new Button(), removeFilePackButton = new Button();
         readonly Button refreshPacksButton = new Button();
         readonly LinkLabel appVersion = new LinkLabel();
+        readonly string fullVersion = "Better Icon for ArtCraft version " + typeof(LauncherForm).Assembly.GetName().Version.ToString(3);
         bool arrangingManageIcons;
         ButtonRow packActionRow, applyActionRow;
         int buttonRowWidth = 1 << 20;
@@ -589,6 +590,8 @@ namespace BetterIcon.Tray
         void BuildSettingsPage(bool testing)
         {
             TableLayoutPanel root = SettingsTable(1); root.Dock = DockStyle.Fill; root.AutoSize = false;
+            // The page is as wide as the tab, whatever one of its parts asks for.
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             root.RowCount = 2; root.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             settingsPage.Controls.Add(root);
             settingsScroll.Dock = DockStyle.Fill; settingsScroll.AutoScroll = true; settingsScroll.Margin = Padding.Empty;
@@ -755,14 +758,14 @@ namespace BetterIcon.Tray
             shortcutsSection = shortcuts;
             settingsContent.Controls.Add(shortcuts, 0, 3);
 
-            // The version on the left. On the right the appearance button, BetterIcon's own icon and the Settings gear,
-            // evenly spaced, as the user laid the foot out on December 9.
-            TableLayoutPanel footer = SettingsTable(4); footer.Name = "ManageIconsFooter"; footer.Padding = new Padding(24, 6, 24, 12);
-            footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize)); footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            // The version on the left, and beside it the note that an update is available. On the right the appearance button,
+            // BetterIcon's own icon and the Settings gear, evenly spaced, as the user laid the foot out on December 9.
+            TableLayoutPanel footer = SettingsTable(6); footer.Name = "ManageIconsFooter"; footer.Padding = new Padding(24, 6, 24, 12);
+            // The empty column between the two sides takes the room that is left, so that the note stays on one line.
+            for (int column = 0; column < 6; column++) footer.ColumnStyles.Add(column == 2 ? new ColumnStyle(SizeType.Percent, 100) : new ColumnStyle(SizeType.AutoSize));
             appearanceModeButton.Margin = Padding.Empty; appIconButton.Margin = new Padding(FooterGap, 0, 0, 0);
             manageSettings.Anchor = AnchorStyles.Right; manageSettings.Margin = new Padding(FooterGap, 0, 0, 0);
-            appVersion.Text = "Better Icon for ArtCraft version " + typeof(LauncherForm).Assembly.GetName().Version.ToString(3);
+            appVersion.Text = fullVersion;
             ConfigureFooterLink(appVersion, "Open the BetterIcon project on GitHub.");
             appVersion.Anchor = AnchorStyles.Left; appVersion.Margin = new Padding(4, 0, 12, 0);
             appVersion.Links[0].LinkData = "https://github.com/BinziiBinzet/bettericon-craft-apps";
@@ -774,8 +777,12 @@ namespace BetterIcon.Tray
                 }
                 catch (System.ComponentModel.Win32Exception error) { Report(error); }
             };
-            footer.Controls.Add(appVersion, 0, 0); footer.Controls.Add(appearanceModeButton, 1, 0); footer.Controls.Add(appIconButton, 2, 0); footer.Controls.Add(manageSettings, 3, 0);
+            BuildUpdateNotes();
+            updateNote.Anchor = AnchorStyles.Left; updateNote.Margin = new Padding(0, 0, 12, 0);
+            footer.Controls.Add(appVersion, 0, 0); footer.Controls.Add(updateNote, 1, 0);
+            footer.Controls.Add(appearanceModeButton, 3, 0); footer.Controls.Add(appIconButton, 4, 0); footer.Controls.Add(manageSettings, 5, 0);
             root.Controls.Add(footer, 0, 1);
+            footer.ClientSizeChanged += delegate { FitVersions(); };
             settingsScroll.ClientSizeChanged += delegate { LayoutManageIcons(); };
             settingsContent.Layout += delegate { LayoutManageIcons(); };
             // The hover previews' decoder is prepared in the background as Manage Icons opens, well before a pack list does.

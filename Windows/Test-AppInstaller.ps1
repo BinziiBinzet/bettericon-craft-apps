@@ -89,6 +89,30 @@ function Invoke-LocalProcess([string]$File, [string[]]$Arguments, [string]$Name,
     }
     finally { $process.Dispose() }
 }
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices; using System.Text;
+public static class BetterIconInstallerProbe {
+    delegate bool Each(IntPtr window, IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Each each, IntPtr data);
+    [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr window, out int process);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int length);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("kernel32.dll")] static extern bool GetProcessMitigationPolicy(IntPtr process, int policy, out int flags, IntPtr length);
+    // Process.MainWindowTitle gives the first window's title. On a desktop of its own Windows puts one before BetterIcon's.
+    public static bool Shows(int process, string title) {
+        bool found = false;
+        EnumWindows((window, data) => {
+            int owner; StringBuilder text = new StringBuilder(260);
+            GetWindowThreadProcessId(window, out owner);
+            if (owner == process && IsWindowVisible(window)) { GetWindowText(window, text, text.Capacity); found |= text.ToString() == title; }
+            return !found;
+        }, IntPtr.Zero);
+        return found;
+    }
+    // Windows' protection against junctions, which Inno Setup takes on by default and hands to the programs it starts.
+    public static int RedirectionTrust(IntPtr process) { int flags; return GetProcessMitigationPolicy(process, 16, out flags, new IntPtr(4)) ? flags : 0; }
+}
+'@
 function Get-TestProcesses {
     @(Get-Process -Name 'BetterIcon-Tray' -ErrorAction SilentlyContinue | Where-Object {
         try { $_.Path.StartsWith($install + '\', [StringComparison]::OrdinalIgnoreCase) } catch { $false }
@@ -289,12 +313,82 @@ function Start-InstalledLink([string]$TestVersion) {
     # RefreshCatalog assigns this title after loading the library and artwork;
     # its finally block clears busy before the stop timer can run. A merely shown
     # window can still be loading and must correctly refuse an installer stop.
-    $ready = Wait-Until { @((Get-TestProcesses) | Where-Object { $_.Path -ieq $expected -and $_.Responding -and $_.MainWindowTitle -eq ('BetterIcon for ArtCraft  ' + $version) }).Count -eq 1 }
+    $ready = Wait-Until { @((Get-TestProcesses) | Where-Object { $_.Path -ieq $expected -and $_.Responding -and [BetterIconInstallerProbe]::Shows($_.Id, 'BetterIcon for ArtCraft  ' + $version) }).Count -eq 1 }
     Assert-Check $ready "The actual Start-menu link launches version $TestVersion and completes its initial catalog load"
     Assert-Check (@(Get-TestProcesses).Count -eq 1) 'One isolated tray instance is running'
     $currentPreferences = Get-Content -LiteralPath (Join-Path $state 'tray-preferences.json') -Raw | ConvertFrom-Json
     Assert-Check (-not $currentPreferences.Hotkey.Enabled) 'The test instance leaves the global hotkey disabled'
     Assert-UserUnchanged 'Start-menu launch'
+}
+# ---- An update from within BetterIcon ------------------------------------------------------------------------------
+function Invoke-UpdateSetup([string]$Setup, [string]$From, [string]$Phase, [switch]$ExpectFailure) {
+    # Word for word what BetterIcon 1.37.0 sends (RunSetup in BetterIcon.Updates.UI.cs). Copies of it go on sending this, so
+    # every later Setup has to understand it: do not change it along with the app.
+    $running = Join-Path $install ('versions\' + $From + '\Windows\BetterIcon-Tray.exe')
+    $arguments = @('/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOCANCEL', '/SP-', ('/RELAUNCH="' + $running + '"'), ('/LOG="' + (Join-Path $root ($Phase + '.log')) + '"'))
+    Invoke-LocalProcess $Setup $arguments $Phase -ExpectFailure:$ExpectFailure
+}
+function Assert-Reopened([string]$TestVersion, [string]$Phase) {
+    $windows = Join-Path $install ('versions\' + $TestVersion + '\Windows')
+    $exe = Join-Path $windows 'BetterIcon-Tray.exe'
+    $ready = Wait-Until { @((Get-TestProcesses) | Where-Object { $_.Path -ieq $exe -and $_.Responding -and [BetterIconInstallerProbe]::Shows($_.Id, 'BetterIcon for ArtCraft  ' + $version) }).Count -eq 1 }
+    Assert-Check ($ready -and @(Get-TestProcesses).Count -eq 1) "$Phase opens BetterIcon $TestVersion again"
+    $process = @(Get-TestProcesses)[0]
+    $commandLine = (Get-CimInstance Win32_Process -Filter "ProcessId=$($process.Id)").CommandLine
+    Assert-Check ($commandLine -ieq ('"' + $exe + '" --source-folder "' + $windows + '" --config "' + $config + '"')) "$Phase opens it as its Start menu shortcut does"
+    Assert-Check ([BetterIconInstallerProbe]::RedirectionTrust($process.Handle) -eq 0) "$Phase hands it no protection that would keep it, and the apps it opens, out of folders behind junctions"
+}
+function New-TestPin([string]$Path, [string]$Target, [string]$Arguments, [string]$Icon = $Target) {
+    $shell = New-Object -ComObject WScript.Shell
+    $link = $null
+    try { $link = $shell.CreateShortcut($Path); $link.TargetPath = $Target; $link.Arguments = $Arguments; $link.WorkingDirectory = Split-Path -Parent $Target; $link.IconLocation = $Icon + ',0'; $link.Save() }
+    finally {
+        if ($null -ne $link) { [Runtime.InteropServices.Marshal]::FinalReleaseComObject($link) | Out-Null }
+        [Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) | Out-Null
+    }
+}
+function Test-UpdateInPlace([string]$FirstSetup, [string]$FirstVersion, [string]$NextSetup, [string]$NextVersion) {
+    # Starts and ends with the first version installed and running. The test Setup looks for taskbar pins in this folder.
+    $pins = Join-Path $root 'fixture taskbar pins'; $null = [IO.Directory]::CreateDirectory($pins)
+    $firstWindows = Join-Path $install ('versions\' + $FirstVersion + '\Windows'); $nextWindows = Join-Path $install ('versions\' + $NextVersion + '\Windows')
+    $pin = Join-Path $pins 'BetterIcon.lnk'; $otherPin = Join-Path $pins 'Another program.lnk'
+    New-TestPin $pin (Join-Path $firstWindows 'BetterIcon-Tray.exe') ('--source-folder "' + $firstWindows + '"')
+    New-TestPin $otherPin (Join-Path $env:WINDIR 'System32\notepad.exe') '--source-folder "versions"'
+    $otherPinHash = Get-Digest $otherPin
+    # One with letters from another script in its path, as in the folder of an account with such a name, and with an icon the user
+    # gave it. WScript.Shell can neither write nor read it under that name.
+    $ownIcon = Join-Path $env:WINDIR 'System32\notepad.exe'; $plainPin = Join-Path $root 'pin.lnk'
+    $foreignPin = Join-Path $pins (-join [char[]](0x0411, 0x0435, 0x0442, 0x0442, 0x0435, 0x0440, 0x0020, 0x0141) + '.lnk')
+    New-TestPin $plainPin (Join-Path $firstWindows 'BetterIcon-Tray.exe') ('--source-folder "' + $firstWindows + '"') $ownIcon
+    [IO.File]::Move($plainPin, $foreignPin)
+
+    Start-InstalledLink $FirstVersion
+    Invoke-UpdateSetup $NextSetup $FirstVersion 'update-in-place'
+    Assert-Reopened $NextVersion 'An update in place'
+    Assert-Check (-not (Test-Path -LiteralPath (Split-Path -Parent $firstWindows)) -and (Get-LoginValue $loginRunKey) -ieq (Get-ExpectedLogin $NextVersion)) 'An update in place removes the version it replaced and renews the login entry'
+    $link = Read-Link $pin
+    Assert-Check ($link.Target -ieq (Join-Path $nextWindows 'BetterIcon-Tray.exe') -and $link.WorkingDirectory -ieq $nextWindows -and $link.Arguments -ieq ('--source-folder "' + $nextWindows + '" --config "' + $config + '"') -and
+        $link.Icon -ieq ((Join-Path $nextWindows 'BetterIcon-Tray.exe') + ',0') -and (Get-Digest $otherPin) -eq $otherPinHash) 'A BetterIcon pinned to the taskbar opens the new version, and the other pins stay as they are'
+    [IO.File]::Copy($foreignPin, $plainPin, $true); $link = Read-Link $plainPin
+    Assert-Check ($link.Target -ieq (Join-Path $nextWindows 'BetterIcon-Tray.exe') -and $link.WorkingDirectory -ieq $nextWindows -and $link.Icon -ieq ($ownIcon + ',0')) 'So does one whose path has letters from another script, and it keeps the icon the user gave it'
+    Assert-UserUnchanged 'update-in-place'
+
+    # A file of the next version is in use, so that version cannot be installed. BetterIcon has been closed by then.
+    $held = Join-Path (Split-Path -Parent $firstWindows) 'LICENSE'
+    $null = [IO.Directory]::CreateDirectory((Split-Path -Parent $held))
+    $hold = [IO.File]::Open($held, [IO.FileMode]::Create, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    try {
+        Invoke-UpdateSetup $FirstSetup $NextVersion 'update-in-place-failing' -ExpectFailure
+        Assert-Reopened $NextVersion 'An update in place that fails'
+    }
+    finally { $hold.Dispose() }
+    Assert-Check (Test-SetupLog 'update-in-place-failing' 'Update: the new version was not installed.') 'Setup notes in its log that it opened the version that was there'
+    Assert-Installed $NextVersion
+    Assert-UserUnchanged 'update-in-place-failing'
+
+    Invoke-UpdateSetup $FirstSetup $NextVersion 'update-in-place-again'
+    Assert-Reopened $FirstVersion 'The update tried again'
+    Assert-Check (-not (Test-Path -LiteralPath (Split-Path -Parent $nextWindows))) 'The update tried again removes the version it replaced'
 }
 function Assert-SingleInstance {
     $originalId = @(Get-TestProcesses)[0].Id
@@ -364,6 +458,7 @@ try {
     Assert-Check ((Get-Digest $shortcutPath) -eq $unrelatedLinkHash) 'Refused setup preserves the unrelated shortcut byte for byte'
     $refusalFiles = @(if (Test-Path -LiteralPath $install) { Get-ChildItem -LiteralPath $install -Recurse -File })
     Assert-Check ($refusalFiles.Count -eq 0 -and $null -eq (Get-UninstallRecord)) 'Refused setup installs no files or uninstall registration'
+    Assert-Check (Test-SetupLog 'unrelated-shortcut-refusal' ('Update refused: An unrelated shortcut already exists at ' + $shortcutPath + '. Rename or move it before installing BetterIcon.')) 'Refused setup writes its reason to its log, where BetterIcon finds it after an update it started'
     Assert-UserUnchanged 'Shortcut collision refusal'
     # Remove only the GUID-named test shortcut, after checking the bytes again.
     if ((Get-Digest $shortcutPath) -ne $unrelatedLinkHash) { throw 'The disposable shortcut changed before cleanup.' }
@@ -458,7 +553,8 @@ try {
         Stop-FixtureApp 'WebP support download'
         $webpInstalled = $true
     }
-    Start-InstalledLink $firstVersion
+    Test-UpdateInPlace $firstSetup $firstVersion $nextSetup $nextVersion
+    Assert-StateUnchanged $expectedState 'Update in place'
     if ($webpInstalled) {
         # An empty release folder: an offer that should not be made fails here, never reaches GitHub.
         Set-DownloadSeams @{ BETTERICON_WEBP_DECODER = 'libwebp'; BETTERICON_LIBWEBP_SOURCE = $emptyRelease }
@@ -496,6 +592,15 @@ finally {
     if (@(Get-TestProcesses).Count -gt 0) {
         try { Invoke-LocalProcess $runtime @('--source-folder', (Quote-Argument (Join-Path $payload 'Windows')), '--config', (Quote-Argument $config), '--stop-and-wait') 'Fixture cleanup shutdown' 30 }
         catch { if ($null -eq $failure) { $failure = $_.Exception.ToString() } else { $failure += "`nCleanup: " + $_.Exception.Message } }
+    }
+    # A failed check leaves the test installation: its own uninstaller removes its files, shortcut and registration.
+    $leftRecord = Get-UninstallRecord
+    if ($null -ne $leftRecord -and $leftRecord.UninstallString -match '^"([^"]+)"') {
+        $leftUninstaller = [IO.Path]::GetFullPath($Matches[1])
+        if ($leftUninstaller.StartsWith($install + '\', [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $leftUninstaller -PathType Leaf) -and @(Get-TestProcesses).Count -eq 0) {
+            try { Invoke-LocalProcess $leftUninstaller @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') 'Cleanup uninstall' 120; $null = Wait-Until { $null -eq (Get-UninstallRecord) } }
+            catch { $failure += "`nCleanup: " + $_.Exception.Message }
+        }
     }
     # A failed pre-install check may leave one of the two deliberately seeded
     # links. Remove only its exact bytes; installed or changed links stay intact.

@@ -1,5 +1,16 @@
 # Windows installer changelog
 
+## 1.37.0 - not released yet
+
+- **BetterIcon tells you when a new version is out, and updates itself.** **Update available** appears beside the version at the foot of Manage Icons and of Settings. Click it to see what is new since your version, and choose **Update now**, **Later** or **Skip this update**. **Update now** downloads Setup, checks it, closes BetterIcon, installs the new version and opens BetterIcon again. BetterIcon looks for a new version when it starts and every four hours. **Check for BetterIcon updates** in **Settings** turns that off.
+- **See your hidden apps in the Launcher.** The new eye beside the gear shows them faintly at their places among the others. Right-click one and choose **Show in Launcher** to bring it back. Click the eye again to tuck away the rest. It is closed each time the Launcher opens.
+- A hidden app now keeps its place when you arrange the others, and comes back there.
+- On a PC that had been on for 25 days or more, a click on an app in the Launcher could do nothing. That is fixed.
+- **A BetterIcon pinned to the taskbar keeps working after an update.** The pin used to name the version it was made from. Setup now points it at the new one.
+- **Setup follows Windows' light or dark theme.**
+- Apps you opened from BetterIcon right after Setup could not use folders that are junctions, such as a Documents folder moved to another drive that way, until you restarted BetterIcon. They can now.
+- Setup takes BetterIcon's own Start menu shortcut for its own also when your account's folder has letters from another script.
+
 ## 1.36.2 - 2026-12-15
 
 - **On the Mac, icons are the size of the other app icons.** macOS leaves a margin around every app icon, and BetterIcon put artwork on without it, so its icons looked up to a quarter larger than the rest in Spotlight, the Dock and Finder. Artwork now takes the system's size, in the middle of the icon. Icons that are already applied are put on again at that size when the new version starts. Windows and Linux icons stay as they are: the ArtCraft apps' own icons fill the whole icon there, as the packs do.

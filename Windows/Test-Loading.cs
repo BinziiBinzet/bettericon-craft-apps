@@ -442,9 +442,9 @@ static class SettingsTests
             check(!(bool)Call(form, "ManageIconSizeWheel", back.Handle, 120) && live.IconSize == size, "Ctrl and the mouse wheel change no icon size on the Settings page");
 
             // What the page offers follows what applies. These states are set by hand, and nothing runs while they are.
-            string[] always = { "LauncherShortcutSetting", "HiddenAppsSetting", "AppOrderSetting", "InstalledAppsSetting", "AvailablePacksSetting", "BuiltInPacksSetting" };
+            string[] always = { "LauncherShortcutSetting", "CheckForUpdatesSetting", "HiddenAppsSetting", "AppOrderSetting", "InstalledAppsSetting", "AvailablePacksSetting", "BuiltInPacksSetting" };
             string[] sometimes = { "DeveloperBuildsSetting", "DevTagSetting", "SharedShortcutsSetting", "WebPSupportSetting", "SetupDownloadsSetting" };
-            string[] every = always.Concat(sometimes).Concat(new[] { "OpenAtLoginSetting", "AutomaticSharedSetting" }).ToArray();
+            string[] every = always.Concat(sometimes).Concat(new[] { "OpenAtLoginSetting", "AutomaticSharedSetting", "NewVersionSetting" }).ToArray();
             Func<string, bool> shown = name => SettingsPage.Offered(form, name) && SettingsPage.Any(form, name).Panel.Visible;
             Func<string, bool> gone = name => !SettingsPage.Offered(form, name) && !SettingsPage.Any(form, name).Panel.Visible;
             Func<string, bool> section = name => view.Controls.Find(name, true).Single().Visible;

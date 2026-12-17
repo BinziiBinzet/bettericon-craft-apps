@@ -800,12 +800,15 @@ namespace BetterIcon.Tray
             // The popup's resize margin and pages share one surface. A contrasting
             // rectangular inner panel otherwise appears to cut through its curves.
             control.BackColor = control is LauncherForm && !palette.HighContrast ? palette.Surface : control is Form ? palette.Background : control is TabPage || control is ListView || control.Name.EndsWith("Section", StringComparison.Ordinal) ? palette.Surface : parent;
-            control.ForeColor = role == "ErrorText" ? palette.Error : role == "SecondaryText" ? palette.Muted : palette.Text;
+            control.ForeColor = role == "ErrorText" ? palette.Error : role == "SecondaryText" ? palette.Muted
+                : role == "AccentTag" ? palette.AccentText : palette.Text;
             LinkLabel link = control as LinkLabel;
             if (link != null) {
                 link.LinkColor = link.VisitedLinkColor = control.ForeColor;
                 link.ActiveLinkColor = palette.Text;
                 link.DisabledLinkColor = palette.HighContrast ? SystemColors.GrayText : palette.Muted;
+                // A filled tag (UpdateTag): its words keep the color that reads on the accent.
+                if (role == "AccentTag") link.ActiveLinkColor = link.DisabledLinkColor = control.ForeColor;
             }
             Button button = control as Button;
             if (button != null) {
@@ -873,7 +876,7 @@ namespace BetterIcon.Tray
             }
             // Windows' scroll bars take the theme's colors from a skin laid over them (ScrollSkin): a list's, a scrolling
             // panel's, a table's (its scroll bar controls) and a list dropdown's.
-            if (control is ListView || (control is Panel && ((Panel)control).AutoScroll)) Skin(hook, control, control.Handle, false);
+            if (control is ListView || control is RichTextBox || (control is Panel && ((Panel)control).AutoScroll)) Skin(hook, control, control.Handle, false);
             else if (control is ScrollBar) Skin(hook, control, control.Handle, true);
             else if (control is ComboBox) {
                 ComboInfo info = new ComboInfo { Size = Marshal.SizeOf(typeof(ComboInfo)) };
@@ -1457,6 +1460,7 @@ namespace BetterIcon.Tray
             if (appIconButton.Image != null) { appIconButton.Image.Dispose(); appIconButton.Image = null; }
             if (appearanceModeButton.Image != null) { appearanceModeButton.Image.Dispose(); appearanceModeButton.Image = null; }
             foreach (Button gear in new[] { launcherSettings, manageSettings }) if (gear.Image != null) { gear.Image.Dispose(); gear.Image = null; }
+            if (hideApp.Image != null) { hideApp.Image.Dispose(); hideApp.Image = null; }
             if (!appIconMenu.IsDisposed) {
                 foreach (ToolStripItem item in appIconMenu.Items) if (item.Image != null) { item.Image.Dispose(); item.Image = null; }
                 appIconMenu.Dispose();

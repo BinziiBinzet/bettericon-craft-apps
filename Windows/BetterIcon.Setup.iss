@@ -20,6 +20,7 @@
   #define OutputName "BetterIcon-TEST-Setup-" + AppVersion
   #define FixtureArgs ' --config "' + TestFixturePath + '"'
   #define RunKey TestRunKey
+  #define PinsDir StringChange(ExtractFilePath(TestFixturePath), "'", "''") + "\fixture taskbar pins"
 #else
   #define InstallerId "BetterIcon.ArtCraft.Windows"
   #define InstallDir "{localappdata}\Programs\BetterIcon"
@@ -29,6 +30,7 @@
   #define OutputName "BetterIcon-Setup-" + AppVersion
   #define FixtureArgs ""
   #define RunKey "Software\Microsoft\Windows\CurrentVersion\Run"
+  #define PinsDir "{userappdata}\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"
 #endif
 ; The app adds this per-user login entry itself at its first start. Setup only keeps it current and removes it.
 #define RunValue "BetterIcon"
@@ -58,7 +60,12 @@ SetupIconFile={#SetupIcon}
 UninstallDisplayIcon={#AppExe}
 UninstallDisplayName={#ProductName}
 LicenseFile={#PayloadRoot}\LICENSE
-WizardStyle=modern
+; Light or dark, as Windows is.
+WizardStyle=modern dynamic
+; The programs Setup starts inherit this protection, and so do the apps started from them: a BetterIcon opened by Setup, and
+; every app launched from it, could not open a folder behind a junction. It protects installers with administrator rights,
+; which this one never has.
+RedirectionGuard=no
 Compression=lzma2/normal
 SolidCompression=yes
 CloseApplications=no
@@ -83,13 +90,56 @@ Source: "{#PayloadRoot}\Windows\BetterIcon-Tray.exe"; DestName: "BetterIcon-Inst
 
 [Icons]
 Name: "{autoprograms}\{#ShortcutName}"; Filename: "{#AppExe}"; Parameters: "--source-folder ""{#PayloadDir}\Windows""{#FixtureSectionArgs}"; WorkingDir: "{#PayloadDir}\Windows"; IconFilename: "{#AppExe}"; Comment: "Launch BetterIcon for ArtCraft"
-Name: "{autodesktop}\{#DesktopShortcutName}"; Filename: "{#AppExe}"; Parameters: "--source-folder ""{#PayloadDir}\Windows""{#FixtureSectionArgs}"; WorkingDir: "{#PayloadDir}\Windows"; IconFilename: "{#AppExe}"; Comment: "Launch BetterIcon for ArtCraft"; Tasks: desktopicon
+Name: "{autodesktop}\{#DesktopShortcutName}"; Filename: "{#AppExe}"; Parameters: "--source-folder ""{#PayloadDir}\Windows""{#FixtureSectionArgs}"; WorkingDir: "{#PayloadDir}\Windows"; IconFilename: "{#AppExe}"; Comment: "Launch BetterIcon for ArtCraft"; Tasks: desktopicon; Check: DesktopShortcutWanted
 
 [Run]
 ; The optional downloads chosen in Setup go to the app, which fetches them in the background (see SetupDownloadArgs).
 Filename: "{#AppExe}"; Parameters: "--source-folder ""{#PayloadDir}\Windows""{#FixtureSectionArgs}{code:SetupDownloadArgs}"; Description: "Open BetterIcon"; Flags: nowait postinstall skipifsilent
 
 [Code]
+const
+  CLSID_ShellLink = '{00021401-0000-0000-C000-000000000046}';
+
+type
+  // As in Inno Setup's CodeAutomation2.iss example, with GetPath.
+  IShellLinkW = interface(IUnknown)
+    '{000214F9-0000-0000-C000-000000000046}'
+    procedure GetPath(pszFile: String; cchMaxPath: Integer; pfd: NativeInt; fFlags: DWORD); safecall;
+    procedure Dummy2;
+    procedure Dummy3;
+    procedure GetDescription(pszName: String; cchMaxName: Integer); safecall;
+    procedure SetDescription(pszName: String); safecall;
+    procedure GetWorkingDirectory(pszDir: String; cchMaxPath: Integer); safecall;
+    procedure SetWorkingDirectory(pszDir: String); safecall;
+    procedure GetArguments(pszArgs: String; cchMaxPath: Integer); safecall;
+    procedure SetArguments(pszArgs: String); safecall;
+    function GetHotkey: Word; safecall;
+    procedure SetHotkey(wHotkey: Word); safecall;
+    function GetShowCmd: Integer; safecall;
+    procedure SetShowCmd(iShowCmd: Integer); safecall;
+    procedure GetIconLocation(pszIconPath: String; cchIconPath: Integer; out piIcon: Integer); safecall;
+    procedure SetIconLocation(pszIconPath: String; iIcon: Integer); safecall;
+    procedure SetRelativePath(pszPathRel: String; dwReserved: DWORD); safecall;
+    procedure Resolve(Wnd: HWND; fFlags: DWORD); safecall;
+    procedure SetPath(pszFile: String); safecall;
+  end;
+  IPersist = interface(IUnknown)
+    '{0000010C-0000-0000-C000-000000000046}'
+    procedure GetClassID(var classID: TGUID); safecall;
+  end;
+  IPersistFile = interface(IPersist)
+    '{0000010B-0000-0000-C000-000000000046}'
+    procedure IsDirty; safecall;
+    procedure Load(pszFileName: String; dwMode: Longint); safecall;
+    procedure Save(pszFileName: String; fRemember: BOOL); safecall;
+    procedure SaveCompleted(pszFileName: String); safecall;
+    function GetCurFile: String; safecall;
+  end;
+
+var
+  // BetterIcon closed for this Setup; the new version is in place; BetterIcon was started again.
+  AppStopped, AppInstalled, AppStarted: Boolean;
+
 function InitializeSetup(): Boolean;
 begin
   Result := IsDotNetInstalled(net48, 0);
@@ -108,9 +158,32 @@ begin
   if Result then Result := ExitCode = 0;
 end;
 
+// A shortcut, read as Windows itself reads it. WScript.Shell, which is simpler to use, cannot read one in a folder whose name has
+// letters outside this computer's code page, such as that of an account named in another script. An error is an exception.
+function OpenShortcut(const Path: String): IShellLinkW;
+begin
+  Result := IShellLinkW(CreateComObject(StringToGuid(CLSID_ShellLink)));
+  IPersistFile(Result).Load(Path, 0);
+end;
+// A buffer for the functions above, and the text they leave in it.
+function Buffer(): String;
+begin
+  Result := StringOfChar(#0, 4096);
+end;
+function Filled(const Value: String): String;
+begin
+  Result := Copy(Value, 1, Pos(#0, Value + #0) - 1);
+end;
+function ShortcutTarget(const Link: IShellLinkW): String;
+begin
+  Result := Buffer();
+  Link.GetPath(Result, 4096, 0, 4); // The path as it was saved.
+  Result := Filled(Result);
+end;
+
 function CanReplaceShortcut(const Path: String): Boolean;
 var
-  Shell, Link: Variant;
+  Link: IShellLinkW;
   Description, Target, Arguments, SourceArgument: String;
 begin
   Result := False;
@@ -121,11 +194,10 @@ begin
   end;
   try
     // Loading an existing link does not modify it. Never call Save here.
-    Shell := CreateOleObject('WScript.Shell');
-    Link := Shell.CreateShortcut(Path);
-    Description := Link.Description;
-    Target := Link.TargetPath;
-    Arguments := Link.Arguments;
+    Link := OpenShortcut(Path);
+    Description := Buffer(); Link.GetDescription(Description, 4096); Description := Filled(Description);
+    Target := ShortcutTarget(Link);
+    Arguments := Buffer(); Link.GetArguments(Arguments, 4096); Arguments := Filled(Arguments);
     SourceArgument := '--source-folder "';
     Result := (Description = 'Launch BetterIcon for ArtCraft') and
       (CompareText(ExtractFileName(Target), 'BetterIcon-Tray.exe') = 0) and
@@ -136,7 +208,8 @@ begin
   end;
 end;
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+// Closes BetterIcon for the new version. Returns what is in the way instead, if anything.
+function MakeWay(): String;
 var
   Shortcut: String;
 begin
@@ -158,7 +231,58 @@ begin
   ExtractTemporaryFile('BetterIcon-InstallerHelper.exe');
   if not StopBetterIcon(ExpandConstant('{tmp}\BetterIcon-InstallerHelper.exe')) then
     Result := 'BetterIcon is still running. Finish any icon operation, close its dialogs, ' +
-      'and choose Exit BetterIcon from its tray menu. Then try Setup again.';
+      'and choose Exit BetterIcon from its tray menu. Then try Setup again.'
+  else
+    AppStopped := True;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := MakeWay();
+  // BetterIcon shows this line's text when an update that it started is refused (SetupRefusal in BetterIcon.Updates.UI.cs).
+  if Result <> '' then Log('Update refused: ' + Result);
+end;
+
+// ---- An update from within BetterIcon -------------------------------------------------------------------------------
+// Update now in BetterIcon starts the next version's Setup silently with /RELAUNCH="<the program that is running>"
+// (RunSetup in BetterIcon.Updates.UI.cs). Setup closes BetterIcon as always, installs, and opens the new version, or the
+// one that was running when the new one could not be installed. A version that is already out sends what it always sent and
+// reads what it always read, so a later Setup must go on answering this parameter, must log a refusal as above, and must keep
+// versions\<version>\Windows\BetterIcon-Tray.exe. See "Updates in place" in WINDOWS.md.
+function RunningProgram(): String;
+begin
+  Result := '';
+  if WizardSilent then Result := ExpandConstant('{param:RELAUNCH|}');
+end;
+
+// Such an update shows no page to choose on, so it does not bring back a desktop shortcut that the user has deleted.
+function DesktopShortcutWanted(): Boolean;
+begin
+  Result := (RunningProgram() = '') or FileExists(ExpandConstant('{autodesktop}\{#DesktopShortcutName}.lnk'));
+end;
+
+// As the Start menu shortcut starts it: with the helper files beside it, and that folder as its current one.
+procedure StartBetterIcon(const Exe: String);
+var
+  Folder: String;
+  Code: Integer;
+begin
+  Folder := ExtractFileDir(Exe);
+  if ExecAsOriginalUser(Exe, '--source-folder "' + Folder + '"{#FixtureCodeArgs}', Folder, SW_SHOWNORMAL, ewNoWait, Code) then
+    Log('Update: started ' + Exe + '.')
+  else
+    Log('Update: could not start ' + Exe + ': ' + SysErrorMessage(Code));
+  AppStarted := True;
+end;
+
+procedure DeinitializeSetup();
+begin
+  if AppStarted or (not AppStopped) or (RunningProgram() = '') then Exit;
+  if AppInstalled then StartBetterIcon(ExpandConstant('{#AppExe}'))
+  else begin
+    Log('Update: the new version was not installed.');
+    if FileExists(RunningProgram()) then StartBetterIcon(RunningProgram());
+  end;
 end;
 
 // An earlier version's folder is hundreds of megabytes when it carried every pack. Nothing reads it once this
@@ -193,6 +317,41 @@ begin
      (Pos('\bettericon-tray.exe', Lowercase(Data)) > 0) then
     RegWriteStringValue(HKCU, '{#RunKey}', '{#RunValue}',
       '"' + ExpandConstant('{#AppExe}') + '" --tray --source-folder "' + ExpandConstant('{#PayloadDir}\Windows') + '"{#FixtureCodeArgs}');
+end;
+
+// A BetterIcon that the user pinned to the taskbar is a copy of its Start menu shortcut, so it names the program of one version
+// as well. Only pins of this installation are pointed at the new version, and an icon that the user gave one stays.
+procedure UpdateTaskbarPins();
+var
+  Link: IShellLinkW;
+  Find: TFindRec;
+  Folder, Versions, Target, Icon: String;
+  IconIndex: Integer;
+begin
+  Folder := ExpandConstant('{#PinsDir}');
+  Versions := Lowercase(ExpandConstant('{app}') + '\versions\');
+  if not FindFirst(Folder + '\*.lnk', Find) then Exit;
+  try
+    repeat
+      try
+        Link := OpenShortcut(Folder + '\' + Find.Name);
+        Target := Lowercase(ShortcutTarget(Link));
+        if (Pos(Versions, Target) = 1) and (ExtractFileName(Target) = 'bettericon-tray.exe') then begin
+          Link.SetPath(ExpandConstant('{#AppExe}'));
+          Link.SetArguments('--source-folder "' + ExpandConstant('{#PayloadDir}\Windows') + '"{#FixtureCodeArgs}');
+          Link.SetWorkingDirectory(ExpandConstant('{#PayloadDir}\Windows'));
+          Icon := Buffer(); Link.GetIconLocation(Icon, 4096, IconIndex); Icon := Lowercase(Filled(Icon));
+          if (Icon = '') or (Pos(Versions, Icon) = 1) then Link.SetIconLocation(ExpandConstant('{#AppExe}'), 0);
+          IPersistFile(Link).Save(Folder + '\' + Find.Name, True);
+          Log('Taskbar pin ' + Find.Name + ' now opens this version.');
+        end;
+      except
+        Log('Taskbar pin ' + Find.Name + ' was left as it is: ' + GetExceptionMessage);
+      end;
+    until not FindNext(Find);
+  finally
+    FindClose(Find);
+  end;
 end;
 
 // ---- Optional downloads ---------------------------------------------------------------------------------------------
@@ -355,11 +514,16 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then begin
+    AppInstalled := True;
     UpdateLoginEntry();
+    UpdateTaskbarPins();
     RemoveSupersededVersions();
     CheckOptionalDownloads();
   end;
-  if CurStep = ssDone then HandOverDownloads();
+  if CurStep = ssDone then begin
+    HandOverDownloads();
+    if RunningProgram() <> '' then StartBetterIcon(ExpandConstant('{#AppExe}'));
+  end;
 end;
 
 // Uninstall removes the login entry when it starts this installation. Windows' own Startup apps state is left alone.

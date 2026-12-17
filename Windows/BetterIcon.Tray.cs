@@ -301,6 +301,9 @@ namespace BetterIcon.Tray
         public int? LoadingIndicatorDelay { get; set; }
         public string InstallerBusyFile { get; set; }
         public string InstallerLogFile { get; set; }
+        // A web address on this computer that answers as the project's release pages on GitHub do. Without it a fixture
+        // never looks for a new BetterIcon.
+        public string UpdateFeed { get; set; }
         // Fixture mode never starts an elevated helper: "Cancel" (the default) or "Allow" stands in for Windows' answer.
         public string ElevationProbe { get; set; }
         public bool? SilentElevation { get; set; }
@@ -338,6 +341,10 @@ namespace BetterIcon.Tray
         public bool? OpenAtLogin { get; set; }
         // Null means on where Windows elevates without asking.
         public bool? AutoReapplyShared { get; set; }
+        // Whether BetterIcon looks for new versions of itself, and the one the user skipped: it is not offered beside the
+        // version again, and neither is an earlier one.
+        public bool CheckForUpdates { get; set; }
+        public string SkippedUpdate { get; set; }
         string appearanceMode = "System", appIconStyle = "sage", appIconVariant = "Auto";
         public string AppearanceMode { get { return appearanceMode; } set { appearanceMode = value == "Dark" || value == "Light" ? value : "System"; } }
         public string AppIconStyle { get { return appIconStyle; } set { appIconStyle = AppBranding.Styles.Contains(value) ? value : "sage"; } }
@@ -345,7 +352,7 @@ namespace BetterIcon.Tray
         public int IconSize { get { return iconSize; } set { iconSize = Math.Max(MinimumIconSize, Math.Min(MaximumIconSize, value)); } }
         public Preferences()
         {
-            Hotkey = new HotkeySettings(); DefaultShortcuts = new string[0]; ShowAppNames = true; ShowDevTag = true; ShowDeveloperBuilds = true;
+            Hotkey = new HotkeySettings(); DefaultShortcuts = new string[0]; ShowAppNames = true; ShowDevTag = true; ShowDeveloperBuilds = true; CheckForUpdates = true;
             HiddenApps = new string[0]; AppOrder = new string[0];
         }
     }
@@ -539,7 +546,7 @@ namespace BetterIcon.Tray
     sealed class LauncherGridView : IconGridView
     {
         readonly IList<Bitmap> artwork;
-        readonly ImageAttributes lighter = new ImageAttributes(), darker = new ImageAttributes();
+        readonly ImageAttributes lighter = new ImageAttributes(), darker = new ImageAttributes(), faded = new ImageAttributes();
         ListViewItem hovered, pressed;
         bool showDevTag = true;
         // ---- Arranging: an app dragged with the left button goes where the mark shows when it is let go. ----
@@ -598,7 +605,71 @@ namespace BetterIcon.Tray
         }
         protected override void OnMouseCaptureChanged(EventArgs e) { base.OnMouseCaptureChanged(e); if (dragged != null && !Capture) EndDrag(); }
         // Letting go of a dragged app is not a click on the app under the pointer.
-        protected override void OnItemActivate(EventArgs e) { if (dragged == null && unchecked(Environment.TickCount - droppedAt) > 250) base.OnItemActivate(e); }
+        protected override void OnItemActivate(EventArgs e)
+        {
+            bool meant = !strayPress; strayPress = false;
+            if (dragged == null && Since(droppedAt) > 250 && meant) base.OnItemActivate(e);
+        }
+        // Milliseconds since then. The clock they are read from is negative for 25 days at a time, so the difference is taken
+        // without a sign.
+        static uint Since(int then) { return unchecked((uint)(Environment.TickCount - then)); }
+        // The apps may have moved under the pointer. The second click of a double-click on what moved them is not meant for the
+        // app that is there now. That is decided as the button goes down: Windows opens the app of a click only after the time
+        // for a second one has passed.
+        int settledAt; Point settledOn = new Point(Int32.MinValue, Int32.MinValue); bool strayPress;
+        public void Settle() { settledAt = Environment.TickCount; settledOn = Cursor.Position; }
+        bool JustSettled
+        {
+            get {
+                Size near = SystemInformation.DoubleClickSize; Point now = Cursor.Position;
+                // The press may have waited until the apps had moved. Its own time counts.
+                int since = unchecked(GetMessageTime() - settledAt);
+                return since > -5000 && since < SystemInformation.DoubleClickTime && Math.Abs((long)now.X - settledOn.X) <= near.Width && Math.Abs((long)now.Y - settledOn.Y) <= near.Height;
+            }
+        }
+        [DllImport("user32.dll")] static extern int GetMessageTime();
+        // How far the grid is scrolled down, in pixels. It goes no further than its last row.
+        public int ScrollTop
+        {
+            get { return IsHandleCreated ? GetScrollPos(Handle, 1) : 0; }
+            set {
+                if (!IsHandleCreated) return;
+                ScrollRange range = new ScrollRange { Size = Marshal.SizeOf(typeof(ScrollRange)), Mask = 3 }; // SIF_RANGE | SIF_PAGE
+                int last = GetScrollInfo(Handle, 1, ref range) ? Math.Max(0, range.Max - (int)range.Page + 1) : 0, by = Math.Max(0, Math.Min(value, last)) - GetScrollPos(Handle, 1);
+                if (by != 0) SendMessage(Handle, 0x1014, IntPtr.Zero, new IntPtr(by)); // LVM_SCROLL
+            }
+        }
+        [StructLayout(LayoutKind.Sequential)] struct ScrollRange { public int Size, Mask, Min, Max; public uint Page; public int Position, Track; }
+        [DllImport("user32.dll")] static extern bool GetScrollInfo(IntPtr window, int bar, ref ScrollRange range);
+        [DllImport("user32.dll")] static extern int GetScrollPos(IntPtr window, int bar);
+        [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, ref ItemText item);
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct ItemText { public int Mask, Item, SubItem, State, StateMask; public string Text; public int Length, Image; public IntPtr Data; public int Indent, Group, Columns; public IntPtr ColumnList, Formats; public int GroupIndex; }
+        // Assistive technology reads an app's name from Windows' own list, while the grid draws it from the tile. There a hidden
+        // app says that it is hidden.
+        public void NameHiddenTiles()
+        {
+            if (!IsHandleCreated) return;
+            for (int index = 0; index < Items.Count; index++) {
+                LauncherTile tile = Items[index] as LauncherTile;
+                if (tile == null || !tile.Hidden) continue;
+                ItemText name = new ItemText { Text = tile.Text + LauncherForm.LauncherTexts.HiddenName };
+                SendMessage(Handle, 0x1074, new IntPtr(index), ref name); // LVM_SETITEMTEXTW
+            }
+        }
+        protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); NameHiddenTiles(); }
+        // A hidden app's name: fainter than the others, and still readable.
+        public Color FadedText
+        {
+            get {
+                if (SystemInformation.HighContrast) return SystemColors.GrayText;
+                for (double part = 0.50; part < 1; part += 0.05) {
+                    Color color = AppAppearance.Mix(BackColor, ForeColor, part);
+                    if (AppAppearance.Contrast(color, BackColor) >= 4.5) return color;
+                }
+                return ForeColor;
+            }
+        }
         Color devTagFill = Color.FromArgb(41, 100, 208), devTagText = Color.White;
         // Whether developer builds carry the "dev" pill, and the pill's colors. Its ring takes the list's background.
         public bool ShowDevTag { get { return showDevTag; } set { if (showDevTag == value) return; showDevTag = value; Invalidate(); } }
@@ -631,10 +702,17 @@ namespace BetterIcon.Tray
             // A pressed icon keeps its alpha and loses some brightness.
             const float dim = 0.82F;
             darker.SetColorMatrix(new ColorMatrix { Matrix00 = dim, Matrix11 = dim, Matrix22 = dim });
+            // A hidden app's icon: in gray, and mostly the background's color. Gray alone would leave a black and white icon as
+            // it is. Its light and its dark parts both move toward the background.
+            const float red = 0.299F, green = 0.587F, blue = 0.114F, kept = 0.32F;
+            faded.SetColorMatrix(new ColorMatrix {
+                Matrix00 = red, Matrix01 = red, Matrix02 = red, Matrix10 = green, Matrix11 = green, Matrix12 = green,
+                Matrix20 = blue, Matrix21 = blue, Matrix22 = blue, Matrix33 = kept
+            });
         }
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { lighter.Dispose(); darker.Dispose(); }
+            if (disposing) { lighter.Dispose(); darker.Dispose(); faded.Dispose(); }
             base.Dispose(disposing);
         }
         // While the left button is down on an app, its artwork is a little smaller and darker.
@@ -693,6 +771,7 @@ namespace BetterIcon.Tray
             // The native list handles a left press in its own loop. It returns once the button
             // is up or the press became a drag, so the press is over either way.
             if (message.Msg == 0x0201 || message.Msg == 0x0203) {
+                strayPress = JustSettled;
                 try { base.WndProc(ref message); }
                 finally { SetPressed(null); }
                 return;
@@ -735,7 +814,9 @@ namespace BetterIcon.Tray
             // changing icon size showed every icon twice until the next paint. Items are drawn in a paint only, and one
             // asked for outside a paint waits for the paint that follows.
             if (!painting) { Invalidate(e.Bounds); return; }
-            bool down = !InputBlocked && (pressed == e.Item || dragged == e.Item);
+            LauncherTile tile = e.Item as LauncherTile;
+            bool hidden = tile != null && tile.Hidden;
+            bool down = !hidden && !InputBlocked && (pressed == e.Item || dragged == e.Item);
             bool active = !down && !InputBlocked && (hovered == null ? e.Item.Selected : hovered == e.Item);
             int index = e.Item.ImageIndex;
             if (index >= 0 && index < artwork.Count) {
@@ -744,14 +825,23 @@ namespace BetterIcon.Tray
                 int inset = down ? Math.Max(1, (int)Math.Round(IconSize * 0.04)) : 0;
                 Rectangle destination = IconArea(e.ItemIndex, inset);
                 e.Graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                e.Graphics.DrawImage(image, destination, 0, 0, image.Width, image.Height, GraphicsUnit.Pixel, down ? darker : active ? lighter : null);
+                e.Graphics.DrawImage(image, destination, 0, 0, image.Width, image.Height, GraphicsUnit.Pixel, hidden ? faded : down ? darker : active ? lighter : null);
                 // A developer build's pill stays on its icon's corner, also while the icon is pressed.
                 AppEntry entry = e.Item.Tag as AppEntry;
-                if (showDevTag && entry != null && entry.DeveloperBuild) DevTag.Draw(e.Graphics, destination, IconSize, devTagFill, devTagText, BackColor);
+                if (showDevTag && entry != null && entry.DeveloperBuild)
+                    DevTag.Draw(e.Graphics, destination, IconSize, hidden ? AppAppearance.Mix(BackColor, devTagFill, 0.4) : devTagFill, hidden ? FadedText : devTagText, BackColor);
+                // Hidden, an app stays as faint under the pointer and in focus. A frame marks it there.
+                if (hidden && active) {
+                    Rectangle frame = Rectangle.Intersect(Rectangle.Inflate(destination, 5, 5), e.Bounds);
+                    SmoothingMode before = e.Graphics.SmoothingMode;
+                    e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                    using (GraphicsPath shape = ScrollSkin.Rounded(new RectangleF(frame.Left + 0.5F, frame.Top + 0.5F, frame.Width - 1.5F, frame.Height - 1.5F), 6F)) using (Pen pen = new Pen(FadedText)) e.Graphics.DrawPath(pen, shape);
+                    e.Graphics.SmoothingMode = before;
+                }
             }
             if (ShowAppNames) {
                 Rectangle label = GetItemRect(e.ItemIndex, ItemBoundsPortion.Label);
-                TextRenderer.DrawText(e.Graphics, e.Item.Text, Font, label, ForeColor,
+                TextRenderer.DrawText(e.Graphics, e.Item.Text, Font, label, hidden ? FadedText : ForeColor,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis |
                     TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.PreserveGraphicsClipping);
             }
@@ -762,6 +852,8 @@ namespace BetterIcon.Tray
     {
         [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int command);
         [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
+        [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+        [DllImport("user32.dll")] static extern IntPtr GetLastActivePopup(IntPtr window);
         readonly WorkerClient worker;
         readonly NotifyIcon tray;
         readonly ContextMenuStrip trayMenu = new ContextMenuStrip();
@@ -774,7 +866,8 @@ namespace BetterIcon.Tray
         readonly PackPicker themes = new PackPicker(), fileThemes = new PackPicker();
         readonly PackPreviewStore previewStore;
         readonly LauncherGridView apps;
-        readonly List<ListViewItem> appTiles = new List<ListViewItem>();
+        // Every app the Launcher can show, in its order, the hidden ones too.
+        readonly List<LauncherTile> appTiles = new List<LauncherTile>();
         readonly List<Bitmap> appArtwork = new List<Bitmap>();
         // Stamp names the file with its size and modification time (ThumbnailCache.Stamp), or is null when it can't be read.
         sealed class ArtworkSource { public string Path, Stamp; public int Index, MaximumSize; }
@@ -808,7 +901,7 @@ namespace BetterIcon.Tray
         DateTime nextPackCheck;
         PackUpdateCheck packUpdateCheck;
         static readonly Size DefaultWindowSize = new Size(900, 818);
-        // The Launcher at its smallest: the shortcut wraps to three lines beside the gear, and a row of small icons still shows.
+        // The Launcher at its smallest: the shortcut takes two lines beside the eye and the gear, and a row of small icons shows whole.
         static readonly Size LauncherMinimum = new Size(300, 260), ManageMinimum = new Size(790, 570);
         Size displayedPageSize;
         bool openingPopup;
@@ -872,7 +965,7 @@ namespace BetterIcon.Tray
             dismissTimer.Tick += delegate {
                 if (ContainsFocus) { dismissTimer.Stop(); return; }
                 if (fixture != null && fixture.KeepOpenForAutomation) { dismissTimer.Stop(); return; }
-                if (Control.MouseButtons != MouseButtons.None || trayMenu.Visible || iconMenu.Visible || importPackMenu.Visible || managePackMenu.Visible || manageFilePackMenu.Visible || busy || !Enabled || PackListOpen || AppearanceMenuOpen) return;
+                if (Control.MouseButtons != MouseButtons.None || trayMenu.Visible || iconMenu.Visible || importPackMenu.Visible || managePackMenu.Visible || manageFilePackMenu.Visible || busy || DialogOpen || PackListOpen || AppearanceMenuOpen) return;
                 dismissTimer.Stop(); Hide();
             };
             // Any balloon of BetterIcon's opens Manage Icons, where its message is on the status line.
@@ -920,7 +1013,9 @@ namespace BetterIcon.Tray
                 // opens first and they are read before it can be used. Either way, what follows starts once they have
                 // been read.
                 bool kept = ShowSavedCatalog();
-                if (!startInTray) ShowManager();
+                // After an update the window opens where the version is.
+                updateHandover = UpdateHandover.Take(stateDirectory);
+                if (!startInTray) { ShowManager(); if (updateHandover != null) pages.SelectedTab = settingsPage; }
                 if (kept) { catalogConfirmation = ConfirmCatalog(); await catalogConfirmation; }
                 else await RefreshCatalog();
                 await RestoreChosenPacks();
@@ -930,6 +1025,8 @@ namespace BetterIcon.Tray
                 StartUpdateWatch();
                 // Later, in the background: copies of downloaded packs that an earlier update left on disk are removed.
                 StartPackSweep();
+                TellUpdateResult();
+                StartUpdateChecks();
                 if (!automaticPackChecks || IsDisposed || Disposing) return;
                 packCheckTimer.Tick += async delegate {
                     if (DateTime.UtcNow >= nextPackCheck) await CheckForPackUpdates();
@@ -943,7 +1040,7 @@ namespace BetterIcon.Tray
         {
             if (disposing && runningTaskbarIcons != null) runningTaskbarIcons.Dispose();
             if (disposing && manageWheel != null) { Application.RemoveMessageFilter(manageWheel); manageWheel = null; }
-            if (disposing) { packCheckTimer.Dispose(); catalogSaveTimer.Dispose(); if (packSweepTimer != null) packSweepTimer.Dispose(); loadingDelay.Dispose(); StopUpdateWatch(); DisposeRoundedWindow(); if (hotkey != null) hotkey.Dispose(); DisposeAppearance(); ClearAppArtwork(); ClearPackArtwork(); ClearFileArtwork(); thumbnails.Clear(); }
+            if (disposing) { packCheckTimer.Dispose(); StopUpdateChecks(); catalogSaveTimer.Dispose(); if (packSweepTimer != null) packSweepTimer.Dispose(); loadingDelay.Dispose(); StopUpdateWatch(); DisposeRoundedWindow(); if (hotkey != null) hotkey.Dispose(); DisposeAppearance(); ClearAppArtwork(); ClearPackArtwork(); ClearFileArtwork(); thumbnails.Clear(); }
             base.Dispose(disposing);
         }
 
@@ -984,22 +1081,25 @@ namespace BetterIcon.Tray
             manageWheel = new ManageWheelFilter(this); Application.AddMessageFilter(manageWheel);
             filterHint.Dock = DockStyle.Top; filterHint.Height = 42; filterHint.Text = "Finding installed apps...";
             filterHint.TextAlign = ContentAlignment.MiddleLeft;
+            filterHint.SizeChanged += delegate { FitFilterHint(); };
             ConfigureFooterLink(launcherShortcut, "Change the keyboard shortcut that opens the launcher.");
             launcherShortcut.Margin = Padding.Empty;
             launcherShortcut.LinkClicked += delegate { ChangeHotkey(); };
-            // Its shortcut on the left and the Settings gear on the right, placed by PlaceLauncherFooter.
+            // Its shortcut on the left, and the eye and the Settings gear on the right, placed by PlaceLauncherFooter.
             launcherFooter.Name = "LauncherFooter"; launcherFooter.Dock = DockStyle.Bottom; launcherFooter.Margin = Padding.Empty; launcherFooter.Height = 29;
-            launcherFooter.Controls.Add(launcherShortcut); launcherFooter.Controls.Add(launcherSettings); launcherSettings.BringToFront();
+            launcherFooter.Controls.Add(launcherShortcut); launcherFooter.Controls.Add(launcherEye); launcherFooter.Controls.Add(launcherSettings);
+            launcherShortcut.TabIndex = 0; launcherEye.TabIndex = 1; launcherSettings.TabIndex = 2; launcherEye.BringToFront(); launcherSettings.BringToFront();
             launcherFooter.Layout += delegate { PlaceLauncherFooter(); };
             launcherPage.Controls.Add(apps); launcherPage.Controls.Add(filterHint); launcherPage.Controls.Add(launcherFooter);
             BuildSettingsPage(testing);
             BuildSettingsLinks();
+            BuildEye();
             ExplainControls();
             BuildLoadingIndicator();
             iconMenu.ShowItemToolTips = true; iconMenu.Items.Add(chooseAppIcon); iconMenu.Items.Add(restoreIconDefault);
             iconMenu.Items.Add(hideAppLine); iconMenu.Items.Add(hideApp);
             hideApp.ToolTipText = LauncherTexts.HideTip;
-            hideApp.Click += delegate { AppEntry target = iconMenuTarget; if (!busy && target != null) HideApp(target); };
+            hideApp.Click += delegate { HideOrShowTarget(); };
             apps.Reordered += ReorderApps;
             chooseAppIcon.Click += async delegate { AppEntry target = iconMenuTarget; if (!busy && target != null) await ChooseAppIcon(target); };
             restoreIconDefault.Click += async delegate {
@@ -1025,6 +1125,8 @@ namespace BetterIcon.Tray
         // Null is the first row, the original file icons.
         ThemeEntry SelectedFileTheme { get { return fileThemes.SelectedItem as ThemeEntry; } }
         bool PackListOpen { get { return themes.DroppedDown || fileThemes.DroppedDown; } }
+        // A dialog lies over the window. It is disabled in Windows then, while WinForms' own Enabled still says true.
+        bool DialogOpen { get { return !Enabled || (IsHandleCreated && !IsWindowEnabled(Handle)); } }
         static bool IsAdministrator() { return new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator); }
         void SetBusy(bool value, string message)
         {
@@ -1036,7 +1138,8 @@ namespace BetterIcon.Tray
             iconSizeSlider.Enabled = iconSizeValue.Enabled = resetIconSize.Enabled = !value;
             showAppNames.Enabled = !value;
             launcherShortcut.Enabled = !value && hotkey != null;
-            launcherSettings.Enabled = manageSettings.Enabled = !value;
+            launcherSettings.Enabled = manageSettings.Enabled = updateNote.Enabled = settingsUpdateNote.Enabled = !value;
+            UpdateEye();
             // Shortcuts that changed during this operation are looked at now, except those BetterIcon wrote itself.
             if (!value) { ownWritesUntil = DateTime.UtcNow.AddSeconds(10); FlushShortcutEvents(); }
             SetAppearanceBusy(value);
@@ -1056,7 +1159,7 @@ namespace BetterIcon.Tray
         {
             TraceFixture("Tray click");
             dismissTimer.Stop(); trayAnchor = anchor;
-            if (!Enabled) { ActivateDialog(); return; }
+            if (DialogOpen) { ActivateDialog(); return; }
             if (Visible && WindowState != FormWindowState.Minimized) { Hide(); return; }
             ShowPopup(anchor, false, preferLargerPage: true);
         }
@@ -1143,13 +1246,19 @@ namespace BetterIcon.Tray
             }
             RestorePageAtDivider();
         }
-        void ActivateDialog() { foreach (Form dialog in OwnedForms) if (dialog.Visible) { dialog.Activate(); break; } }
+        void ActivateDialog()
+        {
+            foreach (Form dialog in OwnedForms) if (dialog.Visible) { dialog.Activate(); return; }
+            // Windows' own dialogs, such as the one that picks a file, are not among them.
+            if (IsHandleCreated) SetForegroundWindow(GetLastActivePopup(Handle));
+        }
         // page: the tab to open on. Without one the Launcher opens, or with preferLargerPage whichever tab is larger.
         void ShowPopup(Point anchor, bool centered, bool preferLargerPage = false, TabPage page = null)
         {
-            if (!Enabled) { ActivateDialog(); return; }
+            if (DialogOpen) { ActivateDialog(); return; }
             CloseAppSettings(false);
-            if (!Visible) { ShowCurrentDeveloperBuilds(); SetFilter(""); }
+            // Each time it opens, the Launcher shows the apps that are not hidden, whatever was looked at last.
+            if (!Visible) { ShowCurrentDeveloperBuilds(); revealHidden = false; UpdateEye(); SetFilter(""); }
             dismissTimer.Stop();
             Rectangle work = Screen.FromPoint(anchor).WorkingArea;
             Size launcher = PreferredPageSize(true), manage = PreferredPageSize(false);
@@ -1174,7 +1283,9 @@ namespace BetterIcon.Tray
         {
             // Setup must not interrupt an icon operation or discard an editor.
             // Common file dialogs disable their owner without joining OwnedForms.
-            // Refuse this request silently; the caller has its own bounded wait.
+            // Refuse this request silently; the caller has its own bounded wait. A Setup that BetterIcon itself started for an
+            // update is waited for: everything else has ended by then.
+            if (CloseForUpdate()) return;
             if (busy || !Enabled || (IsHandleCreated && !IsWindowEnabled(Handle)) || OwnedForms.Any(form => form.Visible && form.Modal)) return;
             ExitLauncher();
         }
@@ -1182,8 +1293,9 @@ namespace BetterIcon.Tray
         {
             bool registered = hotkey != null && hotkey.IsRegistered;
             string shortcut = preferences.Hotkey.Enabled ? preferences.Hotkey.ToString() : "Disabled";
-            if (preferences.Hotkey.Enabled && !registered) shortcut += " (unavailable)";
-            launcherShortcut.Text = "Launcher shortcut \u00b7 " + shortcut;
+            shortcutForms = ShortcutTexts(shortcut, !preferences.Hotkey.Enabled || registered);
+            launcherShortcut.Text = launcherShortcut.AccessibleName = shortcutForms[0];
+            PlaceLauncherFooter();
             string hint = !preferences.Hotkey.Enabled ? "Global hotkey disabled." : registered ? preferences.Hotkey + " opens at your cursor." : "Hotkey unavailable. Choose another combination.";
             subtitle.Text = (fixtureLog == null ? "" : "Test shortcuts only. ") + hint;
             BuildTrayMenu();
@@ -1191,7 +1303,7 @@ namespace BetterIcon.Tray
         void ShowSettings()
         {
             if (busy || hotkey == null) return;
-            if (!Enabled) { ActivateDialog(); return; }
+            if (DialogOpen) { ActivateDialog(); return; }
             if (!Visible) ShowManager();
             CloseAppSettings(false);
             pages.SelectedTab = settingsPage;
@@ -1532,7 +1644,7 @@ namespace BetterIcon.Tray
             renderingArtwork = true;
             try { RenderApps(); RenderPack(); RenderFilePack(); }
             finally { renderingArtwork = false; }
-            UpdateIconSizeLimit(); ResizeAppIcons(); ResizePackIcons(); ResizeFileIcons();
+            UpdateIconSizeLimit(); ResizeAppIcons(); ReturnToPlace(); ResizePackIcons(); ResizeFileIcons();
             renderedThemeId = SelectedTheme == null ? null : SelectedTheme.Id;
             renderedFileThemeId = SelectedFileTheme == null ? null : SelectedFileTheme.Id;
         }
@@ -1598,20 +1710,19 @@ namespace BetterIcon.Tray
             ReadDeveloperBuilds();
             RenderApps(); BuildTrayMenu();
         }
-        // What the Launcher and the tray's launch menu show: one entry per shortcut the Launcher picks, and the developer builds.
+        // What the tray's launch menu shows, and the Launcher unless its eye is open: one entry per shortcut the Launcher picks,
+        // and the developer builds, without the apps the user hid.
         AppEntry[] LauncherEntries()
         {
-            AppEntry[] all = AllLauncherEntries();
-            string[] hidden = preferences.HiddenApps ?? new string[0], order = preferences.AppOrder ?? new string[0];
-            if (hidden.Length == 0 && order.Length == 0) return all;
-            HashSet<string> gone = new HashSet<string>(hidden, StringComparer.OrdinalIgnoreCase);
-            Dictionary<string, int> place = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            for (int index = 0; index < order.Length; index++) if (order[index] != null && !place.ContainsKey(order[index])) place[order[index]] = index;
-            // An app the order does not name, such as one installed since, follows those it names, in its usual place among such.
-            int known;
-            return all.Where(entry => !gone.Contains(EntryKey(entry))).Select((entry, index) => new { Entry = entry, Index = index })
-                .OrderBy(item => place.TryGetValue(EntryKey(item.Entry), out known) ? known : Int32.MaxValue).ThenBy(item => item.Index)
-                .Select(item => item.Entry).ToArray();
+            HashSet<string> hidden = HiddenKeys();
+            return OrderedLauncherEntries().Where(entry => !hidden.Contains(EntryKey(entry))).ToArray();
+        }
+        // Every entry in the user's order, the hidden ones too.
+        AppEntry[] OrderedLauncherEntries()
+        {
+            AppEntry[] usual = AllLauncherEntries();
+            PlaceHiddenInOrder(usual);
+            return InOrder(usual, EntryKey).ToArray();
         }
         // Every entry, in the usual order, the hidden ones too.
         AppEntry[] AllLauncherEntries()
@@ -1619,14 +1730,6 @@ namespace BetterIcon.Tray
             AppEntry[] shortcuts = LaunchEntries.Pick(catalog.Apps, LaunchRoots());
             // Hidden in the tray menu, the developer builds stay out, and the shortcuts are all the Launcher shows.
             return preferences.ShowDeveloperBuilds ? DeveloperBuilds.Merge(shortcuts, developerBuilds) : shortcuts;
-        }
-        // ---- Hiding and arranging the Launcher's apps ---------------------------------------------------------------
-        public static class LauncherTexts
-        {
-            public const string Hide = "Hide from Launcher", HideTip = "Take this app off the Launcher and the tray menu's launch list. Settings shows it again.";
-            public const string Hidden = "{0} is hidden from the Launcher. Settings shows it again.", Shown = "{0} is back in the Launcher.";
-            public const string ShownAll = "Every app is back in the Launcher.", Ordered = "The Launcher keeps your order. Settings resets it.", OrderReset = "The Launcher's apps are back in their usual order.";
-            public const string NotSaved = " This could not be saved.";
         }
         // What an app is hidden and ordered by: its name in the Launcher. A developer build is apart from its stable app.
         public static string EntryKey(AppEntry entry) { return (entry.DeveloperBuild ? "dev:" : "") + (entry.Name ?? "").Trim(); }
@@ -1637,42 +1740,6 @@ namespace BetterIcon.Tray
             catch (IOException) { status.Text = result + LauncherTexts.NotSaved; }
             catch (UnauthorizedAccessException) { status.Text = result + LauncherTexts.NotSaved; }
             BuildTrayMenu();
-        }
-        void HideApp(AppEntry entry)
-        {
-            if (busy || entry == null || catalog == null) return;
-            string key = EntryKey(entry);
-            preferences.HiddenApps = (preferences.HiddenApps ?? new string[0]).Concat(new[] { key }).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            // Its tile leaves. The others keep their artwork: nothing is read or drawn again but the grid.
-            appTiles.RemoveAll(item => item.Tag is AppEntry && String.Equals(EntryKey((AppEntry)item.Tag), key, StringComparison.OrdinalIgnoreCase));
-            FilterApps();
-            SaveLauncherChoice(String.Format(LauncherTexts.Hidden, EntryTitle(key)));
-        }
-        // key null shows every hidden app.
-        void ShowHiddenApps(string key)
-        {
-            if (busy) return;
-            string[] hidden = preferences.HiddenApps ?? new string[0];
-            preferences.HiddenApps = key == null ? new string[0] : hidden.Where(name => !String.Equals(name, key, StringComparison.OrdinalIgnoreCase)).ToArray();
-            if (preferences.HiddenApps.Length == hidden.Length) return;
-            RenderApps();
-            SaveLauncherChoice(key == null ? LauncherTexts.ShownAll : String.Format(LauncherTexts.Shown, EntryTitle(key)));
-        }
-        // moved goes in front of the tile that is at index before among those shown, or to the end.
-        void ReorderApps(ListViewItem moved, int before)
-        {
-            if (busy || filterText.Length > 0 || moved == null || !appTiles.Contains(moved)) return;
-            ListViewItem anchor = before >= 0 && before < apps.Items.Count ? apps.Items[before] : null;
-            if (anchor == moved) return;
-            int from = appTiles.IndexOf(moved);
-            appTiles.RemoveAt(from);
-            int to = anchor == null ? appTiles.Count : appTiles.IndexOf(anchor);
-            appTiles.Insert(to, moved);
-            if (to == from) return;
-            preferences.AppOrder = appTiles.Select(item => EntryKey((AppEntry)item.Tag)).ToArray();
-            // The tiles change places with the artwork they have.
-            FilterApps();
-            SaveLauncherChoice(LauncherTexts.Ordered);
         }
         void ResetAppOrder()
         {
@@ -1728,24 +1795,46 @@ namespace BetterIcon.Tray
         void RenderApps()
         {
             if (catalog == null) return;
+            HoldPlace();
             apps.BeginUpdate();
             try {
                 apps.Items.Clear(); appTiles.Clear();
                 ClearAppArtwork();
                 ThemeEntry theme = AppliedTheme();
                 bool defaults = preferences.AppliedTheme == ThemeEntry.DefaultThemeId;
-                AppEntry[] entries = LauncherEntries();
+                AppEntry[] entries = OrderedLauncherEntries();
                 KeyValuePair<string, int>[] artwork = entries.Select(entry => TileArtwork(entry, entries, theme, defaults)).ToArray();
                 DecodeAhead(artwork);
                 for (int i = 0; i < entries.Length; i++) {
                     AppEntry entry = entries[i];
                     AddArtwork(appArtwork, appSources, artwork[i].Key, artwork[i].Value);
-                    string about = entry.DeveloperBuild ? "Developer build " + entry.Version + Environment.NewLine + Tips.DevTile : entry.Shortcut + Environment.NewLine + Tips.AppTile;
-                    appTiles.Add(new ListViewItem(entry.Name, appArtwork.Count-1) { Tag = entry, ToolTipText = entry.Name + Environment.NewLine + about });
+                    appTiles.Add(new LauncherTile(entry, appArtwork.Count-1));
                 }
+                MarkHiddenTiles(); UpdateEye();
                 if (!renderingArtwork) { UpdateIconSizeLimit(); ResizeAppIcons(); }
             }
             finally { apps.EndUpdate(); }
+            if (!renderingArtwork) ReturnToPlace();
+        }
+        // While the tiles are made again: the app that is in focus, and how far the grid is scrolled. Both are there again
+        // afterwards, as far as the apps still are. Without an app in focus none gets it.
+        string heldApp; int heldTop; bool placeHeld;
+        void HoldPlace()
+        {
+            if (placeHeld) return;
+            LauncherTile tile = apps.SelectedItems.Count == 1 ? apps.SelectedItems[0] as LauncherTile : null;
+            placeHeld = true; heldApp = tile == null ? null : tile.Key; heldTop = apps.ScrollTop;
+        }
+        void ReturnToPlace()
+        {
+            if (!placeHeld) return;
+            placeHeld = false;
+            LauncherTile tile = heldApp == null ? null : apps.Items.Cast<LauncherTile>().FirstOrDefault(item => String.Equals(item.Key, heldApp, StringComparison.OrdinalIgnoreCase));
+            if (tile != null) {
+                foreach (ListViewItem other in apps.SelectedItems.Cast<ListViewItem>().ToArray()) other.Selected = false;
+                tile.Selected = tile.Focused = true;
+            }
+            apps.ScrollTop = heldTop;
         }
         // keepArtwork shows the artwork at hand at the new size, while the icon size slider is dragged; larger artwork is
         // read once it is let go.
@@ -1765,30 +1854,48 @@ namespace BetterIcon.Tray
             }
             finally { apps.EndUpdate(); }
         }
-        // Filter existing tiles, so each keystroke does not reload artwork from disk.
-        void FilterApps()
+        // Filter existing tiles, so each keystroke does not reload artwork from disk. keepPlace: not the words changed but the apps
+        // there are to show, so the app in focus and the place the grid is scrolled to stay, as far as they are still there.
+        void FilterApps(bool keepPlace = false)
         {
             apps.ClearHover();
+            ListViewItem inFocus = keepPlace && apps.SelectedItems.Count == 1 ? apps.SelectedItems[0] : null;
+            int scrolled = apps.ScrollTop;
+            if (keepPlace) apps.Settle();
             apps.BeginUpdate();
             try {
                 apps.Items.Clear();
-                foreach (ListViewItem item in appTiles) {
-                    item.Selected = item.Focused = false;
-                    if (item.Text.StartsWith(filterText, StringComparison.OrdinalIgnoreCase)) apps.Items.Add(item);
+                foreach (LauncherTile tile in appTiles) {
+                    tile.Selected = tile.Focused = false;
+                    if ((revealHidden || !tile.Hidden) && tile.Text.StartsWith(filterText, StringComparison.OrdinalIgnoreCase)) apps.Items.Add(tile);
                 }
-                // A fresh popup stays unselected; typing still readies its first match for Enter.
-                if (filterText.Length > 0 && apps.Items.Count > 0) {
-                    apps.Items[0].Selected = apps.Items[0].Focused = true;
-                    if (apps.IsHandleCreated) apps.Items[0].EnsureVisible();
+                apps.NameHiddenTiles();
+                if (inFocus != null && apps.Items.Contains(inFocus)) inFocus.Selected = inFocus.Focused = true;
+                // A fresh popup stays unselected; typing still readies its first match for Enter. A hidden app does not open, so
+                // it is the one only when nothing else matches: its menu can then be opened with the keyboard.
+                else if (filterText.Length > 0 && apps.Items.Count > 0) {
+                    ListViewItem first = apps.Items.Cast<LauncherTile>().FirstOrDefault(tile => !tile.Hidden) ?? apps.Items[0];
+                    first.Selected = first.Focused = true;
+                    if (apps.IsHandleCreated) first.EnsureVisible();
                 }
-                filterHint.Text = catalog == null ? "Finding installed apps..." : filterText.Length == 0 ? ((preferences.HiddenApps ?? new string[0]).Length > 0 && AllLauncherEntries().Length > 0 ? "Every app is hidden. Open Settings to show them again." : "No ArtCraft apps found. Open Settings to look again.") : "No apps match '" + filterText + "'. Backspace edits; Esc clears.";
+                filterHint.Text = catalog == null ? "Finding installed apps..." : filterText.Length > 0 ? "No apps match '" + filterText + "'. Backspace edits; Esc clears."
+                    : appTiles.Count > 0 ? LauncherTexts.AllHidden : "No ArtCraft apps found. Open Settings to look again.";
+                FitFilterHint();
                 filterHint.Visible = apps.Items.Count == 0;
-                apps.CanReorder = filterText.Length == 0;
+                // Not while the words or the eye change which apps are there: the order is of those that are shown otherwise.
+                apps.CanReorder = filterText.Length == 0 && !revealHidden;
                 apps.AccessibleDescription = (filterText.Length == 0 ? "Type an app name to filter. Click or press Enter to open. Escape closes." : "Filter: " + filterText + ". " + apps.Items.Count + " matches. Escape clears.") + " Ctrl+mouse wheel changes icon size.";
             }
             finally { apps.EndUpdate(); }
+            if (keepPlace) apps.ScrollTop = scrolled;
         }
         void SetFilter(string value) { filterText = value; FilterApps(); }
+        // In a narrow window the hint takes as many lines as it needs. A line that does not fit whole would be left out.
+        void FitFilterHint()
+        {
+            int height = Math.Max(42, filterHint.GetPreferredSize(new Size(Math.Max(1, filterHint.Width), 0)).Height);
+            if (filterHint.Height != height) filterHint.Height = height;
+        }
         // Nothing is open that keys or the wheel belong to instead: a pack list, the appearance menu or another menu.
         bool CanChangeIconSize { get { return Enabled && !busy && !PackListOpen && !AppearanceMenuOpen && !trayMenu.Visible && !iconMenu.Visible && !importPackMenu.Visible && !managePackMenu.Visible && !manageFilePackMenu.Visible; } }
         bool CanFilter { get { return CanChangeIconSize && pages.SelectedTab == launcherPage; } }
@@ -1816,10 +1923,14 @@ namespace BetterIcon.Tray
                 apps.Focus(); return true;
             }
             if (key == Keys.Enter && apps.ContainsFocus) { apps.ClearHover(); LaunchSelected(); return true; }
+            // Space reaches the eye as it does every button. A button that stays pressed does not take Enter by itself.
+            if (key == Keys.Enter && launcherEye.Focused) { ToggleHiddenApps(); return true; }
             return false;
         }
         protected override bool ProcessCmdKey(ref Message message, Keys keyData)
         {
+            // A key that is held down repeats. The eye turns once.
+            if (keyData == Keys.Enter && launcherEye.Focused && (message.LParam.ToInt64() & 0x40000000) != 0) return true;
             return HandlePopupKey(keyData) || base.ProcessCmdKey(ref message, keyData);
         }
         protected override void OnKeyDown(KeyEventArgs e)
@@ -1829,13 +1940,20 @@ namespace BetterIcon.Tray
         }
         protected override void OnKeyPress(KeyPressEventArgs e)
         {
-            if (CanFilter && (ModifierKeys & (Keys.Control | Keys.Alt)) == Keys.None && !Char.IsControl(e.KeyChar)) {
+            // Space is for a button that has the focus, not for the filter.
+            bool pressing = e.KeyChar == ' ' && (launcherEye.Focused || launcherSettings.Focused);
+            if (CanFilter && !pressing && (ModifierKeys & (Keys.Control | Keys.Alt)) == Keys.None && !Char.IsControl(e.KeyChar)) {
                 if (filterText.Length < 120 && (filterText.Length > 0 || !Char.IsWhiteSpace(e.KeyChar))) SetFilter(filterText + e.KeyChar);
                 apps.Focus(); e.Handled = true; return;
             }
             base.OnKeyPress(e);
         }
-        void LaunchSelected() { if (apps.SelectedItems.Count == 1) Launch((AppEntry)apps.SelectedItems[0].Tag); }
+        void LaunchSelected()
+        {
+            // A hidden app is selected by a click, for its menu. It opens once it is back in the Launcher.
+            LauncherTile tile = apps.SelectedItems.Count == 1 ? apps.SelectedItems[0] as LauncherTile : null;
+            if (tile != null && !tile.Hidden) Launch(tile.Entry);
+        }
         void ShowIconMenu(IconGridView grid, Point? point)
         {
             iconMenu.Close(); iconMenuTarget = null;
@@ -1861,6 +1979,7 @@ namespace BetterIcon.Tray
             // Hiding is the Launcher's: the pack preview shows a pack's artwork, not the apps to launch.
             hideApp.Visible = hideAppLine.Visible = grid == apps;
             hideApp.Enabled = grid == apps;
+            DescribeHiding(target, grid == apps);
             chooseAppIcon.Enabled = !developer && PackLibrary.Applications.Contains(target.Application);
             chooseAppIcon.ToolTipText = developer ? "A developer build shows the icon of its app." : "Choose an SVG, PNG or ICO for " + target.Application + ". Built-in packs are saved as a personal copy.";
             restoreIconDefault.Enabled = !developer && catalog.Apps.Any(app => app.Application == target.Application && app.CanRestoreDefault);
@@ -1870,7 +1989,7 @@ namespace BetterIcon.Tray
         }
         void Launch(AppEntry entry)
         {
-            if (busy) return;
+            if (busy || IsHiddenApp(entry)) return;
             try {
                 if (entry.DeveloperBuild) {
                     if (!File.Exists(entry.Target)) throw new FileNotFoundException("This developer build is no longer installed. Refresh the installed apps in Settings.");
@@ -1896,7 +2015,7 @@ namespace BetterIcon.Tray
                 if (entry.DeveloperBuild) item.ToolTipText = "Open this developer build, version " + entry.Version + ".";
                 item.Click += delegate { Launch(captured); }; launchMenu.DropDownItems.Add(item);
             }
-            if (launchMenu.DropDownItems.Count == 0) launchMenu.DropDownItems.Add(new ToolStripMenuItem("No app shortcuts found") { Enabled = false });
+            if (launchMenu.DropDownItems.Count == 0) launchMenu.DropDownItems.Add(new ToolStripMenuItem(catalog != null && AllLauncherEntries().Length > 0 ? LauncherTexts.TrayHidden : "No app shortcuts found") { Enabled = false });
             trayMenu.Items.Add(launchMenu);
             ToolStripMenuItem settingsItem = new ToolStripMenuItem("Manage Icons...") { Enabled = !busy }; settingsItem.Click += delegate { ShowSettings(); }; trayMenu.Items.Add(settingsItem);
             // What else the menu held is on the Settings page (BuildAppSettings), which is brought up to date below.
@@ -2165,6 +2284,12 @@ namespace BetterIcon.Tray
 
     static class Program
     {
+        static bool Runs(string name)
+        {
+            Mutex running;
+            if (!Mutex.TryOpenExisting(name, out running)) return false;
+            running.Dispose(); return true;
+        }
         static int StopAndWait(string name)
         {
             Mutex running;
@@ -2237,6 +2362,13 @@ namespace BetterIcon.Tray
                 // Setup's choices wait in the state folder until the running copy has fetched them or the user declines.
                 if (setupDownloads != null) SetupDownloadRequest.Merge(SetupProbe.StateFolder(fixture), setupDownloads);
                 if (stop) { try { using (EventWaitHandle signal = EventWaitHandle.OpenExisting(name + ".Stop")) signal.Set(); } catch (WaitHandleCannotBeOpenedException) { } return 0; }
+                // An update may be replacing this version right now.
+                string replacement = Runs(name) ? null : UpdateHandover.Replacement(SetupProbe.StateFolder(fixture), source);
+                if (replacement != null) {
+                    string folder = Path.GetDirectoryName(replacement), options = (hidden ? "--tray " : "") + "--source-folder " + WorkerClient.Quote(folder) + (configPath == null ? "" : " --config " + WorkerClient.Quote(configPath));
+                    using (Process.Start(new ProcessStartInfo(replacement, options) { UseShellExecute = false, WorkingDirectory = folder })) { }
+                    return 0;
+                }
                 bool first;
                 using (Mutex singleton = new Mutex(true, name, out first)) {
                     if (!first) {
