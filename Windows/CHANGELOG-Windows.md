@@ -1,5 +1,9 @@
 # Windows installer changelog
 
+## 1.37.1 - 2026-12-18
+
+- **Nothing changes in what BetterIcon does.** This version works as 1.37.0 does. What changed is how it is tested on Windows: the window checks run in groups that each stand alone, and a test setup can shorten the waits of the background checks. Outside a test setup the waits are as before.
+
 ## 1.37.0 - 2026-12-17
 
 - **BetterIcon tells you when a new version is out, and updates itself.** **Update available** appears beside the version at the foot of Manage Icons and of Settings. Click it to see what is new since your version, and choose **Update now**, **Later** or **Skip this update**. **Update now** downloads Setup, checks it, closes BetterIcon, installs the new version and opens BetterIcon again. BetterIcon looks for a new version when it starts and every four hours. **Check for BetterIcon updates** in **Settings** turns that off.
