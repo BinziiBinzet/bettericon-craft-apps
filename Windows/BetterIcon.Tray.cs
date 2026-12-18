@@ -1119,10 +1119,11 @@ namespace BetterIcon.Tray
             ConfigureFooterLink(launcherShortcut, LauncherTexts.ShortcutTip);
             launcherShortcut.Margin = Padding.Empty;
             launcherShortcut.LinkClicked += delegate { ChangeHotkey(); };
-            // Its shortcut on the left, and the eye and the Settings gear on the right, placed by PlaceLauncherFooter.
+            // Its shortcut on the left, and the eye, Help and the Settings gear on the right, placed by PlaceLauncherFooter.
             launcherFooter.Name = "LauncherFooter"; launcherFooter.Dock = DockStyle.Bottom; launcherFooter.Margin = Padding.Empty; launcherFooter.Height = 29;
-            launcherFooter.Controls.Add(launcherShortcut); launcherFooter.Controls.Add(launcherEye); launcherFooter.Controls.Add(launcherSettings);
-            launcherShortcut.TabIndex = 0; launcherEye.TabIndex = 1; launcherSettings.TabIndex = 2; launcherEye.BringToFront(); launcherSettings.BringToFront();
+            launcherFooter.Controls.Add(launcherShortcut); launcherFooter.Controls.Add(launcherEye); launcherFooter.Controls.Add(launcherHelp); launcherFooter.Controls.Add(launcherSettings);
+            launcherShortcut.TabIndex = 0; launcherEye.TabIndex = 1; launcherHelp.TabIndex = 2; launcherSettings.TabIndex = 3;
+            launcherEye.BringToFront(); launcherHelp.BringToFront(); launcherSettings.BringToFront();
             launcherFooter.Layout += delegate { PlaceLauncherFooter(); };
             launcherPage.Controls.Add(apps); launcherPage.Controls.Add(filterHint); launcherPage.Controls.Add(launcherFooter);
             BuildSettingsPage(testing);
@@ -2081,7 +2082,7 @@ namespace BetterIcon.Tray
         protected override void OnKeyPress(KeyPressEventArgs e)
         {
             // Space is for a button or link that has the focus, not for the filter.
-            bool pressing = e.KeyChar == ' ' && (launcherEye.Focused || launcherSettings.Focused || launcherShortcut.Focused);
+            bool pressing = e.KeyChar == ' ' && (launcherEye.Focused || launcherHelp.Focused || launcherSettings.Focused || launcherShortcut.Focused);
             if (CanFilter && !pressing && (ModifierKeys & (Keys.Control | Keys.Alt)) == Keys.None && !Char.IsControl(e.KeyChar)) {
                 if (filterText.Length < 120 && (filterText.Length > 0 || !Char.IsWhiteSpace(e.KeyChar))) SetFilter(filterText + e.KeyChar);
                 apps.Focus(); e.Handled = true; return;

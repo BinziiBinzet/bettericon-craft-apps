@@ -1000,6 +1000,8 @@ el("updatePage").onclick = (e) => {
 el("updateNote").onclick = el("settingsUpdateNote").onclick = el("whatsNew").onclick = () => send("openUpdate");
 el("checkUpdates").onchange = () => send("checkUpdates", { value: el("checkUpdates").checked });
 el("checkNow").onclick = () => send("checkNow");
+// Help, beside each gear and at the right of the Settings page's foot: the guide on GitHub.
+el("launcherHelp").onclick = el("manageHelp").onclick = el("settingsHelp").onclick = () => send("openHelp");
 // Match AppKit's whole-point divider using the tab bar's measured width.
 new ResizeObserver(([bar]) => {
   el("launcherTab").style.flexBasis = Math.floor(bar.contentRect.width / 2) + "px";

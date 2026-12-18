@@ -569,6 +569,11 @@ button.link {
   #filter .spare {
     display: none;
   }
+  /* Help steps aside in the narrowest Launcher, so the shortcut keeps room beside the eye and the gear. It is still in Manage
+     Icons and on the Settings page. */
+  #launcherHelp {
+    display: none;
+  }
 }
 @media (max-width: 290px) {
   #offerChoose .spare {
@@ -852,7 +857,8 @@ button.footer-link:hover:enabled {
   outline-offset: 2px;
 }
 #manage footer button,
-#launcherSettings {
+#launcherSettings,
+footer .help {
   flex: none;
   height: 40px;
   width: 40px;
@@ -867,12 +873,18 @@ footer img {
   height: 28px;
 }
 #appearance svg,
-.gear svg {
+.gear svg,
+.help svg {
   width: 26px;
   height: 26px;
   stroke: var(--ink);
   stroke-width: 1.6;
   fill: none;
+}
+/* Help's question mark ends in a dot: a round end of no length. */
+.help .dot {
+  stroke-width: 2.4;
+  stroke-linecap: round;
 }
 /* Where a dragged app would go: a bar between two apps, as tall as an icon. */
 #dropMark {

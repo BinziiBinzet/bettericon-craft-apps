@@ -279,6 +279,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private var displayedSize = NSSize.zero
     private let startHidden: Bool
     private static let projectURL = URL(string: "https://github.com/BinziiBinzet/bettericon-craft-apps")!
+    /// The guide that Help opens, beside each gear and at the right of the Settings page's foot.
+    static let helpURL = URL(string: "https://github.com/BinziiBinzet/bettericon-craft-apps/blob/main/docs/HELP.md")!
     private let openProjectURL: (URL) -> Bool
     private let presentWindow: (NSWindow) -> Void
     private var menuBlocks = [() -> Void]()
@@ -2669,6 +2671,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         case "updatePage": if let releases { _ = openProjectURL(releases.releasesPage) }; return
         case "checkUpdates": if !working && !modal { toggleUpdateChecks(data["value"] as? Bool ?? true) }; return
         case "checkNow": if !working && !modal { checkNow() }; return
+        case "openHelp": _ = openProjectURL(Self.helpURL); return
         default: break
         }
         guard !working, !nativePanel else { return }

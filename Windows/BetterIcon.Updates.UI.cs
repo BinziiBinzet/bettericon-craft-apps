@@ -591,7 +591,7 @@ namespace BetterIcon.Tray
         void OpenPage(string address)
         {
             TraceFixture("Page opened: " + address);
-            if (fixtureSettings != null) return; // A test opens no browser.
+            if (fixtureSettings != null) { pageOpened = address; return; } // A test opens no browser.
             try { using (Process.Start(new ProcessStartInfo(address) { UseShellExecute = true })) { } }
             catch (System.ComponentModel.Win32Exception error) { status.Text = error.Message; }
         }

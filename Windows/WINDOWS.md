@@ -1,10 +1,10 @@
 # BetterIcon-Craft Apps for Windows
 
-BetterIcon **1.37.1** for Windows lets you choose separate icon packs for app shortcuts and for the file types ArtCraft apps open.
+BetterIcon **1.38.0** for Windows lets you choose separate icon packs for app shortcuts and for the file types ArtCraft apps open.
 
 ## Start here
 
-Run the installer (`BetterIcon-1.37.1-Windows.exe`) on Windows 10/11 with .NET Framework 4.8 or later.
+Run the installer (`BetterIcon-1.38.0-Windows.exe`) on Windows 10/11 with .NET Framework 4.8 or later.
 
 The installer carries the list of packs and a small preview of each. Click a pack in the list, or highlight it and press Enter, to download and verify its artwork. From 1.29.0 a download takes one file per icon: its lighter WebP copy where this PC reads WebP through Windows' own decoder, and the PNG otherwise. Both pickers share each download and keep it for future launches. From 1.29.1 an update takes every file the earlier download still holds unchanged from this PC, fetches only the rest, and then removes the earlier download; shortly after each start BetterIcon also removes copies that updates with earlier versions left behind. A copy that is in use stays until the pack's next download or the next start. Earlier releases also came in a Bundled edition with every pack inside. From 1.28.0 there is one installer. After an upgrade from an edition that carried every pack, BetterIcon downloads the packs you had chosen again at the first start, so both pickers open as you left them. Without a connection it keeps your choices and tries again at the next start or pack refresh.
 
@@ -88,7 +88,7 @@ The launcher uses Windows PowerShell 5.1 and .NET Framework 4.8 on Windows 10/11
 
 ### Settings and the tray menu
 
-Click the gear at the bottom right of the Launcher tab or of Manage Icons, or right-click the tray icon and choose **Settings...**. The page takes the place of the two tabs in the same window, at the size of Manage Icons. **Back** or Escape returns to the tab you came from. It holds:
+Click the gear at the bottom right of the Launcher tab or of Manage Icons, or right-click the tray icon and choose **Settings...**. The **?** beside the gear, and at the bottom right of Settings, opens the guide (`docs/HELP.md`) in your browser. The page takes the place of the two tabs in the same window, at the size of Manage Icons. **Back** or Escape returns to the tab you came from. It holds:
 
 - **General:** **Open at login**, the **Launcher shortcut** and **Check for BetterIcon updates**, with **Check now** to look at once and **What's new...** while there is a newer version (see **Updating BetterIcon**).
 - **Launcher:** **App order**, with **Reset** while the apps are in your own order; and **Show developer builds in the Launcher** and **Show dev tag on developer builds**, while a developer build is installed.

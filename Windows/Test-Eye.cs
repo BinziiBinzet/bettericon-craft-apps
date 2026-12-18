@@ -288,10 +288,13 @@ static class LauncherEyeTests
             Func<string> layout = () => {
                 Application.DoEvents();
                 Rectangle inside = foot.ClientRectangle, cell = grid.Items[0].Bounds;
-                bool fits = inside.Contains(eye.Bounds) && inside.Contains(gear.Bounds) && inside.Contains(link.Bounds) && !eye.Bounds.IntersectsWith(gear.Bounds) && !link.Bounds.IntersectsWith(eye.Bounds) && eye.Size == gear.Size && eye.Top == gear.Top &&
-                    gear.Left - eye.Right >= 4 && gear.Left - eye.Right <= 16 && link.GetPreferredSize(link.MaximumSize).Height <= link.Height && cell.Top >= 0 && cell.Bottom <= grid.ClientSize.Height && grid.Items[0].Text == "ArtCraft Launcher" &&
+                // Help stands between the eye and the gear where there is room for it; in the narrowest Launcher it steps aside.
+                Control help = (Control)Field(form, "launcherHelp"); Control right = help.Visible ? help : gear;
+                bool helped = !help.Visible || (inside.Contains(help.Bounds) && help.Size == gear.Size && help.Top == gear.Top && gear.Left - help.Right >= 4 && gear.Left - help.Right <= 16);
+                bool fits = helped && (help.Visible || form.Width < 400) && inside.Contains(eye.Bounds) && inside.Contains(gear.Bounds) && inside.Contains(link.Bounds) && !eye.Bounds.IntersectsWith(gear.Bounds) && !link.Bounds.IntersectsWith(eye.Bounds) && eye.Size == gear.Size && eye.Top == gear.Top &&
+                    right.Left - eye.Right >= 4 && right.Left - eye.Right <= 16 && link.GetPreferredSize(link.MaximumSize).Height <= link.Height && cell.Top >= 0 && cell.Bottom <= grid.ClientSize.Height && grid.Items[0].Text == "ArtCraft Launcher" &&
                     link.Text.Split('\n').All(line => TextRenderer.MeasureText(line.Split(' ').OrderBy(word => word.Length).Last(), link.Font, Size.Empty, TextFormatFlags.NoPrefix).Width <= link.MaximumSize.Width) && link.Height <= 2 * link.Font.Height + 4;
-                return (fits ? "" : "NOT ") + form.Size + ": \"" + link.Text + "\" " + link.Bounds + ", eye " + eye.Bounds + ", gear " + gear.Bounds + " in " + inside.Size + ", first app " + cell + " in " + grid.ClientSize;
+                return (fits ? "" : "NOT ") + form.Size + ": \"" + link.Text + "\" " + link.Bounds + ", eye " + eye.Bounds + (help.Visible ? ", help " + help.Bounds : ", no help") + ", gear " + gear.Bounds + " in " + inside.Size + ", first app " + cell + " in " + grid.ClientSize;
             };
             form.Size = new Size(1000, 640); string usual = layout(); form.Size = new Size(300, 260); string small = layout(); form.Size = new Size(1800, 700); string wide = layout();
             // The usual shortcut, which takes more room than others, and the same where another program has it.

@@ -411,18 +411,20 @@ static class SettingsTests
             bool manageGear = fromManage.Visible && fromManage.Image != null && fromManage.Text == "" && fromManage.AccessibleName == "Settings" && foot == versionLink.Parent &&
                 versionLink.Left <= foot.Padding.Left + 8 && versionLink.Right <= modeButton.Left && modeButton.Right <= iconButton.Left && iconButton.Right <= fromManage.Left &&
                 fromManage.Right == foot.ClientSize.Width - foot.Padding.Right && !String.IsNullOrEmpty(tips.GetToolTip(fromManage));
-            int[] moon = Ink(modeButton), brand = Ink(iconButton), gear = Ink(fromManage);
+            Button manageHelpButton = (Button)Field(form, "manageHelp");
+            int[] moon = Ink(modeButton), brand = Ink(iconButton), helpInk = Ink(manageHelpButton), gear = Ink(fromManage);
             // The same boxes at the same distance, each with its picture in the middle.
-            bool even = modeButton.Size == iconButton.Size && iconButton.Size == fromManage.Size && iconButton.Left - modeButton.Left == fromManage.Left - iconButton.Left &&
-                iconButton.Left > modeButton.Right && new[] { moon, brand, gear }.All(ink => ink[1] > ink[0] && Math.Abs(ink[0] + ink[1] - fromManage.Width) <= 6);
+            bool even = modeButton.Size == iconButton.Size && iconButton.Size == manageHelpButton.Size && manageHelpButton.Size == fromManage.Size &&
+                iconButton.Left - modeButton.Left == manageHelpButton.Left - iconButton.Left && manageHelpButton.Left - iconButton.Left == fromManage.Left - manageHelpButton.Left &&
+                iconButton.Left > modeButton.Right && new[] { moon, brand, helpInk, gear }.All(ink => ink[1] > ink[0] && Math.Abs(ink[0] + ink[1] - fromManage.Width) <= 6);
             pages.SelectedIndex = 0; Size launcher = form.Size;
             // After the shortcut on one line, or at the right of a line of its wrapped text (the compact Launcher's check).
             check(manageGear && fromLauncher.Visible && fromLauncher.Image != null && fromLauncher.AccessibleName == "Settings" && fromLauncher.Parent == shortcutLink.Parent && shortcutLink.Left == 0 &&
                 (fromLauncher.Left >= shortcutLink.Right || shortcutLink.Height > fromLauncher.Height) && fromLauncher.Right == fromLauncher.Parent.ClientSize.Width - 6 &&
                 fromLauncher.Parent.ClientRectangle.Contains(fromLauncher.Bounds) && !String.IsNullOrEmpty(tips.GetToolTip(fromLauncher)),
                 "Both tabs have a Settings gear at the lower right: after the written-out shortcut in the Launcher, and after the version, the appearance button and BetterIcon's icon in Manage Icons");
-            check(even, "In Manage Icons the appearance button, BetterIcon's icon and the gear are the same size and evenly spaced, each with its picture in the middle (" +
-                modeButton.Left + ", " + iconButton.Left + ", " + fromManage.Left + ")");
+            check(even, "In Manage Icons the appearance button, BetterIcon's icon, Help and the gear are the same size and evenly spaced, each with its picture in the middle (" +
+                modeButton.Left + ", " + iconButton.Left + ", " + manageHelpButton.Left + ", " + fromManage.Left + ")");
             int[] launcherGear = Ink(fromLauncher);
             bool oneGear = fromLauncher.Size == fromManage.Size && fromLauncher.Image.Size == fromManage.Image.Size && corner(fromLauncher) == manageCorner &&
                 launcherGear[1] - launcherGear[0] == gear[1] - gear[0];
@@ -493,6 +495,20 @@ static class SettingsTests
             check(plainMenu && sharedMenu, "The tray menu holds Open, Launch, Manage Icons, Settings and Exit, and the shared shortcuts' item only while some wait");
             check(named, "Every switch and button of the page has a tooltip, and its row's name and explanation for assistive technology");
             check(switchDrawn, "A switch is a check box to Windows, with its thumb at the left while off and at the right of a filled track while on");
+            // Help beside each gear and at the right of the page's foot: as large as the gears, drawn as they are, and it opens the guide.
+            Button launcherHelp = (Button)Field(form, "launcherHelp"), manageHelp = (Button)Field(form, "manageHelp"), settingsHelp = (Button)Field(form, "settingsHelp");
+            Button launcherCog = (Button)Field(form, "launcherSettings"), manageCog = (Button)Field(form, "manageSettings"); Control launcherEye = (Control)Field(form, "launcherEye");
+            Call(form, "PlaceLauncherFooter");
+            TableLayoutPanel manageFoot = (TableLayoutPanel)manageCog.Parent, settingsFoot = (TableLayoutPanel)settingsHelp.Parent;
+            bool helpDrawn = new[] { launcherHelp, manageHelp, settingsHelp }.All(help => help.Size == manageCog.Size && help.Image != null && help.Image.Size == manageCog.Image.Size &&
+                help.AccessibleName == LauncherForm.SettingsTexts.Help && !String.IsNullOrEmpty(tips.GetToolTip(help)));
+            bool helpPlaced = launcherHelp.Parent == launcherCog.Parent && launcherHelp.Top == launcherCog.Top && launcherHelp.Right < launcherCog.Left &&
+                launcherCog.Left - launcherHelp.Right == launcherHelp.Left - launcherEye.Right && manageFoot.GetColumn(manageHelp) + 1 == manageFoot.GetColumn(manageCog) &&
+                settingsFoot.Name == "AppSettingsFooter" && settingsFoot.GetColumn(settingsHelp) == settingsFoot.ColumnCount - 1;
+            typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(settingsHelp, new object[] { EventArgs.Empty });
+            bool helpOpens = (string)Field(form, "pageOpened") == LauncherForm.SettingsTexts.HelpPage;
+            check(helpDrawn && helpPlaced && helpOpens, "Help stands beside the gear in the Launcher and in Manage Icons and at the right of the Settings page's foot, as large as the gears, and opens the guide (" +
+                helpDrawn + ", " + helpPlaced + ", " + helpOpens + ", " + launcherEye.Bounds + " " + launcherHelp.Bounds + " " + launcherCog.Bounds + ")");
             Catalog catalog = (Catalog)Field(form, "catalog"); ThemeEntry[] published = (ThemeEntry[])Field(form, "bundledThemes");
             int found = catalog.Apps.Select(app => app.Application).Distinct(StringComparer.OrdinalIgnoreCase).Count();
             string shortcutHint = SettingsPage.Any(form, "LauncherShortcutSetting").Hint.Text;

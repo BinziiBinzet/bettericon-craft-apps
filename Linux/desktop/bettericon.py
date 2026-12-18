@@ -89,6 +89,8 @@ ENTRY_EVENTS = {Gio.FileMonitorEvent.CHANGED, Gio.FileMonitorEvent.CHANGES_DONE_
 ENTRY_FILES = ("mimeinfo.cache", "mimeapps.list", "defaults.list")
 # The status line when there is nothing to report.
 IDLE = "Changes are reviewed before they are applied."
+# The guide that Help opens, beside each gear and at the right of the Settings page's foot.
+HELP = PROJECT + "/blob/main/docs/HELP.md"
 # How often GitHub is asked about BetterIcon's own updates, and how soon again after an answer that can't be used.
 UPDATE_INTERVAL, UPDATE_RETRY = 4 * 3600, 15 * 60
 
@@ -2671,6 +2673,9 @@ class BetterIcon(Gtk.Application):
                 self.update_closed()
             return
         # The update's own dialog and its switch, which an update under way leaves working.
+        if name == "openHelp":
+            self.open_page(HELP)
+            return
         if name in ("openUpdate", "updateNow", "updateSkip", "updateCancel", "updatePage", "checkUpdates", "checkNow"):
             self.update_action(name, v)
             return

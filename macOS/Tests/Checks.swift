@@ -2950,9 +2950,10 @@ import WebKit
         let manageFoot = await js(host, """
             (() => {
               const r = (id) => el(id).getBoundingClientRect(), foot = el('version').parentElement.getBoundingClientRect();
-              const v = r('version'), a = r('appearance'), b = r('brand'), g = r('manageSettings');
-              return v.left - foot.left < 30 && v.right < a.left && a.right <= b.left && b.right <= g.left
-                && Math.abs((b.left - a.left) - (g.left - b.left)) < 1 && a.width === b.width && b.width === g.width
+              const v = r('version'), a = r('appearance'), b = r('brand'), h = r('manageHelp'), g = r('manageSettings');
+              return v.left - foot.left < 30 && v.right < a.left && a.right <= b.left && b.right <= h.left && h.right <= g.left
+                && Math.abs((b.left - a.left) - (h.left - b.left)) < 1 && Math.abs((h.left - b.left) - (g.left - h.left)) < 1
+                && a.width === b.width && b.width === h.width && h.width === g.width
                 && foot.right - g.right < 30 && el('manageSettings').querySelector('svg') !== null
                 && el('manageSettings').getAttribute('aria-label') === 'Settings' && el('manageSettings').title.startsWith('Settings: ')
                 && el('manageSettings').textContent.trim() === '';
@@ -2960,7 +2961,7 @@ import WebKit
             """) as? Bool == true
         try check(
             manageFoot,
-            "Manage Icons has the version at the left and the appearance button, BetterIcon's icon and the gear at the right, evenly spaced")
+            "Manage Icons has the version at the left and the appearance button, BetterIcon's icon, Help and the gear at the right, evenly spaced")
         _ = await js(host, "el('launcherTab').click(); true")
         let atLauncher = await at("launcher")
         let launcherFoot = await js(host, """
@@ -3444,6 +3445,17 @@ import WebKit
         _ = await jsUntil(app, "!el('updateNote').hidden", 15)
         try check(nowWaits && nowDone && questions == 1 && offNow,
             "while Check now asks it says Checking… and the status line says so, a second press asks nothing more, and with the checks off it can't be pressed and says why: \(questions)")
+        // Help beside each gear and at the right of the Settings page's foot: as large as the gears, and it opens the guide.
+        let helpPlaced = await js(app, """
+            el('launcherSettings').previousElementSibling.id === 'launcherHelp' && el('manageSettings').previousElementSibling.id === 'manageHelp'
+              && el('settingsHelp').parentElement.lastElementChild === el('settingsHelp') && el('settingsHelp').parentElement.tagName === 'FOOTER'
+              && ['launcherHelp', 'manageHelp', 'settingsHelp'].every((id) => getComputedStyle(el(id)).width === getComputedStyle(el('manageSettings')).width
+                && getComputedStyle(el(id).querySelector('svg')).width === getComputedStyle(el('manageSettings').querySelector('svg')).width && el(id).getAttribute('aria-label') === 'Help')
+            """) as? Bool == true
+        let openedBefore = opened.count
+        _ = await js(app, "el('launcherHelp').click(); el('manageHelp').click(); el('settingsHelp').click(); true")
+        let helped = await waitUntil(5) { opened.dropFirst(openedBefore).filter { $0 == Application.helpURL }.count == 3 }
+        try check(helpPlaced && helped, "Help stands beside the gear in the Launcher and in Manage Icons and at the right of the Settings page's foot, as large as the gears, and opens the guide")
         retire([app])
 
         // A copy that can't replace itself offers the release's page instead.
