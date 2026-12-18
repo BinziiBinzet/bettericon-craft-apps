@@ -1,6 +1,6 @@
 // Hidden apps in the Launcher. The eye beside the Settings gear shows them faintly at their places among the others, and tucks
 // them away again. It changes only the view: hiding an app, and showing it again for good, is chosen in the app's right-click
-// menu or in Settings.
+// menu.
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -112,7 +112,7 @@ namespace BetterIcon.Tray
             public const string Hide = "Hide from Launcher", HideTip = "Take this app off the Launcher and the tray menu's launch list. The eye beside Settings still shows it.";
             public const string Show = "Show in Launcher", ShowTip = "Put this app back in the Launcher and the tray menu's launch list.";
             public const string Hidden = "{0} is hidden from the Launcher. The eye beside Settings still shows it.", Shown = "{0} is back in the Launcher.";
-            public const string ShownAll = "Every app is back in the Launcher.", Ordered = "The Launcher keeps your order. Settings resets it.", OrderReset = "The Launcher's apps are back in their usual order.";
+            public const string Ordered = "The Launcher keeps your order. Settings resets it.", OrderReset = "The Launcher's apps are back in their usual order.";
             public const string NotSaved = " This could not be saved.";
             public const string ShortcutTip = "Change the keyboard shortcut that opens the launcher.";
             // The eye, and the tiles it shows.
@@ -188,14 +188,14 @@ namespace BetterIcon.Tray
             preferences.HiddenApps = (preferences.HiddenApps ?? new string[0]).Concat(new[] { key }).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             HiddenAppsChanged(String.Format(LauncherTexts.Hidden, EntryTitle(key)));
         }
-        // For good. key null shows every hidden app, which is Settings' Show all: the eye never comes here.
+        // For good, from the app's right-click menu: the eye never comes here.
         void ShowHiddenApps(string key)
         {
-            if (busy) return;
+            if (busy || key == null) return;
             string[] hidden = preferences.HiddenApps ?? new string[0];
-            preferences.HiddenApps = key == null ? new string[0] : hidden.Where(name => !String.Equals(name, key, StringComparison.OrdinalIgnoreCase)).ToArray();
+            preferences.HiddenApps = hidden.Where(name => !String.Equals(name, key, StringComparison.OrdinalIgnoreCase)).ToArray();
             if (preferences.HiddenApps.Length == hidden.Length) return;
-            HiddenAppsChanged(key == null ? LauncherTexts.ShownAll : String.Format(LauncherTexts.Shown, EntryTitle(key)));
+            HiddenAppsChanged(String.Format(LauncherTexts.Shown, EntryTitle(key)));
         }
         // The icon menu's last item, for the app it was opened on.
         void DescribeHiding(AppEntry target, bool offered)

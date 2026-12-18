@@ -368,21 +368,9 @@ body[data-page="settings"] #offer {
   margin-top: 2px;
   color: var(--muted);
 }
-.option button,
-.hidden-app button {
+.option button {
   flex: none;
   min-width: 110px;
-}
-/* The hidden apps, one to a line under their row, each with its Show button. */
-#hiddenApps {
-  margin: -2px 0 12px 12px;
-}
-.hidden-app {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 8px;
 }
 /* A switch is a check box drawn as a track and a thumb, in the theme's colors. */
 input[role="switch"] {

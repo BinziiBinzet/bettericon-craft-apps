@@ -100,6 +100,8 @@ class UT:
     LATEST, OFFERED, SKIPPED = " You have the latest version.", " BetterIcon %s is available.", " You skipped BetterIcon %s."
     NOT_READY, UNREACHED = " BetterIcon %s is out, but can't be installed yet.", " The last check got no answer."
     ON, OFF = "BetterIcon checks for its own updates.", "BetterIcon no longer checks for its own updates."
+    CHECK_NOW_HINT, CHECK_NOW_OFF = "Ask GitHub now instead of waiting for the next check.", "Turn on Check for BetterIcon updates to use this."
+    CHECKING, NO_ANSWER = "Looking for a newer version of BetterIcon…", "GitHub didn't answer. Check your connection and try again."
     VERSION_HINT = "You have %s. See what's new, and update when you like."
     VERSION_SKIPPED = "You skipped this one. See what's new, and update when you like."
     HEADING, SINCE = "BetterIcon %s is available", "You have %s. What's new since your version:"
@@ -342,6 +344,8 @@ class BetterIcon(Gtk.Application):
         self.releases, self.replaces, self.handover = None, False, None
         self.update_timer = self.update_asking = 0
         self.update_checking, self.next_update_check = False, 0
+        # Check now was pressed: the check that ends next says on the status line what it found.
+        self.checking_now = False
         self.update_reached = self.app_update = self.shown_update = None
         self.update_open, self.update_closing, self.notes_failed = False, False, False
         self.update_step = self.update_message = self.update_gone = self.update_problem = None
@@ -969,10 +973,12 @@ class BetterIcon(Gtk.Application):
         self.status = f"{self.app_title(key)} is hidden from the Launcher. The eye beside Settings still shows it."
         self.render()
 
-    def show_apps(self, key=None):
-        """One hidden app back in the Launcher, or all of them."""
+    def show_app(self, key):
+        """One hidden app back in the Launcher."""
+        if not key:
+            return
         hidden = self.launcher_names("hiddenApps")
-        kept = [name for name in hidden if key and name.casefold() != key.casefold()]
+        kept = [name for name in hidden if name.casefold() != key.casefold()]
         if len(kept) == len(hidden):
             return
         changes = dict(hiddenApps=kept)
@@ -980,7 +986,7 @@ class BetterIcon(Gtk.Application):
         if self.launcher_names("appOrder"):
             changes["appOrder"] = self.place_shown(self.saved_order(self.usual_keys) + self.tile_keys, [])
         self.catalog.update(**changes)
-        self.status = f"{self.app_title(key)} is back in the Launcher." if key else "Every app is back in the Launcher."
+        self.status = f"{self.app_title(key)} is back in the Launcher."
         self.render()
 
     def order_apps(self, keys):
@@ -1161,13 +1167,19 @@ class BetterIcon(Gtk.Application):
         skipped = updates.parse_version(saved) if isinstance(saved, str) else None
         return bool(self.app_update and skipped and self.app_update["version"] <= skipped)
 
-    def update_settings(self):
-        """What the Settings page says about updates."""
-        on, v = self.checks_updates(), updates.version_text(self.app_update["version"]) if self.app_update else ""
-        found = "" if not on or self.update_reached is None else UT.UNREACHED if self.update_reached is False else \
+    def update_found(self):
+        """What the last check found, as the switch's line ends with it. Empty while the checks are off or none has ended."""
+        v = updates.version_text(self.app_update["version"]) if self.app_update else ""
+        return "" if not self.checks_updates() or self.update_reached is None else UT.UNREACHED if self.update_reached is False else \
             UT.LATEST if not self.app_update else \
             (UT.NOT_READY if not self.app_update["sha256"] else UT.SKIPPED if self.update_skipped() else UT.OFFERED) % v
-        row = dict(on=on, hint=UT.HINT + found)
+
+    def update_settings(self):
+        """What the Settings page says about updates. Check now works while the checks are on, and while a question is
+        under way it says so."""
+        on, v = self.checks_updates(), updates.version_text(self.app_update["version"]) if self.app_update else ""
+        row = dict(on=on, hint=UT.HINT + self.update_found(), checkNowHint=UT.CHECK_NOW_HINT if on else UT.CHECK_NOW_OFF,
+                   checking=self.update_checking, checkable=self.releases is not None)
         if self.update_ready():
             row["version"] = "BetterIcon " + v
             row["versionHint"] = UT.VERSION_SKIPPED if self.update_skipped() else UT.VERSION_HINT % VERSION
@@ -1193,10 +1205,16 @@ class BetterIcon(Gtk.Application):
 
         def done(reached):
             self.update_checking = False
+            # What Check now asked for is told once, by the check that ends next.
+            told, self.checking_now = self.checking_now, False
             if reached is None:
+                if told:
+                    self.render()
                 return
             if not reached or (self.app_update and not self.app_update["sha256"]):
                 self.next_update_check = time.monotonic() + UPDATE_RETRY
+            if told:
+                self.status = self.update_found().strip() if reached else UT.NO_ANSWER
             self.render()
             # An update that just failed is offered again at once, with the reason.
             if self.update_problem and self.update_ready() and self.popup.ready and self.popup.win.get_visible():
@@ -1233,6 +1251,16 @@ class BetterIcon(Gtk.Application):
                 GLib.idle_add(finish, found, None)
         Thread(target=work, name="BetterIcon update check", daemon=True).start()
 
+    def check_now(self):
+        """Check now, on the Settings page: GitHub is asked at once, and the status line says what it found. While a
+        check is under way that one answers."""
+        if self.releases is None or not self.checks_updates() or self.update_open:
+            return
+        self.checking_now = True
+        self.status = UT.CHECKING
+        self.check_for_app_update()
+        self.render()
+
     def toggle_update_checks(self, on):
         if on == self.checks_updates():
             return
@@ -1264,6 +1292,8 @@ class BetterIcon(Gtk.Application):
             self.open_page(self.releases.releases_page)
         elif name == "checkUpdates" and not self.catalog_busy and not self.popup.modal:
             self.toggle_update_checks(bool(v.get("value", True)))
+        elif name == "checkNow" and not self.catalog_busy and not self.popup.modal:
+            self.check_now()
 
     def open_page(self, address):
         try:
@@ -1627,7 +1657,6 @@ class BetterIcon(Gtk.Application):
                      # What the Settings page shows: how many apps and packs there are, the two developer build
                      # switches while a developer build is installed, and the row for another applications folder.
                      settings=dict(apps=found, ordered=bool(app_order), updates=self.update_settings(),
-                                   hidden=[dict(key=key, name=self.app_title(key)) for key in hidden_apps],
                                    packs=sum(1 for choice in choices if choice.id != DEFAULT_ID),
                                    devBuilds=dict(shown=with_dev, tag=self.dev_tag_shown()) if self.has_dev_builds() else None,
                                    folder=dict(name="Another applications folder",
@@ -2642,7 +2671,7 @@ class BetterIcon(Gtk.Application):
                 self.update_closed()
             return
         # The update's own dialog and its switch, which an update under way leaves working.
-        if name in ("openUpdate", "updateNow", "updateSkip", "updateCancel", "updatePage", "checkUpdates"):
+        if name in ("openUpdate", "updateNow", "updateSkip", "updateCancel", "updatePage", "checkUpdates", "checkNow"):
             self.update_action(name, v)
             return
         if name == "previewPack":
@@ -2813,7 +2842,7 @@ class BetterIcon(Gtk.Application):
         elif name == "hideApp":
             self.hide_app(v.get("key"))
         elif name == "showApp":
-            self.show_apps(v.get("key"))
+            self.show_app(v.get("key"))
         elif name == "orderApps":
             self.order_apps(v.get("keys"))
         elif name == "resetOrder":

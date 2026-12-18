@@ -244,12 +244,12 @@ static class LauncherEyeTests
             check(two == 2 && Shown(form).Skip(23).SequenceEqual(new[] { "PdfCraft", "PdfCraft" }), "Two apps with the same name go together to where one of them is let go (" + two + ", " + String.Join(", ", Shown(form).Skip(21)) + ")");
             catalog.Apps = installed; live.HiddenApps = new[] { "MailCraft", "TextureCraft" }; live.AppOrder = full; Call(form, "RenderApps"); if (!eye.Checked) Call(form, "ToggleHiddenApps");
 
-            // Show all and Reset are apart from each other.
+            // Showing an app and Reset are apart from each other.
             Call(form, "ResetAppOrder"); bool onlyOrder = live.AppOrder.Length == 0 && live.HiddenApps.Length == 2;
             Call(form, "ReorderApps", grid.Items[0], 2); // Refused: the eye is open.
             Call(form, "ToggleHiddenApps"); Call(form, "ReorderApps", Tile(form, "AniCraft"), 0); string[] arranged = live.AppOrder;
-            Call(form, "ShowHiddenApps", new object[] { null });
-            check(onlyOrder && arranged.Length == 24 && live.AppOrder.SequenceEqual(arranged) && live.HiddenApps.Length == 0 && Shown(form).Length == 24, "Show all leaves the order alone, and Reset leaves the hidden apps hidden");
+            Call(form, "ShowHiddenApps", "MailCraft"); Call(form, "ShowHiddenApps", "TextureCraft");
+            check(onlyOrder && arranged.Length == 24 && live.AppOrder.SequenceEqual(arranged) && live.HiddenApps.Length == 0 && Shown(form).Length == 24, "Showing the hidden apps leaves the order alone, and Reset leaves the hidden apps hidden");
             Panel foot = (Panel)Field(form, "launcherFooter");
             typeof(Control).GetMethod("OnMouseMove", Instance).Invoke(foot, new object[] { new MouseEventArgs(MouseButtons.None, 0, eye.Left + 5, eye.Top + 5, 0) }); string over = tips.GetToolTip(foot);
             typeof(Control).GetMethod("OnMouseMove", Instance).Invoke(foot, new object[] { new MouseEventArgs(MouseButtons.None, 0, 1, 1, 0) });

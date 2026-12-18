@@ -2,7 +2,7 @@
 
 Launch your installed ArtCraft apps from the Windows or Linux system tray or the macOS menu bar. Give your apps and their files different looks with independent icon packs.
 
-**[Download BetterIcon for Windows, macOS, or Linux](https://github.com/BinziiBinzet/bettericon-craft-apps/releases/latest)**
+**[Download BetterIcon for Windows, macOS, or Linux](https://github.com/BinziiBinzet/bettericon-craft-apps/releases/latest)** · **[BetterIcon Help](docs/HELP.md)**
 
 The features below are from **BetterIcon 1.37.1**, and the screenshots from 1.30.0. To make your own icons, read the [Community Guide (PDF)](docs/community/making-icons-for-artcraft.pdf) and try the [Daybreak starter pack](docs/community/daybreak-starter-pack.zip?raw=true).
 
@@ -38,7 +38,7 @@ Hover over a published app pack to see its full icon set in a 240 × 240 preview
 
 Open **Launcher** from the tray or menu bar, or use the configurable keyboard shortcut. Click an app to open it, or type the start of its name and press **Enter** or **Return**. Each app appears once, even when its installer adds a copy of its shortcut to the desktop. Developer builds (nightly versions) that ArtCraft Launcher installs appear beside your stable apps with a small **dev** tag and start with the settings ArtCraft Launcher keeps for them. **Settings** can hide the tag or keep developer builds out of Launcher. The icon brightens when you hover over it or select it with the keyboard. Launcher shows the last applied app pack, with ArtCraft Launcher first when installed. The two tabs remember their window sizes separately. You can also change icon size, show or hide app names, and choose BetterIcon’s own icon and light or dark appearance. Click the gear at the lower right of either tab, or choose **Settings…** in the tray or menu bar menu, for the Launcher shortcut, opening at login, refreshing your apps and icon packs, and more. Hold **Ctrl** (Control or Command on a Mac) and turn the wheel over the Launcher or anywhere in Manage Icons to change the icon size.
 
-**Hide and arrange.** Right-click an app in the Launcher and choose **Hide from Launcher** to take it off the Launcher and the launch list of the tray or menu bar menu. Its icons and shortcuts stay as they are. The eye beside the gear shows the hidden apps faintly at their places; right-click one and choose **Show in Launcher** to bring it back. Drag an app to put the apps in your own order; a bar shows where it will go. **Settings** lists the hidden apps under **Launcher**, with **Show** for each and **Show all**, and **Reset** returns to the usual order. An app you install later goes after the ones you arranged.
+**Hide and arrange.** Right-click an app in the Launcher and choose **Hide from Launcher** to take it off the Launcher and the launch list of the tray or menu bar menu. Its icons and shortcuts stay as they are. The eye beside the gear shows the hidden apps faintly at their places; right-click one and choose **Show in Launcher** to bring it back. Drag an app to put the apps in your own order; a bar shows where it will go. **Settings** has **Reset** under **Launcher**, which returns the apps to the usual order. An app you install later goes after the ones you arranged.
 
 <img src="docs/screenshots/1.30.0/launcher-macos.png" width="600" alt="BetterIcon’s macOS Launcher in light appearance showing 19 installed apps with OmegaDarling’s Cardboard artwork.">
 

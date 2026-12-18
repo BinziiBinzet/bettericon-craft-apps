@@ -1,5 +1,10 @@
 # Windows installer changelog
 
+## Unreleased
+
+- **Check now** in Settings looks for a new version of BetterIcon at once, without waiting for the next check, and the status line says what it found. The same goes for the Mac and Linux.
+- **Settings no longer lists the hidden apps, and has no Show all.** Click the eye beside the gear to see them, and right-click one and choose **Show in Launcher** to bring it back. **App order** and its **Reset** stay in Settings. The same goes for the Mac and Linux.
+
 ## 1.37.1 - 2026-12-18
 
 - **Nothing changes in what BetterIcon does.** This version works as 1.37.0 does. What changed is how it is tested on Windows: the window checks run in groups that each stand alone, and a test setup can shorten the waits of the background checks. Outside a test setup the waits are as before.

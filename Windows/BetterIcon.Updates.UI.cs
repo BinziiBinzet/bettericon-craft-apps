@@ -24,6 +24,9 @@ namespace BetterIcon.Tray
         public const string Latest = " You have the latest version.", Offered = " BetterIcon {0} is available.", Skipped = " You skipped BetterIcon {0}.";
         public const string NotReady = " BetterIcon {0} is out, but can't be installed yet.", Unreached = " The last check got no answer.";
         public const string On = "BetterIcon checks for its own updates.", Off = "BetterIcon no longer checks for its own updates.";
+        public const string CheckNow = "Look for a new version", CheckNowHint = "Ask GitHub now instead of waiting for the next check.", CheckNowOff = "Turn on Check for BetterIcon updates to use this.";
+        public const string CheckNowButton = "Check now", CheckNowBusy = "Checking...", CheckNowTip = "Asks GitHub at once whether a newer BetterIcon is out.";
+        public const string Checking = "Looking for a newer version of BetterIcon...", NoAnswer = "GitHub didn't answer. Check your connection and try again.";
         public const string Version = "BetterIcon {0}", VersionHint = "You have {0}. See what's new, and update when you like.", VersionSkipped = "You skipped this one. See what's new, and update when you like.";
         public const string VersionButton = "What's new...", VersionTip = "Shows what is new since your version and offers to update.";
         // The dialog.
@@ -345,7 +348,9 @@ namespace BetterIcon.Tray
         // Beside the version at the foot of Manage Icons and of the Settings page, while there is something to offer.
         readonly UpdateTag updateNote = new UpdateTag(), settingsUpdateNote = new UpdateTag();
         readonly ToggleSwitch updateSwitch = new ToggleSwitch();
-        readonly Button updateSetting = new Button();
+        readonly Button updateSetting = new Button(), checkNowSetting = new Button();
+        // Check now was pressed: the check that ends next says on the status line what it found.
+        bool checkingNow;
         System.Windows.Forms.Timer updateTimer;
         ReleaseFeed updateFeed;
         DateTime nextUpdateCheck;
@@ -413,13 +418,21 @@ namespace BetterIcon.Tray
             if (appVersion.Text != fits) appVersion.Text = fits;
             if (appSettingsVersion.Text != beside) appSettingsVersion.Text = beside;
         }
+        // What the last check found, as the switch's line ends with it. Empty while the checks are off or none has ended.
+        string UpdateFound()
+        {
+            return !preferences.CheckForUpdates || updateReached == null ? "" : updateReached == false ? UpdateTexts.Unreached : appUpdate == null ? UpdateTexts.Latest
+                : String.Format(!appUpdate.Ready ? UpdateTexts.NotReady : UpdateSkipped ? UpdateTexts.Skipped : UpdateTexts.Offered, appUpdate.VersionText);
+        }
         // What the Settings page says about updates.
         void DescribeUpdates(bool idle)
         {
             updateSwitch.Checked = preferences.CheckForUpdates; updateSwitch.Enabled = idle;
-            string found = !preferences.CheckForUpdates || updateReached == null ? "" : updateReached == false ? UpdateTexts.Unreached : appUpdate == null ? UpdateTexts.Latest
-                : String.Format(!appUpdate.Ready ? UpdateTexts.NotReady : UpdateSkipped ? UpdateTexts.Skipped : UpdateTexts.Offered, appUpdate.VersionText);
-            DescribeSetting("CheckForUpdatesSetting", null, UpdateTexts.SettingHint + found);
+            DescribeSetting("CheckForUpdatesSetting", null, UpdateTexts.SettingHint + UpdateFound());
+            // Check now works while the checks are on. While a question is under way it says so, and another press adds none.
+            DescribeSetting("CheckNowSetting", null, preferences.CheckForUpdates ? UpdateTexts.CheckNowHint : UpdateTexts.CheckNowOff);
+            checkNowSetting.Text = updateAsking != null ? UpdateTexts.CheckNowBusy : UpdateTexts.CheckNowButton;
+            checkNowSetting.Enabled = idle && preferences.CheckForUpdates && updateFeed != null;
             OfferSetting("NewVersionSetting", UpdateReady);
             if (UpdateReady) DescribeSetting("NewVersionSetting", String.Format(UpdateTexts.Version, appUpdate.VersionText),
                 UpdateSkipped ? UpdateTexts.VersionSkipped : String.Format(UpdateTexts.VersionHint, ReleaseVersion.Text(ReleaseVersion.Running)));
@@ -458,8 +471,12 @@ namespace BetterIcon.Tray
         {
             nextUpdateCheck = DateTime.UtcNow + UpdateInterval;
             bool? reached = await FindAppUpdate();
-            if (reached == null || IsDisposed || Disposing) return;
+            // What Check now asked for is told once, by the check that ends next.
+            bool told = checkingNow; checkingNow = false;
+            if (IsDisposed || Disposing) return;
+            if (reached == null) { if (told) UpdateAppSettings(); return; }
             if (reached == false || (appUpdate != null && !appUpdate.Ready)) nextUpdateCheck = DateTime.UtcNow + UpdateRetry;
+            if (told) status.Text = reached == false ? UpdateTexts.NoAnswer : UpdateFound().Trim();
             ShowUpdateNote();
             TraceFixture("Update check: " + (reached == false ? "no answer" : appUpdate == null ? "nothing newer" : appUpdate.VersionText + (appUpdate.Ready ? "" : " not ready")));
             // An update that just failed is offered again at once, with the reason. This check ends before the dialog opens.
@@ -500,6 +517,16 @@ namespace BetterIcon.Tray
             catch (IOException) { status.Text = result + LauncherTexts.NotSaved; }
             catch (UnauthorizedAccessException) { status.Text = result + LauncherTexts.NotSaved; }
             ShowUpdateNote();
+        }
+        // Check now, on the Settings page: GitHub is asked at once, and the status line says what it found. While a check is
+        // under way that one answers.
+        void CheckNow()
+        {
+            if (busy || !preferences.CheckForUpdates || updateFeed == null || updateDialog != null) return;
+            checkingNow = true;
+            status.Text = UpdateTexts.Checking;
+            CheckForAppUpdate();
+            UpdateAppSettings();
         }
         async void ToggleUpdateChecks()
         {

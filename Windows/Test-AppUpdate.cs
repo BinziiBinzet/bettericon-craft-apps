@@ -526,6 +526,40 @@ static class AppUpdateTests
                 check(asking && dropped && server.Asked.Length == 0 && !note.Visible, "Turning the switch off ends a question that is under way, and nothing more is asked");
                 row("CheckForUpdatesSetting").PerformClick(); await Until(() => note.Visible, 60);
             }
+            // Check now, under the switch: GitHub is asked at once, and the status line says what it found.
+            SettingsPage.Open(form); Application.DoEvents();
+            SettingsPage.Row checkNow = row("CheckNowSetting");
+            bool nowOffered = checkNow.Enabled && checkNow.Control.Text == UpdateTexts.CheckNowButton && checkNow.Title.Text == UpdateTexts.CheckNow &&
+                checkNow.Hint.Text == UpdateTexts.CheckNowHint && tips.GetToolTip(checkNow.Control) == UpdateTexts.CheckNowTip && SettingsPage.Above(row("CheckForUpdatesSetting"), checkNow);
+            Func<Task<string>> pressNow = async () => {
+                checkNow.PerformClick(); Application.DoEvents();
+                await Until(() => ((Task)Field(form, "updateCheck")).IsCompleted && Field(form, "updateAsking") == null, 30);
+                return status.Text;
+            };
+            server.LatestTag = "v0.0.9"; server.Forget();
+            string latestSaid = await pressNow(); bool askedNow = server.Asked.Contains(latest);
+            server.Instead = path => new ReleaseServer.Reply { Status = 503 };
+            string silentSaid = await pressNow(); server.Instead = null;
+            server.LatestTag = "v9.3.0";
+            string foundSaid = await pressNow();
+            check(nowOffered && askedNow && latestSaid == "You have the latest version." && silentSaid == UpdateTexts.NoAnswer && foundSaid == "BetterIcon 9.3.0 is available." && other.Visible && next() > 230,
+                "Check now, under the switch, asks GitHub at once and says on the status line what it found (" + latestSaid + " / " + silentSaid + " / " + foundSaid + ")");
+            // While it asks it says so, and another press asks nothing more. With the checks off it can't be pressed, and says why.
+            using (ManualResetEvent held = new ManualResetEvent(false)) {
+                server.Instead = path => { if (path == latest) held.WaitOne(60000); return null; };
+                server.Forget(); checkNow.PerformClick(); await Task.Delay(400); Application.DoEvents();
+                bool nowWaits = checkNow.Control.Text == UpdateTexts.CheckNowBusy && status.Text == UpdateTexts.Checking && checkNow.Enabled;
+                checkNow.PerformClick(); await Task.Delay(300);
+                int questions = server.Asked.Count(path => path == latest);
+                held.Set(); server.Instead = null;
+                bool nowDone = await Until(() => checkNow.Control.Text == UpdateTexts.CheckNowButton && status.Text == "BetterIcon 9.3.0 is available.", 30);
+                row("CheckForUpdatesSetting").PerformClick(); Application.DoEvents();
+                bool offNow = !checkNow.Enabled && checkNow.Hint.Text == UpdateTexts.CheckNowOff && checkNow.Control.AccessibleDescription == UpdateTexts.CheckNowOff;
+                row("CheckForUpdatesSetting").PerformClick(); await Until(() => other.Visible, 60);
+                check(nowWaits && questions == 1 && nowDone && offNow, "While Check now asks it says Checking... and the status line says so, a second press asks nothing more, and with the checks off it can't be pressed and says why (" +
+                    nowWaits + ", " + questions + ", " + nowDone + ", " + offNow + ")");
+            }
+            SettingsPage.Close(form);
             return false;
         });
         // Without a feed a fixture asks nobody.

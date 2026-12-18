@@ -3204,10 +3204,10 @@ import WebKit
         let able = await eye()
         try check(empty && told == "All apps are hidden. Click the eye beside Settings to see them." && able[0] == "false" && launchList() == ["All apps are hidden"],
             "with every app hidden the Launcher says how the eye shows them: \(told), \(launchList())")
-        _ = await js(host, "send('showApp', {}); true")
+        _ = await js(host, "send('showApp', {key: 'PhotoCraft'}); send('showApp', {key: 'FilmCraft'}); send('showApp', {key: 'GridCraft'}); true")
         let allBack = await tilesBecome(["PhotoCraft", "GridCraft", "FilmCraft"])
         let off = await eye()
-        try check(allBack && off == ["true", "false", "No hidden apps"], "after Show all the eye is closed again, with nothing to show: \(off)")
+        try check(allBack && off == ["true", "false", "No hidden apps"], "once every hidden app is shown again the eye is closed, with nothing to show: \(off)")
         retire([host])
 
         // An order 1.36 saved leaves out the apps hidden at the time. Each takes its place after the app before it.
@@ -3411,6 +3411,39 @@ import WebKit
         try check(storedPrefs(install)?.checkForUpdates == true && offStatus == "BetterIcon no longer checks for its own updates." && offRows.first as? Bool == false
             && offRows[1] as? String == "Look for a newer version when BetterIcon starts and every few hours. Nothing is installed until you choose it." && notReady && stillHidden,
             "the switch turns the checks off and on, and a release whose files are not all up is not offered: \(offStatus), \(offRows)")
+
+        // Check now, under the switch: GitHub is asked at once, and the status line says what it found.
+        let nowRow = await js(app, "[el('checkNowRow').hidden, el('checkNow').disabled, el('checkNow').textContent, el('checkNowHint').textContent, el('checkNowRow').previousElementSibling.id]") as? [Any] ?? []
+        fake.latestTag = "\(running)"
+        _ = await js(app, "el('checkNow').click(); true")
+        let latestSaid = await statusUntil(app, "You have the latest version.", 15)
+        fake.failLatest = Unreachable(message: "no answer")
+        _ = await js(app, "el('checkNow').click(); true")
+        let silentSaid = await statusUntil(app, "GitHub didn't answer. Check your connection and try again.", 15)
+        fake.failLatest = nil
+        fake.latestTag = "9.1.0"
+        _ = await js(app, "el('checkNow').click(); true")
+        let foundSaid = await statusUntil(app, "BetterIcon 9.1.0 is available.", 15)
+        let nowNoted = await jsUntil(app, "!el('updateNote').hidden", 10)
+        try check(nowRow.count == 5 && nowRow[0] as? Bool == false && nowRow[1] as? Bool == false && nowRow[2] as? String == "Check now"
+            && nowRow[3] as? String == "Ask GitHub now instead of waiting for the next check." && nowRow[4] as? String == "updatesRow"
+            && latestSaid && silentSaid && foundSaid && nowNoted,
+            "Check now, under the switch, asks GitHub at once and says on the status line what it found: \(nowRow)")
+        // While it asks it says so, and another press asks nothing more. With the checks off it can't be pressed, and says why.
+        fake.latestDelay = 3_000_000_000
+        fake.asked = 0
+        _ = await js(app, "el('checkNow').click(); true")
+        let nowWaits = await jsUntil(app, "el('checkNow').textContent === 'Checking…' && !el('checkNow').disabled && el('status').textContent === 'Looking for a newer version of BetterIcon…'", 5)
+        _ = await js(app, "el('checkNow').click(); true")
+        let nowDone = await jsUntil(app, "el('checkNow').textContent === 'Check now'", 15)
+        let questions = fake.asked
+        fake.latestDelay = 0
+        _ = await js(app, "send('checkUpdates', {value: false}); true")
+        let offNow = await jsUntil(app, "el('checkNow').disabled && el('checkNowHint').textContent === 'Turn on Check for BetterIcon updates to use this.'", 10)
+        _ = await js(app, "send('checkUpdates', {value: true}); true")
+        _ = await jsUntil(app, "!el('updateNote').hidden", 15)
+        try check(nowWaits && nowDone && questions == 1 && offNow,
+            "while Check now asks it says Checking… and the status line says so, a second press asks nothing more, and with the checks off it can't be pressed and says why: \(questions)")
         retire([app])
 
         // A copy that can't replace itself offers the release's page instead.
@@ -3732,30 +3765,17 @@ import WebKit
 
         _ = await js(host, "el('launcherSettings').click(); true")
         let onPage = await at("settings")
-        let listed = await js(host, """
-            !el('launcherSettingsGroup').hidden && !el('hiddenRow').hidden && !el('hiddenApps').hidden && el('devBuildsRow').hidden
-              && el('hiddenApps').children.length === 1 && el('hiddenApps').querySelector('span').textContent === 'PhotoCraft'
-              && el('hiddenApps').querySelector('button').textContent === 'Show' && Boolean(el('hiddenApps').querySelector('button').title)
-              && !el('showAllApps').disabled && el('hiddenHint').textContent === '1 app is hidden from the Launcher.'
+        let noList = await js(host, """
+            !el('launcherSettingsGroup').hidden && el('devBuildsRow').hidden && !el('orderRow').hidden
+              && ['hiddenRow', 'hiddenApps', 'showAllApps', 'hiddenHint'].every((id) => document.getElementById(id) === null)
             """) as? Bool == true
-        try check(onPage && listed, "the Settings page lists the hidden app with a Show button of its own, and offers Show all")
-        _ = await js(host, "el('hiddenApps').querySelector('button').click(); true")
+        try check(onPage && noList, "the Settings page has no row or list of hidden apps: the Launcher's eye shows them")
+        _ = await js(host, "send('showApp', {key: 'PhotoCraft'}); true")
         let back = await tilesBecome(usual)
-        let none = await js(host, """
-            el('hiddenApps').hidden && el('showAllApps').disabled && document.body.dataset.page === 'settings'
-              && el('hiddenHint').textContent === 'No app is hidden. Right-click an app in the Launcher to hide it.'
-              && el('settingsStatus').textContent === 'PhotoCraft is back in the Launcher.'
-            """) as? Bool == true
-        try check(back && none && storedPrefs(install)?.hiddenApps == [] && launchList() == usual,
-            "Show puts the app back at its usual place, and the page then says that no app is hidden")
-        _ = await js(host, "send('hideApp', {key: 'FilmCraft'}); send('hideApp', {key: 'GridCraft'}); true")
-        let two = await tilesBecome(["PhotoCraft"])
-        let twoListed = await js(host, "el('hiddenApps').children.length === 2 && el('hiddenHint').textContent === '2 apps are hidden from the Launcher.'") as? Bool == true
-        _ = await js(host, "el('showAllApps').click(); true")
-        let all = await tilesBecome(usual)
-        let allStatus = await js(host, "el('settingsStatus').textContent") as? String ?? ""
-        try check(two && twoListed && all && storedPrefs(install)?.hiddenApps == [] && allStatus == "Every app is back in the Launcher.",
-            "Show all puts every hidden app back in the Launcher: \(allStatus)")
+        let backStatus = await js(host, "el('settingsStatus').textContent") as? String ?? ""
+        let pageStays = await js(host, "document.body.dataset.page === 'settings'") as? Bool == true
+        try check(back && pageStays && backStatus == "PhotoCraft is back in the Launcher." && storedPrefs(install)?.hiddenApps == [] && launchList() == usual,
+            "showing the app puts it back at its usual place, with the Settings page still open: \(backStatus)")
         let usualOrder = await js(host, "el('resetOrder').disabled && el('orderHint').textContent === 'Drag an app in the Launcher to put the apps in your own order.'") as? Bool == true
         _ = await js(host, "el('settingsBack').click(); true")
         _ = await at("launcher")
@@ -9862,8 +9882,15 @@ extension Artwork {
 final class FakeReleases: ReleaseSource {
     var latestTag = "9.1.0", sumsByFile: [String: String] = [:], notesByTag: [(String, String)] = []
     var image = Data("disk image".utf8), delay: UInt64 = 0, failDownload: Error?
+    /// How long a question for the latest release takes, whether it fails, and how many there were.
+    var latestDelay: UInt64 = 0, failLatest: Error?, asked = 0
     var releasesPage: URL { URL(string: "https://example.invalid/releases")! }
-    func latest() async throws -> ReleaseVersion { ReleaseVersion(latestTag)! }
+    func latest() async throws -> ReleaseVersion {
+        asked += 1
+        if latestDelay > 0 { try await Task.sleep(nanoseconds: latestDelay) }
+        if let failLatest { throw failLatest }
+        return ReleaseVersion(latestTag)!
+    }
     func checksum(_ version: ReleaseVersion, of file: String) async throws -> String? { sumsByFile[file] }
     func notes(after: ReleaseVersion, upTo: ReleaseVersion) async throws -> [ReleaseNote] {
         notesByTag.compactMap { tag, html in
