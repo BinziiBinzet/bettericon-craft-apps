@@ -644,38 +644,8 @@ function update(next) {
 // the app offers one.
 const counted = (n, one, many) => (n === 1 ? "1 " + one : n + " " + many);
 function settings(s) {
-  const builds = s.devBuilds,
-    hidden = s.hidden || [];
+  const builds = s.devBuilds;
   el("devBuildsRow").hidden = el("devTagRow").hidden = !builds;
-  text(
-    "hiddenHint",
-    hidden.length
-      ? counted(hidden.length, "app is hidden from the Launcher.", "apps are hidden from the Launcher.")
-      : "No app is hidden. Right-click an app in the Launcher to hide it.",
-  );
-  el("showAllApps").disabled = !hidden.length;
-  el("hiddenApps").hidden = !hidden.length;
-  const rows = JSON.stringify(hidden);
-  if (el("hiddenApps").dataset.shown !== rows) {
-    const held = [...el("hiddenApps").children].findIndex((row) => row.contains(document.activeElement));
-    el("hiddenApps").dataset.shown = rows;
-    el("hiddenApps").replaceChildren(
-      ...hidden.map((app) => {
-        const row = make("div"),
-          show = make("button", "Show");
-        row.className = "hidden-app";
-        row.setAttribute("role", "listitem");
-        show.type = "button";
-        show.title = "Put " + app.name + " back in the Launcher.";
-        show.setAttribute("aria-label", "Show " + app.name);
-        show.onclick = () => send("showApp", { key: app.key });
-        row.append(make("span", app.name), show);
-        return row;
-      }),
-    );
-    // After one was shown again the keys go on with the next.
-    if (held >= 0) el("hiddenApps").children[Math.min(held, hidden.length - 1)]?.querySelector("button").focus({ preventScroll: true });
-  }
   text("orderHint", s.ordered ? "The Launcher shows the apps in the order you gave them." : "Drag an app in the Launcher to put the apps in your own order.");
   el("resetOrder").disabled = !s.ordered;
   if (builds) {
@@ -717,12 +687,16 @@ function updateOffer(offer) {
   fitVersion();
   text("settingsVersion", shown ? brief : full);
   const u = (model.settings || {}).updates;
-  el("updatesRow").hidden = !u;
+  el("updatesRow").hidden = el("checkNowRow").hidden = !u;
   el("newVersionRow").hidden = !u || !u.version;
   if (!u) return;
   el("checkUpdates").checked = u.on;
   el("checkUpdates").disabled = working;
   text("updatesHint", u.hint);
+  // Check now works while the checks are on. While a question is under way it says so, and another press adds none.
+  text("checkNowHint", u.checkNowHint);
+  text("checkNow", u.checking ? "Checking…" : "Check now");
+  el("checkNow").disabled = working || !u.on || !u.checkable;
   if (u.version) {
     text("newVersionName", u.version);
     text("newVersionHint", u.versionHint);
@@ -1025,6 +999,9 @@ el("updatePage").onclick = (e) => {
 };
 el("updateNote").onclick = el("settingsUpdateNote").onclick = el("whatsNew").onclick = () => send("openUpdate");
 el("checkUpdates").onchange = () => send("checkUpdates", { value: el("checkUpdates").checked });
+el("checkNow").onclick = () => send("checkNow");
+// Help, beside each gear and at the right of the Settings page's foot: the guide on GitHub.
+el("launcherHelp").onclick = el("manageHelp").onclick = el("settingsHelp").onclick = () => send("openHelp");
 // Match AppKit's whole-point divider using the tab bar's measured width.
 new ResizeObserver(([bar]) => {
   el("launcherTab").style.flexBasis = Math.floor(bar.contentRect.width / 2) + "px";
@@ -1040,7 +1017,6 @@ el("addFolder").onclick = () => send("addFolder");
 el("settingsRefreshPacks").onclick = () => send("refreshPacks");
 el("restoreBuiltIn").onclick = () => send("unhide");
 el("devBuilds").onchange = () => send("devBuilds", { value: el("devBuilds").checked });
-el("showAllApps").onclick = () => send("showApp", {});
 el("resetOrder").onclick = () => send("resetOrder");
 el("devTag").onchange = () => send("devTag", { value: el("devTag").checked });
 // The page repeats the status line of Manage Icons, which it covers.

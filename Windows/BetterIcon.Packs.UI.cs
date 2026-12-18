@@ -798,11 +798,12 @@ namespace BetterIcon.Tray
             settingsContent.Controls.Add(shortcuts, 0, 3);
 
             // The version on the left, and beside it the note that an update is available. On the right the appearance button,
-            // BetterIcon's own icon and the Settings gear, evenly spaced, as the user laid the foot out on December 9.
-            TableLayoutPanel footer = SettingsTable(6); footer.Name = "ManageIconsFooter"; footer.Padding = new Padding(24, 6, 24, 12);
+            // BetterIcon's own icon, Help and the Settings gear, evenly spaced, as the user laid the foot out on December 9.
+            TableLayoutPanel footer = SettingsTable(7); footer.Name = "ManageIconsFooter"; footer.Padding = new Padding(24, 6, 24, 12);
             // The empty column between the two sides takes the room that is left, so that the note stays on one line.
-            for (int column = 0; column < 6; column++) footer.ColumnStyles.Add(column == 2 ? new ColumnStyle(SizeType.Percent, 100) : new ColumnStyle(SizeType.AutoSize));
+            for (int column = 0; column < 7; column++) footer.ColumnStyles.Add(column == 2 ? new ColumnStyle(SizeType.Percent, 100) : new ColumnStyle(SizeType.AutoSize));
             appearanceModeButton.Margin = Padding.Empty; appIconButton.Margin = new Padding(FooterGap, 0, 0, 0);
+            manageHelp.Anchor = AnchorStyles.Right; manageHelp.Margin = new Padding(FooterGap, 0, 0, 0);
             manageSettings.Anchor = AnchorStyles.Right; manageSettings.Margin = new Padding(FooterGap, 0, 0, 0);
             appVersion.Text = fullVersion;
             ConfigureFooterLink(appVersion, "Open the BetterIcon project on GitHub.");
@@ -819,7 +820,7 @@ namespace BetterIcon.Tray
             BuildUpdateNotes();
             updateNote.Anchor = AnchorStyles.Left; updateNote.Margin = new Padding(0, 0, 12, 0);
             footer.Controls.Add(appVersion, 0, 0); footer.Controls.Add(updateNote, 1, 0);
-            footer.Controls.Add(appearanceModeButton, 3, 0); footer.Controls.Add(appIconButton, 4, 0); footer.Controls.Add(manageSettings, 5, 0);
+            footer.Controls.Add(appearanceModeButton, 3, 0); footer.Controls.Add(appIconButton, 4, 0); footer.Controls.Add(manageHelp, 5, 0); footer.Controls.Add(manageSettings, 6, 0);
             root.Controls.Add(footer, 0, 1);
             footer.ClientSizeChanged += delegate { FitVersions(); };
             settingsScroll.ClientSizeChanged += delegate { LayoutManageIcons(); };

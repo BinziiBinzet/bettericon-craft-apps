@@ -1,10 +1,10 @@
 # BetterIcon-Craft Apps for Windows
 
-BetterIcon **1.37.1** for Windows lets you choose separate icon packs for app shortcuts and for the file types ArtCraft apps open.
+BetterIcon **1.38.0** for Windows lets you choose separate icon packs for app shortcuts and for the file types ArtCraft apps open.
 
 ## Start here
 
-Run the installer (`BetterIcon-1.37.1-Windows.exe`) on Windows 10/11 with .NET Framework 4.8 or later.
+Run the installer (`BetterIcon-1.38.0-Windows.exe`) on Windows 10/11 with .NET Framework 4.8 or later.
 
 The installer carries the list of packs and a small preview of each. Click a pack in the list, or highlight it and press Enter, to download and verify its artwork. From 1.29.0 a download takes one file per icon: its lighter WebP copy where this PC reads WebP through Windows' own decoder, and the PNG otherwise. Both pickers share each download and keep it for future launches. From 1.29.1 an update takes every file the earlier download still holds unchanged from this PC, fetches only the rest, and then removes the earlier download; shortly after each start BetterIcon also removes copies that updates with earlier versions left behind. A copy that is in use stays until the pack's next download or the next start. Earlier releases also came in a Bundled edition with every pack inside. From 1.28.0 there is one installer. After an upgrade from an edition that carried every pack, BetterIcon downloads the packs you had chosen again at the first start, so both pickers open as you left them. Without a connection it keeps your choices and tries again at the next start or pack refresh.
 
@@ -27,7 +27,7 @@ The default app location is `%LOCALAPPDATA%\Programs\BetterIcon`. Each installed
 
 ### Updating BetterIcon
 
-BetterIcon looks for a newer version of itself when it starts and every four hours. When there is one, **Update available** appears beside the version at the foot of Manage Icons and of Settings. Click it to see what is new in every version since yours, and choose:
+BetterIcon looks for a newer version of itself when it starts and every four hours, and at once when you click **Check now** in Settings. When there is one, **Update available** appears beside the version at the foot of Manage Icons and of Settings. Click it to see what is new in every version since yours, and choose:
 
 - **Update now** downloads Setup, checks it against the checksum published with the release, closes BetterIcon, installs the new version and opens BetterIcon again. Your settings, packs and icons stay as they are. You can cancel until Setup starts. If the update cannot be installed, the version you had opens again and says so.
 - **Later** closes the list. **Update available** stays.
@@ -78,7 +78,7 @@ BetterIcon opens with the apps and icon packs it showed last and looks for chang
 
 **Developer builds.** The Launcher and the tray's **Launch an ArtCraft app** menu also show the developer builds that ArtCraft Launcher installs beside your stable apps, such as **PhotoCraft Nightly**. Each sits by its name among your other apps. A developer build has no shortcut: BetterIcon reads ArtCraft Launcher's own list of them (`%LOCALAPPDATA%\ArtCraft Launcher\pre-release\v1\installed.json`) and reads it again whenever the window or the tray menu opens, so a build you install, update or remove there shows up without a refresh. BetterIcon starts a developer build with the separate settings ArtCraft Launcher keeps for it, so it never opens with your stable app's settings. It does not repeat the launcher's check of the build's signature and version first. In the Launcher a developer build shows the applied pack's artwork for its app, with a small **dev** pill at the lower right of its icon. It shows its own icon with the original icons, when the pack has no artwork for the app, or while the stable app is back at its own icon. To hide the pill, open **Settings** and turn off **Show dev tag on developer builds**. To keep developer builds out of the Launcher and the launch menu altogether, turn off **Show developer builds in the Launcher**. Both switches are in Settings while a developer build is installed, and both are on until you turn them off. **Apply icons** and **Restore** do not change developer builds, which have no shortcuts, and their right-click menu only hides them, or shows them again. A shortcut you made yourself to a developer build's program is still changed by **Apply icons** like any other shortcut, but the Launcher shows the build's own tile in its place. BetterIcon does not look for the developer builds of a portable ArtCraft Launcher, which keeps them in its own folder.
 
-**Hide and arrange.** Right-click an app in the Launcher and choose **Hide from Launcher**: it leaves the Launcher and the tray's **Launch an ArtCraft app** menu, and its shortcuts and icons stay as they are. A developer build's menu has only this item. Drag an app to another place to put the apps in your own order; a bar shows where it will go, and the tray's launch menu follows. **Escape** while you drag puts the app back. The apps cannot be arranged while a typed filter narrows them or the eye is open. An app installed later goes after the ones you arranged. **Settings** brings hidden apps back and resets the order.
+**Hide and arrange.** Right-click an app in the Launcher and choose **Hide from Launcher**: it leaves the Launcher and the tray's **Launch an ArtCraft app** menu, and its shortcuts and icons stay as they are. A developer build's menu has only this item. Drag an app to another place to put the apps in your own order; a bar shows where it will go, and the tray's launch menu follows. **Escape** while you drag puts the app back. The apps cannot be arranged while a typed filter narrows them or the eye is open. An app installed later goes after the ones you arranged. **Settings** resets the order.
 
 **The eye** beside the gear shows your hidden apps: click it, and they appear faintly at their places among the others. A hidden app does not open. Right-click it, or press the menu key on it, and choose **Show in Launcher** to bring it back for good. Click the eye again to tuck away the ones that are still hidden. The eye itself changes nothing: the tray's launch menu goes on without them, and the eye is closed each time the Launcher opens. A hidden app keeps its place while you arrange the others. While no app is hidden, the eye is gray and cannot be clicked.
 
@@ -88,10 +88,10 @@ The launcher uses Windows PowerShell 5.1 and .NET Framework 4.8 on Windows 10/11
 
 ### Settings and the tray menu
 
-Click the gear at the bottom right of the Launcher tab or of Manage Icons, or right-click the tray icon and choose **Settings...**. The page takes the place of the two tabs in the same window, at the size of Manage Icons. **Back** or Escape returns to the tab you came from. It holds:
+Click the gear at the bottom right of the Launcher tab or of Manage Icons, or right-click the tray icon and choose **Settings...**. The **?** beside the gear, and at the bottom right of Settings, opens the guide (`docs/HELP.md`) in your browser. The page takes the place of the two tabs in the same window, at the size of Manage Icons. **Back** or Escape returns to the tab you came from. It holds:
 
-- **General:** **Open at login**, the **Launcher shortcut** and **Check for BetterIcon updates**, with **What's new...** while there is a newer version (see **Updating BetterIcon**).
-- **Launcher:** **Hidden apps**, with **Show** for each app you hid and **Show all**; **App order**, with **Reset** while the apps are in your own order; and **Show developer builds in the Launcher** and **Show dev tag on developer builds**, while a developer build is installed.
+- **General:** **Open at login**, the **Launcher shortcut** and **Check for BetterIcon updates**, with **Check now** to look at once and **What's new...** while there is a newer version (see **Updating BetterIcon**).
+- **Launcher:** **App order**, with **Reset** while the apps are in your own order; and **Show developer builds in the Launcher** and **Show dev tag on developer builds**, while a developer build is installed.
 - **Apps and icon packs:** **Refresh** for the installed apps, **Refresh** for the available icon packs, and **Restore** for the built-in packs you took off the lists.
 - **Shared shortcuts:** **Apply icons to shared shortcuts automatically**, where Windows gives administrator access without asking, and **Apply...** while shared shortcuts wait for your icons.
 - **Downloads:** **Install...** for WebP support and **Download** for what you chose in Setup, while either is still to do. Both open Manage Icons, where the progress shows and a download can be stopped.

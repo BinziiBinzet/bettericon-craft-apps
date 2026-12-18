@@ -69,6 +69,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         static let latest = " You have the latest version.", offered = " BetterIcon %@ is available.", skipped = " You skipped BetterIcon %@."
         static let notReady = " BetterIcon %@ is out, but can't be installed yet.", unreached = " The last check got no answer."
         static let on = "BetterIcon checks for its own updates.", off = "BetterIcon no longer checks for its own updates."
+        static let checkNowHint = "Ask GitHub now instead of waiting for the next check.", checkNowOff = "Turn on Check for BetterIcon updates to use this."
+        static let checking = "Looking for a newer version of BetterIcon…", noAnswer = "GitHub didn't answer. Check your connection and try again."
         static let versionHint = "You have %@. See what's new, and update when you like."
         static let versionSkipped = "You skipped this one. See what's new, and update when you like."
         static let heading = "BetterIcon %@ is available", since = "You have %@. What's new since your version:"
@@ -99,6 +101,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private let replacesItself: Bool
     private var updateTimer: Timer?, nextUpdateCheck = Date.distantPast
     private var updateCheck: Task<Void, Never>?, updateAsking = 0
+    /// Check now was pressed: the check that ends next says on the status line what it found.
+    private var checkingNow = false
     /// Whether the last check got an answer. Nil before the first one ended.
     private var updateReached: Bool?
     /// The release newer than this copy that the last answer named, if any.
@@ -275,6 +279,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private var displayedSize = NSSize.zero
     private let startHidden: Bool
     private static let projectURL = URL(string: "https://github.com/BinziiBinzet/bettericon-craft-apps")!
+    /// The guide that Help opens, beside each gear and at the right of the Settings page's foot.
+    static let helpURL = URL(string: "https://github.com/BinziiBinzet/bettericon-craft-apps/blob/main/docs/HELP.md")!
     private let openProjectURL: (URL) -> Bool
     private let presentWindow: (NSWindow) -> Void
     private var menuBlocks = [() -> Void]()
@@ -803,16 +809,17 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         savePrefs()
         render()
     }
-    /// One hidden app back in the Launcher, or all of them.
-    private func showApps(_ key: String?) {
+    /// One hidden app back in the Launcher.
+    private func showApp(_ key: String) {
+        guard !key.isEmpty else { return }
         let hidden = prefs.hiddenApps ?? []
-        let kept = key.map { shown in hidden.filter { $0.lowercased() != shown.lowercased() } } ?? []
+        let kept = hidden.filter { $0.lowercased() != key.lowercased() }
         guard kept.count != hidden.count else { return }
         // An order that 1.36 or earlier saved leaves the hidden apps out. They come back at the places the eye shows.
         let tiles = orderedLaunchTiles()
         if !(prefs.appOrder ?? []).isEmpty { prefs.appOrder = Self.placeShown(savedOrder(tiles) + tiles.map(Self.key(of:)), []) }
         prefs.hiddenApps = kept
-        status = key.map { Self.title(of: $0) + " is back in the Launcher." } ?? "Every app is back in the Launcher."
+        status = Self.title(of: key) + " is back in the Launcher."
         savePrefs()
         render()
     }
@@ -1087,7 +1094,6 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             "apps": AppCatalog.launchEntries(apps).count, "packs": packs.filter { !$0.isDefault }.count,
         ]
         if !devBuilds.isEmpty { page["devBuilds"] = ["shown": devBuildsShown, "tag": devTagShown] }
-        page["hidden"] = (prefs.hiddenApps ?? []).map { ["key": $0, "name": Self.title(of: $0)] }
         page["ordered"] = !(prefs.appOrder ?? []).isEmpty
         if !install.fixture {
             page["folder"] = ["name": "Another apps folder", "hint": "Also look for ArtCraft apps in a folder you choose."]
@@ -2664,6 +2670,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         case "updateCancel": updateWork?.cancel(); return
         case "updatePage": if let releases { _ = openProjectURL(releases.releasesPage) }; return
         case "checkUpdates": if !working && !modal { toggleUpdateChecks(data["value"] as? Bool ?? true) }; return
+        case "checkNow": if !working && !modal { checkNow() }; return
+        case "openHelp": _ = openProjectURL(Self.helpURL); return
         default: break
         }
         guard !working, !nativePanel else { return }
@@ -2765,7 +2773,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         case "refreshApps": if !modal { refresh(tell: true) }
         case "addFolder": if !modal { addFolder() }
         case "hideApp": if !modal { hideApp(data["key"] as? String ?? "") }
-        case "showApp": if !modal { showApps(data["key"] as? String) }
+        case "showApp": if !modal { showApp(data["key"] as? String ?? "") }
         case "orderApps": if !modal { orderApps(data["keys"] as? [String] ?? []) }
         case "resetOrder": if !modal { resetOrder() }
         case "devBuilds": if (data["value"] as? Bool ?? devBuildsShown) != devBuildsShown { toggleDevBuilds() }
@@ -2861,12 +2869,18 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         guard let appUpdate, let skipped = ReleaseVersion(prefs.skippedUpdate) else { return false }
         return appUpdate.version <= skipped
     }
-    /// What the Settings page says about updates.
+    /// What the last check found, as the switch's line ends with it. Empty while the checks are off or none has ended.
+    private func updateFound() -> String {
+        let v = appUpdate?.version.description ?? ""
+        return prefs.checkForUpdates == false || updateReached == nil ? "" : updateReached == false ? UpdateTexts.unreached : appUpdate == nil ? UpdateTexts.latest
+            : String(format: appUpdate?.ready != true ? UpdateTexts.notReady : updateSkipped ? UpdateTexts.skipped : UpdateTexts.offered, v)
+    }
+    /// What the Settings page says about updates. Check now works while the checks are on, and while a question is under
+    /// way it says so.
     private func updateSettings() -> [String: Any] {
         let on = prefs.checkForUpdates != false, v = appUpdate?.version.description ?? ""
-        let found = !on || updateReached == nil ? "" : updateReached == false ? UpdateTexts.unreached : appUpdate == nil ? UpdateTexts.latest
-            : String(format: appUpdate?.ready != true ? UpdateTexts.notReady : updateSkipped ? UpdateTexts.skipped : UpdateTexts.offered, v)
-        var row: [String: Any] = ["on": on, "hint": UpdateTexts.hint + found]
+        var row: [String: Any] = ["on": on, "hint": UpdateTexts.hint + updateFound(),
+            "checkNowHint": on ? UpdateTexts.checkNowHint : UpdateTexts.checkNowOff, "checking": updateCheck != nil, "checkable": releases != nil]
         if updateReady {
             row["version"] = "BetterIcon " + v
             row["versionHint"] = updateSkipped ? UpdateTexts.versionSkipped : String(format: UpdateTexts.versionHint, version)
@@ -2891,8 +2905,15 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             guard let self else { return }
             let reached = await self.findAppUpdate()
             self.updateCheck = nil
-            guard let reached else { return }
+            // What Check now asked for is told once, by the check that ends next.
+            let told = self.checkingNow
+            self.checkingNow = false
+            guard let reached else {
+                if told, !self.working { self.render() }
+                return
+            }
             if !reached || self.appUpdate?.ready == false { self.nextUpdateCheck = Date().addingTimeInterval(15 * 60) }
+            if told { self.status = reached ? self.updateFound().trimmingCharacters(in: .whitespaces) : UpdateTexts.noAnswer }
             if !self.working { self.render() }
             // An update that just failed is offered again at once, with the reason.
             if self.updateProblem != nil, self.updateReady, self.window?.isVisible == true { self.openUpdate() }
@@ -2928,6 +2949,15 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         // Without its notes the update is offered all the same. The dialog asks for them again.
         update.notes = try? await releases.notes(after: running, upTo: latest)
         return update
+    }
+    /// Check now, on the Settings page: GitHub is asked at once, and the status line says what it found. While a check is
+    /// under way that one answers.
+    private func checkNow() {
+        guard releases != nil, prefs.checkForUpdates != false, !updateOpen else { return }
+        checkingNow = true
+        status = UpdateTexts.checking
+        checkForAppUpdate()
+        render()
     }
     private func toggleUpdateChecks(_ on: Bool) {
         guard on != (prefs.checkForUpdates != false) else { return }

@@ -368,21 +368,9 @@ body[data-page="settings"] #offer {
   margin-top: 2px;
   color: var(--muted);
 }
-.option button,
-.hidden-app button {
+.option button {
   flex: none;
   min-width: 110px;
-}
-/* The hidden apps, one to a line under their row, each with its Show button. */
-#hiddenApps {
-  margin: -2px 0 12px 12px;
-}
-.hidden-app {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 8px;
 }
 /* A switch is a check box drawn as a track and a thumb, in the theme's colors. */
 input[role="switch"] {
@@ -579,6 +567,11 @@ button.link {
    system's large text the offer's link gives up a word as well. */
 @media (max-width: 380px) {
   #filter .spare {
+    display: none;
+  }
+  /* Help steps aside in the narrowest Launcher, so the shortcut keeps room beside the eye and the gear. It is still in Manage
+     Icons and on the Settings page. */
+  #launcherHelp {
     display: none;
   }
 }
@@ -864,7 +857,8 @@ button.footer-link:hover:enabled {
   outline-offset: 2px;
 }
 #manage footer button,
-#launcherSettings {
+#launcherSettings,
+footer .help {
   flex: none;
   height: 40px;
   width: 40px;
@@ -879,12 +873,18 @@ footer img {
   height: 28px;
 }
 #appearance svg,
-.gear svg {
+.gear svg,
+.help svg {
   width: 26px;
   height: 26px;
   stroke: var(--ink);
   stroke-width: 1.6;
   fill: none;
+}
+/* Help's question mark ends in a dot: a round end of no length. */
+.help .dot {
+  stroke-width: 2.4;
+  stroke-linecap: round;
 }
 /* Where a dragged app would go: a bar between two apps, as tall as an icon. */
 #dropMark {

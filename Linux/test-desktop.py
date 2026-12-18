@@ -245,10 +245,13 @@ class FeedServer:
 
     def __init__(self):
         self.latest, self.files, self.notes, self.slow, self.broken = None, {}, {}, 0, set()
+        # The paths asked for, in order.
+        self.asked = []
         feed = self
 
         class Answer(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
+                feed.asked.append(self.path)
                 if self.path.split("?")[0] in feed.broken:
                     self.wfile.write(b"garbage\r\n\r\n")
                     return
@@ -6159,7 +6162,7 @@ PAGE_TITLES = (
     "Shift+Tab closes an open pack list and goes on, and the keys then work on the page",
     "the keys go back to the button that opened the editor once the pack is saved",
     "after a pack was chosen while the Launcher opened, Right and Return open an app, also where a dialog was left before",
-    "where the button that was pressed is gone or disabled the keys go on beside it: at the pack list, the next hidden app and Back",
+    "where the button that was pressed is gone or disabled the keys go on beside it: at the pack list and, after Reset, at Back",
     "assistive technology is told once of a button that stays, however often the page is drawn",
     "with a system's large text the smallest Launcher still shows both answers of the offer and the app Return opens",
 )
@@ -6652,7 +6655,7 @@ def page_session():
                 done = wait(lambda: effect in actions[before:] if not effect.startswith("!") else js(effect), 3)
                 js("closePackPicker(); closeMenu(); true")
                 return done
-            app.catalog.update(selected=pack.id, offerPacks=True, hiddenApps=["FilmCraft"])
+            app.catalog.update(selected=pack.id, offerPacks=True)
             app.render()
             wait(lambda: js("model.pack.id") == pack.id and js("!el('offerAsk').hidden"))
             notes_only.append(True)
@@ -6662,15 +6665,15 @@ def page_session():
                       "offerDownload": pressed("el('offerDownload')", "downloadPacks"), "appearance": pressed("el('appearance')", "appearance")}
             box = js("el('offerFiles').checked")
             worked["offerFiles"] = pressed("el('offerFilesText')", ("!" if box else "!!") + "el('offerFiles').checked") and js("el('offerFiles').checked") != box
-            js("showSettings('manage'); true")
-            worked["show"] = pressed("el('hiddenApps').querySelector('button')", "showApp")
+            js("showSettings('manage'); el('refreshApps').scrollIntoView({block: 'center'}); true")
+            worked["refresh"] = pressed("el('refreshApps')", "refreshApps")
             notes_only.clear()
             open_at("launcher")
             notes_only.append(True)
             worked["launcherShortcut"] = pressed("el('launcherShortcut')", "changeHotkey")
             notes_only.clear()
             told(all(worked.values()), worked)
-            app.catalog.update(offerPacks=False, hiddenApps=[])
+            app.catalog.update(offerPacks=False)
             app.render()
             wait(lambda: js("el('offer').hidden") and "FilmCraft" in js(tiles + ".map((tile) => tile.dataset.name)"))
 
@@ -6772,29 +6775,22 @@ def page_session():
             wait(lambda: js("model.pack.default && el('remove').disabled") and not pop.native, 20)
             wait(lambda: False, .4)
             removed = js("document.activeElement.id")
-            app.catalog.update(hiddenApps=["FilmCraft", "PhotoCraft"])
+            app.catalog.update(appOrder=["PhotoCraft", "FilmCraft"])
             app.render()
             js("showSettings('manage'); true")
-            wait(lambda: js("el('hiddenApps').children.length") == 2)
-            js("el('hiddenApps').querySelector('button').focus(); true")
-            stays = []
-            for _ in range(2):
-                key("Return")
-                wait(lambda left=1 - len(stays): js("el('hiddenApps').children.length") == left)
-                wait(lambda: False, .2)
-                stays.append(js("document.activeElement.getAttribute('aria-label') || document.activeElement.id"))
-            told(removed == "packs" and stays[0].startswith("Show ") and stays[1] == "settingsBack", removed, stays)
-            app.catalog.update(hiddenApps=["FilmCraft"])
-            app.render()
-            wait(lambda: js("el('hiddenApps').children.length") == 1)
-            js("""el('hiddenApps').querySelector('button').focus(); window.told = 0; window.kept = el('hiddenApps').querySelector('button');
+            wait(lambda: not js("el('resetOrder').disabled"))
+            js("el('resetOrder').focus(); true")
+            key("Return")
+            wait(lambda: js("el('resetOrder').disabled"))
+            wait(lambda: False, .2)
+            stays = js("document.activeElement.getAttribute('aria-label') || document.activeElement.id")
+            told(removed == "packs" and stays == "settingsBack", removed, stays)
+            js("""el('refreshApps').focus(); window.told = 0; window.kept = el('refreshApps');
                 addEventListener('focusin', () => { told += 1; }); true""")
             for _ in range(3):
                 redraw()
-            told(js("[told, el('hiddenApps').querySelector('button') === kept, document.activeElement === kept]") == [0, True, True],
-                 js("[told, el('hiddenApps').querySelector('button') === kept, document.activeElement === kept]"))
-            app.catalog.update(hiddenApps=[])
-            app.render()
+            told(js("[told, el('refreshApps') === kept, document.activeElement === kept]") == [0, True, True],
+                 js("[told, el('refreshApps') === kept, document.activeElement === kept]"))
 
             # ---- Large text, as GNOME's accessibility setting gives it.
             settings = Gtk.Settings.get_default()
@@ -7188,7 +7184,7 @@ SETTINGS_TITLES = (
     "Back returns to the Launcher at its size when the page was opened while the window was closed",
     "the Launcher's gear opens the Settings page, and Escape returns to the Launcher",
     "the gear in Manage Icons opens the page without resizing, and Back returns to Manage Icons",
-    "Manage Icons has the version at the left and the appearance button, BetterIcon's icon and the gear at the right, evenly spaced",
+    "Manage Icons has the version at the left and the appearance button, BetterIcon's icon, Help and the gear at the right, evenly spaced",
     "the Launcher writes its shortcut out at the lower left and has the Settings gear at the lower right",
     "the Settings page tells the shortcut, and Change opens the shortcut editor",
     "Refresh on the installed apps row looks again and tells how many apps there are",
@@ -7259,24 +7255,14 @@ def launcher_choices(app, js):
 
         js("el('launcherSettings').click(); true")
         on_page = shown("settings", manage)
-        listed = js("""[!el('launcherSettingsGroup').hidden, !el('hiddenRow').hidden, !el('hiddenApps').hidden,
-            [...el('hiddenApps').children].map((row) => [row.querySelector('span').textContent, row.querySelector('button').textContent, Boolean(row.querySelector('button').title)]),
-            el('showAllApps').disabled, el('hiddenHint').textContent]""")
-        check(on_page and listed == [True, True, True, [[app.app_title(last), "Show", True]], False, "1 app is hidden from the Launcher."],
-              f"The Settings page lists the hidden app with a Show button of its own, and offers Show all: {listed}")
-        js("el('hiddenApps').querySelector('button').click(); true")
+        absent = js("""[!el('launcherSettingsGroup').hidden,
+            ['hiddenRow', 'hiddenApps', 'showAllApps', 'hiddenHint'].map((id) => document.getElementById(id) === null)]""")
+        check(on_page and absent == [True, [True, True, True, True]],
+              f"The Settings page has no row or list of hidden apps: the Launcher's eye shows them: {absent}")
+        app.show_app(last)
         back = wait(lambda: app.catalog.prefs.get("hiddenApps") == [] and js(names) == usual)
-        after = js("[el('hiddenApps').hidden, el('showAllApps').disabled, el('hiddenHint').textContent, document.body.dataset.page]")
-        check(back and after == [True, True, "No app is hidden. Right-click an app in the Launcher to hide it.", "settings"] and
-              app.status == f"{app.app_title(last)} is back in the Launcher.",
-              f"Show puts the app back at its usual place, and the page then says that no app is hidden: {js(names)}, {after}, {app.status}")
-        app.hide_app(usual[0])
-        app.hide_app(usual[1])
-        two = wait(lambda: js(names) == usual[2:] and js("el('hiddenApps').children.length") == 2 and
-                   js("el('hiddenHint').textContent") == "2 apps are hidden from the Launcher.")
-        js("el('showAllApps').click(); true")
-        check(two and wait(lambda: js(names) == usual and app.catalog.prefs.get("hiddenApps") == []) and
-              app.status == "Every app is back in the Launcher.", f"Show all puts every hidden app back in the Launcher: {js(names)}")
+        check(back and js("document.body.dataset.page") == "settings" and app.status == f"{app.app_title(last)} is back in the Launcher.",
+              f"Showing the app puts it back at its usual place, with the Settings page still open: {js(names)}, {app.status}")
         usual_order = js("[el('resetOrder').disabled, el('orderHint').textContent]")
         js("el('settingsBack').click(); true")
         shown("launcher", launcher)
@@ -7342,7 +7328,7 @@ EYE_TITLES = (
     "the eye is closed each time the window opens",
     "typed letters find a hidden app only while the eye is open, and Return does not open it",
     "with every app hidden the Launcher says how the eye shows them",
-    "after Show all the eye is closed again, with nothing to show",
+    "once every hidden app is shown again the eye is closed, with nothing to show",
     "an order saved without the hidden apps gives each its place after the app that usually comes before it",
     "Show in Launcher keeps the place that such an order gives the app",
     "with B hidden in A B C D, moving D in front of A gives D B A C",
@@ -7482,9 +7468,9 @@ def launcher_eye(app, js):
         told = js("el('empty').hidden ? '' : el('empty').textContent")
         check(empty and told == "All apps are hidden. Click the eye beside Settings to see them." and js(eye)[0] == "false",
               f"with every app hidden the Launcher says how the eye shows them: {told}, {js(eye)}")
-        js("send('showApp', {}); true")
+        js(f"send('showApp', {{key: {json.dumps(c)}}}); send('showApp', {{key: {json.dumps(b)}}}); send('showApp', {{key: {json.dumps(a)}}}); true")
         check(tiles([c, b, a]) and js(eye) == ["true", "false", "No hidden apps"],
-              f"after Show all the eye is closed again, with nothing to show: {js(names)}, {js(eye)}")
+              f"once every hidden app is shown again the eye is closed, with nothing to show: {js(names)}, {js(eye)}")
 
         # An order that 1.36 or earlier saved names only the apps that were shown.
         app.catalog.update(hiddenApps=[b], appOrder=[c, a])
@@ -7526,6 +7512,9 @@ UPDATE_TITLES = (
     "a release that came out meanwhile takes the dialog's place, and it says so",
     "a release no longer offered says so, with Close alone, and Update available goes",
     "the switch turns the checks off and on, and a release whose files are not all up is not offered",
+    "Check now, under the switch, asks GitHub at once and says on the status line what it found",
+    "while Check now asks it says Checking… and the status line says so, a second press asks nothing more, and with the checks off it can't be pressed and says why",
+    "Help stands beside the gear in the Launcher and in Manage Icons and at the right of the Settings page's foot, as large as the gears, and opens the guide",
     "a copy that BetterIcon's installer didn't set up opens the release's page instead",
     "the start after an update says how it went",
 )
@@ -7638,7 +7627,8 @@ def app_updates(app, js):
         check(offered and note == ["BetterIcon 9.1.0 is available. Click to see what's new and to update.", "Update available",
                                    f"Better Icon for ArtCraft version {running}"] and
               rows == dict(on=True, hint=hint + " BetterIcon 9.1.0 is available.", version="BetterIcon 9.1.0",
-                           versionHint=f"You have {running}. See what's new, and update when you like."),
+                           versionHint=f"You have {running}. See what's new, and update when you like.",
+                           checkNowHint="Ask GitHub now instead of waiting for the next check.", checking=False, checkable=True),
               f"a newer release puts Update available beside the version, and the Settings page offers it: {note}, {rows}")
 
         shown = open_note() and wait(lambda: js("el('updateNotes').querySelector('li') !== null"), 15)
@@ -7722,6 +7712,48 @@ def app_updates(app, js):
         check(off and off_status == "BetterIcon no longer checks for its own updates." and not_ready and app.catalog.prefs.get("checkForUpdates") is True and
               js("el('updateNote').hidden && el('settingsUpdateNote').hidden"),
               f"the switch turns the checks off and on, and a release whose files are not all up is not offered: {off_status}, {js('el(\'updatesHint\').textContent')}")
+
+        # Check now, under the switch: GitHub is asked at once, and the status line says what it found.
+        now_row = js("[el('checkNowRow').hidden, el('checkNow').disabled, el('checkNow').textContent, el('checkNowHint').textContent, el('checkNowRow').previousElementSibling.id]")
+        feed.latest = running
+        js("el('checkNow').click(); true")
+        latest_said = wait(lambda: app.status == "You have the latest version.", 15)
+        feed.broken.add("/releases/latest")
+        js("el('checkNow').click(); true")
+        silent_said = wait(lambda: app.status == "GitHub didn't answer. Check your connection and try again.", 15)
+        feed.broken.discard("/releases/latest")
+        feed.latest = "9.1.0"
+        js("el('checkNow').click(); true")
+        found_said = wait(lambda: app.status == "BetterIcon 9.1.0 is available." and js("!el('settingsUpdateNote').hidden"), 15)
+        check(now_row == [False, False, "Check now", "Ask GitHub now instead of waiting for the next check.", "updatesRow"] and
+              latest_said and silent_said and found_said,
+              f"Check now, under the switch, asks GitHub at once and says on the status line what it found: {now_row}, {app.status}")
+        # While it asks it says so, and another press asks nothing more. With the checks off it can't be pressed, and says why.
+        feed.slow, feed.asked[:] = 1.5, []
+        js("el('checkNow').click(); true")
+        now_waits = wait(lambda: js("el('checkNow').textContent === 'Checking…' && !el('checkNow').disabled") and
+                         app.status == "Looking for a newer version of BetterIcon…", 5)
+        js("el('checkNow').click(); true")
+        now_done = wait(lambda: js("el('checkNow').textContent") == "Check now", 20)
+        feed.slow = 0
+        questions = feed.asked.count("/releases/latest")
+        js("el('checkUpdates').click(); true")
+        off_now = wait(lambda: js("el('checkNow').disabled && el('checkNowHint').textContent") == "Turn on Check for BetterIcon updates to use this.", 10)
+        js("el('checkUpdates').click(); true")
+        wait(lambda: js("!el('settingsUpdateNote').hidden"), 15)
+        check(now_waits and now_done and questions == 1 and off_now,
+              f"while Check now asks it says Checking… and the status line says so, a second press asks nothing more, and with the checks off it can't be pressed and says why: {questions}")
+        # Help beside each gear and at the right of the Settings page's foot: as large as the gears, and it opens the guide.
+        help_placed = js("""el('launcherSettings').previousElementSibling.id === 'launcherHelp' && el('manageSettings').previousElementSibling.id === 'manageHelp'
+            && el('settingsHelp').parentElement.lastElementChild === el('settingsHelp') && el('settingsHelp').parentElement.tagName === 'FOOTER'
+            && ['launcherHelp', 'manageHelp', 'settingsHelp'].every((id) => getComputedStyle(el(id)).width === getComputedStyle(el('manageSettings')).width
+              && getComputedStyle(el(id).querySelector('svg')).width === getComputedStyle(el('manageSettings').querySelector('svg')).width && el(id).getAttribute('aria-label') === 'Help')""")
+        before_help = len(pages)
+        js("el('launcherHelp').click(); el('manageHelp').click(); el('settingsHelp').click(); true")
+        helped = wait(lambda: pages[before_help:].count(desktop.HELP) == 3, 5)
+        del pages[before_help:]
+        check(help_placed and helped and desktop.HELP.endswith("/blob/main/docs/HELP.md"),
+              f"Help stands beside the gear in the Launcher and in Manage Icons and at the right of the Settings page's foot, as large as the gears, and opens the guide: {help_placed}, {helped}")
         js("el('settingsBack').click(); true")
         wait(lambda: js("document.body.dataset.page") == "manage")
 
@@ -7810,9 +7842,10 @@ def settings_page(app, js):
           f"{SETTINGS_TITLES[4]}: {pop.bounds()}, {page()}")
     check(js("""(() => {
         const r = (id) => el(id).getBoundingClientRect(), foot = el('version').parentElement.getBoundingClientRect();
-        const v = r('version'), a = r('appearance'), b = r('brand'), g = r('manageSettings');
-        return v.left - foot.left < 30 && v.right < a.left && a.right <= b.left && b.right <= g.left &&
-            Math.abs((b.left - a.left) - (g.left - b.left)) < 1 && a.width === b.width && b.width === g.width &&
+        const v = r('version'), a = r('appearance'), b = r('brand'), h = r('manageHelp'), g = r('manageSettings');
+        return v.left - foot.left < 30 && v.right < a.left && a.right <= b.left && b.right <= h.left && h.right <= g.left &&
+            Math.abs((b.left - a.left) - (h.left - b.left)) < 1 && Math.abs((h.left - b.left) - (g.left - h.left)) < 1 &&
+            a.width === b.width && b.width === h.width && h.width === g.width &&
             foot.right - g.right < 30 && el('manageSettings').querySelector('svg') !== null &&
             el('manageSettings').getAttribute('aria-label') === 'Settings' && el('manageSettings').title.startsWith('Settings: ') &&
             el('manageSettings').textContent.trim() === '';
@@ -9575,6 +9608,8 @@ def update_in_place():
             if not any(seen.startswith(title) for seen in reported):
                 check(False, f"{title} (the copy gave no answer: {ended.strip()})")
         placed = wait(lambda: (root / "current").resolve().name.startswith(version + "-"), 180)
+        # The installer removes the old version right after it makes the new one current.
+        wait(lambda: len(list((root / "versions").iterdir())) == 1, 30)
         versions = sorted(path.name for path in (root / "versions").iterdir())
         said = subprocess.run([str(command), "--version"], env=env, capture_output=True, text=True, timeout=30).stdout.strip()
         check(placed and len(versions) == 1 and versions[0].startswith(version + "-") and said == version,

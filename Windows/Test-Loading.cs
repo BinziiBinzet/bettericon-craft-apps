@@ -411,18 +411,20 @@ static class SettingsTests
             bool manageGear = fromManage.Visible && fromManage.Image != null && fromManage.Text == "" && fromManage.AccessibleName == "Settings" && foot == versionLink.Parent &&
                 versionLink.Left <= foot.Padding.Left + 8 && versionLink.Right <= modeButton.Left && modeButton.Right <= iconButton.Left && iconButton.Right <= fromManage.Left &&
                 fromManage.Right == foot.ClientSize.Width - foot.Padding.Right && !String.IsNullOrEmpty(tips.GetToolTip(fromManage));
-            int[] moon = Ink(modeButton), brand = Ink(iconButton), gear = Ink(fromManage);
+            Button manageHelpButton = (Button)Field(form, "manageHelp");
+            int[] moon = Ink(modeButton), brand = Ink(iconButton), helpInk = Ink(manageHelpButton), gear = Ink(fromManage);
             // The same boxes at the same distance, each with its picture in the middle.
-            bool even = modeButton.Size == iconButton.Size && iconButton.Size == fromManage.Size && iconButton.Left - modeButton.Left == fromManage.Left - iconButton.Left &&
-                iconButton.Left > modeButton.Right && new[] { moon, brand, gear }.All(ink => ink[1] > ink[0] && Math.Abs(ink[0] + ink[1] - fromManage.Width) <= 6);
+            bool even = modeButton.Size == iconButton.Size && iconButton.Size == manageHelpButton.Size && manageHelpButton.Size == fromManage.Size &&
+                iconButton.Left - modeButton.Left == manageHelpButton.Left - iconButton.Left && manageHelpButton.Left - iconButton.Left == fromManage.Left - manageHelpButton.Left &&
+                iconButton.Left > modeButton.Right && new[] { moon, brand, helpInk, gear }.All(ink => ink[1] > ink[0] && Math.Abs(ink[0] + ink[1] - fromManage.Width) <= 6);
             pages.SelectedIndex = 0; Size launcher = form.Size;
             // After the shortcut on one line, or at the right of a line of its wrapped text (the compact Launcher's check).
             check(manageGear && fromLauncher.Visible && fromLauncher.Image != null && fromLauncher.AccessibleName == "Settings" && fromLauncher.Parent == shortcutLink.Parent && shortcutLink.Left == 0 &&
                 (fromLauncher.Left >= shortcutLink.Right || shortcutLink.Height > fromLauncher.Height) && fromLauncher.Right == fromLauncher.Parent.ClientSize.Width - 6 &&
                 fromLauncher.Parent.ClientRectangle.Contains(fromLauncher.Bounds) && !String.IsNullOrEmpty(tips.GetToolTip(fromLauncher)),
                 "Both tabs have a Settings gear at the lower right: after the written-out shortcut in the Launcher, and after the version, the appearance button and BetterIcon's icon in Manage Icons");
-            check(even, "In Manage Icons the appearance button, BetterIcon's icon and the gear are the same size and evenly spaced, each with its picture in the middle (" +
-                modeButton.Left + ", " + iconButton.Left + ", " + fromManage.Left + ")");
+            check(even, "In Manage Icons the appearance button, BetterIcon's icon, Help and the gear are the same size and evenly spaced, each with its picture in the middle (" +
+                modeButton.Left + ", " + iconButton.Left + ", " + manageHelpButton.Left + ", " + fromManage.Left + ")");
             int[] launcherGear = Ink(fromLauncher);
             bool oneGear = fromLauncher.Size == fromManage.Size && fromLauncher.Image.Size == fromManage.Image.Size && corner(fromLauncher) == manageCorner &&
                 launcherGear[1] - launcherGear[0] == gear[1] - gear[0];
@@ -443,7 +445,7 @@ static class SettingsTests
             check(!(bool)Call(form, "ManageIconSizeWheel", back.Handle, 120) && live.IconSize == size, "Ctrl and the mouse wheel change no icon size on the Settings page");
 
             // What the page offers follows what applies. These states are set by hand, and nothing runs while they are.
-            string[] always = { "LauncherShortcutSetting", "CheckForUpdatesSetting", "HiddenAppsSetting", "AppOrderSetting", "InstalledAppsSetting", "AvailablePacksSetting", "BuiltInPacksSetting" };
+            string[] always = { "LauncherShortcutSetting", "CheckForUpdatesSetting", "CheckNowSetting", "AppOrderSetting", "InstalledAppsSetting", "AvailablePacksSetting", "BuiltInPacksSetting" };
             string[] sometimes = { "DeveloperBuildsSetting", "DevTagSetting", "SharedShortcutsSetting", "WebPSupportSetting", "SetupDownloadsSetting" };
             string[] every = always.Concat(sometimes).Concat(new[] { "OpenAtLoginSetting", "AutomaticSharedSetting", "NewVersionSetting" }).ToArray();
             Func<string, bool> shown = name => SettingsPage.Offered(form, name) && SettingsPage.Any(form, name).Panel.Visible;
@@ -456,7 +458,7 @@ static class SettingsTests
                 Set(form, "pendingShared", new ResultItem[0]); Set(form, "developerBuilds", new AppEntry[0]); Set(form, "webpOffered", false); Set(form, "setupOffered", false);
                 Call(form, "BuildTrayMenu");
                 bool automatic = SettingsPage.Offered(form, "AutomaticSharedSetting");
-                bare = always.All(shown) && sometimes.All(gone) && // The Launcher's section always has its hidden apps and its order.
+                bare = always.All(shown) && sometimes.All(gone) && // The Launcher's section always has its order.
                     section("GeneralSettingsSection") && section("AppsAndPacksSettingsSection") && section("LauncherSettingsSection") &&
                     section("SharedShortcutsSettingsSection") == automatic && !section("DownloadsSettingsSection");
                 plainMenu = Menu(form).SequenceEqual(usual);
@@ -493,6 +495,20 @@ static class SettingsTests
             check(plainMenu && sharedMenu, "The tray menu holds Open, Launch, Manage Icons, Settings and Exit, and the shared shortcuts' item only while some wait");
             check(named, "Every switch and button of the page has a tooltip, and its row's name and explanation for assistive technology");
             check(switchDrawn, "A switch is a check box to Windows, with its thumb at the left while off and at the right of a filled track while on");
+            // Help beside each gear and at the right of the page's foot: as large as the gears, drawn as they are, and it opens the guide.
+            Button launcherHelp = (Button)Field(form, "launcherHelp"), manageHelp = (Button)Field(form, "manageHelp"), settingsHelp = (Button)Field(form, "settingsHelp");
+            Button launcherCog = (Button)Field(form, "launcherSettings"), manageCog = (Button)Field(form, "manageSettings"); Control launcherEye = (Control)Field(form, "launcherEye");
+            Call(form, "PlaceLauncherFooter");
+            TableLayoutPanel manageFoot = (TableLayoutPanel)manageCog.Parent, settingsFoot = (TableLayoutPanel)settingsHelp.Parent;
+            bool helpDrawn = new[] { launcherHelp, manageHelp, settingsHelp }.All(help => help.Size == manageCog.Size && help.Image != null && help.Image.Size == manageCog.Image.Size &&
+                help.AccessibleName == LauncherForm.SettingsTexts.Help && !String.IsNullOrEmpty(tips.GetToolTip(help)));
+            bool helpPlaced = launcherHelp.Parent == launcherCog.Parent && launcherHelp.Top == launcherCog.Top && launcherHelp.Right < launcherCog.Left &&
+                launcherCog.Left - launcherHelp.Right == launcherHelp.Left - launcherEye.Right && manageFoot.GetColumn(manageHelp) + 1 == manageFoot.GetColumn(manageCog) &&
+                settingsFoot.Name == "AppSettingsFooter" && settingsFoot.GetColumn(settingsHelp) == settingsFoot.ColumnCount - 1;
+            typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(settingsHelp, new object[] { EventArgs.Empty });
+            bool helpOpens = (string)Field(form, "pageOpened") == LauncherForm.SettingsTexts.HelpPage;
+            check(helpDrawn && helpPlaced && helpOpens, "Help stands beside the gear in the Launcher and in Manage Icons and at the right of the Settings page's foot, as large as the gears, and opens the guide (" +
+                helpDrawn + ", " + helpPlaced + ", " + helpOpens + ", " + launcherEye.Bounds + " " + launcherHelp.Bounds + " " + launcherCog.Bounds + ")");
             Catalog catalog = (Catalog)Field(form, "catalog"); ThemeEntry[] published = (ThemeEntry[])Field(form, "bundledThemes");
             int found = catalog.Apps.Select(app => app.Application).Distinct(StringComparer.OrdinalIgnoreCase).Count();
             string shortcutHint = SettingsPage.Any(form, "LauncherShortcutSetting").Hint.Text;
@@ -536,8 +552,8 @@ static class SettingsTests
             Click(fromLauncher);
             bool held = !SettingsPage.IsOpen(form);
             Call(form, "SetBusy", false, null);
-            // Show all and Reset have work only while an app is hidden or the apps are in the user's order.
-            string[] idleToo = always.Except(new[] { "HiddenAppsSetting", "AppOrderSetting" }).ToArray();
+            // Reset has work only while the apps are in the user's order, and Check now only where BetterIcon looks for updates.
+            string[] idleToo = always.Except(new[] { "AppOrderSetting", "CheckNowSetting" }).ToArray();
             check(paused && leaves && held && idleToo.All(name => SettingsPage.Any(form, name).Enabled) && MenuItem(form, "Settings...").Enabled && fromLauncher.Enabled && fromManage.Enabled,
                 "While an operation runs, the page's buttons, the two Settings gears and the tray's Settings item wait for it, and Escape still leaves the page");
             check(File.ReadAllBytes(preferencesPath).SequenceEqual(preferences), "Opening and leaving the Settings page, from both tabs and from the tray menu, changes no preference");
@@ -642,31 +658,17 @@ static class LauncherChoiceTests
                 check(none, "The menu of an icon in a pack's preview does not offer to hide the app: hiding is the Launcher's");
             }
 
-            // The Settings page lists what is hidden.
+            // The Settings page has no list of the hidden apps: the eye shows them, and an app's right-click menu puts one back.
             Call(form, "ShowAppSettings"); Application.DoEvents();
-            Control list = (Control)Field(form, "hiddenAppsList");
-            Button showAll = (Button)Field(form, "showAllAppsSetting"), reset = (Button)Field(form, "resetOrderSetting");
+            Button reset = (Button)Field(form, "resetOrderSetting");
             Func<string, string> hint = row => SettingsPage.Any(form, row).Hint.Text;
-            Button[] shows = list.Controls.OfType<Button>().ToArray();
-            Label[] names = list.Controls.OfType<Label>().ToArray();
-            bool listed = list.Visible && names.Length == 1 && names[0].Text == LauncherForm.EntryTitle(key) && shows.Length == 1 && shows[0].Enabled &&
-                shows[0].Text == LauncherForm.SettingsTexts.ShowOne && !String.IsNullOrEmpty(tips.GetToolTip(shows[0])) && showAll.Enabled &&
-                hint("HiddenAppsSetting") == LauncherForm.SettingsTexts.HiddenOne;
-            check(listed, "The Settings page lists the hidden app with a Show button of its own, and offers Show all" +
-                (listed ? "" : ": " + names.Length + " names, " + shows.Length + " buttons, hint \"" + hint("HiddenAppsSetting") + "\""));
-            if (shows.Length == 1) Click(shows[0]);
-            Application.DoEvents();
+            bool noList = new[] { "HiddenAppsSetting", "HiddenAppsList", "ShowAllAppsButton", "ShowHiddenAppButton" }.All(item => form.Controls.Find(item, true).Length == 0);
+            check(noList, "The Settings page has no row or list of hidden apps: the Launcher's eye shows them, and an app's right-click menu puts one back");
+            Call(form, "ShowHiddenApps", key); Application.DoEvents();
             bool back = Tiles(apps).SequenceEqual(usual) && live.HiddenApps.Length == 0 && Saved(preferencesPath).HiddenApps.Length == 0 && LaunchList(form).Contains(name) &&
-                !list.Controls.OfType<Button>().Any() && !showAll.Enabled && hint("HiddenAppsSetting") == LauncherForm.SettingsTexts.HiddenNone &&
                 status.Text == String.Format(LauncherForm.LauncherTexts.Shown, LauncherForm.EntryTitle(key)) && SettingsPage.IsOpen(form);
-            check(back, "Show puts the app back at its usual place in the Launcher, and the page then says that no app is hidden" +
+            check(back, "Showing the app puts it back at its usual place in the Launcher and the tray menu's launch list, and is saved, with the Settings page still open" +
                 (back ? "" : ": tiles " + String.Join(", ", Tiles(apps)) + ", status \"" + status.Text + "\""));
-            Call(form, "HideApp", apps.Items[0].Tag); Call(form, "HideApp", apps.Items[0].Tag); Call(form, "UpdateAppSettings"); Application.DoEvents();
-            bool two = Tiles(apps).SequenceEqual(usual.Skip(2)) && list.Controls.OfType<Button>().Count() == 2 &&
-                hint("HiddenAppsSetting") == String.Format(LauncherForm.SettingsTexts.HiddenMany, 2);
-            Click(showAll); Application.DoEvents();
-            check(two && Tiles(apps).SequenceEqual(usual) && live.HiddenApps.Length == 0 && status.Text == LauncherForm.LauncherTexts.ShownAll && !showAll.Enabled,
-                "Show all puts every hidden app back in the Launcher");
 
             // Arranging. The Launcher's own order holds until an app is moved.
             bool usualOrder = !reset.Enabled && hint("AppOrderSetting") == LauncherForm.SettingsTexts.OrderUsual;

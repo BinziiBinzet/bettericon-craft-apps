@@ -18,6 +18,8 @@ namespace BetterIcon.Tray
         public static class SettingsTexts
         {
             public const string Title = "Settings", MenuItem = "Settings...", Back = "Back", BackTip = "Go back to the tab you came from. Escape does the same.";
+            public const string Help = "Help", HelpTip = "Open the BetterIcon guide in your browser: changing icons, making packs, settings and more.";
+            public const string HelpPage = "https://github.com/BinziiBinzet/bettericon-craft-apps/blob/main/docs/HELP.md";
             public const string LinkTip = "Open at login, the Launcher shortcut, refreshing your apps and icon packs, and more.";
             public const string General = "General", Launcher = "Launcher", Apps = "Apps and icon packs", Shared = "Shared shortcuts", Downloads = "Downloads";
             public const string Login = "Open at login", LoginHint = "Start BetterIcon in the tray when you sign in to Windows.";
@@ -25,9 +27,6 @@ namespace BetterIcon.Tray
             public const string HotkeyOn = "{0} opens the Launcher at your cursor.", HotkeyTaken = "{0} is not available: another app may hold it. Choose another combination.";
             public const string DevBuildsHint = "The nightly versions ArtCraft Launcher installed, in the Launcher and in the tray menu's launch list.";
             public const string DevTagHint = "A small dev tag at the corner of their icons in the Launcher.";
-            public const string HiddenApps = "Hidden apps", HiddenNone = "No app is hidden. Right-click an app in the Launcher to hide it.";
-            public const string HiddenOne = "1 app is hidden from the Launcher and the tray menu's launch list.", HiddenMany = "{0} apps are hidden from the Launcher and the tray menu's launch list.";
-            public const string ShowAll = "Show all", ShowAllTip = "Put every hidden app back in the Launcher.", ShowOne = "Show", ShowOneTip = "Put {0} back in the Launcher.";
             public const string AppOrder = "App order", OrderUsual = "Drag an app in the Launcher to put the apps in your own order.";
             public const string OrderYours = "The Launcher shows the apps in the order you gave them.", OrderButton = "Reset", OrderTip = "Put the Launcher's apps back in their usual order.";
             public const string InstalledApps = "Installed apps", AppsLooking = "Looking for your ArtCraft apps...", AppsOne = "1 app found.", AppsMany = "{0} apps found.";
@@ -49,12 +48,13 @@ namespace BetterIcon.Tray
         readonly Button appSettingsBack = new Button();
         readonly Label appSettingsStatus = new Label();
         readonly Button launcherSettings = new Button(), manageSettings = new Button();
+        // Help, beside each gear and at the right of the Settings page's foot: the guide on GitHub.
+        readonly Button launcherHelp = new Button(), manageHelp = new Button(), settingsHelp = new Button();
+        // For the checks: the page a test copy would have opened in the browser.
+        string pageOpened;
         readonly LinkLabel appSettingsVersion = new LinkLabel();
         readonly ToggleSwitch loginSwitch = new ToggleSwitch(), devBuildsSwitch = new ToggleSwitch(), devTagSwitch = new ToggleSwitch(), autoSharedSwitch = new ToggleSwitch();
-        readonly Button showAllAppsSetting = new Button(), resetOrderSetting = new Button();
-        // One line for each hidden app, with a button that shows it again. Rebuilt when the hidden apps change.
-        readonly TableLayoutPanel hiddenAppsList = SettingsTable(2);
-        string hiddenAppsListed;
+        readonly Button resetOrderSetting = new Button();
         readonly Button hotkeySetting = new Button(), refreshAppsSetting = new Button(), refreshPacksSetting = new Button(), builtInPacksSetting = new Button(),
             sharedShortcutsSetting = new Button(), webpSetting = new Button(), setupDownloadsSetting = new Button();
         readonly Dictionary<string, SettingRow> appSettingsRows = new Dictionary<string, SettingRow>(StringComparer.Ordinal);
@@ -137,9 +137,11 @@ namespace BetterIcon.Tray
             hotkeySetting.Click += delegate { ChangeHotkey(); };
             updateSwitch.Name = "CheckForUpdatesSwitch";
             AddSetting(general, "CheckForUpdatesSetting", UpdateTexts.Setting, UpdateTexts.SettingHint, updateSwitch);
+            AddSetting(general, "CheckNowSetting", UpdateTexts.CheckNow, UpdateTexts.CheckNowHint, SettingButton(checkNowSetting, "CheckNowButton", UpdateTexts.CheckNowButton));
             AddSetting(general, "NewVersionSetting", UpdateTexts.Version, UpdateTexts.VersionHint, SettingButton(updateSetting, "NewVersionButton", UpdateTexts.VersionButton));
-            appearanceTips.SetToolTip(updateSetting, UpdateTexts.VersionTip);
+            appearanceTips.SetToolTip(checkNowSetting, UpdateTexts.CheckNowTip); appearanceTips.SetToolTip(updateSetting, UpdateTexts.VersionTip);
             updateSwitch.Click += delegate { if (!busy) ToggleUpdateChecks(); };
+            checkNowSetting.Click += delegate { CheckNow(); };
             updateSetting.Click += delegate { OpenUpdate(); };
 
             TableLayoutPanel launcher = AppSettingsSection("LauncherSettingsSection", SettingsTexts.Launcher);
@@ -148,13 +150,8 @@ namespace BetterIcon.Tray
             AddSetting(launcher, "DevTagSetting", DevTagItem, SettingsTexts.DevTagHint, devTagSwitch);
             devBuildsSwitch.Click += delegate { if (!busy) ToggleDeveloperBuilds(); };
             devTagSwitch.Click += delegate { if (!busy && preferences.ShowDeveloperBuilds) ToggleDevTag(); };
-            AddSetting(launcher, "HiddenAppsSetting", SettingsTexts.HiddenApps, SettingsTexts.HiddenNone, SettingButton(showAllAppsSetting, "ShowAllAppsButton", SettingsTexts.ShowAll));
-            hiddenAppsList.Name = "HiddenAppsList"; hiddenAppsList.Margin = new Padding(12, 0, 0, 14); hiddenAppsList.Visible = false;
-            hiddenAppsList.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); hiddenAppsList.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            SettingsRow(launcher, hiddenAppsList);
             AddSetting(launcher, "AppOrderSetting", SettingsTexts.AppOrder, SettingsTexts.OrderUsual, SettingButton(resetOrderSetting, "ResetAppOrderButton", SettingsTexts.OrderButton));
-            appearanceTips.SetToolTip(showAllAppsSetting, SettingsTexts.ShowAllTip); appearanceTips.SetToolTip(resetOrderSetting, SettingsTexts.OrderTip);
-            showAllAppsSetting.Click += delegate { ShowHiddenApps(null); };
+            appearanceTips.SetToolTip(resetOrderSetting, SettingsTexts.OrderTip);
             resetOrderSetting.Click += delegate { ResetAppOrder(); };
 
             TableLayoutPanel packs = AppSettingsSection("AppsAndPacksSettingsSection", SettingsTexts.Apps);
@@ -194,8 +191,9 @@ namespace BetterIcon.Tray
             setupDownloadsSetting.Click += async delegate { ShowSettings(); await ProcessSetupDownloads(true); };
 
             // The status line of Manage Icons, which this page covers, is repeated here.
-            TableLayoutPanel footer = Pending(SettingsTable(3)); footer.Name = "AppSettingsFooter"; footer.Padding = new Padding(28, 6, 28, 12);
+            TableLayoutPanel footer = Pending(SettingsTable(4)); footer.Name = "AppSettingsFooter"; footer.Padding = new Padding(28, 6, 28, 12);
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize)); footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             appSettingsStatus.Name = "AppSettingsStatus"; appSettingsStatus.AutoSize = false; appSettingsStatus.Height = Font.Height + 10; appSettingsStatus.Dock = DockStyle.Fill;
             appSettingsStatus.AutoEllipsis = true; appSettingsStatus.UseMnemonic = false; appSettingsStatus.TextAlign = ContentAlignment.MiddleLeft;
             appSettingsStatus.Margin = new Padding(0, 0, 12, 0); appSettingsStatus.AccessibleName = "Status"; appSettingsStatus.Text = status.Text;
@@ -209,6 +207,8 @@ namespace BetterIcon.Tray
             };
             settingsUpdateNote.Anchor = AnchorStyles.Right; settingsUpdateNote.Margin = new Padding(12, 0, 0, 0);
             footer.Controls.Add(appSettingsStatus, 0, 0); footer.Controls.Add(appSettingsVersion, 1, 0); footer.Controls.Add(settingsUpdateNote, 2, 0);
+            // Help at the right, where the tabs have their gear.
+            settingsHelp.Anchor = AnchorStyles.Right; settingsHelp.Margin = new Padding(12, 0, 0, 0); footer.Controls.Add(settingsHelp, 3, 0);
             appSettingsView.Controls.Add(footer, 0, 2);
 
             // Each table is laid out once, the inner ones first.
@@ -233,45 +233,26 @@ namespace BetterIcon.Tray
             }
             launcherSettings.Name = "LauncherSettingsButton"; manageSettings.Name = "ManageSettingsButton";
             manageSettings.Size = launcherSettings.Size = launcherEye.Size = new Size(44, 44);
+            // Help: as large as the gears and drawn the same way. It opens the guide on GitHub.
+            foreach (Button button in new[] { launcherHelp, manageHelp, settingsHelp }) {
+                button.FlatStyle = FlatStyle.Flat; button.FlatAppearance.BorderSize = 0;
+                button.ImageAlign = ContentAlignment.MiddleCenter; button.Text = ""; button.UseMnemonic = false;
+                button.Padding = Padding.Empty; button.Size = new Size(44, 44);
+                button.AccessibleName = SettingsTexts.Help; button.AccessibleDescription = SettingsTexts.HelpTip;
+                appearanceTips.SetToolTip(button, SettingsTexts.Help + ": " + SettingsTexts.HelpTip);
+                button.Click += delegate { OpenPage(SettingsTexts.HelpPage); };
+            }
+            launcherHelp.Name = "LauncherHelpButton"; manageHelp.Name = "ManageHelpButton"; settingsHelp.Name = "SettingsHelpButton";
         }
         // The gears take the theme's text color. Both are as large as the glyphs beside the one in Manage Icons.
         void UpdateSettingsGlyphs()
         {
             if (appearancePalette == null) return;
-            foreach (Button button in new[] { manageSettings, launcherSettings }) {
+            foreach (Button button in new[] { manageSettings, launcherSettings, manageHelp, launcherHelp, settingsHelp }) {
                 Image old = button.Image;
-                button.Image = AppSettingsGlyph(appearancePalette.Text, 32);
+                button.Image = button == manageSettings || button == launcherSettings ? AppSettingsGlyph(appearancePalette.Text, 32) : AppHelpGlyph(appearancePalette.Text, 32);
                 if (old != null) old.Dispose();
             }
-        }
-        // The lines of the hidden apps, when they are not the ones the list shows.
-        void ListHiddenApps(string[] hidden, bool idle)
-        {
-            string listed = String.Join("\n", hidden);
-            if (listed != hiddenAppsListed) {
-                hiddenAppsListed = listed;
-                hiddenAppsList.SuspendLayout();
-                try {
-                    foreach (Control old in hiddenAppsList.Controls.Cast<Control>().ToArray()) { hiddenAppsList.Controls.Remove(old); old.Dispose(); }
-                    hiddenAppsList.RowStyles.Clear(); hiddenAppsList.RowCount = 0;
-                    foreach (string key in hidden) {
-                        string name = EntryTitle(key), captured = key;
-                        Label label = new Label { Text = name, AutoSize = true, UseMnemonic = false, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 0, 6) };
-                        Button show = SettingButton(new Button(), "ShowHiddenAppButton", SettingsTexts.ShowOne);
-                        show.Margin = new Padding(12, 0, 0, 6); show.Anchor = AnchorStyles.Right; show.Tag = key;
-                        show.AccessibleName = SettingsTexts.ShowOne + " " + name; show.AccessibleDescription = String.Format(SettingsTexts.ShowOneTip, name);
-                        appearanceTips.SetToolTip(show, String.Format(SettingsTexts.ShowOneTip, name));
-                        show.Click += delegate { ShowHiddenApps(captured); };
-                        int row = hiddenAppsList.RowCount++;
-                        hiddenAppsList.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-                        hiddenAppsList.Controls.Add(label, 0, row); hiddenAppsList.Controls.Add(show, 1, row);
-                    }
-                    if (appearancePalette != null) AppAppearance.Apply(hiddenAppsList, appearancePalette);
-                }
-                finally { hiddenAppsList.ResumeLayout(true); }
-            }
-            hiddenAppsList.Visible = hidden.Length > 0;
-            foreach (Button show in hiddenAppsList.Controls.OfType<Button>()) show.Enabled = idle;
         }
         // The page is built when it is first opened or first asked about. Built with the window, it took about 0.2 s of
         // every start on the test PC, and 40 ms more to keep up to date until the window showed.
@@ -360,10 +341,6 @@ namespace BetterIcon.Tray
                 devBuildsSwitch.Checked = preferences.ShowDeveloperBuilds; devBuildsSwitch.Enabled = idle;
                 devTagSwitch.Checked = preferences.ShowDevTag; devTagSwitch.Enabled = idle && preferences.ShowDeveloperBuilds;
 
-                string[] hidden = preferences.HiddenApps ?? new string[0];
-                DescribeSetting("HiddenAppsSetting", null, hidden.Length == 0 ? SettingsTexts.HiddenNone : hidden.Length == 1 ? SettingsTexts.HiddenOne : String.Format(SettingsTexts.HiddenMany, hidden.Length));
-                showAllAppsSetting.Enabled = idle && hidden.Length > 0;
-                ListHiddenApps(hidden, idle);
                 bool ordered = (preferences.AppOrder ?? new string[0]).Length > 0;
                 DescribeSetting("AppOrderSetting", null, ordered ? SettingsTexts.OrderYours : SettingsTexts.OrderUsual);
                 resetOrderSetting.Enabled = idle && ordered;
@@ -432,8 +409,8 @@ namespace BetterIcon.Tray
             Func<string, bool> fits = text => { List<string> lines = WrappedLines(text, font, room); return lines.Count <= 2 && lines.All(line => LineWidth(line, font) <= room); };
             return forms.FirstOrDefault(fits) ?? forms.Last();
         }
-        // The shortcut link on the left, or the filter that was typed, and on the right the eye that shows the hidden apps and the
-        // Settings gear, which stands as in Manage Icons. The text takes the lines it needs in the width they leave.
+        // The shortcut link on the left, or the filter that was typed, and on the right the eye that shows the hidden apps, Help
+        // and the Settings gear, which stands as in Manage Icons. The text takes the lines it needs in the width they leave.
         void PlaceLauncherFooter()
         {
             if (placingLauncherFooter || launcherFooter.ClientSize.Width <= 0) return;
@@ -444,7 +421,11 @@ namespace BetterIcon.Tray
                 int width = launcherFooter.ClientSize.Width;
                 Size link = launcherSettings.Size;
                 // The shortcut takes the lines it needs beside the gear, and the two share their middle.
-                int room = Math.Max(1, width - inset - link.Width - FooterGap - launcherEye.Width - gap);
+                // Help steps aside where the shortcut's words would not have the room of two of them beside three buttons. It is
+                // still in Manage Icons and on the Settings page.
+                bool help = width - inset - link.Width - 2 * FooterGap - launcherHelp.Width - launcherEye.Width - gap >= LineWidth("Launcher shortcut", launcherShortcut.Font);
+                if (launcherHelp.Visible != help) launcherHelp.Visible = help;
+                int room = Math.Max(1, width - inset - link.Width - FooterGap - launcherEye.Width - gap - (help ? launcherHelp.Width + FooterGap : 0));
                 bool filtered = filterText.Length > 0;
                 string[] forms = filtered ? FilterTexts(filterText) : shortcutForms;
                 string words = forms.Length == 0 ? launcherShortcut.Text : FooterText(forms, room);
@@ -461,7 +442,8 @@ namespace BetterIcon.Tray
                 // Lifting a limit does not resize a label: it takes its size when it is given its bounds.
                 launcherShortcut.Bounds = new Rectangle(new Point(0, top + (height - text.Height) / 2), text);
                 launcherSettings.Location = new Point(Math.Max(0, width - inset - link.Width), top + (height - link.Height) / 2);
-                launcherEye.Location = new Point(Math.Max(0, launcherSettings.Left - FooterGap - launcherEye.Width), launcherSettings.Top);
+                launcherHelp.Location = new Point(Math.Max(0, launcherSettings.Left - FooterGap - launcherHelp.Width), launcherSettings.Top);
+                launcherEye.Location = new Point(Math.Max(0, (help ? launcherHelp.Left : launcherSettings.Left) - FooterGap - launcherEye.Width), launcherSettings.Top);
                 launcherFooter.Height = top + height;
             }
             finally { placingLauncherFooter = false; }

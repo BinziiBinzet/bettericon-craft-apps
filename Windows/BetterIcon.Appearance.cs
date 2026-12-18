@@ -1436,6 +1436,25 @@ namespace BetterIcon.Tray
             }
             return image;
         }
+        // Help, drawn as the theme glyphs beside it are, in the theme's text color: a ring around a question mark, on the same
+        // 32 by 32 grid, at any size.
+        static Bitmap AppHelpGlyph(Color color, int size)
+        {
+            Bitmap image = new Bitmap(size, size);
+            using (Graphics canvas = Graphics.FromImage(image)) using (Pen ring = new Pen(color, 2F)) using (Pen mark = new Pen(color, 2.6F))
+            using (Brush brush = new SolidBrush(color)) using (GraphicsPath hook = new GraphicsPath()) {
+                canvas.Clear(Color.Transparent); canvas.SmoothingMode = SmoothingMode.AntiAlias;
+                canvas.ScaleTransform(size / 32F, size / 32F);
+                canvas.DrawEllipse(ring, 3.5F, 3.5F, 25F, 25F);
+                mark.StartCap = mark.EndCap = LineCap.Round; mark.LineJoin = LineJoin.Round;
+                // From the left, over the top and round to the middle, then down.
+                hook.AddArc(11.75F, 8F, 8.5F, 8F, 180F, 270F);
+                hook.AddLine(16F, 16F, 16F, 18.25F);
+                canvas.DrawPath(mark, hook);
+                canvas.FillEllipse(brush, 14.4F, 21.3F, 3.2F, 3.2F);
+            }
+            return image;
+        }
         static Bitmap AppThemeGlyph(string mode, Color color)
         {
             Bitmap image = new Bitmap(32, 32);
@@ -1472,7 +1491,7 @@ namespace BetterIcon.Tray
             if (ownedTrayIcon != null) { ownedTrayIcon.Dispose(); ownedTrayIcon = null; }
             if (appIconButton.Image != null) { appIconButton.Image.Dispose(); appIconButton.Image = null; }
             if (appearanceModeButton.Image != null) { appearanceModeButton.Image.Dispose(); appearanceModeButton.Image = null; }
-            foreach (Button gear in new[] { launcherSettings, manageSettings }) if (gear.Image != null) { gear.Image.Dispose(); gear.Image = null; }
+            foreach (Button gear in new[] { launcherSettings, manageSettings, launcherHelp, manageHelp, settingsHelp }) if (gear.Image != null) { gear.Image.Dispose(); gear.Image = null; }
             if (hideApp.Image != null) { hideApp.Image.Dispose(); hideApp.Image = null; }
             if (!appIconMenu.IsDisposed) {
                 foreach (ToolStripItem item in appIconMenu.Items) if (item.Image != null) { item.Image.Dispose(); item.Image = null; }
