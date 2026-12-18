@@ -312,6 +312,10 @@ namespace BetterIcon.Tray
         public bool AutomaticPackChecks { get; set; }
         // Background checks after app updates run in fixture mode only when this is set.
         public bool AutomaticReconcile { get; set; }
+        // In fixture mode the background checks' waits are this share of their real length: the quiet period after a
+        // shortcut changes (5 s), the time BetterIcon's own writes count as its own (10 s) and the look again while an
+        // installer runs (10 s). Without it they are as outside the fixtures.
+        public double? BackgroundTimeScale { get; set; }
         // In fixture mode the apps and packs of the last start are kept, and a start shows them before it has read them
         // again, only when this is set. Without it every start reads them first, as it did before they were kept.
         public bool SavedCatalog { get; set; }
@@ -1201,7 +1205,7 @@ namespace BetterIcon.Tray
             launcherSettings.Enabled = manageSettings.Enabled = updateNote.Enabled = settingsUpdateNote.Enabled = !value;
             UpdateEye();
             // Shortcuts that changed during this operation are looked at now, except those BetterIcon wrote itself.
-            if (!value) { ownWritesUntil = DateTime.UtcNow.AddSeconds(10); FlushShortcutEvents(); }
+            if (!value) { ownWritesUntil = DateTime.UtcNow + BackgroundTime(10); FlushShortcutEvents(); }
             SetAppearanceBusy(value);
             UpdatePackButtons();
             // The offer's link follows the window: an operation that showed the offer while it ran leaves it usable.

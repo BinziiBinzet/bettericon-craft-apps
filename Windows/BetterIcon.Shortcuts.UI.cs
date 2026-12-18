@@ -465,7 +465,7 @@ namespace BetterIcon.Tray
             reapplyStore = new ReapplyStore(Path.Combine(Path.GetDirectoryName(preferencesPath), "reapply-state.json"));
             foreach (string root in WatchRoots()) AddWatcher(root);
             trayMenu.Closed += delegate { if (trayMenuStale && !IsDisposed && IsHandleCreated) { trayMenuStale = false; BeginInvoke(new Action(BuildTrayMenu)); } };
-            reapplyTimer = new System.Windows.Forms.Timer { Interval = 1000 };
+            reapplyTimer = new System.Windows.Forms.Timer { Interval = Math.Max(100, (int)BackgroundTime(1).TotalMilliseconds) };
             reapplyTimer.Tick += delegate { ReapplyTick(); };
             nextSweep = reapplyClock.Elapsed + TimeSpan.FromMinutes(30);
             reconcileDue = reapplyClock.Elapsed;
@@ -512,7 +512,7 @@ namespace BetterIcon.Tray
             // BetterIcon's own writes are not app updates: the shortcut holds exactly what BetterIcon wrote.
             if (OwnWrite(path)) return true;
             // Each event restarts a quiet period of five seconds.
-            ScheduleReconcile(TimeSpan.FromSeconds(5), true);
+            ScheduleReconcile(BackgroundTime(5), true);
             return true;
         }
         // After BetterIcon's own work: a check follows for every shortcut that changed meanwhile and does not hold
@@ -522,7 +522,7 @@ namespace BetterIcon.Tray
             if (eventPaths.Count == 0) return;
             bool changed = eventPaths.Any(path => !OwnWrite(path));
             eventPaths.Clear();
-            if (changed) ScheduleReconcile(TimeSpan.FromSeconds(5), true);
+            if (changed) ScheduleReconcile(BackgroundTime(5), true);
         }
         bool OwnWrite(string path)
         {
@@ -565,7 +565,13 @@ namespace BetterIcon.Tray
                 failed.EnableRaisingEvents = false; failed.Dispose();
                 AddWatcher(root);
             }
-            ScheduleReconcile(TimeSpan.FromSeconds(5), false);
+            ScheduleReconcile(BackgroundTime(5), false);
+        }
+        // A wait of the background checks, shortened in a fixture that asks for it (FixtureConfig.BackgroundTimeScale).
+        TimeSpan BackgroundTime(double seconds)
+        {
+            double scale = fixtureSettings != null && fixtureSettings.BackgroundTimeScale.HasValue ? fixtureSettings.BackgroundTimeScale.Value : 1;
+            return TimeSpan.FromSeconds(seconds * Math.Max(0.05, Math.Min(1, scale)));
         }
         void ScheduleReconcile(TimeSpan delay, bool restart)
         {
@@ -582,7 +588,7 @@ namespace BetterIcon.Tray
             if (InstallerRunning()) {
                 // Wait for Windows Installer, looking again every ten seconds, and check anyway after five minutes.
                 if (!installerWaitStarted.HasValue) installerWaitStarted = now;
-                if (now - installerWaitStarted.Value < TimeSpan.FromMinutes(5)) { reconcileDue = now + TimeSpan.FromSeconds(10); return; }
+                if (now - installerWaitStarted.Value < TimeSpan.FromMinutes(5)) { reconcileDue = now + BackgroundTime(10); return; }
             }
             installerWaitStarted = null;
             reconcileDue = null;
@@ -619,7 +625,7 @@ namespace BetterIcon.Tray
             }
             catch (Exception error) { Trace.WriteLine("BetterIcon check for app updates: " + error.Message); TraceFixture("Reapply failed"); }
             finally {
-                reconciling = false; ownWritesUntil = DateTime.UtcNow.AddSeconds(10);
+                reconciling = false; ownWritesUntil = DateTime.UtcNow + BackgroundTime(10);
                 if (!IsDisposed && !Disposing) FlushShortcutEvents();
             }
             if (IsDisposed || Disposing) return;
@@ -1052,7 +1058,7 @@ namespace BetterIcon.Tray
                 UpdateSharedActions();
             }
             finally {
-                sharedRunning = false; ownWritesUntil = DateTime.UtcNow.AddSeconds(10);
+                sharedRunning = false; ownWritesUntil = DateTime.UtcNow + BackgroundTime(10);
                 if (!IsDisposed && !Disposing) {
                     if (!automatic) { ShowNotices(notices); notices = new List<Notice>(); SetBusy(false, null); }
                     else FlushShortcutEvents();

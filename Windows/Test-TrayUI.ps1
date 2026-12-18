@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 [CmdletBinding()]
-param([string]$ArtifactDirectory = [IO.Path]::GetTempPath(), [switch]$UsePackagedExecutable)
+param([string]$ArtifactDirectory = [IO.Path]::GetTempPath(), [switch]$UsePackagedExecutable, [string]$Groups = '')
 $ErrorActionPreference = 'Stop'
 $output = Join-Path $ArtifactDirectory ('bettericon-tray-ui-tests-' + [guid]::NewGuid().ToString('N'))
 if ($UsePackagedExecutable) {
@@ -163,6 +163,8 @@ finally { Remove-Module $webpModule }
 $test = Join-Path $output 'TrayTests.exe'
 & $compiler /nologo /target:exe /warnaserror+ "/out:$test" "/win32manifest:$(Join-Path $PSScriptRoot 'BetterIcon.Tray.manifest')" /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll "/reference:$($build.Executable)" (Join-Path $PSScriptRoot 'Test-TrayUI.cs') (Join-Path $PSScriptRoot 'Test-Packs.cs') (Join-Path $PSScriptRoot 'Test-Shortcuts.cs') (Join-Path $PSScriptRoot 'Test-Svg.cs') (Join-Path $PSScriptRoot 'Test-IconRendering.cs') (Join-Path $PSScriptRoot 'Test-Appearance.cs') (Join-Path $PSScriptRoot 'Test-Loading.cs') (Join-Path $PSScriptRoot 'Test-FileTypes.cs') (Join-Path $PSScriptRoot 'Test-WebP.cs') (Join-Path $PSScriptRoot 'Test-DevBuilds.cs') (Join-Path $PSScriptRoot 'Test-AppUpdate.cs') (Join-Path $PSScriptRoot 'Test-Eye.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Native tray test compilation failed.' }
+# -Groups runs only these groups of the suite, such as 'launcher' or 'updates,eye' (TrayTests.GroupNames).
+$env:BETTERICON_TRAYUI_GROUPS = $Groups
 & $test $output $PSScriptRoot
 if ($LASTEXITCODE -ne 0) { throw "Native tray tests failed. See $output\results.json" }
 Write-Host "Native tray test receipt: $output\results.json"
