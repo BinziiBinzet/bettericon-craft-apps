@@ -99,21 +99,22 @@ static class LauncherEyeTests
                 ((IList<Bitmap>)Field(form, "appArtwork")).SequenceEqual(artwork) && ((System.Collections.IEnumerable)Field(form, "appTiles")).Cast<ListViewItem>().SequenceEqual(tiles),
                 "The eye changes only what is shown: no choice is saved, the tray menu is not built again, and no app or artwork is read again");
 
-            // What a hidden tile says, and that it does not open.
+            // What a hidden tile says, and that it opens like any other.
             await ClickEye(form);
             LauncherTile note = Tile(form, "NoteCraft");
             string native = null; object window; Guid accessible = new Guid("618736E0-3C3D-11CF-810C-00AA00389B71");
             if (AccessibleObjectFromWindow(grid.Handle, -4, ref accessible, out window) == 0) native = (string)window.GetType().InvokeMember("accName", BindingFlags.GetProperty, null, window, new object[] { note.Index + 1 });
-            check(note.ToolTipText.EndsWith("Hidden. Right-click and choose Show in Launcher.", StringComparison.Ordinal) && !note.ToolTipText.Contains("Click to open") && Tile(form, "PdfCraft").ToolTipText.Contains("Click to open") && native == "NoteCraft, hidden" && note.Text == "NoteCraft",
-                "A hidden app's tooltip says how to show it, and assistive technology hears that it is hidden (" + native + ")");
+            check(note.ToolTipText.EndsWith("Click to open. Hidden from the Launcher: right-click and choose Show in Launcher.", StringComparison.Ordinal) && Tile(form, "PdfCraft").ToolTipText.Contains("Click to open") && native == "NoteCraft, hidden" && note.Text == "NoteCraft",
+                "A hidden app's tooltip says that a click opens it and how to show it, and assistive technology hears that it is hidden (" + native + ")");
             await Settled();
             int receipts = opened();
             await Click(grid, Middle(form, "NoteCraft"));
             bool chosen = grid.SelectedItems.Count == 1 && grid.SelectedItems[0].Text == "NoteCraft";
-            PostMessage(grid.Handle, 0x0203, new IntPtr(1), At(Middle(form, "NoteCraft"))); PostMessage(grid.Handle, 0x0202, IntPtr.Zero, At(Middle(form, "NoteCraft"))); await Task.Delay(150); // WM_LBUTTONDBLCLK
-            await Click(grid, Middle(form, "NoteCraft")); await Key(grid, Keys.Enter); Call(form, "LaunchSelected"); Call(form, "Launch", note.Entry);
-            await Task.Delay(3 * SystemInformation.DoubleClickTime);
-            check(chosen && opened() == receipts, "A hidden app is selected by a click and does not open: not by one, not by a double-click, and not with Enter");
+            bool clicked = await AppUpdateTests.Until(() => opened() == receipts + 1, 20);
+            await Settled(); await Key(grid, Keys.Enter);
+            bool entered = await AppUpdateTests.Until(() => opened() == receipts + 2, 20);
+            check(chosen && clicked && entered && ((Label)Field(form, "status")).Text == "Opened NoteCraft.", "A hidden app opens like any other while the eye shows it: by a click, and with Enter (" + chosen + ", " + clicked + ", " + entered + ")");
+            await Settled(); receipts = opened();
             await Click(grid, Middle(form, "PdfCraft"));
             check(await AppUpdateTests.Until(() => opened() == receipts + 1, 20), "The other apps open as ever while the eye is open");
             // The second click of a double-click, where the first made the apps change places.
@@ -175,9 +176,9 @@ static class LauncherEyeTests
             check(states.SequenceEqual(new[] { false, true, false, true }) && typed == "m" && kept && held, "Space and Enter each turn the eye once while it has the focus, however long they are held, and what was typed stays (" + String.Join(", ", states) + ", \"" + typed + "\")");
             check(one.SequenceEqual(new[] { "MailCraft", "MaterialCraft" }) && two.SequenceEqual(new[] { "MaterialCraft" }) && ready == "MaterialCraft", "Typed letters look among the hidden apps only while the eye is open, and ready the first app that opens (" + String.Join(", ", one) + " / " + String.Join(", ", two) + " / " + ready + ")");
             Call(form, "ToggleHiddenApps"); Call(form, "SetFilter", "ca"); grid.Focus(); receipts = opened();
-            string only = Shown(form).Single() + (grid.SelectedItems.Count == 1 ? " selected" : ""); await Key(grid, Keys.Enter); await Task.Delay(500); string verb = await menuByKey("CADCraft"); iconMenu.Close();
+            string only = Shown(form).Single() + (grid.SelectedItems.Count == 1 ? " selected" : ""); await Key(grid, Keys.Enter); bool ran = await AppUpdateTests.Until(() => opened() == receipts + 1, 20); string verb = await menuByKey("CADCraft"); iconMenu.Close();
             bool none = !((bool)grid.GetType().GetProperty("CanReorder").GetValue(grid, null));
-            check(only == "CADCraft selected" && opened() == receipts && verb == "Show in Launcher", "When only a hidden app matches, it can be reached for its menu, and Enter does not open it");
+            check(only == "CADCraft selected" && ran && verb == "Show in Launcher", "When only a hidden app matches, it can be reached for its menu, and Enter opens it");
             bool cleared = (bool)Call(form, "HandlePopupKey", Keys.Escape) && Shown(form).Length == 24 && eye.Checked && form.Visible;
             bool still = !((bool)grid.GetType().GetProperty("CanReorder").GetValue(grid, null));
             string[] order = Shown(form); Call(form, "ReorderApps", grid.Items[5], 0);

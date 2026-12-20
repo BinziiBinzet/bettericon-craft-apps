@@ -117,7 +117,7 @@ namespace BetterIcon.Tray
             public const string ShortcutTip = "Change the keyboard shortcut that opens the launcher.";
             // The eye, and the tiles it shows.
             public const string Eye = "Show hidden apps", EyeOpen = "Hide hidden apps again", EyeNone = "No hidden apps";
-            public const string HiddenTile = "Hidden. Right-click and choose Show in Launcher.", HiddenName = ", hidden", AllHidden = "All apps are hidden. Click the eye beside Settings to see them.", TrayHidden = "All apps are hidden";
+            public const string HiddenTile = "Click to open. Hidden from the Launcher: right-click and choose Show in Launcher.", HiddenName = ", hidden", AllHidden = "All apps are hidden. Click the eye beside Settings to see them.", TrayHidden = "All apps are hidden";
         }
         readonly EyeToggle launcherEye = new EyeToggle();
         // The eye is open. It opens only for as long as the window is, and is not saved.

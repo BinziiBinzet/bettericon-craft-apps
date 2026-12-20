@@ -224,7 +224,8 @@ namespace BetterIcon.Tray
         readonly string root;
         readonly RegistryKey source, user, choices;
         readonly bool desktop;
-        // Tests only: programs to take for installed ArtCraft programs, by full path, beside those the registry names.
+        // Programs beside those the registry names for ArtCraft's apps, by full path, each with its app: the programs of
+        // the apps the user added (LauncherForm.AddedPrograms), and in tests those that stand for ArtCraft programs.
         readonly Dictionary<string, string> extraPrograms;
         // Read once per review: the program in each class's open command, and the ArtCraft programs the apps' own
         // registrations run, by full path.
@@ -239,8 +240,9 @@ namespace BetterIcon.Tray
 
         public ProjectIconStore(string directory, RegistryKey classes, RegistryKey userClasses, RegistryKey fileChoices, bool liveDesktop)
             : this(directory, classes, userClasses, fileChoices, liveDesktop, null) { }
-        // testPrograms: a fixture's opener programs, by full path, with the ArtCraft app each stands for. No caller in the app
-        // passes it; a real program counts only as the registry's own ArtCraft registrations name it (FindPrograms).
+        // testPrograms: opener programs, by full path, with the app each is. The app passes the programs of the apps the user
+        // added, beyond ArtCraft's, whose file types are the ones those programs open. A fixture passes programs that stand
+        // for ArtCraft's. An ArtCraft program itself counts only as the registry's own registrations name it (FindPrograms).
         public ProjectIconStore(string directory, RegistryKey classes, RegistryKey userClasses, RegistryKey fileChoices, bool liveDesktop, IDictionary<string, string> testPrograms)
         {
             root = directory; source = classes; user = userClasses; choices = fileChoices; desktop = liveDesktop;
@@ -378,6 +380,8 @@ namespace BetterIcon.Tray
         {
             openers = new Dictionary<string, string>(IgnoreCase);
             programs = new Dictionary<string, string>(IgnoreCase);
+            // Known first, so that an added app's Open with entry, which runs its program, counts as the app's.
+            if (extraPrograms != null) foreach (var program in extraPrograms) programs[program.Key] = program.Value;
             foreach (string id in ProjectFormat.ClassNames) AddProgram(id, ProjectFormat.Classes[id], false);
             foreach (string app in PackLibrary.Applications) AddProgram("Applications\\" + app + ".exe", app, true);
             if (extraPrograms != null) foreach (var program in extraPrograms) programs[program.Key] = program.Value;
@@ -603,6 +607,8 @@ namespace BetterIcon.Tray
                     // the index's own and an Open with entry is left alone, as before.
                     string picked = ProjectFormat.Classes.ContainsKey(id) ? null : OpenWithApplication(id);
                     if (picked == null && !ProjectFormat.Classes.ContainsKey(id)) continue;
+                    // An app the user added takes no art of an ArtCraft format: that file type opens with another app.
+                    if (picked != null && ArtCraftApps.IsCustom(picked)) continue;
                     // An Open with entry has no formats of its own: any format it opens counts.
                     formats = ProjectFormat.All.Where(f => (picked != null || f.Opens(id)) && linked.Any(f.Has)).ToArray();
                     // Windows shows one icon for the class. Prefer art for an extension it currently opens.
@@ -613,8 +619,10 @@ namespace BetterIcon.Tray
                         drawn = chosen != null ? icons.TryGetValue(chosen.Fallback, out icon) : applications.TryGetValue(picked ?? ProjectFormat.Classes[id], out icon);
                     }
                 }
-                // An Open with entry counts here only while it runs the app's installed program.
-                else if (ClassApplication(id, true) != null) drawn = unlisted.TryGetValue(application, out icon);
+                // An Open with entry counts here only while it runs the app's installed program. A class of an added app that
+                // opens a file type Windows runs or installs is left alone: such a file must not look like a document.
+                else if (ClassApplication(id, true) != null && !(ArtCraftApps.IsCustom(application) && linked.Any(PublishedLists.Blocked.Contains)))
+                    drawn = unlisted.TryGetValue(application, out icon);
                 if (!drawn) continue;
                 if (catchAll) identified.Add(id);
                 foreach (string ext in linked) themed.Add(ext);
@@ -694,6 +702,28 @@ namespace BetterIcon.Tray
                     if (folder > 0) RemoveEmpty(user, b.Target.Substring(0, folder));
                 }
             }
+        }
+        // Gives back the original icon of each class that has this app's art for its files, as when an added app leaves
+        // BetterIcon. A value somebody else changed since stays, with its record. Returns how many classes went back.
+        public int RestoreUnlisted(string application)
+        {
+            PackLibrary.RegularPath(root);
+            if (!Directory.Exists(root)) return 0;
+            int restored = 0;
+            using (var guard = File.Open(Path.Combine(root, "file-icons.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)) {
+                bool touched = false;
+                try {
+                    foreach (string target in BackupTargets().ToArray()) {
+                        bool damaged;
+                        var b = Backup(target, out damaged);
+                        if (b == null || b.Unlisted != true || b.Application != application || FixedTarget(b.Target) || !AcceptedClass(b.Target)) continue;
+                        var now = Current(b.Target);
+                        if (!Ours(b, now) && !now.Matches(b.Original)) continue;
+                        touched = true; RestoreValue(b); File.Delete(BackupPath(b.Target)); restored++;
+                    }
+                } finally { if (touched && desktop) SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero); }
+            }
+            return restored;
         }
         public void Commit(IDictionary<string, string> icons, bool restore, List<ProjectIconChange> reviewed) { Commit(icons, null, null, restore, reviewed); }
         public void Commit(IDictionary<string, string> icons, IDictionary<string, string> applications, bool restore, List<ProjectIconChange> reviewed) { Commit(icons, applications, null, restore, reviewed); }

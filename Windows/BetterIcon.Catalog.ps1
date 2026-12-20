@@ -73,6 +73,8 @@ function Test-UnlistedFileArtName([string]$Stem, [string]$App) {
     # s for s and nothing else beyond ASCII. Never \s: in .NET it also takes Unicode spaces, which the helper refuses. The
     # personal-pack import has the same test (PackLibrary.UnlistedFileArtName).
     if (!$Stem -or $App -cnotin $script:Applications) { return $false }
+    # An added app's: its whole name, then the separator and "files".
+    if ($script:CustomApplications.ContainsKey($App)) { return ($Stem -match '^(.+)[ _.-]files\z' -and (Get-CustomApplicationKey $Matches[1]) -ceq $App) }
     $spelling = Get-AppSpelling $App
     [regex]::IsMatch((Get-FoldedName $Stem), '^' + $spelling + '[ _.-]files\z', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
 }
@@ -121,27 +123,48 @@ function Read-CatalogAsset([string]$Path) {
     if ($ext -notin '.png','.svg','.ico','.webp') { return }
     $base = [IO.Path]::GetFileNameWithoutExtension($p[-1])
     $doc = $p[-2] -ceq 'FileTypes'
-    $depth = if ($doc) { $p.Length - 1 } else { $p.Length }
+    # A pack's Beyond folder holds its art for apps beyond ArtCraft's, each image named for its app: Beyond/Blender.png.
+    # Versions before 1.39, and the pack helper of the Mac and Linux apps, take such a path for no artwork.
+    $beyond = $p[-2] -ceq 'Beyond'
+    $depth = if ($doc -or $beyond) { $p.Length - 1 } else { $p.Length }
     if ($depth -notin 2,3) { return }
+    if ($beyond) {
+        # The key of the app's name, whether or not the app is added on this PC, so that the answer never depends on
+        # which apps are. Whose art it then is, the pack's reader decides (Read-PackSnapshotLines).
+        $key = Get-CustomApplicationKey $base
+        if (!$key) { return }
+        $folder = $Path.Substring(0,$Path.LastIndexOf('/') + 1)
+        return [pscustomobject]@{ Group=$p[0]; Name=$(if ($depth -eq 2) { 'Root' } else { $p[1] }); File='Beyond/' + $key + $ext;
+            Canonical=$folder + $key + $ext; App=$key; Document=$false; AppFiles=$false; Beyond=$true }
+    }
     # In FileTypes, an extension names one format. Any other name that starts with an
     # app, such as PhotoCraft-PSD, is that app's icon for every file type it opens.
     $appFiles = $false
     if ($doc) {
         $app = $base.TrimStart('.').ToLowerInvariant()
         if ('.' + $app -notin $script:ProjectExtensions) {
-            $app = Get-AppName $base -Icon
-            if (!$app) { return }
+            $app = Get-AppName $base -Icon -Own
+            if (!$app) {
+                # Art for all the files of an app beyond ArtCraft's, under the app's key and "files": FileTypes/Blender-files.png.
+                # As with the Beyond folder, the app need not be added on this PC, and whose art it is the reader decides.
+                if ($base -notmatch '^(.+)[ _.-]files\z') { return }
+                $key = Get-CustomApplicationKey $Matches[1]
+                if (!$key -or (Get-CanonicalApplication $key) -and !$script:CustomApplications.ContainsKey($key)) { return }
+                $folder = $Path.Substring(0,$Path.LastIndexOf('/') + 1)
+                return [pscustomobject]@{ Group=$p[0]; Name=$(if ($depth -eq 2) { 'Root' } else { $p[1] }); File='FileTypes/' + $key + '-files' + $ext;
+                    Canonical=$folder + $key + '-files' + $ext; App=$key; Document=$true; AppFiles=$true; Beyond=$true }
+            }
             $appFiles = $true
         }
     } else {
-        $app = Get-AppName $base -Icon
+        $app = Get-AppName $base -Icon -Own
         if (!$app) { return }
     }
     $name = if ($depth -eq 2) { 'Root' } else { $p[1] }
     $folder = $Path.Substring(0,$Path.LastIndexOf('/') + 1)
     $stem = if ($appFiles) { $app + '-files' } else { $app }
     [pscustomobject]@{ Group=$p[0]; Name=$name; File=$(if ($doc) { 'FileTypes/' + $stem + $ext } else { $stem + $ext });
-        Canonical=$folder + $stem + $ext; App=$app; Document=$doc; AppFiles=$appFiles }
+        Canonical=$folder + $stem + $ext; App=$app; Document=$doc; AppFiles=$appFiles; Beyond=$false }
 }
 
 function ConvertTo-PackCatalogRows($Entries) {
@@ -191,11 +214,11 @@ function Read-PackSnapshotLines([string[]]$Lines, [string]$State) {
             $packs[$id] = [pscustomobject]@{ Id=$id; Name=$asset.Name; Author=$asset.Group.Substring(12); Pack=$group;
                 Folder=$asset.Group; Revision=$revision; Signature=''; Assets=[ordered]@{}; IconCount=0; FileIconCount=0; Path=''; Status='Download';
                 Downloaded=$false; UpdateAvailable=$false; PublishedFileIconCount=0; FileIcons=@{}; AppFileIcons=@{}; FileIconChoices=@{}; AppFileIconChoices=@{};
-                UnlistedFileIconApps=[string[]]@(); Rows=[Collections.Generic.List[string]]::new() }
+                UnlistedFileIconApps=[string[]]@(); BeyondApps=[string[]]@(); Rows=[Collections.Generic.List[string]]::new() }
         }
         $pack = $packs[$id]
         if ($pack.Assets.Contains($asset.File)) { throw 'Duplicate artwork in the pack catalog.' }
-        $pack.Assets[$asset.File] = [pscustomobject]@{ File=$asset.File; Source=$f[2]; Blob=$f[0]; Hash=$f[3]; Document=$asset.Document; App=$asset.App; AppFiles=$asset.AppFiles }
+        $pack.Assets[$asset.File] = [pscustomobject]@{ File=$asset.File; Source=$f[2]; Blob=$f[0]; Hash=$f[3]; Document=$asset.Document; App=$asset.App; AppFiles=$asset.AppFiles; Beyond=$asset.Beyond }
         $pack.Rows.Add($line)
     }
     foreach ($pack in $packs.Values) {
@@ -205,7 +228,12 @@ function Read-PackSnapshotLines([string[]]$Lines, [string]$State) {
         $sha = [Security.Cryptography.SHA256]::Create()
         try { $pack.Signature = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($identity))).Replace('-','').ToLowerInvariant() } finally { $sha.Dispose() }
         $pack.Path = Join-Path (Join-Path (Join-Path (Join-Path $State 'downloads') $pack.Signature) $pack.Folder) $pack.Name
-        $pack.IconCount = @($pack.Assets.Values | Where-Object { !$_.Document } | ForEach-Object App | Sort-Object -Unique).Count
+        # Art in the Beyond folder is an app's icon once the user has added the app. Until then the pack only names the app
+        # (BeyondApps), so that the tray can offer to add it. For an ArtCraft app the Beyond folder is no place.
+        $added = $script:CustomApplications
+        $own = [Collections.Generic.HashSet[string]]::new([string[]]@($script:Applications), [StringComparer]::OrdinalIgnoreCase)
+        $pack.IconCount = @($pack.Assets.Values | Where-Object { !$_.Document -and (!$_.Beyond -or $added.ContainsKey($_.App)) } | ForEach-Object { if ($_.Beyond) { $added[$_.App] } else { $_.App } } | Sort-Object -Unique).Count
+        $pack.BeyondApps = [string[]]@($pack.Assets.Values | Where-Object { $_.Beyond -and !$own.Contains($_.App) } | ForEach-Object App | Sort-Object -Unique)
         Set-PackFileIcons $pack
         # Known before a download, so a pack can be listed as file artwork right away.
         $pack.FileIconCount = $pack.FileIcons.Count + $pack.AppFileIcons.Count
@@ -222,6 +250,8 @@ function Set-PackFileIcons($Pack) {
     $formats = @{}; $applications = @{}
     foreach ($asset in $Pack.Assets.Values) {
         if (!$asset.Document) { continue }
+        # Art for the files of an app beyond ArtCraft's counts once the user has added the app.
+        if ($asset.Beyond -and !$script:CustomApplications.ContainsKey($asset.App)) { continue }
         $path = Join-Path $Pack.Path $asset.File
         $table = if ($asset.AppFiles) { $applications } else { $formats }
         $key = if ($asset.AppFiles) { $asset.App } else { '.' + $asset.App }

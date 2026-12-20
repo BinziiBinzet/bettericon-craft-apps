@@ -89,6 +89,9 @@ namespace BetterIcon.Tray
         public static string Match(string name)
         {
             if (String.IsNullOrEmpty(name)) return null;
+            // An app the user added is told by its whole name, whatever words it has.
+            string added = ArtCraftApps.MatchCustom(name);
+            if (added != null) return added;
             string folded = Fold(name);
             if (Excluded.IsMatch(folded)) return null;
             return ArtCraftApps.Match(folded);

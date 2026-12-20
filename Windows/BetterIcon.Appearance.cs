@@ -1400,7 +1400,7 @@ namespace BetterIcon.Tray
             }
             AppAppearance.Apply(this, appearancePalette);
             apps.SetDevTagColors(appearancePalette.Accent, appearancePalette.AccentText);
-            foreach (ContextMenuStrip menu in new[] { trayMenu, iconMenu, importPackMenu, managePackMenu, manageFilePackMenu }) AppAppearance.ApplyMenu(menu, appearancePalette);
+            foreach (ContextMenuStrip menu in new[] { trayMenu, iconMenu, importPackMenu, managePackMenu, manageFilePackMenu, removeAppMenu }) AppAppearance.ApplyMenu(menu, appearancePalette);
             appIconMenu.BackColor = appearancePalette.Surface; appIconMenu.ForeColor = appearancePalette.Text;
             appIconMenu.Renderer = new AppIconMenuRenderer(appearancePalette);
             foreach (ToolStripItem item in appIconMenu.Items) item.ForeColor = appearancePalette.Text;

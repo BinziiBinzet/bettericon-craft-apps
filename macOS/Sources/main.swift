@@ -52,7 +52,7 @@ func startBetterIcon() throws {
     // With every app known. An app goes by its own name, with or without the spaces. --list-apps prints the names of the
     // copies, which can differ.
     let only = try app.map { name -> String in
-        guard let craft = Craft.names.first(where: { $0 == name || Craft.displayName($0) == name }) else {
+        guard let craft = (Craft.names + Craft.custom.map(\.key)).first(where: { $0 == name || Craft.displayName($0) == name }) else {
             let own = Craft.displayName(Craft.canonical(name) ?? "PhotoCraft")
             throw Problem("Unrecognized app: \(name). Use the app’s own name, such as \(own), also for a copy with another name.")
         }

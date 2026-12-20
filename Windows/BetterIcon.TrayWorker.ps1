@@ -39,7 +39,20 @@ function Get-TrayTheme($Pack) {
     }
     $leftOut = @(foreach ($app in $leftOutApps) { [pscustomobject]@{ Item = [string]$names[$app]; Reason = [string]$problems[$app]; Kind = 'App' } }) +
         @(foreach ($label in @($fileProblems.Keys | Sort-Object)) { [pscustomobject]@{ Item = [string]$label; Reason = [string]$fileProblems[$label]; Kind = 'File' } })
-    [pscustomobject]@{ Id = $Pack.Id; Name = $Pack.Name; Pack = $Pack.Pack; Author = $Pack.Author; IconCount = $iconCount; FileIconCount = $fileCount;
+    # Art for apps beyond ArtCraft's that are not added on this PC, by each app's key: its file once the pack is here. The
+    # apps' icons, and their art for the files they open.
+    $beyond = @{}; $beyondFiles = @{}
+    if ($Pack.PSObject.Properties['BeyondApps'] -and $Pack.BeyondApps -and $Pack.PSObject.Properties['Assets']) {
+        foreach ($asset in @($Pack.Assets.Values | Where-Object { $_.PSObject.Properties['Beyond'] -and $_.Beyond -and $_.App -cin $Pack.BeyondApps } | Sort-Object File)) {
+            $file = if ($Pack.Status -ne 'Download' -and $Pack.Path) { Join-Path $Pack.Path $asset.File } else { '' }
+            # SVG, then ICO, WebP and PNG, as everywhere: the first of an app's files in that order stands for it.
+            $rank = @('.svg','.ico','.webp','.png').IndexOf([IO.Path]::GetExtension($asset.File).ToLowerInvariant())
+            $table = if ($asset.Document) { $beyondFiles } else { $beyond }
+            if (!$table.ContainsKey($asset.App) -or $rank -lt $table[$asset.App].Rank) { $table[$asset.App] = @{ Rank = $rank; File = $file } }
+        }
+        foreach ($table in @($beyond, $beyondFiles)) { foreach ($app in @($table.Keys)) { $table[$app] = [string]$table[$app].File } }
+    }
+    [pscustomobject]@{ Id = $Pack.Id; Name = $Pack.Name; Pack = $Pack.Pack; Author = $Pack.Author; IconCount = $iconCount; FileIconCount = $fileCount; BeyondIcons = $beyond; BeyondFileIcons = $beyondFiles;
         NeedsDownload = ($Pack.Status -eq 'Download'); Downloaded = ($Pack.PSObject.Properties['Downloaded'] -and $Pack.Downloaded);
         UpdateAvailable = ($Pack.PSObject.Properties['UpdateAvailable'] -and $Pack.UpdateAvailable);
         Withdrawn = [bool]($Pack.PSObject.Properties['Withdrawn'] -and $Pack.Withdrawn);
@@ -142,6 +155,8 @@ try {
     # The further apps of ArtCraft Launcher's catalog, which the module reads as it loads. An elevated worker does not
     # inherit the tray's environment, so the request names them. The module checks each name.
     if ($request.PSObject.Properties['Apps']) { $env:BETTERICON_APPS = @(foreach ($app in @($request.Apps)) { if ($app -is [string]) { $app } }) -join "`n" }
+    # The apps the user added beyond ArtCraft's, named the same way and for the same reason.
+    $env:BETTERICON_CUSTOM_APPS = if ($request.PSObject.Properties['CustomApps']) { @(foreach ($app in @($request.CustomApps)) { if ($app -is [string]) { $app } }) -join "`n" } else { $null }
     # The published list's further file types, named the same way and for the same reason.
     if ($request.PSObject.Properties['FileTypes']) { $env:BETTERICON_FILETYPES = @(foreach ($type in @($request.FileTypes)) { if ($type -is [string]) { $type } }) -join "`n" }
     $module = Import-Module (Join-Path $PSScriptRoot 'BetterIcon.Windows.psm1') -Force -PassThru
@@ -183,6 +198,9 @@ try {
         $themeOptions.Repository = [string]$request.PackDirectory
         $request.Theme = ([string]$request.Theme).Substring(5)
     }
+    # A preview or an Apply of one app's shortcuts alone. The module checks the name.
+    $oneApp = @{}
+    if ($request.Action -in 'Preview','Apply' -and $request.PSObject.Properties['Application'] -and $request.Application) { $oneApp.Application = [string]$request.Application }
     switch ($request.Action) {
         'PrepareProjectIcons' {
             if ($scope -ne 'CurrentUser') { throw 'Project file artwork belongs to the current user.' }
@@ -281,12 +299,12 @@ try {
             $reply.SetupStatus = $status
         }
         'Preview' {
-            $reply.Plan = @(Get-BetterIconPlan -Theme $request.Theme -Scope $scope -ShortcutDirectory $directories -StateDirectory $request.StateDirectory @themeOptions)
+            $reply.Plan = @(Get-BetterIconPlan -Theme $request.Theme -Scope $scope -ShortcutDirectory $directories -StateDirectory $request.StateDirectory @themeOptions @oneApp)
             if ($both) {
                 $reply.Plan = @(Add-Scope 'CurrentUser' $reply.Plan)
                 $side = Get-SharedSide
                 if (-not $side.Named -or ($side.Links.Count -and $side.State)) {
-                    $reply.Plan += @(Add-Scope 'AllUsers' (Get-BetterIconPlan -Theme $request.Theme -Scope AllUsers -ShortcutDirectory $side.Links -StateDirectory $side.State @themeOptions))
+                    $reply.Plan += @(Add-Scope 'AllUsers' (Get-BetterIconPlan -Theme $request.Theme -Scope AllUsers -ShortcutDirectory $side.Links -StateDirectory $side.State @themeOptions @oneApp))
                 }
             }
         }
@@ -312,7 +330,7 @@ try {
             $options.Theme = [string]$request.Theme
             $options.ShortcutDirectory = $directories
             $options.ExpectedPlan = @($request.ExpectedPlan)
-            $reply.Results = @(Install-BetterIconTheme @options @themeOptions -Confirm:$false)
+            $reply.Results = @(Install-BetterIconTheme @options @themeOptions @oneApp -Confirm:$false)
             # The shortcuts as they are now, so the tray needs no separate Catalog worker to show them.
             $reply.Apps = @(Get-BetterIconApplication -ShortcutDirectory $directories -StateDirectory $request.StateDirectory | Sort-Object Name,Scope,Shortcut)
         }

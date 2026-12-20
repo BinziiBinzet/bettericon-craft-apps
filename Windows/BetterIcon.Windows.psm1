@@ -37,7 +37,24 @@ $script:BuiltinApplications = [string[]]@(foreach ($app in (Get-Content -Literal
 })
 if ($script:BuiltinApplications.Count -lt 1 -or $script:BuiltinApplications.Count -gt 256) { throw 'The list of ArtCraft apps (ArtCraftApps.json) is missing or damaged.' }
 
-function Use-BetterIconApplications([string]$Further) {
+function Get-CustomApplicationKey([string]$Name) {
+    # The key of an app the user added, beyond ArtCraft's: its name's ASCII letters and digits, in lower case, so that
+    # Blender's shortcut and a pack's blender.png name one app. Nothing for a name that can be no app's: an empty one, one
+    # longer than 64 characters, with a space at either end or a control character, or whose letters and digits are no
+    # key. The tray has the same rule (ArtCraftApps.CustomKey).
+    if (!$Name -or $Name.Length -gt 64 -or $Name -cne $Name.Trim() -or $Name -cmatch '\p{Cc}') { return }
+    $key = ([string](Get-NameSpelling $Name)).ToLowerInvariant()
+    if ($key -cmatch '^[a-z][a-z0-9]{0,39}\z') { $key }
+}
+
+function Get-NameSpelling([string]$Name) {
+    # What an added app's key is made of: the name's ASCII letters and digits, with "App" in front of a digit, since a key
+    # starts with a letter (7-Zip is App7Zip).
+    $letters = $Name -creplace '[^A-Za-z0-9]', ''
+    if ($letters -cmatch '^[0-9]') { 'App' + $letters } else { $letters }
+}
+
+function Use-BetterIconApplications([string]$Further, [string]$Custom) {
     # The built-in apps, then each further name. A name of the wrong form (up to four words of ASCII letters and digits,
     # the first starting with a letter), one without "Craft", one with an excluded word and one that is already an app,
     # ignoring case and spaces, is left out, as is any name past the 64th. The tray and the pack helper check the same.
@@ -53,6 +70,17 @@ function Use-BetterIconApplications([string]$Further) {
     }
     $script:ApplicationNames = [ordered]@{}
     foreach ($name in $names) { $script:ApplicationNames[$name.Replace(' ', '')] = $name }
+    # The apps the user added in Settings, beyond ArtCraft's: any program, one name per line as its shortcut has it
+    # (BETTERICON_CUSTOM_APPS, which the tray sets while that setting is on). A name that can be no app's, one whose key
+    # an ArtCraft app or an earlier name has, and any past the 64th is left out. Such an app has no spelling pattern: a
+    # shortcut, a pin's program or a pack's image is its own when its letters and digits are the key, in any case
+    # (Get-AppName), so "PhotoCraft with Roodini" is that app and never PhotoCraft.
+    $script:CustomApplications = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($name in @(([string]$Custom).Replace([string][char]13, '').Split([char]10))) {
+        $key = Get-CustomApplicationKey $name
+        if ($script:CustomApplications.Count -ge 64 -or !$key -or !$seen.Add($key)) { continue }
+        $script:CustomApplications[$key] = $key; $script:ApplicationNames[$key] = $name
+    }
     $script:Applications = [string[]]@($script:ApplicationNames.Keys)
     # Each app's name as artists and shortcuts write it, folded: its words with any spaces, underscores or hyphens between
     # them, as in ArtCraft_Launcher. The longest key comes first, so that the first name to match is the longest.
@@ -62,11 +90,11 @@ function Use-BetterIconApplications([string]$Further) {
     $script:ApplicationOfName = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
     $script:CatalogAssets = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
     $script:PackSnapshots = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
-    foreach ($app in @($script:Applications | Sort-Object -Property @{ Expression = { $_.Length }; Descending = $true }, @{ Expression = { $_ } })) {
+    foreach ($app in @($script:Applications | Where-Object { !$script:CustomApplications.ContainsKey($_) } | Sort-Object -Property @{ Expression = { $_.Length }; Descending = $true }, @{ Expression = { $_ } })) {
         $script:ApplicationSpellings[$app] = (@(foreach ($word in $script:ApplicationNames[$app].Split(' ')) { [regex]::Escape($word.ToLowerInvariant()) })) -join '[ _-]*'
     }
 }
-Use-BetterIconApplications $env:BETTERICON_APPS
+Use-BetterIconApplications $env:BETTERICON_APPS $env:BETTERICON_CUSTOM_APPS
 
 function Use-BetterIconFileTypes([string]$Further) {
     # BetterIcon's own file types, then each further one of the published list as the tray names them
@@ -195,7 +223,9 @@ function Get-FoldedName([string]$Name) {
     $folded.ToString()
 }
 
-function Get-AppName([string]$Name, [switch]$Icon) {
+function Get-AppName([string]$Name, [switch]$Icon, [switch]$Own) {
+    # Own: ArtCraft's apps alone, never one the user added. The pack catalog asks so: what a published path is must not
+    # change with the apps that are added on this PC (Read-CatalogAsset).
     # A word boundary avoids matching unrelated names such as PhotoCraftBackup.
     # Known spelling variants include "Craft Anything" and "SolidCraft CAD".
     # This is the shared helper's craftName, so a published name the catalog takes is one the Mac and Linux catalogs take
@@ -207,15 +237,22 @@ function Get-AppName([string]$Name, [switch]$Icon) {
     # depends on the name and the list of apps alone, so it is kept until the list is set again
     # (Use-BetterIconApplications). A name that is no app's is kept as null, and still gives no output.
     $known = $null
-    if ($script:ApplicationOfName.TryGetValue($Name, [ref]$known)) { if ($null -ne $known) { return $known }; return }
+    # The two questions have answers of their own: a name no app has is none with a NUL in front.
+    $asked = if ($Own -and $script:CustomApplications.Count) { [string][char]0 + $Name } else { $Name }
+    if ($script:ApplicationOfName.TryGetValue($asked, [ref]$known)) { if ($null -ne $known) { return $known }; return }
     if ($script:ApplicationOfName.Count -ge 8192) { $script:ApplicationOfName.Clear() }
-    $script:ApplicationOfName[$Name] = $null
+    $script:ApplicationOfName[$asked] = $null
+    # An app the user added is told by its whole name, whatever words it has.
+    if (!$Own -and $script:CustomApplications.Count) {
+        $added = $null
+        if ($script:CustomApplications.TryGetValue([string](Get-NameSpelling $Name), [ref]$added)) { $script:ApplicationOfName[$asked] = $added; return $added }
+    }
     $folded = Get-FoldedName $Name
     if ($folded -cmatch '(^|[^0-9a-z])(uninstall|uninstaller|remove|setup|help|documentation)([^0-9a-z]|\z)') { return }
     # When two apps' names match, as a name of one word would within a longer one, the longer name wins: the longest come
     # first.
     foreach ($app in $script:ApplicationSpellings.GetEnumerator()) {
-        if ($folded -cmatch ('^' + $app.Value + '(?:[ _.-].*)?\z')) { $script:ApplicationOfName[$Name] = [string]$app.Key; return $app.Key }
+        if ($folded -cmatch ('^' + $app.Value + '(?:[ _.-].*)?\z')) { $script:ApplicationOfName[$asked] = [string]$app.Key; return $app.Key }
     }
 }
 
@@ -824,8 +861,11 @@ function Get-BetterIconPlan {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Theme,
         [ValidateSet('CurrentUser','AllUsers')][string]$Scope = 'CurrentUser',
-        [string[]]$ShortcutDirectory, [string]$Repository = $script:RepositoryRoot, [string]$StateDirectory)
+        [string[]]$ShortcutDirectory, [string]$Repository = $script:RepositoryRoot, [string]$StateDirectory,
+        # Only this app's shortcuts, as when the tray gives one app the icon the user chose for it.
+        [ValidateScript({ [bool](Get-CanonicalApplication $_) })][string]$Application)
     Initialize-BetterIcon
+    if ($Application) { $Application = Get-CanonicalApplication $Application }
     $selected = Resolve-Theme $Theme $Repository
     # Apps whose only artwork is WebP that cannot be used are missing, with the cause. For shared shortcuts that is
     # judged as the elevated Apply will judge it.
@@ -847,12 +887,12 @@ function Get-BetterIconPlan {
             if ($file.DirectoryName -ieq $pinDirectory -or $seen.ContainsKey($file.FullName)) { continue }
             $seen[$file.FullName] = $true
             $app = Get-AppName $file.BaseName
-            if (-not $app) { continue }
+            if (-not $app -or ($Application -and $app -cne $Application)) { continue }
             [pscustomobject]@{ File = $file; Application = $app; PinHash = '' }
         }
     })
     if ($Scope -eq 'CurrentUser' -and -not $ShortcutDirectory) {
-        try { $candidates += @(Get-TaskbarCandidates $pinDirectory) }
+        try { $candidates += @(Get-TaskbarCandidates $pinDirectory | Where-Object { -not $Application -or $_.Application -ceq $Application }) }
         catch { Write-Verbose "Cannot verify existing taskbar pins: $($_.Exception.Message)" }
     }
     foreach ($candidate in $candidates) {
@@ -1440,6 +1480,8 @@ function Set-ShortcutIcon($State, $Entry, [string]$Shortcut, [string]$Applicatio
         # Journal the expected replacement BEFORE touching the real shortcut.
         # Either old or new bytes are recoverable after an interrupted write.
         $Entry.PendingHash = $nextHash; $Entry.IconFile = $IconFile; $Entry.Theme = $Theme
+        # The record names the app whose art the shortcut now has, as after the user added the shortcut's app.
+        if ($Application -and $Entry.PSObject.Properties['Application'] -and [string]$Entry.Application -cne $Application) { $Entry.Application = $Application }
         Write-State $State $Directory
         if ((Get-FileDigest $Shortcut) -cne $CurrentHash) { throw 'Shortcut changed before replacement. Left untouched.' }
         [IO.File]::Replace($temporary, $Shortcut, [NullString]::Value)
@@ -1458,11 +1500,14 @@ function Install-BetterIconTheme {
     param([Parameter(Mandatory)][string]$Theme,
         [ValidateSet('CurrentUser','AllUsers')][string]$Scope = 'CurrentUser',
         [string[]]$ShortcutDirectory, [string]$Repository = $script:RepositoryRoot, [string]$StateDirectory,
-        [object[]]$ExpectedPlan)
+        [object[]]$ExpectedPlan,
+        # Only this app's shortcuts: the others, and the pack that later shortcuts get, stay as they are.
+        [ValidateScript({ [bool](Get-CanonicalApplication $_) })][string]$Application)
     Initialize-BetterIcon
     # Shortcuts that appear after this moment are new to this Apply.
     $started = [DateTime]::UtcNow
-    $plan = @(Get-BetterIconPlan -Theme $Theme -Scope $Scope -ShortcutDirectory $ShortcutDirectory -Repository $Repository -StateDirectory $StateDirectory)
+    $one = @{}; if ($Application) { $one.Application = $Application }
+    $plan = @(Get-BetterIconPlan -Theme $Theme -Scope $Scope -ShortcutDirectory $ShortcutDirectory -Repository $Repository -StateDirectory $StateDirectory @one)
     if ($PSBoundParameters.ContainsKey('ExpectedPlan')) {
         $expected = @($ExpectedPlan | Select-Object Shortcut,Icon,Theme,Status,OriginalHash) | ConvertTo-Json -Compress
         $actual = @($plan | Select-Object Shortcut,Icon,Theme,Status,OriginalHash) | ConvertTo-Json -Compress
@@ -1516,7 +1561,7 @@ function Install-BetterIconTheme {
             # Shortcuts an installer adds after this Apply get the same pack (see Get-ReapplyWork), also for
             # apps that had been set back to their own icon one at a time and now carry the pack again.
             $null = Set-KeepOriginal $state @() @($accepted)
-            Set-EntryField $state 'LastApply' ([pscustomobject]@{ Theme = [string]$ready[0].Theme; Utc = $started.ToString('o') })
+            if (-not $Application) { Set-EntryField $state 'LastApply' ([pscustomobject]@{ Theme = [string]$ready[0].Theme; Utc = $started.ToString('o') }) }
             Write-State $state $directory
         }
     }
@@ -1553,6 +1598,8 @@ function Get-InstallerApplication([string]$Name) {
     if ($leaf -match '[\\/]') { $leaf = [IO.Path]::GetFileName($leaf) }
     if ($leaf -match '(?i)\.(msi|msp|exe)$') { $leaf = [IO.Path]::GetFileNameWithoutExtension($leaf) }
     foreach ($app in $script:Applications) {
+        # An added app's installer is not looked for: its shortcuts are the ones the user chose.
+        if ($script:CustomApplications.ContainsKey($app)) { continue }
         $pattern = if ($app -eq 'CraftAnything') { 'Craft[\s_-]*Anything' } elseif ($app -eq 'ArtCraftLauncher') { 'ArtCraft[\s_-]*Launcher' } else { [regex]::Escape($app) }
         if ($leaf -match "(?i)^$pattern(?:[\s_.-].*)?`$") { return $app }
     }
@@ -2029,8 +2076,15 @@ function Invoke-BetterIconReapply {
 }
 
 function Get-EntryApplication($Entry) {
+    # A shortcut of an app the user added is that app's, whatever its record said before the app was added: "PhotoCraft
+    # with Roodini" was PhotoCraft's until then.
+    $name = [IO.Path]::GetFileNameWithoutExtension($Entry.Path)
+    if ($script:CustomApplications.Count) {
+        $added = Get-AppName $name
+        if ($added -and $script:CustomApplications.ContainsKey($added)) { return $added }
+    }
     if ($Entry.PSObject.Properties['Application']) { return $Entry.Application }
-    Get-AppName ([IO.Path]::GetFileNameWithoutExtension($Entry.Path))
+    Get-AppName $name
 }
 
 function Restore-BetterIcon {

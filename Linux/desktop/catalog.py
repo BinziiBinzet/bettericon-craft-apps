@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -66,6 +67,18 @@ CRAFT = []
 APP_NAMES = {}
 # The further apps' names, for the catalog helper (BETTERICON_APPS).
 EXTRA_APPS = []
+# The apps the user added beyond ArtCraft's, {key: the name each was added under}, in the order they were added, while
+# icons beyond ArtCraft are turned on (use_custom). Their keys follow ArtCraft's in CRAFT and their names are among
+# APP_NAMES, so packs, records and the pack editor know them as they know the others. The catalog helper is told their
+# names (BETTERICON_CUSTOM_APPS).
+CUSTOM = {}
+MORE_CUSTOM = 64
+# BetterIcon's own menu entry, as its installer names it.
+OWN_ENTRY = "com.omegadarling.BetterIcon.desktop"
+# The form of an added app's key (custom_key).
+CUSTOM_KEY = re.compile(r"[a-z][a-z0-9]{0,39}")
+# ArtCraft's apps by name as use_apps last set them, and the names use_custom was last given: CRAFT holds both (_join).
+_OWN, _ADDED = [], []
 # Each app's identifiers in the lists, by ArtCraft Launcher's ID of the app: BetterIcon's own entry first, then the
 # published one (use_known_apps). Developer builds are told by them (flatpak_ids).
 APP_IDS = {}
@@ -76,8 +89,10 @@ DEFAULT_KEY = dict(enabled=True, control=True, option=True, shift=False, command
 MINIMUM = {"launcher": (300, 240), "manage": (790, 570)}
 # The pack a build that carried every pack opened with. A saved choice of it may never have been made by the user.
 OPENING_PACK = "Craft-Icons-Zach/Cardboard"
+# beyondArtCraft: whether BetterIcon also changes the icons of apps beyond ArtCraft's, off until the user turns it on.
+# customApps: the names of the apps the user added for that, which stay saved while it is off.
 DEFAULTS = dict(selected=OPENING_PACK, size=48, names=True, theme="System", color="sage",
-                variant="auto", hotkey=DEFAULT_KEY, sizes={}, folders=[], hidden=[])
+                variant="auto", hotkey=DEFAULT_KEY, sizes={}, folders=[], hidden=[], beyondArtCraft=False, customApps=[])
 
 
 def digest(data):
@@ -191,7 +206,8 @@ KINDS = dict(
     restored=lambda v: v is None or _names(v), hidden=_names, folders=_names, sizes=lambda v: isinstance(v, dict),
     size=lambda v: type(v) is int, names=lambda v: isinstance(v, bool), color=lambda v: isinstance(v, str),
     theme=lambda v: v in ("Dark", "Light", "System"), variant=lambda v: v in ("auto", "dark", "light"),
-    hotkey=lambda v: isinstance(v, dict) and set(DEFAULT_KEY) <= set(v) and isinstance(v["key"], str))
+    hotkey=lambda v: isinstance(v, dict) and set(DEFAULT_KEY) <= set(v) and isinstance(v["key"], str),
+    beyondArtCraft=lambda v: isinstance(v, bool), customApps=_names)
 
 
 def read_preferences(path):
@@ -314,10 +330,65 @@ def defaults(kinds, home=None):
     return found if isinstance(found, dict) else None
 
 
+def custom_key(name):
+    """The key of an app beyond ArtCraft's, by its name: the name's ASCII letters and digits in lower case, with "app" in
+    front of a digit, since a key starts with a letter (7-Zip is app7zip). Lower case, so that Blender and a pack's
+    blender.png name one app. None for a name that can be no app's: an empty one, one longer than 64 UTF-16 units, one
+    with a space at either end or a control character, and one whose letters and digits are no key (none, or more than
+    40). The catalog helper and the Windows app have the same rule (customKey, ArtCraftApps.CustomKey)."""
+    if not isinstance(name, str) or not name or len(name.encode("utf-16-le", "surrogatepass")) > 128 or name.strip() != name:
+        return None
+    key = ""
+    for letter in name:
+        if unicodedata.category(letter) == "Cc":
+            return None
+        if "A" <= letter <= "Z":
+            key += letter.lower()
+        elif "a" <= letter <= "z" or "0" <= letter <= "9":
+            key += letter
+    if "0" <= key[:1] <= "9":
+        key = "app" + key
+    return key if CUSTOM_KEY.fullmatch(key) else None
+
+
+def beyond_key(key):
+    """Whether a key can be that of an app beyond ArtCraft's, added here or not: one of custom_key's form that no
+    ArtCraft app has in lower case. A pack keeps its art for such an app under that key."""
+    return (isinstance(key, str) and CUSTOM_KEY.fullmatch(key) is not None and
+            key not in {name.replace(" ", "").lower() for name in _OWN})
+
+
+def _join():
+    """Sets CRAFT and APP_NAMES from ArtCraft's apps and the names of the added ones, and CUSTOM with them: an added
+    name that can be no app's, one whose key an ArtCraft app or an earlier name has, and any past the 64th is left out.
+    All three change in place, since every module that imported them holds them."""
+    own = {name.replace(" ", ""): name for name in _OWN}
+    taken, added = {key.lower() for key in own}, {}
+    for name in _ADDED:
+        key = custom_key(name)
+        if key and key not in taken and len(added) < MORE_CUSTOM:
+            taken.add(key)
+            added[key] = name
+    CUSTOM.clear()
+    CUSTOM.update(added)
+    CRAFT[:] = [*own, *added]
+    APP_NAMES.clear()
+    APP_NAMES.update({**own, **added})
+
+
+def use_custom(names=()):
+    """Sets the apps the user added beyond ArtCraft's, by the names they were added under: none while icons beyond
+    ArtCraft are off. Returns whether they changed."""
+    before = list(CUSTOM.items())
+    _ADDED[:] = [name for name in names if isinstance(name, str)]
+    _join()
+    return list(CUSTOM.items()) != before
+
+
 def use_apps(extra=()):
     """Sets the apps: the built-in ones, then each further name, as ArtCraft Launcher's catalog names them. A name of the
     wrong form, one without "Craft", one with an excluded word and one that is already an app, ignoring case and
-    spaces, is left out, as is any name past the 64th."""
+    spaces, is left out, as is any name past the 64th. The apps the user added stay, behind them."""
     names = list(BUILTIN)
     seen = {name.replace(" ", "").lower() for name in names}
     for name in extra:
@@ -327,10 +398,9 @@ def use_apps(extra=()):
             continue
         seen.add(name.replace(" ", "").lower())
         names.append(name)
-    CRAFT[:] = [name.replace(" ", "") for name in names]
-    APP_NAMES.clear()
-    APP_NAMES.update({name.replace(" ", ""): name for name in names})
+    _OWN[:] = names
     EXTRA_APPS[:] = names[len(BUILTIN):]
+    _join()
 
 
 use_apps()
@@ -394,10 +464,12 @@ def further_formats(own, entries):
             break
         key, app, fallback = f.get("Key"), f.get("Application"), f.get("Fallback")
         ids, aliases, shared = f.get("ProgIds") or [], f.get("Aliases") or [], f.get("Shared") or {}
-        if (not allowed(key) or app not in CRAFT or not isinstance(ids, list) or not isinstance(aliases, list) or
+        # A published file type is for one of ArtCraft's apps, never for an app the user added.
+        if (not allowed(key) or app not in CRAFT or app in CUSTOM or not isinstance(ids, list) or not isinstance(aliases, list) or
                 not isinstance(shared, dict) or len(ids) > 16 or len(aliases) > 16 or len(shared) > 16):
             continue
-        if not all(map(owned, ids)) or not all(owned(name) and owner in CRAFT for name, owner in shared.items()):
+        if not all(map(owned, ids)) or not all(owned(name) and owner in CRAFT and owner not in CUSTOM
+                                               for name, owner in shared.items()):
             continue
         if fallback is not None and (not isinstance(fallback, str) or fallback.lower() not in seen):
             continue
@@ -417,13 +489,24 @@ def spelling(craft, between=r"[\s_-]*"):
 
 
 def canonical(name):
-    """The key of the app a name names, or None. When two apps' names match, as a name of one word would within a
-    longer one, the longer name wins."""
+    """The key of the ArtCraft app a name names, or None. When two apps' names match, as a name of one word would within
+    a longer one, the longer name wins. An app the user added is never found this way: it goes by its whole name
+    (named_app), and the artwork in a pack's own folder is for ArtCraft's apps alone."""
     best = None
     for craft in list(CRAFT):
+        if craft in CUSTOM:
+            continue
         if (best is None or len(craft) > len(best)) and re.fullmatch(spelling(craft) + r"(?:[\s_.-].*)?", name, re.I):
             best = craft
     return best
+
+
+def named_app(name):
+    """The key of the app a menu entry's name names, or None: an app the user added when the entry has that app's whole
+    name, by its letters and digits, and else the ArtCraft app the name starts with. So "PhotoCraft with Roodini", once
+    it is added, is an app of its own and no longer PhotoCraft."""
+    key = custom_key(name)
+    return key if key in CUSTOM else canonical(name)
 
 
 # ArtCraft Launcher keeps its signed catalog of ArtCraft's apps in its cache folder, as JSON that holds the catalog's
@@ -588,11 +671,11 @@ def extra_folders(folders=()):
     return [root for root in dict.fromkeys(extra) if root]
 
 
-def discover(apps_dir, folders=()):
-    """{desktop id: Entry} of the ArtCraft apps installed: the entries of the user's applications folder, of the
-    system data folders, of the Desktop folder and of the folders added in the tray menu. It uses no Gtk and no state
-    of the app, so a check on the worker thread can look for itself."""
-    entries, seen = {}, set()
+def shown_entries(apps_dir, folders=()):
+    """(desktop id, file, info, whether in an applications folder, whether the user's own) of every desktop entry that a
+    menu shows: those of the user's applications folder, of the system data folders, of the Desktop folder and of the
+    folders added in Settings, the first of each id."""
+    seen = set()
     roots = [(apps_dir, True)]
     roots += [(Path(root) / "applications", True) for root in GLib.get_system_data_dirs()]
     roots += [(Path(root), False) for root in extra_folders(folders)]
@@ -621,14 +704,41 @@ def discover(apps_dir, folders=()):
                 continue
             if not info or info.get_is_hidden() or not info.should_show():
                 continue
-            name = info.get_display_name()
-            craft = canonical(name) or canonical(path.stem.rsplit(".", 1)[-1])
-            if not craft:
-                continue
-            target = path if personal else apps_dir / appid
-            entries[appid] = Entry(appid, name, craft, path, target, info, standard, dev=nightly_entry(path.name))
+            yield appid, path, info, standard, personal
+
+
+def discover(apps_dir, folders=()):
+    """{desktop id: Entry} of the installed apps BetterIcon changes, ArtCraft's and those the user added: the entries of
+    the user's applications folder, of the system data folders, of the Desktop folder and of the folders added in
+    Settings. It uses no Gtk and no state of the app, so a check on the worker thread can look for itself."""
+    entries = {}
+    for appid, path, info, standard, personal in shown_entries(apps_dir, folders):
+        name = info.get_display_name()
+        craft = named_app(name) or canonical(path.stem.rsplit(".", 1)[-1])
+        if not craft:
+            continue
+        target = path if personal else apps_dir / appid
+        entries[appid] = Entry(appid, name, craft, path, target, info, standard, dev=nightly_entry(path.name))
     # ArtCraft Launcher leads the grid. The other apps follow by name.
     return dict(sorted(entries.items(), key=lambda pair: (pair[1].craft != LEAD, pair[1].name.casefold())))
+
+
+def other_apps(apps_dir, folders=()):
+    """{name: its menu entry's info} of the apps that can be added, by name: one for each name a menu shows that could be
+    an added app's and is no app of BetterIcon's yet. An entry named for an ArtCraft app with more words, such as
+    "PhotoCraft with Roodini", is among them: added, it is an app of its own. Uninstallers, Setup and Help are left
+    out, as among ArtCraft's own."""
+    taken = {key.lower() for key in list(CRAFT)}
+    found = {}
+    for _, path, info, _, _ in shown_entries(apps_dir, folders):
+        name = info.get_display_name() or ""
+        key = custom_key(name)
+        # BetterIcon's own entry is no app to add.
+        if not key or key in taken or EXCLUDED.search(name) or path.name == OWN_ENTRY:
+            continue
+        taken.add(key)
+        found[name] = info
+    return dict(sorted(found.items(), key=lambda pair: (pair[0].casefold(), pair[0])))
 
 
 def launch_entries(entries):
@@ -1165,7 +1275,9 @@ class DesktopIcons:
         for dest in paths:
             entry = targets.get(dest)
             record = records.get(dest)
-            craft = record.get("craft") if restore else entry.craft
+            # An entry that is here goes by the app it is now. One whose app the user added since it was changed is no
+            # longer the ArtCraft app its record names, and it is that app again once the added one is removed.
+            craft = entry.craft if entry is not None else record.get("craft")
             if only and only != craft:
                 continue
             path = Path(dest)
@@ -1199,7 +1311,7 @@ class DesktopIcons:
                 items.append((path, "Skip externally changed entry", None))
                 continue
             if record is not None:
-                record = {key: value for key, value in record.items() if key != "restoring"}
+                record = {**{key: value for key, value in record.items() if key != "restoring"}, "craft": craft}
             try:
                 asset, blob = self._asset(icons[craft])
             except (OSError, ValueError, GLib.Error):
@@ -1387,6 +1499,21 @@ class DesktopIcons:
         present = sorted(str(Path(folder)) for folder in extra_folders(folders) if Path(folder).is_dir())
         spare(self.known)
         save_json(self.known, dict(known=sorted(entries), folders=present))
+
+    def acknowledge(self, ids):
+        """Note desktop entries as seen, where the entries of the last Apply icons or check are noted at all: those of an
+        app the user has just added, which were here all along. A check then gives them nothing by itself, as it gives
+        nothing to the apps that were here at the last Apply icons; only entries that appear later get the applied
+        pack. The caller holds the lock of the records, which a check holds while it looks."""
+        try:
+            noted = load_json(self.known, None)
+        except (OSError, ValueError, RecursionError):
+            return
+        if not isinstance(noted, dict) or not isinstance(noted.get("known"), list):
+            return
+        wanted = sorted({*(key for key in noted["known"] if isinstance(key, str)), *ids})
+        if wanted != noted["known"]:
+            save_json(self.known, dict(noted, known=wanted))
 
     def _adopt(self, records, prefs, synced, icons, done):
         """Give the applied pack's icons to the ArtCraft apps whose desktop entries appeared since Apply icons or the

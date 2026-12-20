@@ -1572,6 +1572,49 @@ public static class BetterIconTestAppId
     Assert (@($shown | Where-Object { $_ -cmatch '^ArtCraft Launcher +(Ready|Missing icon) ' }).Count -eq 1 -and ($shown -join '|') -cnotmatch 'ArtCraftLauncher') 'The table of install.ps1 names apps as people do'
     Assert ($previewed -and $kept -and ($shown -join '|') -clike '*Preview PhotoCraft.lnk*' -and ($undone -join '|') -clike '*Preview PhotoCraft.lnk*') "With -WhatIf the command-line scripts change nothing ($($undone -join '|'))"
 
+    # ---- Apps beyond ArtCraft's, which the user adds (BETTERICON_CUSTOM_APPS) ------------------------------------
+    $beyondLinks = Join-Path $testRoot 'beyond links'; $beyondState = Join-Path $testRoot 'beyond state'; $beyondRepository = Join-Path $testRoot 'beyond packs'
+    $beyondPack = Join-Path $beyondRepository 'Mine\Beyond'
+    $null = [IO.Directory]::CreateDirectory((Join-Path $beyondPack 'Beyond'))
+    foreach ($name in 'PhotoCraft.png', 'PhotoCraftwithRoodini.png', 'Beyond\App7ZipFileManager.png', 'Beyond\Gimp.png') { Copy-Item -LiteralPath $pngPath -Destination (Join-Path $beyondPack $name) }
+    $roodiniLink = New-TestLink $beyondLinks 'PhotoCraft with Roodini'; $beyondPhoto = New-TestLink $beyondLinks 'PhotoCraft'
+    $null = New-TestLink $beyondLinks '7-Zip File Manager'; $null = New-TestLink $beyondLinks 'Gimp'
+    $roodiniOriginal = Digest $roodiniLink; $beyondPhotoOriginal = Digest $beyondPhoto
+    $beyondRows = { @(Get-BetterIconPlan -Theme 'Mine/Beyond' -Repository $beyondRepository -ShortcutDirectory $beyondLinks -StateDirectory $beyondState |
+        ForEach-Object { $_.Application + ' ' + $_.Status + ' ' + (Split-Path -Leaf $_.Shortcut) + ' ' + (Split-Path -Leaf ([string]$_.Icon)) } | Sort-Object) -join '|' }
+    $plainPlan = & $beyondRows
+    Assert ($plainPlan -ceq 'PhotoCraft Ready PhotoCraft with Roodini.lnk PhotoCraft.png|PhotoCraft Ready PhotoCraft.lnk PhotoCraft.png') "With no app added, only ArtCraft's shortcuts are in a plan, and a shortcut named after an app with more words is that app's ($plainPlan)"
+    $addedBefore = $env:BETTERICON_CUSTOM_APPS
+    try {
+        # Two apps to add, then names that are none: an ArtCraft app's, an empty one, and one with more than 40 letters.
+        $env:BETTERICON_CUSTOM_APPS = "PhotoCraft with Roodini`n7-Zip File Manager`nPhotoCraft`n`n" + ('x' * 41)
+        Import-Module (Join-Path $PSScriptRoot 'BetterIcon.Windows.psm1') -Force
+        $addedPlan = & $beyondRows
+        Assert ($addedPlan -ceq 'app7zipfilemanager Ready 7-Zip File Manager.lnk App7ZipFileManager.png|PhotoCraft Ready PhotoCraft.lnk PhotoCraft.png|photocraftwithroodini Ready PhotoCraft with Roodini.lnk PhotoCraftwithRoodini.png') "An added app is an app of its own by its whole name, with the pack's art under its key, also from the pack's Beyond folder; a shortcut that is no added app's stays out ($addedPlan)"
+        $beyondOne = @(Install-BetterIconTheme -Theme 'Mine/Beyond' -Repository $beyondRepository -ShortcutDirectory $beyondLinks -StateDirectory $beyondState -Application photocraftwithroodini -Confirm:$false)
+        $beyondManifest = Get-Content -LiteralPath (Join-Path $beyondState 'manifest.json') -Raw | ConvertFrom-Json
+        Assert ($beyondOne.Count -eq 1 -and $beyondOne[0].Status -eq 'Applied' -and (Digest $roodiniLink) -cne $roodiniOriginal -and (Digest $beyondPhoto) -ceq $beyondPhotoOriginal -and
+            @($beyondManifest.Entries).Count -eq 1 -and @($beyondManifest.Entries)[0].Application -ceq 'photocraftwithroodini' -and !$beyondManifest.PSObject.Properties['LastApply']) "An Apply of one app changes that app's shortcuts alone, and the pack that later shortcuts get stays as it was"
+        $beyondBack = @(Restore-BetterIcon -StateDirectory $beyondState -Application PhotoCraftWithRoodini -Confirm:$false)
+        Assert ($beyondBack.Count -eq 1 -and $beyondBack[0].Status -eq 'Restored' -and (Digest $roodiniLink) -ceq $roodiniOriginal) "An added app's shortcut gets its exact original back"
+        $beyondAsset = & (Get-Module BetterIcon.Windows) {
+            (@('Craft-Icons-Test/Pack/Beyond/Blender.png', 'Craft-Icons-Test/Pack/Beyond/7-Zip File Manager.svg', 'Craft-Icons-Test/Beyond/Gimp.png', 'Craft-Icons-Test/Pack/Beyond/!!!.png', 'Craft-Icons-Test/Pack/Deep/Beyond/Blender.png',
+                'Craft-Icons-Test/Pack/FileTypes/Gimp-files.png', 'Craft-Icons-Test/Pack/FileTypes/7-Zip File Manager_files.ico', 'Craft-Icons-Test/Pack/FileTypes/Gimp.png', 'Craft-Icons-Test/Pack/PhotoCraft with Roodini.png') |
+                ForEach-Object { $asset = Read-CatalogAsset $_; if ($asset) { $asset.Name + ':' + $asset.File + ':' + $asset.App + ':' + $asset.Beyond } else { 'none' } }) -join '|' }
+        Assert ($beyondAsset -ceq 'Pack:Beyond/blender.png:blender:True|Pack:Beyond/app7zipfilemanager.svg:app7zipfilemanager:True|Root:Beyond/gimp.png:gimp:True|none|none|Pack:FileTypes/gimp-files.png:gimp:True|Pack:FileTypes/app7zipfilemanager-files.ico:app7zipfilemanager:True|none|Pack:PhotoCraft.png:PhotoCraft:False') "A published pack names art for other apps in its Beyond folder, and for their files in FileTypes, by each app's key, added or not; its own folder is for ArtCraft's apps ($beyondAsset)"
+        $beyondCounted = & (Get-Module BetterIcon.Windows) {
+            param($state)
+            $seed = [IO.File]::ReadAllLines((Get-SeedCatalogPath))[0]
+            $entries = @(foreach ($path in 'Craft-Icons-Test/Pack/Beyond/7-Zip File Manager.png', 'Craft-Icons-Test/Pack/Beyond/Gimp.png', 'Craft-Icons-Test/Pack/Beyond/Gimp.svg', 'Craft-Icons-Test/Pack/PhotoCraft.png', 'Craft-Icons-Test/Pack/Beyond/PhotoCraft.png',
+                'Craft-Icons-Test/Pack/FileTypes/7-Zip File Manager-files.png', 'Craft-Icons-Test/Pack/FileTypes/Gimp-files.png', 'Craft-Icons-Test/Pack/FileTypes/Krita-files.png') {
+                [pscustomobject]@{ path = $path; sha = ('a' * 40); type = 'blob'; mode = '100644'; size = 100 } })
+            $pack = @((Read-PackSnapshot ([string[]](@(('b' * 40) + [char]9 + $seed) + @(ConvertTo-PackCatalogRows $entries))) $state).Values)[0]
+            [string]$pack.IconCount + ' ' + ($pack.BeyondApps -join ',') + ' ' + (@($pack.AppFileIcons.Keys | Sort-Object) -join ',') + ' ' + ($pack.UnlistedFileIconApps -join ',') + ' ' + $pack.FileIconCount
+        } (Join-Path $testRoot 'beyond catalog state')
+        Assert ($beyondCounted -ceq '2 gimp,krita app7zipfilemanager app7zipfilemanager 1') "A published pack counts the art of ArtCraft's apps and of the added ones, for the apps and for their files, and names the other apps it has art for ($beyondCounted)"
+    }
+    finally { $env:BETTERICON_CUSTOM_APPS = $addedBefore; Import-Module (Join-Path $PSScriptRoot 'BetterIcon.Windows.psm1') -Force }
+
     if ($TestInstalledCopies) {
         $copied = Join-Path $testRoot 'installed shortcut copies'
         $copyState = Join-Path $testRoot 'installed copies state'

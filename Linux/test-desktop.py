@@ -4730,6 +4730,284 @@ def unlisted_more(cat, photo, packs):
         shutil.rmtree(folder)
 
 
+BEYOND_TITLES = (
+    "an added app's key is the ASCII letters and digits of its name in lower case, with app before a leading digit, and a "
+    "name that can be no app's has none",
+    "an added app is found by its menu entry's whole name before ArtCraft's own rule, only while it is added, and none "
+    "takes an ArtCraft app's name or is past the 64th",
+    "the catalog helper is told the added apps' names, one per line, beside ArtCraft's further apps",
+    "the apps that can be added are the menu's other apps by name, each once, without BetterIcon itself, ArtCraft's own "
+    "apps and uninstallers",
+    "a personal pack keeps art for an added app under its key, and for an app that is not added, through an edit and in "
+    "the record earlier versions read",
+    "an exported ZIP carries such art in Beyond and as <key>-files, and an import reads both by the app's key or name, "
+    "from a ZIP and from a folder, while the pack's own folder is for ArtCraft's apps",
+    "art for an app that is no longer added stays in the pack, its record and its ZIP, and is the app's again once it is "
+    "added")
+
+
+@group(*BEYOND_TITLES)
+def beyond_rules(cat, photo):
+    """Apps beyond ArtCraft's without the window: their keys, how their menu entries are found, what the catalog helper
+    is told, which apps can be added, and what personal packs keep for them."""
+    import catalog as module
+    import packs as packs_module
+    key = module.custom_key
+    user, folder = Path(os.environ["XDG_DATA_HOME"]) / "applications", home / "beyond"
+    folder.mkdir()
+    entries = {name: user / f"bitest-beyond-{number}.desktop" for number, name in enumerate(
+        ("PhotoCraft with Roodini", "Blender", "blender", "Uninstall Blender", "微信"))}
+
+    def found():
+        seen = Catalog()
+        seen.discover()
+        return sorted((e.name, e.craft) for e in seen.entries.values() if e.file in entries.values())
+    try:
+        long = "a" * 40
+        keys = [key(name) for name in ("PhotoCraft with Roodini", "7-Zip File Manager", "Notepad++", "BLENDER", long,
+                                       "a" + "é" * 63, "a" + "\U0001f600" * 31 + "é", "1" * 37)]
+        none = [key(name) for name in ("", " Blender", "Blender ", "\u00a0Blender", "Tab\tbed", "a\u0085b", "微信", "++", long + "a",
+                                       "a" + "é" * 64, "a" + "\U0001f600" * 32, "1" * 38, None, 5)]
+        ok = (keys == ["photocraftwithroodini", "app7zipfilemanager", "notepad", "blender", long, "a", "a", "app" + "1" * 37] and
+              not any(none))
+        check(ok, BEYOND_TITLES[0] + ("" if ok else f"; {keys}, {none}"))
+
+        for name, file in entries.items():
+            file.write_text("[Desktop Entry]\nType=Application\nName=" + name + "\nExec=/usr/bin/true\nIcon=applications-graphics\n",
+                            encoding="utf-8")
+        before, own = found(), list(module.CRAFT)
+        changed = module.use_custom(["PhotoCraft with Roodini", "Blender", "PhotoCraft", "Photo Craft", "blender", " Odd", "微信", 5])
+        same = module.use_custom(["PhotoCraft with Roodini", "Blender"])
+        added, custom = found(), dict(module.CUSTOM)
+        names = (module.CRAFT[:len(own)] == own, module.CRAFT[len(own):], module.APP_NAMES.get("blender"),
+                 module.canonical("PhotoCraft with Roodini"), module.named_app("PhotoCraft with Roodini"),
+                 module.named_app("photocraft-with-roodini!"), module.named_app("Blender 4"), module.canonical("Blender"),
+                 module.named_app("PhotoCraft Beta"))
+        module.use_apps()
+        kept = dict(module.CUSTOM) == custom and module.CRAFT[len(own):] == list(custom)
+        module.use_custom([f"More {chr(97 + number // 26)}{chr(97 + number % 26)}" for number in range(70)])
+        most = len(module.CUSTOM)
+        module.use_custom(())
+        after = (found(), list(module.CRAFT) == own, dict(module.CUSTOM))
+        roodini = ("PhotoCraft with Roodini", "photocraftwithroodini")
+        ok = (before == [("PhotoCraft with Roodini", "PhotoCraft")] and changed and not same and
+              custom == {"photocraftwithroodini": "PhotoCraft with Roodini", "blender": "Blender"} and
+              added == [("Blender", "blender"), roodini, ("blender", "blender")] and
+              names == (True, ["photocraftwithroodini", "blender"], "Blender", "PhotoCraft", "photocraftwithroodini",
+                        "photocraftwithroodini", None, None, "PhotoCraft") and
+              kept and most == 64 and after == (before, True, {}))
+        check(ok, BEYOND_TITLES[1] + ("" if ok else f"; {before}, {changed}, {same}, {custom}, {added}, {names}, {kept}, {most}, {after}"))
+
+        told, real_run = {}, packs_module.subprocess.run
+
+        def run(command, **kwargs):
+            told.update(kwargs.get("env") or {})
+            return real_run(command, **kwargs)
+        module.use_custom(["PhotoCraft with Roodini", "Blender"])
+        with patch.object(packs_module.subprocess, "run", run):
+            packs_module.Packs(payload, cat.data)
+        named = told.get("BETTERICON_CUSTOM_APPS")
+        module.use_custom(())
+        with patch.object(packs_module.subprocess, "run", run):
+            packs_module.Packs(payload, cat.data)
+        ok = (named == "PhotoCraft with Roodini\nBlender" and told.get("BETTERICON_CUSTOM_APPS") == "" and
+              told.get("BETTERICON_APPS") == "\n".join(module.EXTRA_APPS))
+        check(ok, BEYOND_TITLES[2] + ("" if ok else f"; {named!r}, {told.get('BETTERICON_CUSTOM_APPS')!r}"))
+
+        own_entry = user / module.OWN_ENTRY
+        itself = Gio.DesktopAppInfo.new_from_filename(str(own_entry)).get_display_name() if own_entry.is_file() else None
+        module.use_custom(["Blender"])
+        apps = list(module.other_apps(cat.apps_dir, []))
+        module.use_custom(())
+        every = list(module.other_apps(cat.apps_dir, []))
+        ok = ({"Other app", "PhotoCraft with Roodini"} <= set(apps) and itself is not None and
+              not {"Blender", "blender", "Uninstall Blender", "微信", "PhotoCraft", "FilmCraft", itself} & set(apps) and
+              apps == sorted(apps, key=lambda name: (name.casefold(), name)) and
+              [name for name in every if name.casefold() == "blender"] == ["Blender"] and set(every) - set(apps) == {"Blender"})
+        check(ok, BEYOND_TITLES[3] + ("" if ok else f"; added {apps}, none added {every}, itself {itself!r}"))
+
+        module.use_custom(["Blender"])
+        packs = Packs(payload, folder / "data")
+        a, b, c, d, e = (png_square(64, color) for color in (0x3060c0ff, 0xc06030ff, 0x60c030ff, 0x3030c0ff, 0xc030c0ff))
+        made = packs.save("Beyond", "Fixture", {"PhotoCraft": a, "blender": b, "gimp": c}, unlisted={"blender": d, "gimp": e})
+
+        def held(pack_key):
+            pack = packs.all[pack_key]
+            return [sorted(pack.icons), sorted(pack.unlisted), sorted(pack.beyond), sorted(pack.beyond_files)]
+        first = held(made)
+        packs.save("Beyond", "Fixture", {**packs.all[made].icons, "FilmCraft": a}, editing=made)
+        record = json.loads(packs.record(packs.all[made]).read_text(encoding="utf-8"))
+        refused = refusal(lambda: packs.save("No", "Fixture", {"Not An App": a}))
+        shas = [*record["icons"].values(), *record.get("unlistedFiles", {}).values()]
+        whole = [["FilmCraft", "PhotoCraft", "blender"], ["blender"], ["gimp"], ["gimp"]]
+        ok = (first == [["PhotoCraft", "blender"], ["blender"], ["gimp"], ["gimp"]] and held(made) == whole and
+              set(record) == {"Name", "Author", "icons", "unlistedFiles"} and
+              sorted(record["icons"]) == ["FilmCraft", "PhotoCraft", "blender", "gimp"] and
+              sorted(record["unlistedFiles"]) == ["blender", "gimp"] and all(re.fullmatch("[0-9a-f]{64}", sha) for sha in shas) and
+              refused == "Unknown ArtCraft app." and packs.all[made].can_apps and packs.all[made].can_files)
+        check(ok, BEYOND_TITLES[4] + ("" if ok else f"; {first}, {held(made)}, {sorted(record)}, {refused!r}"))
+
+        out = folder / "Beyond.zip"
+        packs.export(packs.all[made], out)
+        members = sorted(zipfile.ZipFile(out).namelist())
+        again = packs.import_from(out)
+        back = packs.all[again]
+        same_art = (back.icons["blender"].read_bytes() == b and back.beyond["gimp"].read_bytes() == c and
+                    back.unlisted["blender"].read_bytes() == d and back.beyond_files["gimp"].read_bytes() == e)
+        hand = packs.import_from(zipped(folder / "Hand.zip", {
+            "Beyond/Blender.png": b, "Beyond/7-Zip File Manager.png": c, "FileTypes/Blender_files.png": d,
+            "FileTypes/GIMP files.png": e, "Blender.png": a, "Beyond/PhotoCraft.png": a, "Beyond/微信.png": a, "FilmCraft.png": a}))
+        unpacked = folder / "Unpacked"
+        (unpacked / "Beyond").mkdir(parents=True)
+        (unpacked / "FileTypes").mkdir()
+        for name, data in {"Beyond/blender.png": b, "FileTypes/gimp-files.png": e, "PhotoCraft.png": a}.items():
+            (unpacked / name).write_bytes(data)
+        by_folder = packs.import_from(unpacked)
+        ok = (members == ["Beyond/blender.png", "Beyond/gimp.png", "FileTypes/blender-files.png", "FileTypes/gimp-files.png",
+                          "FilmCraft.png", "PhotoCraft.png", "bettericon-pack.json"] and held(again) == whole and same_art and
+              held(hand) == [["FilmCraft", "blender"], ["blender"], ["app7zipfilemanager"], ["gimp"]] and
+              packs.all[hand].icons["blender"].read_bytes() == b and
+              held(by_folder) == [["PhotoCraft", "blender"], [], [], ["gimp"]])
+        check(ok, BEYOND_TITLES[5] + ("" if ok else f"; {members}, {held(again)}, {same_art}, {held(hand)}, {held(by_folder)}"))
+
+        module.use_custom(())
+        packs.reload()
+        off = held(made)
+        again_out = folder / "Off.zip"
+        packs.export(packs.all[made], again_out)
+        packs.save("Beyond", "Fixture", dict(packs.all[made].icons), editing=made)
+        stayed = json.loads(packs.record(packs.all[made]).read_text(encoding="utf-8"))
+        module.use_custom(["Blender"])
+        packs.reload()
+        ok = (off == [["FilmCraft", "PhotoCraft"], [], ["blender", "gimp"], ["blender", "gimp"]] and
+              sorted(zipfile.ZipFile(again_out).namelist()) == members and
+              sorted(stayed["icons"]) == ["FilmCraft", "PhotoCraft", "blender", "gimp"] and
+              sorted(stayed.get("unlistedFiles", {})) == ["blender", "gimp"] and held(made) == whole)
+        check(ok, BEYOND_TITLES[6] + ("" if ok else f"; {off}, {sorted(stayed['icons'])}, {held(made)}"))
+    finally:
+        module.use_custom(())
+        for file in entries.values():
+            file.unlink(missing_ok=True)
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+BLEND, RUNS, PROGRAM = "application/x-bitest-blend", "application/x-bitest-run", "application/x-bitest-program"
+BLEND_LABEL = BLEND + " (*.bitestb, *.bitestc)"
+BEYOND_TYPE_TITLES = (
+    "the catalog helper gives an added app's art among a pack's own, and names it apart for an app that is not added",
+    "an added app's <key>-files art draws the file types that app opens by default, with all their globs, and never a "
+    "type the system runs nor a listed format the app opens",
+    "a check gives an added app's file types nothing by itself, and takes their icon away while the app is not added",
+    "an app that leaves BetterIcon gives its file types their own icons back for good, and the other file types keep "
+    "theirs")
+
+
+@group(*BEYOND_TYPE_TITLES)
+def beyond_types(cat, photo, packs):
+    """The file types of an app the user added, with private MIME types, a fixture app that opens them and a fixture
+    pack that the real catalog helper lists."""
+    import catalog as module
+    from project_icons import NS, ProjectIcons, opener, runs
+    folder, system = home / "beyond-types", photo.parent
+    folder.mkdir()
+    mime = Path(os.environ["XDG_DATA_DIRS"].split(":")[0]) / "mime"
+    existed = mime.exists()
+    (mime / "packages").mkdir(parents=True, exist_ok=True)
+    package, entry = mime / "packages/bettericon-test-beyond.xml", system / "zz.bitest.blender.desktop"
+    art, files_art, photo_art = (png_square(64, color) for color in (0x208040ff, 0x804020ff, 0x204080ff))
+    listed = folder / "pcraft.png"
+    listed.write_bytes(photo_art)
+    project = ProjectIcons(cat.data, packs.formats)
+    png = Gio.content_type_guess("example.png", None)[0]
+    declared = [BLEND, RUNS, PROGRAM, png]
+
+    def recorded():
+        return json.loads(project.record.read_text())
+    try:
+        package.write_text(
+            f'<?xml version="1.0" encoding="utf-8"?>\n<mime-info xmlns="{NS}">'
+            f'<mime-type type="{BLEND}"><comment>Blend test</comment><glob pattern="*.bitestb"/><glob pattern="*.bitestc"/>'
+            f'</mime-type><mime-type type="{RUNS}"><comment>Run test</comment><glob pattern="*.bitestr"/>'
+            f'<glob pattern="*.run"/></mime-type><mime-type type="{PROGRAM}"><comment>Program test</comment>'
+            '<sub-class-of type="application/x-executable"/><glob pattern="*.bitestp"/></mime-type></mime-info>\n')
+        subprocess.run(["update-mime-database", str(mime)], check=True)
+        entry.write_text("[Desktop Entry]\nType=Application\nName=Blender\nExec=/usr/bin/true %F\nMimeType=" +
+                         ";".join(declared) + ";\n")
+        subprocess.run(["update-desktop-database", "-q", str(system)], check=True)
+        wait(lambda: Gio.content_type_guess("example.bitestb", None)[0] == BLEND and
+             Gio.content_type_is_a(PROGRAM, "application/x-executable"), 15)
+        Unlisted.defaults(entry, declared)
+        base = "Craft-Icons-Bitest"
+        published = [(f"{base}/More/PhotoCraft.png", f"{base}/More/PhotoCraft.png", photo_art),
+                     (f"{base}/More/Beyond/blender.png", f"{base}/More/Beyond/Blender.png", art),
+                     (f"{base}/More/FileTypes/blender-files.png", f"{base}/More/FileTypes/Blender-files.png", files_art)]
+        resources, data = helper_fixture(folder / "helper", published, [f"{base}/More"])
+        apart = Packs(resources, data).all[f"{base}/More"]
+        module.use_custom(["Blender"])
+        # GIO reads new desktop entries a moment after they appear.
+        wait(lambda: opener(BLEND) == "blender" and opener(png) == "blender", 15)
+        pack = Packs(resources, data).all[f"{base}/More"]
+        ok = ([sorted(apart.icons), sorted(apart.unlisted), sorted(apart.app_files)] == [["PhotoCraft"], [], []] and
+              {name: path and path.read_bytes() for name, path in apart.beyond.items()} == {"blender": art} and
+              {name: path and path.read_bytes() for name, path in apart.beyond_files.items()} == {"blender": files_art} and
+              [sorted(pack.icons), sorted(pack.unlisted), sorted(pack.app_files), pack.beyond, pack.beyond_files] ==
+              [["PhotoCraft", "blender"], ["blender"], ["blender"], {}, {}] and
+              pack.icons["blender"].read_bytes() == art and pack.unlisted["blender"].read_bytes() == files_art)
+        check(ok, BEYOND_TYPE_TITLES[0] + ("" if ok else f"; not added {sorted(apart.icons)}, {apart.beyond}, {apart.beyond_files}; "
+                                                         f"added {sorted(pack.icons)}, {sorted(pack.unlisted)}, {pack.beyond}"))
+
+        ready, _ = project.targets(pack.documents, pack.app_files, unlisted=pack.unlisted)
+        row, opened = ready.get(BLEND, {}), [opener(kind) for kind in declared]
+        project.apply(pack.documents, pack.app_files, unlisted=pack.unlisted)
+        stored = recorded()["types"].get(BLEND, {})
+        ok = (sorted(ready) == [BLEND] and row.get("label") == BLEND_LABEL and row.get("app") == "blender" and
+              opened == ["blender"] * 4 and runs(RUNS, ["*.bitestr", "*.run"]) and runs(PROGRAM, ["*.bitestp"]) and
+              not runs(BLEND, ["*.bitestb", "*.bitestc"]) and sorted(recorded()["types"]) == [BLEND] and
+              stored.get("icon", "").startswith("bettericon-project-blenderfiles-") and stored.get("opener") == "blender" and
+              stored.get("unlisted") and stored.get("patterns") == ["*.bitestb", "*.bitestc"])
+        check(ok, BEYOND_TYPE_TITLES[1] + ("" if ok else f"; ready {sorted(ready)}, row {row}, opened {opened}, record {stored}"))
+
+        project.restore()
+        module.use_custom(())
+        project.apply({".pcraft": listed}, {}, installed=["PhotoCraft"])
+        module.use_custom(["Blender"])
+        fresh = dict(documents={".pcraft": listed}, apps={}, unlisted={"blender": pack.unlisted["blender"]},
+                     installed=["PhotoCraft", "blender"])
+        arrived = project.reconcile(fresh=fresh)
+        quiet = (arrived.added, BLEND in recorded()["types"])
+        project.apply({".pcraft": listed}, {}, installed=["PhotoCraft", "blender"], unlisted={"blender": pack.unlisted["blender"]})
+        applied = sorted(recorded()["types"])
+        module.use_custom(())
+        away = project.reconcile()
+        waiting = (away.lost, BLEND in recorded()["types"], BLEND in recorded().get("suspended", {}))
+        module.use_custom(["Blender"])
+        again = project.reconcile()
+        ok = (quiet == ([], False) and BLEND in applied and len(applied) == 2 and waiting == ([BLEND_LABEL], False, True) and
+              again.back == [BLEND_LABEL] and BLEND in recorded()["types"])
+        check(ok, BEYOND_TYPE_TITLES[2] + ("" if ok else f"; {quiet}, {applied}, {waiting}, {again.back}"))
+
+        project.leave(["blender"])
+        left = recorded()
+        later = project.reconcile(fresh=fresh)
+        ok = (BLEND not in left["types"] and BLEND not in left.get("suspended", {}) and len(left["types"]) == 1 and
+              BLEND_LABEL not in left["keys"] and not later.added and recorded()["types"] == left["types"] and
+              "suspended" not in recorded())
+        check(ok, BEYOND_TYPE_TITLES[3] + ("" if ok else f"; {sorted(left['types'])}, {left.get('suspended')}, {left['keys']}, {later.added}"))
+    finally:
+        module.use_custom(())
+        project.restore()
+        for kind in declared:
+            Gio.AppInfo.reset_type_associations(kind)
+        entry.unlink(missing_ok=True)
+        package.unlink(missing_ok=True)
+        subprocess.run(["update-desktop-database", "-q", str(system)], check=True)
+        if existed:
+            subprocess.run(["update-mime-database", str(mime)], check=True)
+        else:
+            shutil.rmtree(mime)
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 IMPORT_TITLES = (
     "a WebP over 16 MB in an imported pack is named as too large, also beside a PNG twin over 16 MB",
     "a failed import names the item and the cause as the README quotes them, and a chosen animated file asks for a "
@@ -7134,6 +7412,8 @@ def core():
     arrived_types(cat, photo, pack.icons["FilmCraft"])
     unlisted_types(cat, photo, packs, pack, target)
     unlisted_more(cat, photo, packs)
+    beyond_rules(cat, photo)
+    beyond_types(cat, photo, packs)
     superseded_downloads()
     output = home / "round trip.zip"
     packs.export(packs.all[key], output)
@@ -7320,13 +7600,13 @@ EYE_TITLES = (
     "with no hidden app the eye beside the gear is closed and can't be pressed",
     "a hidden app leaves the Launcher, and the eye can show it",
     "the open eye shows the hidden app faintly at its place, and changes nothing saved",
-    "a hidden app does not open, by a click, by Return or when the page asks for it",
+    "a hidden app opens like any other while the eye shows it, by a click and when the page asks for it",
     "a hidden app's menu offers Show in Launcher, and an app hidden while the eye is open stays at its place, faint",
     "Show in Launcher puts the app back for good, and the eye stays open for the others",
     "while the eye is open the apps can't be arranged",
     "an app moved among those shown leaves the hidden one its place",
     "the eye is closed each time the window opens",
-    "typed letters find a hidden app only while the eye is open, and Return does not open it",
+    "typed letters find a hidden app only while the eye is open, and Return opens it",
     "with every app hidden the Launcher says how the eye shows them",
     "once every hidden app is shown again the eye is closed, with nothing to show",
     "an order saved without the hidden apps gives each its place after the app that usually comes before it",
@@ -7338,7 +7618,7 @@ EYE_TITLES = (
 @group(*EYE_TITLES)
 def launcher_eye(app, js):
     """The Launcher's eye beside its gear: the hidden apps faintly at their places while it is open, Show in Launcher,
-    and that a hidden app does not open. With a third app for the orders. The window is closed when this starts, and
+    and that a hidden app opens like any other. With a third app for the orders. The window is closed when this starts, and
     closed again when it ends."""
     pop = app.popup
     grid = Path(os.environ["XDG_DATA_HOME"]) / "applications/GridCraft.desktop"
@@ -7407,16 +7687,27 @@ def launcher_eye(app, js):
               (app.catalog.prefs.get("hiddenApps"), app.catalog.prefs.get("appOrder")) == saved,
               f"the open eye shows the hidden app faintly at its place, and changes nothing saved: {js(faint)}, {js(eye)}, {described}")
 
-        status = app.status
+        def reopened():
+            """The window closes with the app that opens. It is opened again, and so is the eye, which every opening
+            closes."""
+            pop.open("launcher")
+            again = wait(lambda: pop.win.get_visible() and js("document.body.dataset.page") == "launcher")
+            js("el('launcherEye').click(); true")
+            return again and tiles(usual)
+        hidden_id = js(f"model.apps.find((tile) => tile.key === {json.dumps(c)}).id")
+        tip = js(f"[...el('apps').children].find((tile) => tile.dataset.name === {json.dumps(c)}).title")
         launched.unlink(missing_ok=True)
         js(f"[...el('apps').children].find((tile) => tile.dataset.name === {json.dumps(c)}).click(); true")
-        chosen = js(f"selected.apps === model.apps.find((tile) => tile.key === {json.dumps(c)}).id")
-        key("Enter")
-        hidden_id = js(f"model.apps.find((tile) => tile.key === {json.dumps(c)}).id")
+        clicked = wait(lambda: launched.exists() and not pop.win.get_visible())
+        back = reopened()
+        launched.unlink(missing_ok=True)
         js(f"send('launch', {{id: {json.dumps(hidden_id)}}}); true")
-        wait(lambda: False, .8)
-        check(chosen and pop.win.get_visible() and not launched.exists() and not contexts and app.status == status,
-              f"a hidden app does not open, by a click, by Return or when the page asks for it: {chosen}, {launched.exists()}, {contexts}")
+        asked = wait(lambda: launched.exists() and not pop.win.get_visible())
+        back = reopened() and back
+        check(tip.endswith("Click to open. Hidden from the Launcher: right-click and choose Show in Launcher.") and clicked and
+              asked and back and len(contexts) == 2 and js(faint) == [c],
+              "a hidden app opens like any other while the eye shows it, by a click and when the page asks for it: "
+              f"{tip!r}, {clicked}, {asked}, {back}, {contexts}")
 
         hidden_menu = menu_of(c)
         js("el('menu').hidden = true; true")
@@ -7452,16 +7743,16 @@ def launcher_eye(app, js):
         found = tiles([b])
         launched.unlink(missing_ok=True)
         key("Enter")
-        wait(lambda: False, .6)
-        stays = pop.win.get_visible() and not launched.exists()
-        key("Escape")
-        js("el('launcherEye').click(); true")
+        opens = wait(lambda: launched.exists() and not pop.win.get_visible())
+        # The window closed with the app. Opened again, it has no filter, and the eye is closed.
+        pop.open("launcher")
+        wait(lambda: pop.win.get_visible() and js("document.body.dataset.page") == "launcher" and js(names) == [c, a])
         key(letter)
         missing = tiles([])
         nothing = js("el('empty').textContent")
         key("Escape")
-        check(found and stays and missing and nothing == f"No apps match ‘{letter}’. Backspace edits the filter. Escape clears it.",
-              f"typed letters find a hidden app only while the eye is open, and Return does not open it: {found}, {stays}, {nothing}")
+        check(found and opens and missing and nothing == f"No apps match ‘{letter}’. Backspace edits the filter. Escape clears it.",
+              f"typed letters find a hidden app only while the eye is open, and Return opens it: {found}, {opens}, {nothing}")
 
         js(f"send('hideApp', {{key: {json.dumps(c)}}}); send('hideApp', {{key: {json.dumps(a)}}}); true")
         empty = tiles([])
@@ -7491,6 +7782,384 @@ def launcher_eye(app, js):
         app.render()
         pop.hide()
         wait(lambda: not pop.win.get_visible())
+
+
+BEYOND_APP_TITLES = (
+    "the Settings page has the switch for icons beyond ArtCraft, off at first, with its section hidden",
+    "turned on, the section's Add app lists the menu's other apps: Cancel adds none, and what is typed narrows the list "
+    "to the app that Add then takes",
+    "an added app has a row in Settings and a tile in the Launcher that shows its own icon, Refresh keeps it and counts "
+    "it apart, and a name that is an ArtCraft app's, is added already or can be no app's is refused with the reason",
+    "an added app's tile offers Choose icon, Restore original icon, Hide from Launcher and Remove from BetterIcon, and "
+    "in a pack's preview the first two",
+    "an icon chosen on a Launcher tile goes onto that app at once, with no review: with the original icons applied it "
+    "starts a pack of the user's own, which the Launcher then shows as applied",
+    "Restore original icon on an added app's tile shows its review and gives the app its own icon back, and an icon "
+    "chosen for it afterwards goes onto it again",
+    "the next icon chosen on a tile is saved in that pack, and one chosen while a published pack is applied in a "
+    "personal copy of it, each onto its app alone",
+    "Apply icons first offers the installed apps the pack has art for: Not now is remembered until BetterIcon quits, and "
+    "Add it adds the app, whose entry the review then lists",
+    "a copy of a pack keeps its art for an app that is not added, and Apply file icons offers the installed apps its "
+    "pack has art for too, before its own review",
+    "Remove on an added app asks and says that nothing is uninstalled: Cancel changes nothing, and Remove gives the app "
+    "its own icon back, takes its file types along and takes it off BetterIcon's lists",
+    "turning the switch off with apps added asks first, gives each its own icon back and keeps the names, and turning it "
+    "on again brings the apps back with nothing changed")
+
+
+@group(*BEYOND_APP_TITLES)
+def beyond_in_app(app, js, settle):
+    """Icons beyond ArtCraft in the window: the switch, adding and removing an app, an icon chosen on a Launcher tile, and
+    what Apply icons offers. With fixture apps of its own. The window is closed when this starts, and closed again when
+    it ends."""
+    import catalog as module
+    pop, texts = app.popup, desktop.BT
+    user, folder = Path(os.environ["XDG_DATA_HOME"]) / "applications", home / "beyond-app"
+    folder.mkdir()
+    sizes = dict(app.catalog.prefs["sizes"])
+    manage, launcher = tuple(sizes["manage"]), tuple(sizes["launcher"])
+    before = {name: app.catalog.prefs.get(name) for name in ("appliedPack", "appliedArt", "restored", "selected", "fileSelected")}
+    lists = {name: app.catalog.prefs.get(name) or [] for name in ("hiddenApps", "appOrder")}
+    packs_before, status = set(app.packs.all), app.status
+    fixtures = {name: user / f"bitest-app-{number}.desktop" for number, name in enumerate(
+        ("Blender", "GIMP", "GridCraft", "Uninstall Blender"))}
+    arts = {name: folder / f"{name}.png" for name in ("first", "second", "third", "fourth", "offered")}
+    for number, file in enumerate(arts.values()):
+        file.write_bytes(png_square(64, 0x204060ff + number * 0x20301000))
+    plain, own_icon = {}, app.art(app.generic_icon("applications-graphics"))
+
+    def shown(tab, size):
+        return wait(lambda: pop.win.get_visible() and pop.bounds()[2:] == size and js("document.body.dataset.page") == tab)
+
+    def icon_of(name):
+        """The image an entry's Icon names now, or the name itself where that is no file."""
+        value = module.entry_icon(fixtures[name].read_bytes())
+        return Path(value).read_bytes() if value and Path(value).is_file() else value
+
+    def tile(name, field="image"):
+        return js(f"(model.apps.find((one) => one.name === {json.dumps(name)}) || {{}}).{field} || null")
+
+    def menu_of(grid, name):
+        """The labels of the menu a right-click on an app's tile opens."""
+        js(f"""(() => {{ const at = [...el('{grid}').children].find((one) => one.getAttribute('aria-label') === {json.dumps(name)}),
+            box = at.getBoundingClientRect();
+            closeMenu();
+            at.dispatchEvent(new MouseEvent('contextmenu', {{bubbles: true, cancelable: true, clientX: box.left + 8, clientY: box.top + 8}}));
+            return true; }})()""")
+        return js("el('menu').hidden ? [] : [...el('menu').querySelectorAll('button')].map((item) => item.textContent.trim())")
+
+    def pick_icon(name, art):
+        """Choose icon… on an app's Launcher tile, with the file the chooser then gets."""
+        seen = use_chooser(art)
+        menu_of("apps", name)
+        js("[...el('menu').querySelectorAll('button')].find((item) => item.textContent.trim() === 'Choose icon…').click(); true")
+        return wait(lambda: seen["done"] and not pop.native and not app.catalog_busy, 40) and not seen["late"]
+
+    def answers(*labels):
+        """Answer the questions that come, each by the button with the next of labels. Returns what each showed, as it
+        comes: its title, its text, its buttons and the one Return presses."""
+        seen, wanted, began, last = [], list(labels), time.monotonic(), [None]
+
+        def step():
+            found = shown_dialogs(Gtk.MessageDialog)
+            if not wanted or time.monotonic() - began > 30:
+                return False
+            if found and found[0] is not last[0]:
+                dialog = last[0] = found[0]
+                buttons = {button.get_label(): button for button in dialog.get_action_area().get_children()}
+                default = dialog.get_default_widget()
+                seen.append(dict(title=dialog.get_property("text"), text=dialog.get_property("secondary-text"),
+                                 buttons=sorted(buttons), default=default.get_label() if default else None))
+                button = buttons.get(wanted.pop(0)) or dialog.get_widget_for_response(Gtk.ResponseType.CANCEL)
+                GLib.idle_add(lambda: button.clicked() and False)
+            return True
+        GLib.timeout_add(40, step)
+        return seen
+
+    def use_list(typed=None):
+        """Use the list of the apps to add as a person does: look at it and press Cancel, or type and press Add. Returns
+        what was seen; done is set once the list has closed, late when none came or it got stuck."""
+        seen, began, state = dict(title=None, listed=None, narrowed=None, chosen=None, ready=[], done=False, late=False), time.monotonic(), []
+
+        def step():
+            found = shown_dialogs(desktop.AddAppDialog)
+            if time.monotonic() - began > 15:
+                seen.update(late=True, done=True)
+                for dialog in found:
+                    dialog.response(Gtk.ResponseType.CANCEL)
+                return False
+            if not found:
+                seen["done"] = seen["title"] is not None
+                return not seen["done"]
+            dialog = found[0]
+            add = dialog.get_widget_for_response(Gtk.ResponseType.OK)
+            if seen["title"] is None:
+                seen.update(title=dialog.get_title(), listed=dialog.listed())
+                seen["ready"].append(add.get_sensitive())
+                if typed is not None:
+                    dialog.search.set_text(typed)
+            elif not state:
+                state.append(True)
+                seen.update(narrowed=dialog.listed(), chosen=dialog.chosen())
+                seen["ready"].append(add.get_sensitive())
+                press(dialog, Gtk.ResponseType.CANCEL if typed is None else Gtk.ResponseType.OK)
+            return True
+        GLib.timeout_add(40, step)
+        return seen
+    try:
+        for name, file in fixtures.items():
+            file.write_text(f"[Desktop Entry]\nType=Application\nName={name}\nExec=/usr/bin/true\nIcon=applications-graphics\n")
+            plain[name] = file.read_bytes()
+        app.catalog.update(appliedPack=DEFAULT_ID, appliedArt=None, restored=[], hiddenApps=[], appOrder=[])
+        app.refresh()
+        settle()
+        pop.open("launcher")
+        opened = shown("launcher", launcher)
+        js("el('launcherSettings').click(); true")
+        on_page = shown("settings", manage)
+        first = [js("model.settings.beyond"), js("[el('beyondRow').hidden, el('beyondSettings').hidden, el('beyond').checked, el('beyondHint').textContent]"),
+                 js("el('beyondTitle').textContent")]
+        ok = opened and on_page and first == [dict(on=False, apps=[], none=texts.APPS_NONE), [False, True, False, texts.SETTING_OFF],
+                                              "Beyond ArtCraft"]
+        check(ok, BEYOND_APP_TITLES[0] + ("" if ok else f"; {opened}, {on_page}, {first}"))
+
+        js("el('beyond').click(); true")
+        turned = wait(lambda: app.catalog.prefs.get("beyondArtCraft") is True and js("!el('beyondSettings').hidden && el('beyond').checked"))
+        section = [app.status, js("el('addedAppsHint').textContent"), js("el('addedApps').children.length"), js("el('beyondHint').textContent")]
+        cancelled = use_list()
+        js("el('addApp').click(); true")
+        none = wait(lambda: cancelled["done"] and not pop.native, 20) and app.catalog.prefs.get("customApps") == []
+        picked = use_list("blen")
+        js("el('addApp').click(); true")
+        added = wait(lambda: picked["done"] and not pop.native and app.catalog.prefs.get("customApps") == ["Blender"], 20)
+        listed = cancelled["listed"] or []
+        ok = (turned and section == [texts.TURNED_ON, texts.APPS_NONE, 0,
+                                     "BetterIcon also changes the icons of the apps you add under Beyond ArtCraft."] and
+              none and added and cancelled["title"] == picked["title"] == texts.ADD_TITLE and not cancelled["late"] and
+              not picked["late"] and {"Blender", "GIMP", "Other app"} <= set(listed) and
+              not {"Uninstall Blender", "GridCraft", "PhotoCraft", "FilmCraft"} & set(listed) and
+              not any("BetterIcon" in name for name in listed) and listed == sorted(listed, key=lambda name: (name.casefold(), name)) and
+              picked["narrowed"] == ["Blender"] and picked["chosen"] == "Blender" and cancelled["ready"] == [False, False] and
+              picked["ready"] == [False, True] and app.status == texts.ADDED.format("Blender"))
+        check(ok, BEYOND_APP_TITLES[1] + ("" if ok else f"; {turned}, {section}, {none}, {added}, {cancelled}, {picked}, {app.status!r}"))
+
+        js("el('refreshApps').click(); true")
+        counted = wait(lambda: re.fullmatch(r"\d+ apps found: \d+ of ArtCraft's and 1 you added\.", app.status or "") is not None)
+        tiles = js("model.apps.filter((one) => !one.dev).length")
+        counted = counted and app.status == texts.FOUND.format(f"{tiles} apps", tiles - 1, 1)
+        rows = js("[...el('addedApps').children].map((row) => [row.dataset.key, row.querySelector('.option-name').textContent, row.querySelector('button').textContent])")
+        hint = js("el('addedAppsHint').textContent")
+        refused = [app.add_problem(name) for name in ("PhotoCraft", "Photo Craft", "Blender", "blender!", "微信", "")]
+        with patch.object(app.catalog, "prefs", {**app.catalog.prefs, "customApps": [f"More {number}" for number in range(64)]}):
+            full = app.add_problem("GIMP")
+        want = [texts.ALREADY_ARTCRAFT.format("PhotoCraft")] * 2 + [texts.ALREADY_ADDED.format("Blender")] * 2 + [
+            texts.NO_NAME.format("微信"), texts.NO_NAME.format("")]
+        ok = (js("model.settings.beyond.apps") == [dict(key="blender", name="Blender")] and rows == [["blender", "Blender", "Remove…"]] and
+              hint == "1 app. Each has a tile in the Launcher, and packs can have an icon for it and one for the files it opens." and
+              tile("Blender", "added") is True and tile("Blender") == own_icon and tile("Blender", "craft") == "blender" and
+              not js("model.apps.some((one) => one.added && one.name !== 'Blender')") and icon_of("Blender") == "applications-graphics" and
+              refused == want and full == texts.TOO_MANY and counted)
+        check(ok, BEYOND_APP_TITLES[2] + ("" if ok else f"; {rows}, {hint!r}, {tile('Blender', 'added')}, {tile('Blender') == own_icon}, {refused}, {full!r}, "
+                                                         f"{app.status!r}"))
+
+        js("el('settingsBack').click(); true")
+        at_launcher = shown("launcher", launcher)
+        on_tile, other = menu_of("apps", "Blender"), menu_of("apps", "GridCraft")
+        js("closeMenu(); true")
+        previewed = app.packs.save("Beyond preview", "Fixture", {"GridCraft": arts["second"], "blender": arts["third"]})
+        app.catalog.update(selected=previewed)
+        app.render()
+        js("el('manageTab').click(); true")
+        at_manage = shown("manage", manage)
+        in_preview = menu_of("preview", "Blender")
+        marked = js("model.preview.map((one) => [one.craft, Boolean(one.added)])")
+        js("closeMenu(); el('launcherTab').click(); true")
+        ok = (at_launcher and at_manage and shown("launcher", launcher) and
+              on_tile == ["Choose icon…", "Restore original icon", "Hide from Launcher", "Remove from BetterIcon…"] and
+              other == ["Choose icon…", "Restore ArtCraft default", "Hide from Launcher"] and
+              in_preview == ["Choose icon…", "Restore original icon"] and marked == [["GridCraft", False], ["blender", True]])
+        check(ok, BEYOND_APP_TITLES[3] + ("" if ok else f"; {on_tile}, {other}, {in_preview}, {marked}"))
+
+        asked, beside = [], tile("GridCraft")
+        with patch.object(BetterIcon, "confirm", lambda *args, **kwargs: asked.append(args[1:]) or False), \
+                patch.object(BetterIcon, "question", lambda *args, **kwargs: asked.append(args[1:]) or False):
+            done = pick_icon("Blender", arts["first"])
+        own = app.catalog.prefs.get("appliedPack")
+        pack = app.packs.all.get(own)
+        ok = (done and not asked and pack is not None and pack.personal and pack.name.startswith(texts.OWN_PACK) and pack.author == "" and
+              sorted(pack.icons) == ["blender"] and pack.icons["blender"].read_bytes() == arts["first"].read_bytes() and
+              app.catalog.prefs["selected"] == own and icon_of("Blender") == arts["first"].read_bytes() and
+              app.status == texts.APPLIED_ONE.format("Blender") and tile("Blender") == app.art(pack.icons["blender"]) and
+              tile("GridCraft") == beside and app.catalog.prefs.get("appliedArt") == {"blender": str(pack.icons["blender"])} and
+              all(fixtures[name].read_bytes() == plain[name] for name in ("GIMP", "GridCraft")))
+        check(ok, BEYOND_APP_TITLES[4] + ("" if ok else f"; {done}, {asked}, {own}, {pack and sorted(pack.icons)}, {app.status!r}, "
+                                                         f"{app.catalog.prefs.get('appliedArt')}"))
+
+        restoring = answers("Restore")
+        menu_of("apps", "Blender")
+        js("[...el('menu').querySelectorAll('button')].find((item) => item.textContent.trim() === 'Restore original icon').click(); true")
+        restored = wait(lambda: len(restoring) == 1 and not pop.native and fixtures["Blender"].read_bytes() == plain["Blender"], 20)
+        entry_id = next((name for name, entry in app.catalog.entries.items() if entry.craft == "blender"), None)
+        asked = restoring[0] if restoring else {}
+        own_again = [asked.get("title"), str(fixtures["Blender"]) in (asked.get("text") or ""),
+                     entry_id in (app.catalog.prefs.get("restored") or []), tile("Blender") == own_icon]
+        chosen = pick_icon("Blender", arts["first"])
+        ok = (restored and own_again == ["Restore icons for the current user?", True, True, True] and chosen and
+              icon_of("Blender") == arts["first"].read_bytes() and entry_id not in (app.catalog.prefs.get("restored") or []) and
+              app.catalog.prefs.get("appliedPack") == own and tile("Blender") == app.art(app.packs.all[own].icons["blender"]))
+        check(ok, BEYOND_APP_TITLES[5] + ("" if ok else f"; {restored}, {own_again}, {chosen}, {app.status!r}"))
+
+        again = pick_icon("GridCraft", arts["second"])
+        pack = app.packs.all.get(own)
+        in_it = (again and app.catalog.prefs.get("appliedPack") == own and pack is not None and
+                 sorted(pack.icons) == ["GridCraft", "blender"] and icon_of("GridCraft") == arts["second"].read_bytes() and
+                 icon_of("Blender") == arts["first"].read_bytes() and app.status == texts.APPLIED_ONE.format("GridCraft"))
+        published = next((one for one in sorted(app.packs.all.values(), key=lambda one: one.order)
+                          if not one.personal and one.id != DEFAULT_ID and one.status != "Download" and one.icons), None)
+        copied, copy = False, None
+        if published is not None:
+            app.catalog.update(appliedPack=published.id)
+            app.render()
+            count = len(app.packs.all)
+            third = pick_icon("GridCraft", arts["third"])
+            copy = app.packs.all.get(app.catalog.prefs.get("appliedPack"))
+            title = published.author if published.rooted else published.name
+            copied = (third and copy is not None and copy.personal and copy.id != own and copy.name.startswith(title[:40]) and
+                      copy.name.endswith("custom") and copy.author == published.author and
+                      set(published.icons) | {"GridCraft"} <= set(copy.icons) and
+                      copy.icons["GridCraft"].read_bytes() == arts["third"].read_bytes() and
+                      icon_of("GridCraft") == arts["third"].read_bytes() and icon_of("Blender") == arts["first"].read_bytes() and
+                      len(app.packs.all) == count + 1 and app.catalog.prefs["selected"] == copy.id and
+                      app.status == texts.APPLIED_ONE.format("GridCraft"))
+        ok = in_it and copied
+        check(ok, BEYOND_APP_TITLES[6] + ("" if ok else f"; in the pack {in_it}, {pack and sorted(pack.icons)}; published "
+                                                         f"{published and published.id}, copy {copy and copy.name!r}, {copied}, {app.status!r}"))
+
+        offer = app.packs.save("Offer pack", "Fixture", {"GridCraft": arts["fourth"], "gimp": arts["offered"]})
+        app.catalog.update(selected=offer)
+        app.render()
+        js("el('manageTab').click(); true")
+        shown("manage", manage)
+        js("send('editor', {mode: 'customize'}); true")
+        wait(lambda: js("el('editor').open"))
+        js("el('packName').value = 'Offer copy'; el('author').value = 'Fixture'; el('savePack').click(); true")
+        wait(lambda: not app.catalog_busy and not pop.modal and any(one.name == "Offer copy" for one in app.packs.all.values()), 20)
+        copy = next((one for one in app.packs.all.values() if one.name == "Offer copy"), None)
+        carried = (copy is not None and sorted(copy.icons) == ["GridCraft"] and
+                   {name: art.read_bytes() for name, art in copy.beyond.items()} == {"gimp": arts["offered"].read_bytes()})
+        app.catalog.update(selected=offer)
+        app.render()
+        declined = answers(texts.OFFER_NO, "Cancel")
+        js("el('apply').click(); true")
+        wait(lambda: len(declined) == 2 and not pop.native, 20)
+        review = "Apply icons for the current user?"
+        once = (len(declined) == 2 and declined[0]["title"] == texts.OFFER_TITLE and
+                declined[0]["text"] == texts.OFFER_ONE.format("Offer pack", "GIMP") and declined[0]["buttons"] == ["Add it", "Not now"] and
+                declined[0]["default"] == "Not now" and declined[1]["title"] == review and "gimp" in app.declined and
+                app.catalog.prefs["customApps"] == ["Blender"])
+        quiet = answers("Cancel")
+        js("el('apply').click(); true")
+        wait(lambda: len(quiet) == 1 and not pop.native, 20)
+        wait(lambda: False, .6)
+        remembered = [one["title"] for one in quiet] == [review]
+        app.declined.clear()
+        accepted = answers(texts.OFFER_YES_ONE, "Apply")
+        js("el('apply').click(); true")
+        applied = wait(lambda: len(accepted) == 2 and not pop.native and app.catalog.prefs.get("appliedPack") == offer, 30)
+        ok = (once and remembered and applied and accepted[0]["title"] == texts.OFFER_TITLE and accepted[1]["title"] == review and
+              app.catalog.prefs["customApps"] == ["Blender", "GIMP"] and str(fixtures["GIMP"]) in (accepted[1]["text"] or "") and
+              icon_of("GIMP") == arts["offered"].read_bytes() and icon_of("GridCraft") == arts["fourth"].read_bytes() and
+              tile("GIMP", "added") is True)
+        check(ok, BEYOND_APP_TITLES[7] + ("" if ok else f"; {once}, {declined}, {remembered}, {quiet}, {applied}, {accepted}, "
+                                                         f"{app.catalog.prefs['customApps']}"))
+
+        file_offer = app.packs.save("File offer", "Fixture", {".pcraft": arts["first"]}, unlisted={"otherapp": arts["second"]})
+        app.catalog.update(fileSelected=file_offer)
+        app.render()
+        for_files = answers(texts.OFFER_NO, "Cancel")
+        js("el('applyFiles').click(); true")
+        wait(lambda: len(for_files) == 2 and not pop.native, 20)
+        ok = (carried and len(for_files) == 2 and for_files[0]["title"] == texts.OFFER_TITLE and
+              for_files[0]["text"] == texts.OFFER_ONE.format("File offer", "Other app") and
+              for_files[1]["title"] == "Apply file icons?" and "otherapp" in app.declined and
+              app.catalog.prefs["customApps"] == ["Blender", "GIMP"])
+        check(ok, BEYOND_APP_TITLES[8] + ("" if ok else f"; copy {copy and (sorted(copy.icons), sorted(copy.beyond))}, {for_files}"))
+
+        js("el('manageSettings').click(); true")
+        shown("settings", manage)
+        remove = "[...el('addedApps').children].find((row) => row.dataset.key === 'blender').querySelector('button').click(); true"
+        stay = answers("Cancel")
+        js(remove)
+        wait(lambda: len(stay) == 1 and not pop.native, 20)
+        same = app.catalog.prefs["customApps"] == ["Blender", "GIMP"] and icon_of("Blender") == arts["first"].read_bytes()
+        left, real_leave = [], app.projects.leave
+        with patch.object(app.projects, "leave", lambda keys, themes=(): (left.append(list(keys)), real_leave(keys, themes))[1]):
+            gone = answers(texts.REMOVE_YES)
+            js(remove)
+            removed = wait(lambda: len(gone) == 1 and not pop.native and not app.catalog_busy and
+                           app.catalog.prefs["customApps"] == ["GIMP"], 40)
+        asked = gone[0] if gone else {}
+        ok = (same and removed and asked.get("title") == texts.REMOVE_TITLE.format("Blender") and
+              asked.get("text") == texts.REMOVE_QUESTION.format("Blender") and "does not uninstall Blender" in asked.get("text", "") and
+              asked.get("buttons") == ["Cancel", "Remove"] and asked.get("default") == "Cancel" and
+              fixtures["Blender"].read_bytes() == plain["Blender"] and app.status == texts.REMOVED.format("Blender") and
+              js("model.settings.beyond.apps") == [dict(key="gimp", name="GIMP")] and tile("Blender", "name") is None and
+              "blender" not in module.CUSTOM and "blender" not in (app.catalog.prefs.get("appliedArt") or {}) and
+              icon_of("GIMP") == arts["offered"].read_bytes() and left == [["blender"]])
+        check(ok, BEYOND_APP_TITLES[9] + ("" if ok else f"; {same}, {removed}, {asked}, {app.status!r}, {app.catalog.prefs['customApps']}, {left}"))
+
+        stay = answers("Cancel")
+        js("el('beyond').click(); true")
+        wait(lambda: len(stay) == 1 and not pop.native, 20)
+        still = wait(lambda: js("el('beyond').checked")) and app.catalog.prefs.get("beyondArtCraft") is True
+        left = []
+        with patch.object(app.projects, "leave", lambda keys, themes=(): (left.append(list(keys)), real_leave(keys, themes))[1]):
+            off = answers(texts.OFF_YES)
+            js("el('beyond').click(); true")
+            turned_off = wait(lambda: len(off) == 1 and not pop.native and not app.catalog_busy and
+                              app.catalog.prefs.get("beyondArtCraft") is False, 40)
+        after_off = [app.status, app.catalog.prefs["customApps"], fixtures["GIMP"].read_bytes() == plain["GIMP"],
+                     js("model.apps.some((one) => Boolean(one.added))"), js("[el('beyondSettings').hidden, el('beyond').checked]"),
+                     dict(module.CUSTOM)]
+        js("el('beyond').click(); true")
+        back = wait(lambda: app.catalog.prefs.get("beyondArtCraft") is True and tile("GIMP", "added") is True)
+        told = app.status
+        # The check that the entry's return set off gives the app nothing: its entry was here all along.
+        settle()
+        asked = off[0] if off else {}
+        ok = (still and turned_off and asked.get("title") == texts.OFF_TITLE and asked.get("text") == texts.OFF_ONE.format("GIMP") and
+              "Nothing is uninstalled" in asked.get("text", "") and asked.get("buttons") == ["Cancel", "Turn off"] and
+              asked.get("default") == "Cancel" and after_off == [texts.TURNED_OFF, ["GIMP"], True, False, [True, False], {}] and
+              back and told == texts.TURNED_ON_WITH and fixtures["GIMP"].read_bytes() == plain["GIMP"] and tile("GIMP") == own_icon and
+              js("model.settings.beyond.apps") == [dict(key="gimp", name="GIMP")] and left == [["gimp"]])
+        check(ok, BEYOND_APP_TITLES[10] + ("" if ok else f"; {still}, {turned_off}, {asked}, {after_off}, {back}, {told!r}, "
+                                                          f"{fixtures['GIMP'].read_bytes() == plain['GIMP']}, {left}"))
+    finally:
+        for dialog in shown_dialogs(Gtk.Dialog):
+            dialog.response(Gtk.ResponseType.CANCEL)
+        wait(lambda: not pop.native and not app.catalog_busy, 40)
+        # Each fixture entry as it was, while its app is still one of BetterIcon's.
+        app.catalog.discover()
+        for craft in ("GridCraft", "blender", "gimp"):
+            try:
+                app.icons.apply(app.icons.review(app.catalog.entries, {}, True, craft))
+            except (OSError, ValueError):
+                pass
+        for file in fixtures.values():
+            file.unlink(missing_ok=True)
+        app.catalog.update(beyondArtCraft=False, customApps=[], **before, **lists)
+        app.declined.clear()
+        app.use_added()
+        for made in set(app.packs.all) - packs_before:
+            if app.packs.all[made].personal:
+                app.packs.remove(app.packs.all[made])
+        app.status = status
+        app.refresh()
+        pop.hide()
+        wait(lambda: not pop.win.get_visible())
+        settle()
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 UPDATE_TITLES = (
@@ -8342,8 +9011,8 @@ ROUTE_TITLES = (
     "until other artwork is chosen",
     "a pack opened for editing again shows the names of the files its artwork came from, and Saved artwork for one that "
     "was saved without them, and its rows name the apps as people do",
-    "Choose icon on an app's tile, in the preview and in the Launcher, opens the file chooser, and the artwork then "
-    "stands in the editor of the chosen pack, which is not changed before it is saved",
+    "Choose icon on an app's tile in a pack's preview opens the file chooser, and the artwork then stands in the editor "
+    "of the chosen pack, which is not changed before it is saved",
     "Export ZIP saves an app pack and a file type pack where the file chooser says, and GTK asks before a file is "
     "replaced: Cancel keeps the file and Replace writes it",
     "artwork whose file name is no UTF-8 is chosen in the pack editor and saved, and its folder is imported, and the window "
@@ -8478,7 +9147,7 @@ def file_routes(app, js):
         seen = []
         whole = record.read_bytes()
         size = pop.bounds()[2:]
-        for grid, tab in (("preview", "manage"), ("apps", "launcher")):
+        for grid, tab in (("preview", "manage"),):
             js(f"el('{tab}Tab').click(); true")
             wait(lambda: js("page") == tab)
             tile = context(f"[...el('{grid}').children].find(t => t.dataset.craft === 'PhotoCraft')") + item("Choose icon…")
@@ -8490,7 +9159,7 @@ def file_routes(app, js):
                          js("el('packName').value"), row("PhotoCraft"), row("FilmCraft"), close_editor(), record.read_bytes() == whole))
         js("el('manageTab').click(); true")
         wait(lambda: js("page") == "manage" and pop.bounds()[2:] == size)
-        want = [("Choose icon artwork", False, True, True, "Edit icon pack", "Route pack", another.name, "Saved artwork", True, True)] * 2
+        want = [("Choose icon artwork", False, True, True, "Edit icon pack", "Route pack", another.name, "Saved artwork", True, True)]
         check(seen == want, ROUTE_TITLES[5] + ("" if seen == want else f"; {seen}"))
 
         seen = []
@@ -10385,6 +11054,7 @@ def gui():
     settings_page(app, js)
     launcher_choices(app, js)
     launcher_eye(app, js)
+    beyond_in_app(app, js, settle)
     app_updates(app, js)
     entry_watch(app, settle)
     new_app_watch(app, settle)

@@ -745,7 +745,13 @@ namespace BetterIcon.Tray
         }
         static string PackDetails(ThemeEntry theme)
         {
-            return theme == null ? "No packs. Import or create one." : theme.IsDefault ? "Original icons for your installed apps." : theme.IconCount + (theme.IconCount == 1 ? " icon / " : " icons / ") + (theme.Managed ? "Personal pack" : "Built-in pack");
+            if (theme == null) return "No packs. Import or create one.";
+            if (theme.IsDefault) return "Original icons for your installed apps.";
+            // A pack that also has icons for apps beyond ArtCraft's says so: those of the user's added apps, and those of apps
+            // that are not added on this PC.
+            int beyond = (theme.Icons ?? new ThemeIcon[0]).Count(icon => ArtCraftApps.IsCustom(icon.Application)) +
+                (theme.BeyondIcons ?? new Dictionary<string, string>()).Keys.Union((theme.BeyondFileIcons ?? new Dictionary<string, string>()).Keys, StringComparer.OrdinalIgnoreCase).Count();
+            return theme.IconCount + (theme.IconCount == 1 ? " icon" : " icons") + (beyond == 0 ? "" : String.Format(BeyondTexts.PackMark, beyond)) + " / " + (theme.Managed ? "Personal pack" : "Built-in pack");
         }
         static string FilePackDetails(ThemeEntry theme)
         {

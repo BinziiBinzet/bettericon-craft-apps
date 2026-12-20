@@ -190,6 +190,11 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     /// What the user chose about opening at login, kept in choices.json, or nil before the first start of a version with
     /// the option.
     private var openAtLogin: Bool?
+    /// Icons beyond ArtCraft, kept in choices.json: whether BetterIcon also changes the icons of apps the user added, and
+    /// the names those apps were added under, which stay while it is off.
+    private(set) var beyondOn = false, beyondNames = [String]()
+    /// The apps a pack has art for that the user answered "Not now" for, by key, until BetterIcon quits.
+    private var declinedBeyond = Set<String>()
     /// The Apple event AppKit is handling, which says whether macOS opened BetterIcon at login.
     private let currentEvent: () -> NSAppleEventDescriptor?
     /// Whether macOS opened BetterIcon at login. It then starts in the menu bar without showing its window.
@@ -241,6 +246,10 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private var devIconsTaken = false
     /// Opens a developer build. The checks replace it, so that no check has macOS open an app.
     var openDevBuild: (DevBuild, @escaping (Error?) -> Void) -> Void = DeveloperBuilds.start
+    /// Opens an app from the Launcher. The checks replace it.
+    var openApp: (URL, @escaping (Error?) -> Void) -> Void = { app, done in
+        NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration()) { _, error in done(error) }
+    }
     private var maxSize = 1024
     /// The largest original app icon, measured once per list of apps rather than on every app pack choice: NSWorkspace
     /// draws each app's icon to tell.
@@ -328,7 +337,10 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             prefs = .afterDamage
             damagedPreferences = true
         }
-        openAtLogin = Choices.load(install.state)?.openAtLogin
+        let choices = Choices.load(install.state)
+        openAtLogin = choices?.openAtLogin
+        beyondOn = choices?.beyondArtCraft == true
+        beyondNames = choices?.customApps ?? []
         // Before anything reads the apps: the further apps of ArtCraft Launcher's catalog and of main's list, which the
         // helper is told too.
         Craft.useKnown(state: install.state, catalog: install.artcraftCatalog)
@@ -1040,10 +1052,13 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             let hidden = gone.contains(Self.key(of: tile).lowercased())
             switch tile {
             case .app(let app):
-                return [
+                var item: [String: Any] = [
                     "id": app.url.path, "name": app.name, "craft": app.craft, "hint": app.name + "\n" + app.url.path,
                     "image": current(app), "key": Self.key(of: tile), "hidden": hidden,
                 ]
+                // An app the user added: its menu puts its own icon back, and takes it out of BetterIcon.
+                if Craft.isCustom(app.craft) { item["added"] = true }
+                return item
             case .build(let build):
                 return [
                     "id": build.tileID, "name": build.name, "craft": build.craft, "dev": true, "key": Self.key(of: tile),
@@ -1074,12 +1089,17 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         let filePreview = published.fileTiles(filePack).map {
             ["name": $0.name, "hint": $0.hint, "image": scheme.link($0.art)]
         }
+        // ArtCraft Launcher leads the pack's icons when the pack draws it.
+        let previewed: [[String: Any]] = preview.sorted {
+            let first = $0["craft"] == Pack.lead, second = $1["craft"] == Pack.lead
+            return first != second ? first : ($0["name"] ?? "") < ($1["name"] ?? "")
+        }.map { tile in
+            var item: [String: Any] = tile
+            if Craft.isCustom(tile["craft"] ?? "") { item["added"] = true }
+            return item
+        }
         var state: [String: Any] = [
-            // ArtCraft Launcher leads the pack's icons when the pack draws it.
-            "apps": tiles, "preview": preview.sorted {
-                let first = $0["craft"] == Pack.lead, second = $1["craft"] == Pack.lead
-                return first != second ? first : ($0["name"] ?? "") < ($1["name"] ?? "")
-            },
+            "apps": tiles, "preview": previewed,
             "packs": packs.map(\.model), "filePack": filePack.model,
             "fileCount": published.fileArt(filePack).count, "filePreview": filePreview,
             "fileFolders": (prefs.fileFolders ?? [:]).keys.sorted(),
@@ -1098,6 +1118,10 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         if !install.fixture {
             page["folder"] = ["name": "Another apps folder", "hint": "Also look for ArtCraft apps in a folder you choose."]
         }
+        // Icons beyond ArtCraft: the switch, and while it is on the apps the user added, each with Remove….
+        page["beyond"] = [
+            "on": beyondOn, "apps": Craft.custom.map { ["key": $0.key, "name": $0.name] }, "none": Self.beyondNone,
+        ] as [String: Any]
         // The Settings rows of BetterIcon's own updates, and Update available beside the version.
         page["updates"] = updateSettings()
         state["settings"] = page
@@ -1183,7 +1207,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         }
         return true
     }
-    private func refresh(tell: Bool = false) {
+    private func refresh(tell: Bool = false, then: (() -> Void)? = nil) {
         // ArtCraft may have added an app. The pack list reads it as soon as its art is in a pack.
         if Craft.useKnown(state: install.state, catalog: install.artcraftCatalog), let rows = try? published.list() { builtins = rows }
         let folders = prefs.folders
@@ -1206,9 +1230,11 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             self.apps = apps
             self.appsSearched = true
             if tell {
-                // Asked for on the Settings page, which shows the status line: how many apps the Launcher has now.
-                let found = AppCatalog.launchEntries(apps).count
-                self.status = found == 1 ? "1 ArtCraft app found." : "\(found) ArtCraft apps found."
+                // Asked for on the Settings page, which shows the status line: how many apps the Launcher has now. With
+                // apps the user added among them, they are not all ArtCraft's.
+                let entries = AppCatalog.launchEntries(apps), found = entries.count
+                let kind = entries.contains { Craft.isCustom($0.craft) } ? "" : "ArtCraft "
+                self.status = found == 1 ? "1 \(kind)app found." : "\(found) \(kind)apps found."
             }
             self.readDevBuilds()
             self.takeIconsOffDevBuilds()
@@ -1220,6 +1246,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             self.keeper.request(nil)
             self.restoreChosenPacks()
             self.resumeDownloads()
+            then?()
         }
     }
     /// Look for apps again without the busy overlay, and check them all: every 30 minutes, and when the folder watcher
@@ -1895,7 +1922,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         a.icon = NSApp.applicationIconImage
         for label in buttons { a.addButton(withTitle: label) }
         for (button, tip) in zip(a.buttons, tips) { button.toolTip = tip }
-        if buttons.count > 1, ["Cancel", "Quit"].contains(buttons.last) { a.buttons.last?.keyEquivalent = "\u{1b}" }
+        if buttons.count > 1, ["Cancel", "Quit", "Not now"].contains(buttons.last) { a.buttons.last?.keyEquivalent = "\u{1b}" }
         a.accessoryView = accessory
         a.window.appearance = window?.appearance
         // A question at the start, which may wait unanswered after a login, holds up no logout.
@@ -2365,15 +2392,37 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             report("App moved or removed. Refresh installed apps.")
             return
         }
-        NSWorkspace.shared.openApplication(at: app.launchURL, configuration: NSWorkspace.OpenConfiguration()) {
-            _, error in
+        openApp(app.launchURL) { error in
             DispatchQueue.main.async {
                 if let error { self.report(error.localizedDescription) } else { self.window.orderOut(nil) }
             }
         }
     }
-    private func review(restore: Bool, only: String?) {
+    private func review(restore: Bool, only: String?, offered: Bool = false) {
         guard !working else { return }
+        // With icons beyond ArtCraft on, the pack's art for other apps on this Mac is offered first. Once they are added,
+        // the pack has their art and the review lists them.
+        if !restore, only == nil, !offered, beyondOn {
+            let pack = selected
+            let wanted = pack.beyondApps.subtracting(declinedBeyond), room = Craft.moreCustom - beyondNames.count
+            if !wanted.isEmpty, room > 0 {
+                let catalog = install.catalog, folders = prefs.folders
+                let started = background(
+                    "Looking for the pack’s other apps…",
+                    work: {
+                        // Uninstallers, Setup and Help are left out, as among ArtCraft's own.
+                        catalog.bundles(extraFolders: folders) { !Craft.excludes($0) && Craft.beyondKey($0).map(wanted.contains) == true }
+                    }
+                ) { found in
+                    self.offerApps(found, room: room, pack: pack.title) { self.review(restore: false, only: nil, offered: true) }
+                }
+                if !started {
+                    status = "BetterIcon was busy. Try again in a moment."
+                    call("showError", ["id": "status", "message": shownStatus])
+                }
+                return
+            }
+        }
         let nUser = apps.filter { $0.scope == .personal && (only == nil || $0.craft == only) }.count
         let nShared = apps.filter { $0.scope == .shared && (only == nil || $0.craft == only) }.count
         let scope: Scope?
@@ -2529,14 +2578,22 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         let name = mode == "edit" ? pack.name : library.copyName(mode == "new" ? .defaults : pack)
         var labels = [String: String](), hints = [String: String]()
         for app in Craft.names { labels[app] = Craft.displayName(app) }
+        // An app the user added has a row for its icon and one for the files it opens, which have no list of their own.
+        let added = Craft.custom
+        for app in added {
+            labels[app.key] = app.name
+            labels[sharedFileArt + app.key] = app.name + " files"
+            hints[sharedFileArt + app.key] = "The files that open in \(app.name) by default"
+        }
         for format in published.formats {
             labels[format.Key] = "\(format.label) (\(Craft.displayName(format.Application)))"
             hints[format.Key] = format.extensions.joined(separator: ", ")
         }
         // An app's art for the file types outside the list has a row of its own while the pack has such art, also when it has
         // lost it.
+        // Art for an app that is not added here has no row: it stays in the pack as it is.
         let lost = mode == "new" ? [] : pack.lost.items
-        let others = lost.union(files.keys).filter { $0.hasPrefix(sharedFileArt) }.sorted()
+        let others = lost.union(files.keys).filter { $0.hasPrefix(sharedFileArt) && Craft.names.contains(String($0.dropFirst())) }.sorted()
         for key in others {
             let app = Craft.displayName(String(key.dropFirst()))
             labels[key] = "Other \(app) files"
@@ -2549,7 +2606,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             "editor",
             [
                 "info": [
-                    "apps": Craft.names + published.formats.map(\.Key) + others, "edit": editing != nil, "files": names,
+                    "apps": Craft.names + added.map(\.key) + published.formats.map(\.Key) + others + added.map { sharedFileArt + $0.key },
+                    "edit": editing != nil, "files": names,
                     "labels": labels, "hints": hints, "name": name, "author": mode == "new" ? "" : pack.author,
                 ] as [String: Any]
             ])
@@ -2590,10 +2648,18 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         }
     }
     private func storedFiles(_ pack: Pack) -> [String: URL] { published.storedFiles(pack) }
-    private func chooseIcon(_ craft: String) {
-        guard Craft.names.contains(craft), let url = chooseFile() else { return }
-        library.recheck(selected.id)
-        let pack = selected
+    /// The pack the Launcher shows: the one that was applied last, while it is on this Mac, or the original icons.
+    private var appliedBasis: Pack {
+        (packs + builtins).first { $0.id == prefs.appliedPack && $0.status != "Download" && !$0.isDefault } ?? .defaults
+    }
+    /// `now`: the icon was chosen on a Launcher tile. It is saved in the pack the Launcher shows, which is the applied one
+    /// and not the one Manage Icons has selected, and goes onto that app at once. A published pack gets a personal copy,
+    /// and with the original icons applied the icon starts a pack of the user's own. In a pack's preview the icon is saved
+    /// in the selected pack, and Apply icons puts it to use.
+    private func chooseIcon(_ craft: String, now: Bool = false) {
+        guard Craft.names.contains(craft) || Craft.isCustom(craft), let url = chooseFile() else { return }
+        library.recheck((now ? appliedBasis : selected).id)
+        let pack = now ? appliedBasis : selected
         let name = pack.personal ? pack.name : library.copyName(pack)
         var assignments = storedFiles(pack)
         assignments[craft] = url
@@ -2605,7 +2671,283 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                     name: name, author: pack.author, files: newFiles, editing: pack.personal ? pack : nil)
             }
         ) { id in
-            self.selectSaved(id, app + " artwork saved. Apply icons to change the installed app.")
+            guard now else {
+                self.selectSaved(id, app + " artwork saved. Apply icons to change the installed app.")
+                return
+            }
+            self.selectSaved(id, app + " artwork saved.")
+            self.applyToApp(id, craft)
+        }
+    }
+    /// The pack an icon was just saved in goes onto that one app, everywhere, with no review: choosing the icon was the
+    /// decision. The other apps stay as they are. The Launcher shows this pack from now on: it is the applied one with the
+    /// chosen icon in it.
+    private func applyToApp(_ id: String, _ craft: String) {
+        guard let pack = packs.first(where: { $0.id == id }) else { return }
+        let name = Craft.displayName(craft), folders = prefs.folders, discover = discoverApps, keeper = self.keeper
+        // Putting icons back after updates waits, as during a review.
+        reviewing = true
+        let finish = {
+            self.reviewing = false
+            keeper.resume()
+        }
+        let started = background(
+            "Changing the icon of \(name)…",
+            work: { () -> (Review, IconResult, [AppEntry]) in
+                keeper.pause()
+                let found = discover(folders)
+                let plan = self.icons.review(apps: found, pack: pack, scope: nil, restore: false, only: craft)
+                let result = try self.icons.perform(plan, apps: found, pack: pack, wait: 10)
+                return (plan, result, discover(folders))
+            },
+            done: { outcome in
+                let (plan, result, found) = outcome
+                finish()
+                self.apps = found
+                self.scheme.reset()
+                let done = result.changed.count, left = plan.rows.count - done
+                if done > 0 {
+                    self.savePrefs(removing: result.changed, applied: { stored in
+                        // What the tiles of apps this pack has no art for showed until now, they keep showing.
+                        let earlier = stored.appliedArt ?? [:]
+                        stored.noteApplied(plan, result, pack: pack)
+                        stored.appliedArt = earlier.merging(pack.icons.mapValues(\.path)) { _, chosen in chosen }
+                    })
+                    self.watchAppFolders()
+                    for path in result.changed { self.outstanding[path] = nil }
+                    self.keeper.request(nil)
+                }
+                if done == 0 {
+                    self.status = "The icon is saved in \(pack.name), but no copy of \(name) could be changed."
+                } else {
+                    var told = "\(name) now has the icon you chose"
+                    told += done == 1 ? "." : ", on \(done) copies."
+                    if left == 1 { told += " 1 copy was left as it is." }
+                    if left > 1 { told += " \(left) copies were left as they are." }
+                    self.status = told
+                }
+                if !result.errors.isEmpty { self.report(self.status + "\n\n" + result.errors.joined(separator: "\n")) }
+                self.removeUnusedArtwork()
+            },
+            onError: { error in
+                finish()
+                self.report(error.localizedDescription)
+            })
+        if !started {
+            finish()
+            status = "BetterIcon was busy. Try again in a moment."
+        }
+    }
+
+    // MARK: Icons beyond ArtCraft
+    // BetterIcon changes nothing of another app's unless the user turns this on in Settings and adds the app there. An
+    // added app is one more app everywhere else: it has a tile in the Launcher, rows in the pack editor and art in packs,
+    // under the key Craft.customKey gives its name. Removing it gives the app and its files their own icons back and
+    // uninstalls nothing.
+    static let beyondNone = "Add any app from your Applications folders or your Desktop. It gets a tile in the Launcher, "
+        + "and packs can have an icon for it and one for the files it opens."
+    /// Names in a sentence: A, A and B, or A, B and C.
+    static func listing(_ names: [String]) -> String {
+        names.count < 3 ? names.joined(separator: " and ") : names.dropLast().joined(separator: ", ") + " and " + (names.last ?? "")
+    }
+    /// Save the setting and the added apps' names, and take them into use: the apps and the packs' art for them come and
+    /// go with them. The installed apps are then found again, and `then` runs once they are.
+    private func useBeyond(on: Bool, names: [String], told: String?, then: (() -> Void)? = nil) {
+        do {
+            try Choices.update(install.state) {
+                $0.beyondArtCraft = on
+                $0.customApps = names.isEmpty ? nil : names
+            }
+        } catch {
+            report("Could not save this choice: " + error.localizedDescription)
+            render()
+            return
+        }
+        beyondOn = on
+        beyondNames = names
+        if let told { status = told }
+        guard Craft.useKnown(state: install.state, catalog: install.artcraftCatalog) else {
+            render()
+            then?()
+            return
+        }
+        if let rows = try? published.list() { builtins = rows }
+        // Folders kept up to date follow at once: an app that left no longer gives its files its art.
+        keepFoldersUpToDate(rescan: .changed)
+        refresh(then: then)
+    }
+    private func setBeyond(_ on: Bool) {
+        guard on != beyondOn else {
+            render()
+            return
+        }
+        let added = Craft.custom
+        guard !on, !added.isEmpty else {
+            useBeyond(
+                on: on, names: beyondNames,
+                told: !on ? "BetterIcon changes only ArtCraft apps again."
+                    : beyondNames.isEmpty ? "BetterIcon can now change the icons of other apps. Add one under Beyond ArtCraft."
+                    : "Your added apps are back in BetterIcon. Apply your pack again to give them its icons.")
+            return
+        }
+        let question = "BetterIcon gives \(Self.listing(added.map(\.name))), and the files they open, the icons they came with "
+            + "and leaves them alone. Nothing is uninstalled, and BetterIcon remembers these apps for when you turn this on again."
+        guard alert("Turn off icons beyond ArtCraft?", question, buttons: ["Turn off", "Cancel"]) == 0 else {
+            render()
+            return
+        }
+        leaveApps(added.map(\.key), "Giving your added apps their own icons back…") {
+            self.useBeyond(on: false, names: self.beyondNames, told: "BetterIcon changes only ArtCraft apps again.")
+        }
+    }
+    /// Why the app at this place can't be added, or nil when it can.
+    func addProblem(_ url: URL) -> String? {
+        let bundle = url.standardizedFileURL, name = bundle.deletingPathExtension().lastPathComponent
+        guard let key = Craft.customKey(name) else {
+            return "BetterIcon can’t add “\(name)”. It tells added apps apart by the letters A to Z and the digits in their "
+                + "names, and needs between 1 and 40 of them."
+        }
+        if let own = Craft.names.first(where: { $0.lowercased() == key }) {
+            return "\(Craft.displayName(own)) is one of ArtCraft’s apps, which BetterIcon already changes."
+        }
+        if let known = beyondNames.first(where: { Craft.customKey($0) == key }) { return "\(known) is already one of your apps." }
+        if beyondNames.count >= Craft.moreCustom { return "BetterIcon keeps up to \(Craft.moreCustom) added apps. Remove one first." }
+        let link = (try? bundle.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true
+        guard !link, install.catalog.holds(bundle, extraFolders: prefs.folders) else {
+            return "BetterIcon changes apps in your Applications folders, on your Desktop and in the apps folders you chose in "
+                + "Settings. Move this app into one of them, then add it."
+        }
+        guard AppCatalog.startable(bundle), !DeveloperBuilds.holds(bundle, root: install.developerBuilds) else {
+            return "This isn’t an app macOS can start, so BetterIcon can’t give it an icon."
+        }
+        return nil
+    }
+    private func addApp() {
+        guard beyondOn else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Add an app"
+        panel.message = "Choose the app to add. BetterIcon gives it a tile in the Launcher and can change its icon."
+        panel.prompt = "Add"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.directoryURL = install.catalog.locations.last?.0
+        nativePanel = true
+        let chosen = panel.runModal() == .OK ? panel.url : nil
+        nativePanel = false
+        guard let chosen else { return }
+        if let problem = addProblem(chosen) {
+            report(problem)
+            return
+        }
+        let name = chosen.standardizedFileURL.deletingPathExtension().lastPathComponent
+        useBeyond(
+            on: true, names: beyondNames + [name], told: "Added \(name). Right-click its tile in the Launcher to choose an icon for it.")
+    }
+    /// The apps a pack has art for that are on this Mac and not added yet: asked once, and added on a yes. A no is
+    /// remembered until BetterIcon quits. `then` runs either way, once the added apps are found.
+    private func offerApps(_ found: [URL], room: Int, pack: String, then: @escaping () -> Void) {
+        var seen = Set<String>()
+        let names = found.map { $0.deletingPathExtension().lastPathComponent }
+            .filter { name in Craft.beyondKey(name).map { seen.insert($0).inserted } == true }
+            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }.prefix(room)
+        guard !names.isEmpty else {
+            then()
+            return
+        }
+        let listed = Self.listing(Array(names)), one = names.count == 1
+        let question = one
+            ? "\(pack) also has an icon for \(listed), which is on this Mac.\n\nAdd \(listed) to BetterIcon, so that it gets its "
+                + "icon too? You can remove it again in Settings, under Beyond ArtCraft."
+            : "\(pack) also has icons for other apps on this Mac: \(listed).\n\nAdd them to BetterIcon, so that they get their "
+                + "icons too? You can remove any of them again in Settings, under Beyond ArtCraft."
+        guard alert("Icons for more of your apps", question, buttons: [one ? "Add it" : "Add them", "Not now"]) == 0 else {
+            declinedBeyond.formUnion(names.compactMap(Craft.beyondKey))
+            then()
+            return
+        }
+        useBeyond(on: true, names: beyondNames + names, told: nil, then: then)
+    }
+    private func removeApp(_ key: String) {
+        guard beyondOn, let app = Craft.custom.first(where: { $0.key == key }) else { return }
+        let question = "This does not uninstall \(app.name). BetterIcon only stops changing its icons: the app and the files it "
+            + "opens get their own icons back, and it leaves BetterIcon’s lists."
+        guard alert("Remove \(app.name) from BetterIcon?", question, buttons: ["Remove", "Cancel"]) == 0 else { return }
+        leaveApps([key], "Giving \(app.name) its own icon back…") {
+            self.useBeyond(
+                on: true, names: self.beyondNames.filter { Craft.customKey($0) != key },
+                told: "Removed \(app.name) from BetterIcon. The app itself is still installed.")
+        }
+    }
+    /// Give each of these added apps its own icon back, and the files that took its art theirs, with no review: the user
+    /// has just said so. The chosen files come first, while BetterIcon still knows which app opens them; the files in
+    /// folders kept up to date follow once the app has left. `then` runs when all of it worked. A copy that could not
+    /// be restored is told, and the apps stay.
+    private func leaveApps(_ keys: [String], _ message: String, then: @escaping () -> Void) {
+        let leaving = Set(keys), folders = prefs.folders, discover = discoverApps, keeper = self.keeper, icons = self.icons
+        let store = AppIcons(install.state.appendingPathComponent("Project File Icons"))
+        let designs = Set(published.formats.map(\.Key))
+        reviewing = true
+        let finish = {
+            self.reviewing = false
+            keeper.resume()
+        }
+        let started = background(
+            message,
+            work: { () -> (paths: [String], errors: [String]) in
+                keeper.pause()
+                var errors = [String]()
+                let openers = FileOpeners()
+                let files = store.documents(outside: designs).filter { openers.craft(for: $0).map(leaving.contains) == true }
+                    .map { file in
+                        AppEntry(
+                            name: file.lastPathComponent, craft: "." + file.pathExtension.lowercased(), url: file, launchURL: file,
+                            bundleID: "", scope: .personal, isDocument: true)
+                    }
+                if !files.isEmpty {
+                    let plan = store.review(apps: files, pack: .defaults, scope: .personal, restore: true)
+                    errors += try store.perform(plan, apps: files, pack: .defaults, wait: 10).errors
+                }
+                let found = discover(folders).filter { leaving.contains($0.craft) }
+                for key in keys {
+                    let plan = icons.review(apps: found, pack: .defaults, scope: nil, restore: true, only: key)
+                    // A copy that still carries BetterIcon's icon and can't have its own back now, such as one this account
+                    // may not change, keeps the app in BetterIcon: the reason is told, and nothing of the app changes.
+                    let stuck = plan.rows.filter { !$0.change && !$0.alreadyDefault && !$0.record.isEmpty && !$0.preserved }
+                    guard stuck.isEmpty else {
+                        errors += stuck.map { $0.app.name + " — " + $0.message }
+                        continue
+                    }
+                    errors += try icons.perform(plan, apps: found, pack: .defaults, wait: 10).errors
+                }
+                return (found.map(\.url.path), errors)
+            },
+            done: { outcome in
+                finish()
+                guard outcome.errors.isEmpty else {
+                    self.report(outcome.errors.joined(separator: "\n"))
+                    return
+                }
+                // These copies are not kept at their own icon as a restored ArtCraft app's are: the app is no app of
+                // BetterIcon's from now on, and nothing gives it the pack again by itself.
+                let gone = Set(outcome.paths)
+                self.savePrefs(removing: outcome.paths, applied: { stored in
+                    stored.appliedArt = stored.appliedArt.map { art in art.filter { !leaving.contains($0.key) } }
+                    let kept = (stored.restoredApps ?? []).filter { !gone.contains($0.path) }
+                    stored.restoredApps = kept.isEmpty ? nil : kept
+                })
+                for path in outcome.paths { self.outstanding[path] = nil }
+                then()
+            },
+            onError: { error in
+                finish()
+                self.report(error.localizedDescription)
+            })
+        if !started {
+            finish()
+            status = "BetterIcon was busy. Try again in a moment."
+            render()
         }
     }
     /// Another folder to look for ArtCraft apps in, asked for on the Settings page.
@@ -2684,10 +3026,11 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         case "hide": if !modal { window.orderOut(nil) }
         case "changeHotkey": openHotkey()
         case "launch":
-            let id = data["id"] as? String, hidden = hiddenKeys()
+            // An app hidden from the Launcher opens too: the eye shows it, faint, and a click or Return on it is one.
+            let id = data["id"] as? String
             if let build = devBuilds.first(where: { $0.tileID == id }) {
-                if !hidden.contains(Self.key(of: .build(build)).lowercased()) { launch(build) }
-            } else if let app = apps.first(where: { $0.url.path == id }), !hidden.contains(Self.key(of: .app(app)).lowercased()) {
+                launch(build)
+            } else if let app = apps.first(where: { $0.url.path == id }) {
                 launch(app)
             }
         case "select": changeSelection(data["id"] as? String ?? "", group: data["group"] as? String ?? "apps")
@@ -2722,8 +3065,9 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             render()
         case "editor": editor(data["mode"] as? String ?? "new", group: data["group"] as? String ?? "apps")
         case "pickAssignment":
-            let other = craft.hasPrefix(sharedFileArt) && Craft.names.contains(String(craft.dropFirst()))
-            if modal, Craft.names.contains(craft) || library.projectKeys.contains(craft) || other, let file = chooseFile() {
+            let known = { (app: String) in Craft.names.contains(app) || Craft.isCustom(app) }
+            let other = craft.hasPrefix(sharedFileArt) && known(String(craft.dropFirst()))
+            if modal, known(craft) || library.projectKeys.contains(craft) || other, let file = chooseFile() {
                 files[craft] = file
                 call("assignment", ["craft": craft, "name": file.lastPathComponent])
             }
@@ -2792,7 +3136,11 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             status = "Each icon pack downloads when you choose it in Manage Icons."
             savePrefs()
             render()
-        case "chooseIcon": chooseIcon(craft)
+        case "chooseIcon": chooseIcon(craft, now: data["now"] as? Bool ?? false)
+        // Icons beyond ArtCraft, on the Settings page and in an added app's menu.
+        case "beyond": if !modal { setBeyond(data["value"] as? Bool ?? false) }
+        case "addApp": if !modal { addApp() }
+        case "removeApp": if !modal { removeApp(data["key"] as? String ?? "") }
         case "review": review(restore: data["restore"] as? Bool ?? false, only: data["only"] as? String)
         default: break
         }

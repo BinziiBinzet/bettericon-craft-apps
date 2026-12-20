@@ -25,7 +25,7 @@ $repository = Get-BetterIconRepository
 $files += @('BetterIcon.ProjectFiles.cs','BetterIcon.ProjectFiles.UI.cs','ProjectFileTypes.json','ArtCraftApps.json','BetterIcon.OnDemand.ps1','BetterIcon.Catalog.ps1','ArtworkRevision.txt',
     'Test-ProjectFileIcons.ps1','Test-PackEditions.ps1','Test-PackEditions.cs','BetterIcon.PackPreviews.cs',
     'PreviewArtworkRevision.txt','Licenses/ImageSharp.txt','Licenses/ImageSharp-NOTICES.txt','Test-HoverPreviews.cs','Test-PackCatalog.ps1','Test-FileTypes.cs',
-    'BetterIcon.WebP.cs','BetterIcon.Downloads.UI.cs','LibWebP.ini','Test-WebP.cs','BetterIcon.DevBuilds.cs','Test-DevBuilds.cs','BetterIcon.Eye.cs','BetterIcon.Updates.cs','BetterIcon.Updates.UI.cs','Test-AppUpdate.cs','Test-Eye.cs')
+    'BetterIcon.WebP.cs','BetterIcon.Downloads.UI.cs','LibWebP.ini','Test-WebP.cs','BetterIcon.DevBuilds.cs','Test-DevBuilds.cs','BetterIcon.Eye.cs','BetterIcon.Beyond.cs','BetterIcon.Updates.cs','BetterIcon.Updates.UI.cs','Test-AppUpdate.cs','Test-Eye.cs','Test-Beyond.cs')
 $buildDirectory = Join-Path $output ('build-' + [guid]::NewGuid().ToString('N'))
 $build = & (Join-Path $PSScriptRoot 'Build-Tray.ps1') -OutputDirectory $buildDirectory
 $fileCount = 0; $appIconCount = 0

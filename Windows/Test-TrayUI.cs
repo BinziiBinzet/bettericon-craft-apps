@@ -77,7 +77,7 @@ static class TrayTests
     static readonly string[] chosen = (Environment.GetEnvironmentVariable("BETTERICON_TRAYUI_GROUPS") ?? "").Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Select(name => name.Trim()).ToArray();
     static readonly List<object> groups = new List<object>();
     static string group = "";
-    static readonly string[] GroupNames = { "launcher", "context", "devbuilds", "startup", "scopes", "filetypes", "reapply", "login", "reapplyfix", "webp", "updates", "eye", "packlist", "saved" };
+    static readonly string[] GroupNames = { "launcher", "context", "devbuilds", "startup", "scopes", "filetypes", "reapply", "login", "reapplyfix", "webp", "updates", "eye", "packlist", "saved", "beyond" };
     static bool Selected(string name)
     {
         if (chosen.Length > 0 && !chosen.Contains(name)) return false;
@@ -1945,6 +1945,7 @@ static class TrayTests
             Group("eye", () => { LauncherEyeTests.Run(root, args[1], Check); LauncherEyeTests.Keyboard(root, args[1], Check); });
             Group("packlist", () => PackListTests.Run(root, args[1], Check));
             Group("saved", () => SavedDataTests.Run(root, args[1], Check));
+            Group("beyond", () => BeyondTests.Run(root, args[1], Check));
         }
         catch (Exception error) { failure = error.ToString(); Console.Error.WriteLine(failure); }
         finally { File.WriteAllText(Path.Combine(root, "results.json"), new JavaScriptSerializer().Serialize(new { Passed = failure == null, Error = failure, Checks = checks, Groups = groups, Chosen = chosen, ArtifactDirectory = root })); }

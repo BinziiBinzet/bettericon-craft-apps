@@ -52,6 +52,12 @@ namespace BetterIcon.Tray
             if (basis != null) foreach (var icon in ProjectFormat.Artwork(basis).Expanded()) files[icon.Key] = icon.Value;
             // Art for the file types outside BetterIcon's list, where the pack has it.
             if (basis != null) foreach (var icon in ProjectFormat.Artwork(basis).Unlisted.Where(icon => icon.Value != null)) files[PackLibrary.UnlistedKey(icon.Key)] = icon.Value;
+            // Art for apps beyond ArtCraft's that are not added on this PC has no row. It goes into the saved pack as it is, so a
+            // copy of a pack keeps it for whoever has those apps.
+            if (basis != null && !basis.IsDefault) {
+                foreach (var art in (basis.BeyondIcons ?? new Dictionary<string, string>()).Where(art => !String.IsNullOrEmpty(art.Value) && File.Exists(art.Value))) files[art.Key] = art.Value;
+                foreach (var art in (basis.BeyondFileIcons ?? new Dictionary<string, string>()).Where(art => !String.IsNullOrEmpty(art.Value) && File.Exists(art.Value))) files[PackLibrary.UnlistedKey(art.Key)] = art.Value;
+            }
             // A personal pack's image that is gone or damaged is to be chosen again. Its item stays in the pack until it is, or until
             // its row is cleared. Each row is tagged with its item's key.
             if (basis != null && basis.Managed) lost.UnionWith(basis.Lost);
@@ -63,10 +69,12 @@ namespace BetterIcon.Tray
                 grid.Rows[row].Tag = type.Key;
                 grid.Rows[row].Cells[0].ToolTipText = String.Join(", ", type.Extensions);
             }
-            foreach (string app in PackLibrary.Applications.Where(app => files.ContainsKey(PackLibrary.UnlistedKey(app)) || lost.Contains(PackLibrary.UnlistedKey(app))).OrderBy(AppNames.Display)) {
-                int row = grid.Rows.Add("Other " + AppNames.Display(app) + " files", artwork(PackLibrary.UnlistedKey(app)));
+            // An app the user added has no file types in BetterIcon's list: one row draws every file type it opens.
+            foreach (string app in PackLibrary.Applications.Where(app => ArtCraftApps.IsCustom(app) || files.ContainsKey(PackLibrary.UnlistedKey(app)) || lost.Contains(PackLibrary.UnlistedKey(app))).OrderBy(AppNames.Display)) {
+                bool added = ArtCraftApps.IsCustom(app);
+                int row = grid.Rows.Add((added ? "" : "Other ") + AppNames.Display(app) + " files", artwork(PackLibrary.UnlistedKey(app)));
                 grid.Rows[row].Tag = PackLibrary.UnlistedKey(app);
-                grid.Rows[row].Cells[0].ToolTipText = "File types outside BetterIcon's list that " + AppNames.Display(app) + " opens";
+                grid.Rows[row].Cells[0].ToolTipText = added ? "The file types " + AppNames.Display(app) + " opens" : "File types outside BetterIcon's list that " + AppNames.Display(app) + " opens";
             }
             grid.CellContentClick += delegate(object sender, DataGridViewCellEventArgs e) {
                 if (e.RowIndex < 0) return;
@@ -1062,19 +1070,31 @@ namespace BetterIcon.Tray
             // A changed label or a hidden button can change which arrangement fits.
             ArrangeButtonRows();
         }
-        async Task ChooseAppIcon(AppEntry target)
+        // applyNow: the icon was chosen on a Launcher tile, and goes onto that app's shortcuts at once. In the pack preview
+        // of Manage Icons it is saved in the pack that is looked at, and Apply icons puts it to use.
+        async Task ChooseAppIcon(AppEntry target, bool applyNow = false)
         {
             if (busy || !PackLibrary.Applications.Contains(target.Application)) return;
             using (OpenFileDialog picker = new OpenFileDialog { Title = "Choose icon for " + AppNames.Display(target.Application), Filter = "Icon artwork (*.svg;*.png;*.ico;*.webp)|*.svg;*.png;*.ico;*.webp", CheckFileExists = true, Multiselect = false, RestoreDirectory = true }) {
                 if (picker.ShowDialog(this) != DialogResult.OK) return;
-                try { await ChangeAppIcon(target, picker.FileName); }
-                catch (Exception error) { NoteWebPFailure(error); Report(error); }
+                await ChangeAppIconAndApply(target, picker.FileName, applyNow);
             }
         }
-        async Task ChangeAppIcon(AppEntry target, string path)
+        internal async Task ChangeAppIconAndApply(AppEntry target, string path, bool applyNow)
         {
-            if (busy) return;
-            ThemeEntry basis = SelectedTheme;
+            ThemeEntry saved = null;
+            try { saved = await SaveAppIcon(target, path, applyNow); }
+            catch (Exception error) { NoteWebPFailure(error); Report(error); }
+            if (saved != null && applyNow) await ApplyToApp(saved, target.Application);
+        }
+        // The icon in the pack Manage Icons has selected: Apply icons puts it to use.
+        async Task ChangeAppIcon(AppEntry target, string path) { await SaveAppIcon(target, path, false); }
+        // onApplied: the icon is saved in the pack the Launcher shows, which is the one that is applied, not in the one
+        // Manage Icons has selected. With the original icons applied it starts a pack of the user's own.
+        async Task<ThemeEntry> SaveAppIcon(AppEntry target, string path, bool onApplied)
+        {
+            if (busy) return null;
+            ThemeEntry basis = onApplied ? AppliedTheme() : SelectedTheme;
             SetBusy(true, "Saving icon for " + AppNames.Display(target.Application) + "...");
             try {
                 ThemeEntry saved = await Task.Run(() => library.ReplaceAppIcon(basis, target.Application, path));
@@ -1086,6 +1106,7 @@ namespace BetterIcon.Tray
                 ReloadPacks(saved.Id, filesUsePack ? saved.Id : null);
                 RemoveUnusedArtwork(); PackArtworkChanged();
                 status.Text = "Saved " + AppNames.Display(target.Application) + " icon in " + saved.Name + "." + StillLeftOut(saved) + NotCopied(basis, saved) + " Choose Apply icons to change Windows shortcuts.";
+                return saved;
             }
             finally { SetBusy(false, null); }
         }

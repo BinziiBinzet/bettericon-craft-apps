@@ -12,7 +12,8 @@ import UniformTypeIdentifiers
 final class FileOpeners {
     /// The app Launch Services opens a file with. The checks replace it.
     static var lookup: (URL) -> URL? = { NSWorkspace.shared.urlForApplication(toOpen: $0) }
-    /// The ArtCraft app an app bundle is, told the way BetterIcon tells the apps it finds. The checks replace it.
+    /// The ArtCraft app an app bundle is, or the app the user added, told the way BetterIcon tells the apps it finds. The
+    /// checks replace it.
     static var identify: (URL) -> String? = { AppCatalog.identify($0)?.craft }
     static let openWith = "com.apple.LaunchServices.OpenWith"
     /// The app that opens a file by default, if any, and the ArtCraft app it is, if it is one.
@@ -31,8 +32,14 @@ final class FileOpeners {
         return asked
     }
     init() {}
-    /// The ArtCraft app that opens this file by default, or nil.
-    func craft(for file: URL) -> String? { opener(for: file).craft }
+    /// The ArtCraft app, or the app the user added, that opens this file by default, or nil. An added app never counts
+    /// for a type a system runs, installs or follows when one is opened: its art would make such a file look like a
+    /// document.
+    func craft(for file: URL) -> String? {
+        guard let craft = opener(for: file).craft else { return nil }
+        if Craft.isCustom(craft), Lists.blocked.contains("." + file.pathExtension.lowercased()) { return nil }
+        return craft
+    }
     /// The app that opens this file by default, and which ArtCraft app it is.
     func opener(for file: URL) -> Opener {
         let ext = file.pathExtension.lowercased()
