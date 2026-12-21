@@ -29,6 +29,10 @@ private struct Personal: Codable {
     /// imported under the name FileTypes/<App>-files, and kept since. Earlier versions store none and ignore the key, so a
     /// pack they stored never starts drawing those types.
     var unlisted: [String: String]? = nil
+    /// Art for apps beyond ArtCraft's, whether or not they are added on this Mac: an app's key to its icon's file, and "*"
+    /// with the key to its art for the files it opens. Earlier versions ignore the key and the files, whose names they do
+    /// not read, so a pack shows them nothing it does not know; a pack they edit loses this art.
+    var beyond: [String: String]? = nil
 }
 private struct LibraryIndex: Codable {
     var hidden = Set<String>()
@@ -133,15 +137,19 @@ final class PackLibrary {
                 let revision = UUID(uuidString: used.lastPathComponent)
             else { continue }
             recovered.insert(uuid)
-            var files = [String: String](), unlisted = [String: String]()
+            var files = [String: String](), unlisted = [String: String](), beyond = [String: String]()
             for name in Self.images(used) {
+                if let item = Self.beyondItem(name) {
+                    beyond[item] = name
+                    continue
+                }
                 guard let item = Self.item(name) else { continue }
                 if item.hasPrefix(sharedFileArt) { unlisted[String(item.dropFirst())] = name } else { files[item] = name }
             }
             let about = revisions.lazy.compactMap(Self.described).first
             list.personal.append(Personal(
                 uuid: uuid, revision: revision, name: Self.free(about?.Name ?? Self.lostName, in: list.personal), author: about?.Author ?? "",
-                files: files, unlisted: unlisted.isEmpty ? nil : unlisted))
+                files: files, unlisted: unlisted.isEmpty ? nil : unlisted, beyond: beyond.isEmpty ? nil : beyond))
         }
         index = list
         (mayRelist, builtinsRelisted) = (hidden == nil || unread == nil, hidden == nil)
@@ -175,7 +183,7 @@ final class PackLibrary {
     }
     /// The names of the images in a revision's folder.
     private static func images(_ revision: URL) -> [String] {
-        ((try? fm.contentsOfDirectory(atPath: revision.path)) ?? []).filter { item($0) != nil }
+        ((try? fm.contentsOfDirectory(atPath: revision.path)) ?? []).filter { item($0) != nil || beyondItem($0) != nil }
     }
     /// Whether a pack's folder has this mark. A revision made after the mark says that the pack was in the list again since, as
     /// when an earlier version ran with an older list.
@@ -200,6 +208,20 @@ final class PackLibrary {
         if stem.hasPrefix("project-") { return "." + stem.dropFirst("project-".count) }
         return stem.hasSuffix("-files") ? sharedFileArt + stem.dropLast("-files".count) : stem
     }
+    /// The name of the image of an app beyond ArtCraft's, without its extension: "beyond-" and the app's key, and "-files"
+    /// for its art for the files it opens. No earlier version takes a name of this form for an item of its own.
+    private static func beyondName(_ item: String) -> String {
+        "beyond-" + (item.hasPrefix(sharedFileArt) ? String(item.dropFirst()) + "-files" : item)
+    }
+    /// The item such an image is for: the app's key, or "*" and the key. Nil for any other file.
+    private static func beyondItem(_ file: String) -> String? {
+        let stem = (file as NSString).deletingPathExtension
+        guard Artwork.formats.contains((file as NSString).pathExtension),
+            stem.range(of: #"^beyond-[a-z][a-z0-9]{0,39}(?:-files)?$"#, options: .regularExpression) != nil
+        else { return nil }
+        let name = stem.dropFirst("beyond-".count)
+        return name.hasSuffix("-files") ? sharedFileArt + name.dropLast("-files".count) : String(name)
+    }
     private func folder(_ p: Personal) -> URL {
         root.appendingPathComponent(p.uuid.uuidString).appendingPathComponent(p.revision.uuidString)
     }
@@ -215,17 +237,38 @@ final class PackLibrary {
                 return nil
             }
             var urls = [String: URL](), unlisted = [String: URL]()
-            for (item, file) in p.files { urls[item] = stored(file, Craft.displayName(item)) }
-            let others = (p.unlisted ?? [:]).filter { Craft.names.contains($0.key) }
+            var files = p.files, others = (p.unlisted ?? [:]).filter { Craft.names.contains($0.key) }
+            // Art for an app beyond ArtCraft's is that app's once the app is added here. Until then it stays with the
+            // pack and draws nothing.
+            var beyondIcons = [String: URL](), beyondFiles = [String: URL](), beyondApps = Set<String>()
+            for (item, file) in p.beyond ?? [:] {
+                let forFiles = item.hasPrefix(sharedFileArt), app = forFiles ? String(item.dropFirst()) : item
+                if Craft.isCustom(app) {
+                    if forFiles { others[app] = file } else { files[app] = file }
+                    continue
+                }
+                beyondApps.insert(app)
+                let url = dir.appendingPathComponent(file)
+                guard file == (file as NSString).lastPathComponent, draws(url) else { continue }
+                if forFiles { beyondFiles[app] = url } else { beyondIcons[app] = url }
+            }
+            for (item, file) in files { urls[item] = stored(file, Craft.displayName(item)) }
             for (app, file) in others { unlisted[app] = stored(file, Craft.displayName(app) + " files") }
-            let gone = p.files.keys.filter { urls[$0] == nil }
-            return Pack(
+            let gone = files.keys.filter { urls[$0] == nil }
+            let canFiles = files.keys.contains { projectKeys.contains($0) } || !others.isEmpty
+            var pack = Pack(
                 id: "User/" + p.uuid.uuidString, name: p.name, author: p.author, icons: urls.filter { !$0.key.hasPrefix(".") }, personal: true,
-                documents: urls.filter { $0.key.hasPrefix(".") }, canApps: p.files.keys.contains { !$0.hasPrefix(".") },
-                canFiles: p.files.keys.contains { projectKeys.contains($0) } || !others.isEmpty, unlisted: unlisted, leftOut: leftOut,
+                // A pack that has art for apps that are not added and nothing else is still an app icon pack: it is listed,
+                // and Apply offers to add its apps.
+                documents: urls.filter { $0.key.hasPrefix(".") }, canApps: files.keys.contains { !$0.hasPrefix(".") } || (!canFiles && !beyondApps.isEmpty),
+                canFiles: canFiles, unlisted: unlisted, leftOut: leftOut,
                 lost: Pack.Lost(
                     icons: Set(gone.filter { !$0.hasPrefix(".") }), documents: Set(gone.filter { $0.hasPrefix(".") }),
                     unlisted: Set(others.keys.filter { unlisted[$0] == nil })))
+            pack.beyondIcons = beyondIcons
+            pack.beyondFiles = beyondFiles
+            pack.beyondApps = beyondApps
+            return pack
         }
         return [.defaults]
             + (builtins.filter { !index.hidden.contains($0.id) } + personal).sorted(by: Pack.listed)
@@ -280,7 +323,8 @@ final class PackLibrary {
         for p in index.personal where Self.kind(folder(p)) == S_IFDIR && Self.described(folder(p)) == nil { describe(p) }
     }
     private func whole(_ p: Personal) -> Bool {
-        (Array(p.files.values) + Array((p.unlisted ?? [:]).values)).allSatisfy { Artwork.draws(folder(p).appendingPathComponent($0)) }
+        (Array(p.files.values) + Array((p.unlisted ?? [:]).values) + Array((p.beyond ?? [:]).values))
+            .allSatisfy { Artwork.draws(folder(p).appendingPathComponent($0)) }
     }
     private func describe(_ p: Personal) {
         try? save(SharedPack(Name: p.name, Author: p.author), at: folder(p).appendingPathComponent(Self.description))
@@ -365,16 +409,18 @@ final class PackLibrary {
                 rmdir(dir.deletingLastPathComponent().path)
             }
         }
-        var files = [String: String](), unlisted = [String: String]()
+        var files = [String: String](), unlisted = [String: String](), beyond = [String: String]()
         for (craft, (ext, bytes)) in items {
             // "*PhotoCraft" is PhotoCraft's art for the file types outside the list.
             let app = craft.hasPrefix(sharedFileArt) ? String(craft.dropFirst()) : nil
-            guard app.map(Craft.names.contains) ?? (Craft.names.contains(craft) || projectKeys.contains(craft)) else {
+            // Art for an app beyond ArtCraft's, such as "blender" and "*blender", whether or not the app is added here.
+            let apart = Craft.isBeyondKey(app ?? craft)
+            guard apart || app.map(Craft.names.contains) ?? (Craft.names.contains(craft) || projectKeys.contains(craft)) else {
                 throw Problem("Unknown ArtCraft app.")
             }
             try Artwork.validate(bytes, ext: ext)
             let (kind, image) = try Artwork.stored(bytes, ext: ext)
-            let file = Self.imageName(craft) + "." + kind
+            let file = (apart ? Self.beyondName(craft) : Self.imageName(craft)) + "." + kind
             try image.write(to: dir.appendingPathComponent(file), options: .atomic)
             // On the disk before the list names it: the clean-up after the save deletes the images that this one replaces.
             let written = open(dir.appendingPathComponent(file).path, O_RDONLY)
@@ -382,23 +428,31 @@ final class PackLibrary {
                 fsync(written)
                 close(written)
             }
-            if let app { unlisted[app] = file } else { files[craft] = file }
+            if apart { beyond[craft] = file } else if let app { unlisted[app] = file } else { files[craft] = file }
         }
-        for item in lost {
+        // What the edited pack has for apps that are not added here, and that came with no image now, stays in it too:
+        // such art has no row to clear.
+        let kept = (existing?.beyond ?? [:]).keys.filter { item in
+            items[item] == nil && !Craft.isCustom(item.hasPrefix(sharedFileArt) ? String(item.dropFirst()) : item)
+        }
+        for item in lost.union(kept) {
             let app = item.hasPrefix(sharedFileArt) ? String(item.dropFirst()) : nil
-            guard let existing, let old = app.map({ existing.unlisted?[$0] }) ?? existing.files[item] else { continue }
+            let apart = Craft.isBeyondKey(app ?? item)
+            guard let existing, let old = apart ? existing.beyond?[item] : app.map({ existing.unlisted?[$0] }) ?? existing.files[item]
+            else { continue }
             // What there is of its image goes along: the folder it is in goes with the next clean-up.
             let ext = (old as NSString).pathExtension, image = folder(existing).appendingPathComponent(old)
-            let file = Self.imageName(item) + "." + (Artwork.formats.contains(ext) ? ext : "png")
+            let file = (apart ? Self.beyondName(item) : Self.imageName(item)) + "." + (Artwork.formats.contains(ext) ? ext : "png")
             if old == (old as NSString).lastPathComponent, Self.kind(image) == S_IFREG {
                 // An image that may not be read cannot be copied, but it can have a second name.
                 let kept = dir.appendingPathComponent(file)
                 if link(image.path, kept.path) != 0 { try? fm.copyItem(at: image, to: kept) }
             }
-            if let app { unlisted[app] = file } else { files[item] = file }
+            if apart { beyond[item] = file } else if let app { unlisted[app] = file } else { files[item] = file }
         }
         let pack = Personal(
-            uuid: uuid, revision: revision, name: name, author: author, files: files, unlisted: unlisted.isEmpty ? nil : unlisted)
+            uuid: uuid, revision: revision, name: name, author: author, files: files, unlisted: unlisted.isEmpty ? nil : unlisted,
+            beyond: beyond.isEmpty ? nil : beyond)
         describe(pack)
         var next = index
         next.personal.removeAll { $0.uuid == uuid }
@@ -445,14 +499,30 @@ final class PackLibrary {
             let doc = parts.dropLast().contains { $0.lowercased() == "filetypes" }
             // In FileTypes, an extension names one format. A name that starts with an app,
             // such as PhotoCraft-PSD, is that app's icon for every file type it opens.
-            let named = Craft.canonical(stem)
-            let target: String? = !doc ? named : projectKeys.contains(key) ? key : named.map { sharedFileArt + $0 }
+            // An app the user added goes by its whole name, which is looked for first: PhotoCraft with Roodini is not
+            // PhotoCraft's.
+            let named = Craft.customMatch(stem) ?? Craft.canonical(stem)
+            let target: String?
+            if parts.dropLast().contains(where: { $0.lowercased() == "beyond" }) {
+                // A pack's Beyond folder holds its art for apps beyond ArtCraft's, each image named for its app, whether or
+                // not the app is added here: Beyond/Blender.png.
+                target = Craft.beyondKey(stem)
+            } else if !doc {
+                target = named
+            } else if projectKeys.contains(key) {
+                target = key
+            } else {
+                // Such an app's art for all of its files is in FileTypes under its name and "files": Blender-files.png.
+                target = (named ?? Craft.beyondFilesApp(stem)).map { sharedFileArt + $0 }
+            }
             guard Artwork.formats.contains(ext), let craft = target else { return }
             guard length <= Artwork.maxBytes else { throw Problem("One of the icons exceeds 16 MB.") }
             choices[craft, default: []].append((ext, try read()))
             if craft.hasPrefix(sharedFileArt) {
-                // Art named for a format, such as PhotoCraft-PSD, stays with the app's listed formats.
-                explicit[craft] = explicit[craft, default: true] && Craft.allFilesApp(stem) == named
+                // Art named for a format, such as PhotoCraft-PSD, stays with the app's listed formats. An app beyond
+                // ArtCraft's has no listed formats: its art is always for all of its files.
+                explicit[craft] = explicit[craft, default: true]
+                    && (Craft.isBeyondKey(String(craft.dropFirst())) || Craft.allFilesApp(stem) == named)
             }
         }
         let src = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
@@ -583,17 +653,24 @@ final class PackLibrary {
         // An app's art for the file types outside the list goes out as FileTypes/<App>-files, which opts it in again
         // when the ZIP is imported. Its listed formats go out with their own copies. An import also gives that art to the
         // app's listed formats that have no art of their own, apart from the cleared ones the description names.
+        // An icon for an app beyond ArtCraft's goes out in the Beyond folder under the app's key, where earlier versions do
+        // not look, and its art for the files it opens as FileTypes/<key>-files. Art for apps that are not added here
+        // travels on the same way, for whoever has them.
         var entries = pack.icons.merging(pack.documents, uniquingKeysWith: { _, doc in doc }).sorted(by: { $0.key < $1.key })
-            .map { (stem: $0.key.hasPrefix(".") ? "FileTypes/" + String($0.key.dropFirst()) : $0.key, craft: $0.key, file: $0.value) }
-        entries += pack.unlisted.sorted(by: { $0.key < $1.key }).map {
+            .map {
+                (stem: $0.key.hasPrefix(".") ? "FileTypes/" + String($0.key.dropFirst()) : Craft.isBeyondKey($0.key) ? "Beyond/" + $0.key : $0.key,
+                 craft: $0.key, file: $0.value)
+            }
+        entries += pack.beyondIcons.sorted(by: { $0.key < $1.key }).map { (stem: "Beyond/" + $0.key, craft: $0.key, file: $0.value) }
+        entries += pack.unlisted.merging(pack.beyondFiles, uniquingKeysWith: { own, _ in own }).sorted(by: { $0.key < $1.key }).map {
             (stem: "FileTypes/" + $0.key + "-files", craft: Craft.displayName($0.key) + " files", file: $0.value)
         }
         for (stem, craft, file) in entries {
             // Windows accepts PNG, ICO and SVG. Convert Mac-only sources on export.
             let icns = file.pathExtension == "icns"
             let name = stem + "." + (icns ? "png" : file.pathExtension)
-            if stem.hasPrefix("FileTypes/") {
-                try fm.createDirectory(at: dir.appendingPathComponent("FileTypes"), withIntermediateDirectories: true)
+            if let folder = stem.split(separator: "/").dropLast().first {
+                try fm.createDirectory(at: dir.appendingPathComponent(String(folder)), withIntermediateDirectories: true)
             }
             if icns {
                 guard let image = NSImage(contentsOf: file) else { throw Problem("Unreadable ICNS.") }

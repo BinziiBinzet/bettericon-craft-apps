@@ -29,6 +29,8 @@ $projectSources += @((Join-Path $PSScriptRoot 'BetterIcon.WebP.cs'), (Join-Path 
 $projectSources += (Join-Path $PSScriptRoot 'BetterIcon.DevBuilds.cs')
 # The Launcher's eye, which shows hidden apps in place, and hiding, showing and arranging them.
 $projectSources += (Join-Path $PSScriptRoot 'BetterIcon.Eye.cs')
+# Icons beyond ArtCraft's apps: the apps the user adds.
+$projectSources += (Join-Path $PSScriptRoot 'BetterIcon.Beyond.cs')
 # BetterIcon's own updates: the release pages, what is new, and the update in place.
 $projectSources += @((Join-Path $PSScriptRoot 'BetterIcon.Updates.cs'), (Join-Path $PSScriptRoot 'BetterIcon.Updates.UI.cs'))
 $resources += '/reference:' + ($svgDependencies | Where-Object Name -EQ 'SixLabors.ImageSharp').Path

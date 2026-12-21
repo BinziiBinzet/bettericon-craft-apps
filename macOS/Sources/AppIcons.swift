@@ -405,6 +405,21 @@ final class AppIcons {
         }
         return false
     }
+    /// The files in this store of chosen files that took an icon as files of a type outside these designs, where the
+    /// record says where the file is and the file is still there.
+    func documents(outside designs: Set<String>) -> [URL] {
+        let records = root.appendingPathComponent("records")
+        var found = [URL]()
+        for name in ((try? fm.contentsOfDirectory(atPath: records.path)) ?? []).sorted() where name.hasSuffix(".json") {
+            guard let data = try? Data(contentsOf: records.appendingPathComponent(name)),
+                let rec = try? JSONDecoder().decode(IconRecord.self, from: data),
+                let design = rec.identity.split(separator: "/").last, design.hasPrefix("."), !designs.contains(String(design)),
+                let path = rec.path, digest(Data(path.utf8)) + ".json" == name, fm.fileExists(atPath: path)
+            else { continue }
+            found.append(URL(fileURLWithPath: path))
+        }
+        return found
+    }
     /// Whether BetterIcon keeps its icon on this copy: it holds a readable record, has not given way on it and has no
     /// Restore of it pending.
     func keepsIcon(_ app: AppEntry) -> Bool {
@@ -787,6 +802,9 @@ final class AppIcons {
                 rec.current = before.signature
                 rec.pending = desired.artworkSignature
                 rec.intent = intent.rawValue
+                // A chosen file's record says where the file is, so the icon it took as a file of an added app can come
+                // off when that app leaves BetterIcon. Records of versions up to 1.38.0 have no path.
+                if app.isDocument, !plan.restore { rec.path = path }
                 if !app.isDocument {
                     rec.path = path
                     rec.bundleID = app.bundleID

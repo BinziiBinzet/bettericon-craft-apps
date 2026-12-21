@@ -10,8 +10,8 @@ from xml.etree import ElementTree as ET
 
 from gi.repository import GdkPixbuf, Gio, GLib
 
-from catalog import (CRAFT, DEFAULT_GROUP, DesktopIcons, asides, atomic, canonical, digest, locked, log, save_json,
-                     set_aside)
+from catalog import (BLOCKED_TYPES, CRAFT, CUSTOM, DEFAULT_GROUP, DesktopIcons, asides, atomic, canonical, digest, locked,
+                     log, named_app, save_json, set_aside)
 from icon_themes import PNG, IconThemes, fit, refresh, svg, unwrap
 from packs import format_label, read_image, stored_image
 
@@ -57,12 +57,25 @@ class ReviewChanged(ValueError):
 
 
 def opener(kind):
-    """The ArtCraft app that opens a MIME type by default, if one does."""
+    """The app of BetterIcon's that opens a MIME type by default, if one does: an ArtCraft app, or one the user added."""
     app = Gio.AppInfo.get_default_for_type(kind, False)
     if app is None:
         return None
     name = (app.get_id() or "").removesuffix(".desktop").rsplit(".", 1)[-1]
-    return canonical(app.get_display_name() or "") or canonical(name)
+    return named_app(app.get_display_name() or "") or canonical(name)
+
+
+# The types of files a system runs, installs or follows by what they are, whatever they are called: an added app's art
+# never draws such a file, nor one of a type with a suffix among BLOCKED_TYPES. It would make it look like a document.
+RUN_TYPES = ("application/x-executable", "application/x-sharedlib", "application/x-shellscript", "application/x-desktop")
+
+
+def runs(kind, globs):
+    """Whether a MIME type is one the system runs, installs or follows when a file of it is opened: one of its file name
+    patterns names a suffix such as .sh, .py or .desktop, or the type is a program, a script or a launcher itself."""
+    if any(glob[1:].lower() in BLOCKED_TYPES for glob in globs if LITERAL.fullmatch(glob)):
+        return True
+    return any(Gio.content_type_is_a(kind, base) for base in RUN_TYPES)
 
 
 def own_type(kind, suffix):
@@ -237,8 +250,9 @@ class ProjectIcons:
                 if not kind or Gio.content_type_is_unknown(kind):
                     continue
                 app = opener(kind)
-                # Another ArtCraft app that opens these files brings its own design.
-                source = own if app == fmt["Application"] else apps.get(app)
+                # Another ArtCraft app that opens these files brings its own design. An app the user added never
+                # draws a listed format: its art is for the file types outside the list alone.
+                source = own if app == fmt["Application"] else None if app in CUSTOM else apps.get(app)
                 if source:
                     entry = ready.setdefault(kind, dict(row, suffixes=[], source=source, app=app, opener=app))
                     if suffix not in entry["suffixes"]:
@@ -251,7 +265,8 @@ class ProjectIcons:
             magic = self._magic()
             for kind, globs in self.unlisted_types(table, magic).items():
                 app = opener(kind)
-                if kind not in ready and app in unlisted:
+                # An added app's art goes to the file types it opens, never to one the system runs.
+                if kind not in ready and app in unlisted and not (app in CUSTOM and runs(kind, globs)):
                     ready[kind] = self._unlisted_row(kind, globs, app, unlisted[app], kind in magic)
         return ready, skipped
 
@@ -328,7 +343,7 @@ class ProjectIcons:
                     continue
                 if not info or info.get_is_hidden():
                     continue
-                app = canonical(info.get_display_name() or "") or canonical(path.stem.rsplit(".", 1)[-1])
+                app = named_app(info.get_display_name() or "") or canonical(path.stem.rsplit(".", 1)[-1])
                 if app:
                     found[appid] = (app, [t for t in (info.get_supported_types() or []) if t])
         return found
@@ -525,6 +540,13 @@ class ProjectIcons:
     def restore(self, themes=()):
         return self.apply({}, themes=themes)
 
+    def leave(self, apps, themes=()):
+        """Take the pack's icons off the file types of apps that leave BetterIcon, as when the user removes an app they
+        added or turns icons beyond ArtCraft off: such a type has its own icon back at once and for good, and does not
+        wait for the app to open it again. Everything else is brought up to date as at a check."""
+        with locked(self.record):
+            return self._reconcile(themes, (), {}, set(apps))
+
     def reconcile(self, themes=(), art=(), fresh=None):
         """Bring applied file icons up to date with the installed icon themes, BetterIcon's store and the MIME types
         other apps register, and upgrade 1.28.0's file icons. art lists pack images to find missing designs in.
@@ -616,7 +638,7 @@ class ProjectIcons:
         return {kind: dict(row, globs=list(row["globs"]), suffixes=list(row["suffixes"]))
                 for kind, row in prior.get("types", {}).items()}
 
-    def _reconcile(self, themes, sources, fresh):
+    def _reconcile(self, themes, sources, fresh, left=()):
         try:
             prior = self._prior()
         except NewerRecord as exc:
@@ -638,6 +660,12 @@ class ProjectIcons:
             types, suspended = self._registered(prior, current), {}
         table = self._globs()
         self._unsteal(types, table)
+        # The file types of an app that leaves BetterIcon (left) lose the pack's icon and are forgotten.
+        dropped = False
+        for rows in (types, suspended):
+            for kind in [kind for kind, row in rows.items() if row.get("opener") in left]:
+                del rows[kind]
+                dropped = True
         # A common format and a file type outside the list keep the pack's icon only while the ArtCraft app that opened
         # them at Apply still does by default. Rows of earlier versions do not name that app and stay as they were.
         lost, back, moved = self._unopened(types, suspended, table)
@@ -648,7 +676,7 @@ class ProjectIcons:
         # The apps installed when the file icons were applied. A record of an earlier version does not name them, so
         # the ones installed now stand in: nothing is added for an app that was already there.
         base, keys, added = prior.get("apps"), prior.get("keys", []), []
-        if moved or "version" not in prior and not keys:
+        if moved or dropped or "version" not in prior and not keys:
             # A record that was lost names no designs: they are the ones still registered.
             keys = sorted({self._label(row) for row in types.values()})
         if base is None:
@@ -680,8 +708,9 @@ class ProjectIcons:
             return {}, {}, []
         try:
             ready = self.targets(documents, apps, table, unlisted=unlisted, lost=fresh.get("lost"))[0]
+            # An app the user added brings nothing by itself: its file types change at Apply file icons, which lists them.
             new = {kind: row for kind, row in ready.items()
-                   if kind not in types and kind not in suspended and row["app"] not in prior["apps"]}
+                   if kind not in types and kind not in suspended and row["app"] not in prior["apps"] and row["app"] not in CUSTOM}
             tails = {row["icon"][-16:] for row in (*types.values(), *suspended.values())}
             sources = [*documents.values(), *apps.values(), *unlisted.values()]
             if not new or len(self._sources(tails, sources)) != len(tails):
@@ -723,6 +752,8 @@ class ProjectIcons:
             globs = sorted(patterns.get(kind, []))
             if not self._eligible(kind, globs, listed, suffixes, magic):
                 return f"{kind} is no longer a file type outside the list"
+            if app in CUSTOM and runs(kind, globs):
+                return f"{kind} is now a file type the system runs"
             now = self._unlisted_row(kind, globs, app, None, kind in magic)
             if any(row.get(name) != now.get(name) for name in ("label", "patterns", "suffixes", "magic")):
                 row.update(label=now["label"], patterns=now["patterns"], suffixes=now["suffixes"])

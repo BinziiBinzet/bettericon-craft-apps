@@ -256,15 +256,18 @@ function colorMenu() {
 }
 // A developer build has no icon of its own to choose or restore: its tile follows its app's, and can only be hidden.
 // Hiding is the Launcher's: a pack's preview shows artwork, not the apps to launch.
+// An icon chosen on a Launcher tile goes onto that app at once (now); one chosen in a pack's preview is saved in that pack.
+// An app the user added, beyond ArtCraft's, has no ArtCraft default, and can leave BetterIcon again.
 function tileMenu(item, x, y, launcher) {
   const items = item.dev
     ? []
     : [
-        ["Choose icon…", () => send("chooseIcon", { craft: item.craft })],
-        ["Restore ArtCraft default", () => send("review", { restore: true, only: item.craft })],
+        ["Choose icon…", () => send("chooseIcon", { craft: item.craft, now: Boolean(launcher) })],
+        [item.added ? "Restore original icon" : "Restore ArtCraft default", () => send("review", { restore: true, only: item.craft })],
       ];
   if (launcher && item.hidden) items.push(["Show in Launcher", () => send("showApp", { key: item.key })]);
   else if (launcher) items.push(["Hide from Launcher", () => send("hideApp", { key: item.key })]);
+  if (launcher && item.added && !item.dev) items.push(["Remove from BetterIcon…", () => send("removeApp", { key: item.craft })]);
   if (items.length) menu(items, x, y);
 }
 // An app's tile has the same id each time the tiles are made anew, so assistive technology hears of another app and of
@@ -418,7 +421,7 @@ function grid(id, items) {
     const faint = id === "apps" && Boolean(item.hidden);
     b.classList.toggle("faint", faint);
     b.title = (item.hint || item.name) + "\n" + (faint
-      ? "Hidden. Right-click and choose Show in Launcher."
+      ? "Click to open. Hidden from the Launcher: right-click and choose Show in Launcher."
       : item.dev
       ? "Click to open. A developer build shows the applied pack's icon for its app. Right-click to hide it, or drag it to another place."
       : id === "apps"
@@ -448,7 +451,7 @@ function grid(id, items) {
       // Letting go of a dragged app is not a click on the app under the pointer.
       if (working || e.button !== 0 || e.ctrlKey || Date.now() - dragEnded < 300) return;
       select();
-      if (e.detail <= 1 && !item.hidden) send("launch", { id: item.id });
+      if (e.detail <= 1) send("launch", { id: item.id });
     } : select;
     b.oncontextmenu = (e) => {
       e.preventDefault();
@@ -595,9 +598,14 @@ function update(next) {
   );
   el("fileDetail").title = folders.join("\n");
   el("apply").disabled = !pack.default && !model.preview.length;
+  // A pack that also has art for apps beyond ArtCraft's says so: its icons for the apps the user added, and the apps it
+  // has art for that are not added here (pack.beyond).
+  const beyond = model.preview.filter((item) => item.added).length + (pack.beyond || 0);
   text(
     "detail",
-    pack.default ? "Original icons for your installed apps." : counted(model.preview.length, "icon", "icons") + " / " + kind(pack),
+    pack.default
+      ? "Original icons for your installed apps."
+      : counted(model.preview.length, "icon", "icons") + (beyond ? " + " + beyond + " beyond ArtCraft" : "") + " / " + kind(pack),
   );
   el("remove").disabled = pack.default;
   el("restore").hidden = pack.default;
@@ -661,7 +669,41 @@ function settings(s) {
     el("folderRow").title = s.folder.hint;
     el("addFolder").setAttribute("aria-label", s.folder.name);
   }
+  beyondSettings(s.beyond);
   packsHint();
+}
+// Icons beyond ArtCraft's apps: off until the switch is turned on, and then for the apps the user adds. The section is
+// there only while it is on. Each added app has a row with Remove…, which uninstalls nothing.
+function beyondSettings(beyond) {
+  el("beyondRow").hidden = !beyond;
+  el("beyondSettings").hidden = !beyond || !beyond.on;
+  if (!beyond) return;
+  el("beyond").checked = beyond.on;
+  text("beyondHint", beyond.on
+    ? "BetterIcon also changes the icons of the apps you add under Beyond ArtCraft."
+    : "BetterIcon changes only ArtCraft apps. Turn this on to add other apps and give them icons too.");
+  const apps = beyond.apps || [];
+  text("addedAppsHint", apps.length
+    ? counted(apps.length, "app.", "apps.") + " Each has a tile in the Launcher, and packs can have an icon for it and one for the files it opens."
+    : beyond.none || "Add any app. It gets a tile in the Launcher, and packs can have an icon for it and one for the files it opens.");
+  el("addedApps").replaceChildren(...apps.map((app) => {
+    const row = make("div");
+    row.className = "option added-app";
+    row.dataset.key = app.key;
+    const words = make("div");
+    const name = make("span", app.name);
+    name.className = "option-name";
+    const hint = make("span", "BetterIcon stops changing its icon and gives it back as it was. The app stays installed.");
+    hint.className = "option-hint";
+    words.append(name, hint);
+    const remove = make("button", "Remove…");
+    remove.type = "button";
+    remove.setAttribute("aria-label", "Remove " + app.name + " from BetterIcon");
+    remove.title = "BetterIcon leaves " + app.name + " alone again. Nothing is uninstalled.";
+    remove.onclick = () => send("removeApp", { key: app.key });
+    row.append(words, remove);
+    return row;
+  }));
 }
 // How many packs the lists hold, and how many new or updated ones the last check found.
 function packsHint() {
@@ -1017,6 +1059,8 @@ el("addFolder").onclick = () => send("addFolder");
 el("settingsRefreshPacks").onclick = () => send("refreshPacks");
 el("restoreBuiltIn").onclick = () => send("unhide");
 el("devBuilds").onchange = () => send("devBuilds", { value: el("devBuilds").checked });
+el("beyond").onchange = () => send("beyond", { value: el("beyond").checked });
+el("addApp").onclick = () => send("addApp");
 el("resetOrder").onclick = () => send("resetOrder");
 el("devTag").onchange = () => send("devTag", { value: el("devTag").checked });
 // The page repeats the status line of Manage Icons, which it covers.
@@ -1184,9 +1228,7 @@ document.addEventListener("keydown", (e) => {
     tellSelected(id);
     el(id).children[i].scrollIntoView({ block: "nearest", inline: "nearest" });
   } else if (page !== "launcher") return;
-  else if (e.key === "Enter" && i >= 0) {
-    if (!items[i].hidden) send("launch", { id: items[i].id });
-  }
+  else if (e.key === "Enter" && i >= 0) send("launch", { id: items[i].id });
   else if (e.key === "Escape" && !prefix) send("hide");
   else if (
     e.key === "Escape" ||

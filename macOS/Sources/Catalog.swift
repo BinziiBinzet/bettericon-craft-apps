@@ -87,6 +87,86 @@ enum Craft {
     private static let lock = NSLock()
     private static var apps = make(builtin)
     private static var further: [String] = []
+    /// The most apps beyond ArtCraft's that BetterIcon takes.
+    static let moreCustom = 64
+    /// The names the user added apps under, as last told (`useCustom`), and the apps among them, each with its key, in
+    /// that order. They are apart from ArtCraft's apps: `names` has none of them.
+    private static var wanted: [String] = []
+    private static var added: [(key: String, name: String)] = []
+    /// The apps among these names: a name that can be no app's, one whose key an ArtCraft app or an earlier name has, and
+    /// any past the 64th is left out, as the pack helper leaves them out (useCustom in Shared/packstore/catalog.go).
+    private static func pick(_ names: [String], beside apps: [App]) -> [(key: String, name: String)] {
+        var taken = Set(apps.map { $0.key.lowercased() })
+        var chosen: [(key: String, name: String)] = []
+        for name in names where chosen.count < moreCustom {
+            guard let key = customKey(name), taken.insert(key).inserted else { continue }
+            chosen.append((key, name))
+        }
+        return chosen
+    }
+    /// The key of an app beyond ArtCraft's, by its name: the name's ASCII letters and digits in lower case, with "app" in
+    /// front of a digit, since a key starts with a letter (7-Zip is app7zip). Lower case, so that Blender and a pack's
+    /// blender.png name one app. Nil for a name that can be no app's: an empty one, one longer than 64 UTF-16 units, with
+    /// a space at either end or a control character, or whose letters and digits are no key (none, or more than 40).
+    /// The pack helper and Windows have the same rule (customKey in Shared/packstore/catalog.go, ArtCraftApps.CustomKey).
+    static func customKey(_ name: String) -> String? {
+        guard !name.isEmpty, name.utf16.count <= 64, name.trimmingCharacters(in: .whitespacesAndNewlines) == name else {
+            return nil
+        }
+        var key = String.UnicodeScalarView()
+        for scalar in name.unicodeScalars {
+            if scalar.properties.generalCategory == .control { return nil }
+            switch scalar.value {
+            case 65...90: key.append(Unicode.Scalar(UInt8(scalar.value + 32)))
+            case 97...122, 48...57: key.append(scalar)
+            default: break
+            }
+        }
+        if let first = key.first, first.value <= 57 { key.insert(contentsOf: "app".unicodeScalars, at: key.startIndex) }
+        return (1...40).contains(key.count) ? String(key) : nil
+    }
+    /// Sets the apps the user added, by the names they were added under. Returns whether the apps changed.
+    @discardableResult static func useCustom(_ names: [String]) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        wanted = names
+        let chosen = pick(names, beside: apps)
+        guard chosen.map(\.name) != added.map(\.name) else { return false }
+        added = chosen
+        return true
+    }
+    /// The apps the user added, in the order they were added: each key with the name it was added under.
+    static var custom: [(key: String, name: String)] {
+        lock.lock()
+        defer { lock.unlock() }
+        return added
+    }
+    static func isCustom(_ key: String) -> Bool { custom.contains { $0.key == key } }
+    /// The key of the added app a name names, or nil: by the whole name, so "PhotoCraft with Roodini" is an app of its own
+    /// once it is added and Blender 4 is not Blender.
+    static func customMatch(_ name: String) -> String? {
+        let apps = custom
+        guard !apps.isEmpty, let key = customKey(name) else { return nil }
+        return apps.contains { $0.key == key } ? key : nil
+    }
+    /// The key an app beyond ArtCraft's has by its name, whether or not it is added here, as a pack names its art for it.
+    /// Nil for a name that can be no such app's, and for one whose key an ArtCraft app has.
+    static func beyondKey(_ name: String) -> String? {
+        guard let key = customKey(name), !current.contains(where: { $0.key.lowercased() == key }) else { return nil }
+        return key
+    }
+    /// Whether a name is an uninstaller's, a setup program's or a help file's, which BetterIcon offers as no app.
+    static func excludes(_ name: String) -> Bool {
+        name.range(of: excluded, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+    /// Whether this is the key of an app beyond ArtCraft's, added or not.
+    static func isBeyondKey(_ key: String) -> Bool { beyondKey(key) == key }
+    /// The app beyond ArtCraft's whose art for all of its files a FileTypes file name (without its extension) names: the
+    /// app's name, one ASCII space, underscore, dot or hyphen, then "files", in any case, as the pack helper reads it.
+    static func beyondFilesApp(_ stem: String) -> String? {
+        guard stem.range(of: #"^.+[ _.\-]files$"#, options: [.regularExpression, .caseInsensitive]) != nil else { return nil }
+        return beyondKey(String(String.UnicodeScalarView(stem.unicodeScalars.dropLast(6))))
+    }
     private static func make(_ names: [String]) -> [App] {
         names.map { name in
             let words = name.split(separator: " ").map { NSRegularExpression.escapedPattern(for: String($0)) }
@@ -132,6 +212,8 @@ enum Craft {
         guard chosen != further else { return false }
         further = chosen
         apps = make(builtin + chosen)
+        // An ArtCraft app that is new may have taken an added app's place.
+        added = pick(wanted, beside: apps)
         return true
     }
     /// Each app's own bundle ID in the lists, by ArtCraft Launcher's ID of the app: BetterIcon's own entry first, then the
@@ -161,14 +243,19 @@ enum Craft {
     }
     /// Sets the apps beyond BetterIcon's own: those of ArtCraft Launcher's catalog on this computer, then those of main's
     /// list as the pack helper last kept it in the state folder, which is how a new ArtCraft app arrives without a new
-    /// BetterIcon. Returns whether they changed.
+    /// BetterIcon, and the apps the user added. Returns whether they changed.
     @discardableResult static func useKnown(state: URL, catalog: URL?) -> Bool {
         let published = Lists.appEntries(Lists.folder(state).appendingPathComponent("ArtCraftApps.json"))
         let found = ids([own, published])
         lock.lock()
         bundleIDs = found
         lock.unlock()
-        return use(ArtCraftCatalog.names(catalog) + published.compactMap { $0["Name"] as? String })
+        let known = use(ArtCraftCatalog.names(catalog) + published.compactMap { $0["Name"] as? String })
+        // The apps the user added beyond ArtCraft's count while the setting for them is on. Both are kept beside the
+        // preferences, where an earlier version leaves them.
+        let choices = Choices.load(state)
+        let more = useCustom(choices?.beyondArtCraft == true ? choices?.customApps ?? [] : [])
+        return known || more
     }
     /// The key of the app a name names, or nil. When two apps' names match, as a name of one word would within a longer
     /// one, the longer name wins.
@@ -186,9 +273,12 @@ enum Craft {
         let range = NSRange(stem.startIndex..., in: stem)
         return current.filter { $0.files.firstMatch(in: stem, range: range) != nil }.max { $0.key.count < $1.key.count }?.key
     }
-    /// How lists name an app, such as ArtCraft Launcher and Craft Anything with their space.
+    /// How lists name an app, such as ArtCraft Launcher and Craft Anything with their space. An added app goes by the
+    /// name it was added under.
     static func displayName(_ craft: String) -> String {
-        current.first { $0.key == craft }?.name ?? craft
+        lock.lock()
+        defer { lock.unlock() }
+        return apps.first { $0.key == craft }?.name ?? added.first { $0.key == craft }?.name ?? craft
     }
 }
 
@@ -363,13 +453,59 @@ struct AppCatalog {
         guard let info = bundleInfo(bundle), let id = info["CFBundleIdentifier"] as? String, !id.isEmpty,
             let exe = executable(bundle, info), fm.isExecutableFile(atPath: exe.path)
         else { return nil }
+        let name = bundle.deletingPathExtension().lastPathComponent
+        // An app the user added is itself by its whole name, before ArtCraft's own rule: "PhotoCraft with Roodini" is
+        // then no copy of PhotoCraft.
+        if let added = Craft.customMatch(name) { return (added, id) }
         let official =
             id.lowercased().hasPrefix("ai.storyteller.")
             ? Craft.canonical(String(id.dropFirst("ai.storyteller.".count))) : nil
-        guard let craft = official ?? Craft.canonical(bundle.deletingPathExtension().lastPathComponent) else {
+        guard let craft = official ?? Craft.canonical(name) else {
             return nil
         }
         return (craft, id)
+    }
+    /// Whether an app bundle can be an app of BetterIcon's: it has a bundle ID and its main executable.
+    static func startable(_ bundle: URL) -> Bool {
+        guard bundle.pathExtension.lowercased() == "app", let info = bundleInfo(bundle),
+            let id = info["CFBundleIdentifier"] as? String, !id.isEmpty, let exe = executable(bundle, info)
+        else { return false }
+        return fm.isExecutableFile(atPath: exe.path)
+    }
+    /// Whether the folders discovery looks in hold this item: directly, where discovery reads only the top level.
+    func holds(_ item: URL, extraFolders: [URL] = []) -> Bool {
+        let path = item.standardizedFileURL.path
+        return roots(extraFolders: extraFolders).contains { root in
+            let base = root.url.standardizedFileURL.path
+            guard path.hasPrefix(base + "/") else { return false }
+            return !root.topLevel || !path.dropFirst(base.count + 1).contains("/")
+        }
+    }
+    /// The apps in the folders discovery looks in whose names `wanted` takes: app bundles themselves, no aliases and no
+    /// links, and none of ArtCraft Launcher's developer builds. Only a wanted app's Info.plist is read.
+    func bundles(extraFolders: [URL] = [], named wanted: (String) -> Bool) -> [URL] {
+        var found = [URL]()
+        let keys: [URLResourceKey] = [.isAliasFileKey, .isSymbolicLinkKey]
+        for root in roots(extraFolders: extraFolders) {
+            var options: FileManager.DirectoryEnumerationOptions = [.skipsHiddenFiles, .skipsPackageDescendants]
+            if root.topLevel { options.insert(.skipsSubdirectoryDescendants) }
+            guard let walker = fm.enumerator(at: root.url, includingPropertiesForKeys: keys, options: options) else { continue }
+            for case let item as URL in walker {
+                let values = try? item.resourceValues(forKeys: Set(keys))
+                if values?.isSymbolicLink == true {
+                    walker.skipDescendants()
+                    continue
+                }
+                guard item.pathExtension.lowercased() == "app" else { continue }
+                walker.skipDescendants()
+                let url = item.standardizedFileURL
+                guard values?.isAliasFile != true, wanted(url.deletingPathExtension().lastPathComponent), Self.startable(url),
+                    !DeveloperBuilds.holds(url, root: developerBuilds), !found.contains(url)
+                else { continue }
+                found.append(url)
+            }
+        }
+        return found
     }
     /// An app bundle's Info.plist, read from the file.
     static func bundleInfo(_ bundle: URL) -> [String: Any]? {
@@ -501,6 +637,11 @@ struct Pack {
     /// pack's art for all of an app's files when the helper says the app opts in (its art is named FileTypes/<App>-files),
     /// or a personal pack's stored art of that kind. Listed formats never take it.
     var unlisted = [String: URL]()
+    /// Art for apps beyond ArtCraft's that are not added here, by each app's key: the app's icon, and its art for the files
+    /// it opens. It draws nothing until its app is added, and then it is in `icons` and `unlisted`. `beyondApps` names every
+    /// such app the pack has art for, also where that art is not on this Mac.
+    var beyondIcons = [String: URL](), beyondFiles = [String: URL]()
+    var beyondApps = Set<String>()
     /// Items none of whose files can be used, so they are left out: how lists name the item, and why.
     var leftOut = [String: String]()
     /// The same items by the keys of the artwork above. The pack has them, so what they drew stays as it is until their
@@ -521,7 +662,9 @@ struct Pack {
     var model: [String: Any] {
         ["id": id, "title": title, "status": isDefault ? "Default" : status, "default": isDefault,
          "personal": personal, "canApps": canApps, "canFiles": canFiles || isDefault, "hasPreview": canPreview,
-         "hasFilePreview": canFilePreview]
+         "hasFilePreview": canFilePreview,
+         // The apps beyond ArtCraft's that the pack has art for and that are not added here: the page counts them.
+         "beyond": beyondApps.count]
     }
     var isDefault: Bool { id == "ArtCraft/Default" }
     var title: String {
@@ -771,6 +914,10 @@ struct Choices: Codable {
     /// Set once BetterIcon knows the locations the last Apply covered for new apps. From then on preferences without them
     /// mean that no location is covered: an earlier version dropped them, and BetterIcon does not guess them again.
     var locationsKnown: Bool?
+    /// Icons beyond ArtCraft: whether BetterIcon also changes the icons of apps the user added, which is off until they
+    /// turn it on, and the names those apps were added under, in that order. The names stay while it is off.
+    var beyondArtCraft: Bool?
+    var customApps: [String]?
     static func url(_ state: URL) -> URL { state.appendingPathComponent("choices.json") }
     /// The saved choices, or nil when none were saved. A file that cannot be read counts as choices made, with opening at
     /// login off, so it never leads to a registration.

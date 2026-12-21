@@ -3050,8 +3050,480 @@ import WebKit
         try check(small && fits, "the smallest Launcher keeps the gear inside, beside a line of the shortcut's text")
         retire([host])
     }
+    /// Icons beyond ArtCraft: off until the switch of the Settings page is turned on. An app the user adds is an app of its
+    /// own by its whole name, with a tile, an icon chosen on that tile at once, art in packs and for the files it opens.
+    /// It leaves again with its own icons back, and nothing is uninstalled.
+    @MainActor static func beyondChecks(resources: URL, root: URL) async throws {
+        let icon = resources.appendingPathComponent("BetterIcon.icns")
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let red = try paint(root.appendingPathComponent("red.png"), NSColor(srgbRed: 0.85, green: 0.15, blue: 0.15, alpha: 1))
+        let teal = try paint(root.appendingPathComponent("teal.png"), NSColor(srgbRed: 0.1, green: 0.6, blue: 0.6, alpha: 1))
+        let redPNG = try Data(contentsOf: red), tealPNG = try Data(contentsOf: teal)
+        let savedLookup = FileOpeners.lookup
+        ModalStub.install()
+        defer {
+            ModalStub.remove()
+            ModalStub.answer = { _, _ in nil }
+            ModalStub.response = .cancel
+            FileOpeners.lookup = savedLookup
+            Craft.useCustom([])
+        }
+
+        // The key of an added app, as the pack helper and Windows make it.
+        let forty = String(repeating: "a", count: 40)
+        let keyed = ["Blender", "blender", "7-Zip File Manager", "PhotoCraft with Roodini", "Notepad++", forty, String(repeating: "é", count: 63) + "a"]
+            .map(Craft.customKey)
+        let unkeyed = [
+            "", "微信", " Blender", "Blender ", "Blen\u{7}der", forty + "a", String(repeating: "é", count: 64) + "a",
+            String(repeating: "1", count: 38),
+        ].map(Craft.customKey)
+        try check(
+            keyed == ["blender", "blender", "app7zipfilemanager", "photocraftwithroodini", "notepad", forty, "a"] && unkeyed.allSatisfy { $0 == nil },
+            "an added app's key is its name's ASCII letters and digits in lower case, with app before a digit, 1 to 40 of them: \(keyed) \(unkeyed)")
+        let changed = Craft.useCustom(["Blender", "blender", "PhotoCraft", "Photo Craft", "微信", "Blender 4"]), again = Craft.useCustom(["Blender", "Blender 4"])
+        let took = Craft.custom.map { $0.key + "=" + $0.name }
+        let matches = ["Blender", "BLENDER", "Blender 3", "Blender-4", "Blender Launcher", "PhotoCraft"].map { Craft.customMatch($0) ?? "none" }
+        let apart = !Craft.names.contains("blender") && Craft.displayName("blender4") == "Blender 4" && Craft.canonical("Blender") == nil
+            && Craft.isCustom("blender") && !Craft.isCustom("PhotoCraft") && Craft.beyondKey("Krita") == "krita" && Craft.beyondKey("Photo Craft") == nil
+        Craft.useCustom((1...70).map { "Tool \($0)" })
+        let most = Craft.custom.count
+        Craft.useCustom([])
+        try check(
+            changed && !again && took == ["blender=Blender", "blender4=Blender 4"] && matches == ["blender", "blender", "none", "blender4", "none", "none"]
+                && apart && most == Craft.moreCustom && most == 64 && Craft.custom.isEmpty,
+            "the added apps are apart from ArtCraft's: one per key, none with an ArtCraft app's key, at most 64, each matched by its whole name: \(took) \(matches) \(most)")
+        let filesNamed = ["Blender-files", "blender_FILES", "PhotoCraft with Roodini files", "7-Zip.files", "Blender-PSD", "Blenderfiles", "PhotoCraft-files", "-files"]
+            .map { Craft.beyondFilesApp($0) ?? "none" }
+        try check(
+            filesNamed == ["blender", "blender", "photocraftwithroodini", "app7zip", "none", "none", "none", "none"],
+            "art for all the files of an app beyond ArtCraft's is named for the app and files, as the pack helper reads it: \(filesNamed)")
+
+        // The apps of this Mac: two of ArtCraft's, one that counts as PhotoCraft by its name until it is added, and others.
+        let home = root.appendingPathComponent("apps"), user = home.appendingPathComponent("Applications")
+        for folder in [user, home.appendingPathComponent("Shared")] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        func app(_ name: String, in folder: URL? = nil) throws -> URL {
+            let id = "local.bettericon.beyond." + (Craft.customKey(name) ?? "app\(name.utf16.count)")
+            return try fixtureApp(folder ?? user, name, id: id, icon: icon).standardizedFileURL
+        }
+        let roodiniName = "PhotoCraft with Roodini", roodiniKey = "photocraftwithroodini"
+        let photo = try app("PhotoCraft"), film = try app("FilmCraft"), roodini = try app(roodiniName), blender = try app("Blender")
+        let krita = try app("Krita"), inkpad = try app("Inkpad"), unnamed = try app("微信")
+        let away = try app("Inkscape", in: root.appendingPathComponent("Elsewhere"))
+        let asPhoto = AppCatalog.identify(roodini)?.craft
+        Craft.useCustom([roodiniName])
+        let asItself = AppCatalog.identify(roodini)?.craft, stillPhoto = AppCatalog.identify(photo)?.craft, noApp = AppCatalog.identify(blender)?.craft
+        Craft.useCustom([])
+        try check(
+            asPhoto == "PhotoCraft" && asItself == roodiniKey && stillPhoto == "PhotoCraft" && noApp == nil,
+            "an app that is added is itself by its whole name, before ArtCraft's own rule; until then PhotoCraft with Roodini counts as PhotoCraft: \(asPhoto ?? "") \(asItself ?? "")")
+
+        let install = try Installation(resources: resources, fixture: home)
+        let store = install.state.appendingPathComponent("App Icons")
+        let host = try startHost(install)
+        var hosts = [host]
+        defer { retire(hosts) }
+        let ready = await settled(host)
+        host.show()
+        _ = await jsUntil(host, "document.body.dataset.page === 'launcher'", 10)
+        func tiles() async -> [String] {
+            await js(host, "model.apps.map((app) => app.name + ':' + app.craft + ':' + Boolean(app.added))") as? [String] ?? []
+        }
+        func tilesBecome(_ wanted: [String]) async -> Bool {
+            let end = Date().addingTimeInterval(30)
+            while Date() < end {
+                if await tiles() == wanted, await js(host, "!working") as? Bool == true { return true }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            return false
+        }
+        func menuOf(_ name: String) async -> [String] {
+            _ = await js(host, """
+                (() => { const tile = [...el('apps').children].find((one) => one.dataset.name === '\(name)'), box = tile.getBoundingClientRect();
+                  el('menu').hidden = true;
+                  tile.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX: box.left + 8, clientY: box.top + 8}));
+                  return true; })()
+                """)
+            return await js(host, "el('menu').hidden ? [] : [...el('menu').querySelectorAll('button')].map((item) => item.textContent.trim())") as? [String] ?? []
+        }
+        func choose(_ label: String) async {
+            _ = await js(host, "[...el('menu').querySelectorAll('button')].find((item) => item.textContent.trim() === '\(label)').click(); true")
+        }
+        func choices() -> Choices? { Choices.load(install.state) }
+        func applied() -> Pack? {
+            let id = storedPrefs(install)?.appliedPack
+            return host.library.visible(host.builtins).first { $0.id == id }
+        }
+        let plain = ["FilmCraft:FilmCraft:false", "PhotoCraft:PhotoCraft:false", roodiniName + ":PhotoCraft:false"]
+        let offHint = "BetterIcon changes only ArtCraft apps. Turn this on to add other apps and give them icons too."
+        let onHint = "BetterIcon also changes the icons of the apps you add under Beyond ArtCraft."
+
+        // Off at first.
+        let offPage = await js(host, """
+            model.settings.beyond.on === false && model.settings.beyond.apps.length === 0 && !el('beyondRow').hidden && el('beyondSettings').hidden
+              && !el('beyond').checked && el('beyondHint').textContent === '\(offHint)'
+            """) as? Bool == true
+        let alertsAtStart = ModalStub.alerts.count
+        ModalStub.urls = [blender]
+        ModalStub.response = .OK
+        _ = await js(host, "send('addApp'); send('removeApp', {key: 'blender'}); true")
+        try await Task.sleep(nanoseconds: 500_000_000)
+        let first = await tiles()
+        try check(
+            ready && offPage && first == plain && choices()?.beyondArtCraft != true && !host.beyondOn && Craft.custom.isEmpty
+                && ModalStub.alerts.count == alertsAtStart,
+            "icons beyond ArtCraft are off at first: Settings has the switch and no section for it, and no app can be added: \(first)")
+
+        // Turned on: the section, and where apps come from on a Mac.
+        _ = await js(host, "el('status').textContent = ''; el('beyond').click(); true")
+        let turnedOn = await jsUntil(host, "model.settings.beyond.on === true && !working", 20)
+        let onLine = await statusUntil(host, "BetterIcon can now change the icons of other apps. Add one under Beyond ArtCraft.", 10)
+        let onPage = await js(host, """
+            !el('beyondSettings').hidden && el('beyond').checked && el('beyondHint').textContent === '\(onHint)'
+              && el('addedAppsHint').textContent === model.settings.beyond.none && el('addedApps').children.length === 0
+              && el('addApp').textContent === 'Add app…'
+            """) as? Bool == true
+        let saved = (try? String(contentsOf: install.state.appendingPathComponent("preferences.json"), encoding: .utf8)) ?? ""
+        try check(
+            turnedOn && onLine && onPage && choices()?.beyondArtCraft == true && choices()?.customApps == nil && host.beyondOn
+                && !saved.contains("beyond") && !saved.contains("customApps")
+                && Application.beyondNone.hasPrefix("Add any app from your Applications folders or your Desktop."),
+            "turned on, Settings has the Beyond ArtCraft section, and the choice is kept beside the preferences, where an earlier version leaves it")
+
+        // An app is added by its name, and is an app of its own from then on. A panel that is closed adds nothing.
+        ModalStub.response = .cancel
+        _ = await js(host, "el('addApp').click(); true")
+        try await Task.sleep(nanoseconds: 500_000_000)
+        let none = await tiles()
+        ModalStub.urls = [roodini]
+        ModalStub.response = .OK
+        _ = await js(host, "el('status').textContent = ''; el('addApp').click(); true")
+        let withRoodini = ["FilmCraft:FilmCraft:false", "PhotoCraft:PhotoCraft:false", roodiniName + ":" + roodiniKey + ":true"]
+        let added = await tilesBecome(withRoodini)
+        let addedLine = await statusUntil(host, "Added \(roodiniName). Right-click its tile in the Launcher to choose an icon for it.", 10)
+        let rows = await js(host, "[...el('addedApps').children].map((row) => row.dataset.key + '|' + row.querySelector('.option-name').textContent)") as? [String] ?? []
+        let count = await js(host, "el('addedAppsHint').textContent") as? String ?? ""
+        try check(
+            none == plain && added && addedLine && choices()?.customApps == [roodiniName] && host.beyondNames == [roodiniName]
+                && rows == [roodiniKey + "|" + roodiniName] && count.hasPrefix("1 app. Each has a tile in the Launcher")
+                && Craft.custom.map(\.key) == [roodiniKey],
+            "Add app… adds the chosen app under its name: it has a tile of its own, and a row in Settings: \(none) \(rows) \(count)")
+        await refreshApps(host)
+        let foundLine = await statusText(host)
+        try check(foundLine.hasPrefix("3 apps found."), "with an added app among them, Refresh no longer calls the apps it found ArtCraft apps: \(foundLine)")
+        // What can't be added, and why.
+        let broken = user.appendingPathComponent("Broken.app")
+        try fm.createDirectory(at: broken.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+        let problems = [roodini, photo, unnamed, away, broken].map { host.addProblem($0) ?? "none" }
+        try fm.removeItem(at: broken)
+        let alertsBefore = ModalStub.alerts.count
+        ModalStub.urls = [photo]
+        _ = await js(host, "el('addApp').click(); true")
+        let refused = await waitUntil(10) { ModalStub.alerts.count == alertsBefore + 1 }
+        _ = await settled(host)
+        let afterRefusal = await tiles()
+        try check(
+            problems == [
+                "\(roodiniName) is already one of your apps.", "PhotoCraft is one of ArtCraft’s apps, which BetterIcon already changes.",
+                "BetterIcon can’t add “微信”. It tells added apps apart by the letters A to Z and the digits in their names, and needs between 1 and 40 of them.",
+                "BetterIcon changes apps in your Applications folders, on your Desktop and in the apps folders you chose in Settings. Move this app into one of them, then add it.",
+                "This isn’t an app macOS can start, so BetterIcon can’t give it an icon.",
+            ] && refused && ModalStub.alerts.last?.info == problems[1] && afterRefusal == withRoodini && choices()?.customApps == [roodiniName],
+            "an app that is added already, an ArtCraft app, one without letters in its name, one kept elsewhere and one that can't start are refused, each with its reason: \(problems)")
+
+        // Its tile's menu.
+        let mine = await menuOf(roodiniName)
+        _ = await js(host, "el('menu').hidden = true; true")
+        let theirs = await menuOf("FilmCraft")
+        _ = await js(host, "el('menu').hidden = true; true")
+        try check(
+            mine == ["Choose icon…", "Restore original icon", "Hide from Launcher", "Remove from BetterIcon…"]
+                && theirs == ["Choose icon…", "Restore ArtCraft default", "Hide from Launcher"],
+            "an added app's tile offers its original icon and Remove from BetterIcon; an ArtCraft app's does not: \(mine) \(theirs)")
+
+        // An icon chosen on the tile goes onto that app at once, and onto no other.
+        ModalStub.urls = [red]
+        _ = await menuOf(roodiniName)
+        _ = await js(host, "el('status').textContent = ''; true")
+        await choose("Choose icon…")
+        let atOnce = await statusUntil(host, "\(roodiniName) now has the icon you chose.", 30)
+        _ = await settled(host)
+        let own = applied(), ownArt = own?.icons[roodiniKey]
+        let selectedOwn = await js(host, "model.pack.id") as? String
+        try check(
+            atOnce && !clean(roodini) && clean(photo) && clean(film) && own?.personal == true && own?.name == "My icon pack"
+                && own.map { Array($0.icons.keys) } == [roodiniKey] && storedPrefs(install)?.appliedArt?[roodiniKey] == ownArt?.path
+                && record(store, roodini.path)?["art"] as? String == contents(ownArt).map(digest) && selectedOwn == own?.id
+                && ModalStub.alerts.count == alertsBefore + 1,
+            "an icon chosen on a Launcher tile is on that app at once, with no review, in a pack of the user's own that the Launcher then shows, and no other app changes: \(own?.title ?? "no pack")")
+        // The next one joins it in the same pack.
+        ModalStub.urls = [teal]
+        _ = await js(host, "el('status').textContent = ''; send('chooseIcon', {craft: 'FilmCraft', now: true}); true")
+        let second = await statusUntil(host, "FilmCraft now has the icon you chose.", 30)
+        _ = await settled(host)
+        let both = applied(), roodiniArt = record(store, roodini.path)?["art"] as? String
+        try check(
+            second && both?.id == own?.id && both.map { $0.icons.keys.sorted() } == ["FilmCraft", roodiniKey] && !clean(film) && clean(photo)
+                && roodiniArt == digest(redPNG) && storedPrefs(install)?.appliedArt.map { $0.keys.sorted() } == ["FilmCraft", roodiniKey],
+            "the next icon chosen on a tile joins the first in the same pack, and each is on its own app: \(both?.icons.keys.sorted() ?? [])")
+        // In a pack's preview the icon is saved in that pack, and Apply puts it to use.
+        _ = await js(host, "el('status').textContent = ''; send('chooseIcon', {craft: '\(roodiniKey)', now: false}); true")
+        let later = await statusUntil(host, "\(roodiniName) artwork saved. Apply icons to change the installed app.", 30)
+        _ = await settled(host)
+        let previewed = await js(host, "model.preview.map((item) => item.name + ':' + Boolean(item.added))") as? [String] ?? []
+        try check(
+            later && record(store, roodini.path)?["art"] as? String == roodiniArt && contents(applied()?.icons[roodiniKey]) == tealPNG
+                && previewed == ["FilmCraft:false", roodiniName + ":true"],
+            "an icon chosen in a pack's preview is saved in that pack and changes no app until Apply; the preview marks the added app: \(previewed)")
+        // That edit was not applied. An icon chosen on another tile next joins the same pack, which keeps the edit, and
+        // only that app counts as applied: the edited app keeps the artwork it was given.
+        let recordedBefore = storedPrefs(install)?.appliedArt?[roodiniKey]
+        ModalStub.urls = [red]
+        _ = await js(host, "el('status').textContent = ''; send('chooseIcon', {craft: 'FilmCraft', now: true}); true")
+        let afterEdit = await statusUntil(host, "FilmCraft now has the icon you chose.", 30)
+        _ = await settled(host)
+        let recordedAfter = storedPrefs(install)?.appliedArt
+        try check(
+            afterEdit && recordedBefore != nil && recordedAfter?[roodiniKey] == recordedBefore && applied()?.id == own?.id
+                && contents(applied()?.icons[roodiniKey]) == tealPNG && record(store, roodini.path)?["art"] as? String == roodiniArt
+                && recordedAfter?["FilmCraft"] == applied()?.icons["FilmCraft"]?.path && contents(applied()?.icons["FilmCraft"]) == redPNG,
+            "after the applied pack is edited, an icon chosen on another tile joins it and keeps the edit, and only that app counts as applied: \(recordedAfter?[roodiniKey] ?? "none")")
+
+        // Removing asks, says that nothing is uninstalled, and gives the app its own icon back.
+        ModalStub.answer = { title, _ in title.hasPrefix("Remove ") ? "Cancel" : nil }
+        let beforeRemove = ModalStub.alerts.count
+        _ = await menuOf(roodiniName)
+        await choose("Remove from BetterIcon…")
+        let asked = await waitUntil(10) { ModalStub.alerts.count == beforeRemove + 1 }
+        _ = await settled(host)
+        let question = ModalStub.alerts.last
+        let kept = !clean(roodini) && choices()?.customApps == [roodiniName]
+        let stillThere = await tiles()
+        ModalStub.answer = { title, _ in title.hasPrefix("Remove ") ? "Remove" : nil }
+        _ = await js(host, "el('status').textContent = ''; send('removeApp', {key: '\(roodiniKey)'}); true")
+        let removed = await tilesBecome(plain)
+        let removedLine = await statusUntil(host, "Removed \(roodiniName) from BetterIcon. The app itself is still installed.", 10)
+        let after = storedPrefs(install)
+        try check(
+            asked && question?.title == "Remove \(roodiniName) from BetterIcon?" && question?.buttons == ["Remove", "Cancel"]
+                && question?.info == "This does not uninstall \(roodiniName). BetterIcon only stops changing its icons: the app and the files it opens get their own icons back, and it leaves BetterIcon’s lists."
+                && kept && stillThere == withRoodini && removed && removedLine && clean(roodini) && fm.fileExists(atPath: roodini.path)
+                && record(store, roodini.path) == nil && choices()?.customApps == nil && choices()?.beyondArtCraft == true && !clean(film)
+                && after?.appliedArt?[roodiniKey] == nil && after?.appliedArt?["FilmCraft"] != nil && after?.defaultPaths.contains(roodini.path) == false
+                && (after?.restoredApps ?? []).isEmpty,
+            "Remove from BetterIcon asks first, uninstalls nothing, and gives the app the icon it came with; it is not kept as a restored app, and the others keep theirs: \(question?.info ?? "")")
+
+        // Turning it off gives every added app its own icon back, and remembers the apps.
+        ModalStub.urls = [blender]
+        _ = await js(host, "el('addApp').click(); true")
+        let withBlender = ["Blender:blender:true"] + plain
+        let blenderAdded = await tilesBecome(withBlender)
+        ModalStub.urls = [red]
+        _ = await js(host, "el('status').textContent = ''; send('chooseIcon', {craft: 'blender', now: true}); true")
+        let dressed = await statusUntil(host, "Blender now has the icon you chose.", 30)
+        _ = await settled(host)
+        ModalStub.answer = { title, _ in title.hasPrefix("Turn off") ? "Cancel" : nil }
+        _ = await js(host, "el('beyond').click(); true")
+        _ = await waitUntil(10) { ModalStub.alerts.last?.title == "Turn off icons beyond ArtCraft?" }
+        _ = await settled(host)
+        let offQuestion = ModalStub.alerts.last
+        let stays = await js(host, "el('beyond').checked && model.settings.beyond.on") as? Bool == true && !clean(blender) && host.beyondOn
+        ModalStub.answer = { title, _ in title.hasPrefix("Turn off") ? "Turn off" : nil }
+        _ = await js(host, "el('status').textContent = ''; el('beyond').click(); true")
+        let left = await tilesBecome(plain)
+        let offLine = await statusUntil(host, "BetterIcon changes only ArtCraft apps again.", 10)
+        let offAgain = await js(host, "!el('beyond').checked && el('beyondSettings').hidden && model.settings.beyond.apps.length === 0") as? Bool == true
+        try check(
+            blenderAdded && dressed && offQuestion?.buttons == ["Turn off", "Cancel"]
+                && offQuestion?.info == "BetterIcon gives Blender, and the files they open, the icons they came with and leaves them alone. Nothing is uninstalled, and BetterIcon remembers these apps for when you turn this on again."
+                && stays && left && offLine && offAgain && clean(blender) && choices()?.beyondArtCraft == false && choices()?.customApps == ["Blender"]
+                && Craft.custom.isEmpty && storedPrefs(install)?.appliedArt?["blender"] == nil && !clean(film),
+            "turned off again, each added app has its own icon back and leaves the Launcher, and BetterIcon remembers it for the next time: \(offQuestion?.info ?? "")")
+        _ = await js(host, "el('status').textContent = ''; el('beyond').click(); true")
+        let back = await tilesBecome(withBlender)
+        let backLine = await statusUntil(host, "Your added apps are back in BetterIcon. Apply your pack again to give them its icons.", 10)
+        try await Task.sleep(nanoseconds: 2_000_000_000)
+        try check(
+            back && backLine && clean(blender) && record(store, blender.path) == nil && Craft.custom.map(\.name) == ["Blender"],
+            "turned on once more, the remembered app is back with its own icon until a pack is applied")
+
+        // A pack's art for apps beyond ArtCraft's is in its Beyond folder, under each app's name, and for their files in
+        // FileTypes. Blender is added here. PhotoCraft with Roodini and Krita are not: their art stays with the pack.
+        let source = try folder(root.appendingPathComponent("Beyond pack"), [
+            "PhotoCraft.png": tealPNG, "Beyond/Blender.png": redPNG, "Beyond/\(roodiniName).png": redPNG, "Beyond/Krita.png": redPNG,
+            "Beyond/微信.png": redPNG, "Beyond/FilmCraft.png": redPNG, "FileTypes/Blender-files.png": tealPNG,
+            "FileTypes/\(roodiniKey)_files.png": tealPNG,
+        ])
+        let packID = try host.library.importPack(source)
+        func pack(_ id: String, in library: PackLibrary? = nil) throws -> Pack {
+            guard let found = (library ?? host.library).visible([]).first(where: { $0.id == id }) else { throw Problem("the pack is missing") }
+            return found
+        }
+        let imported = try pack(packID)
+        let index = try JSONSerialization.jsonObject(with: Data(contentsOf: install.state.appendingPathComponent("Packs/library.json"))) as? [String: Any]
+        let entry = (index?["personal"] as? [[String: Any]])?.first { "User/" + ($0["uuid"] as? String ?? "") == packID }
+        let zip = root.appendingPathComponent("beyond-pack.zip")
+        try host.library.export(imported, to: zip)
+        let zipped = try zipNames(zip)
+        try check(
+            imported.icons.keys.sorted() == ["PhotoCraft", "blender"] && imported.unlisted.keys.sorted() == ["blender"]
+                && imported.beyondIcons.keys.sorted() == ["krita", roodiniKey] && imported.beyondFiles.keys.sorted() == [roodiniKey]
+                && imported.beyondApps == ["krita", roodiniKey] && imported.canApps && imported.canFiles
+                && contents(imported.icons["blender"]) == redPNG && contents(imported.beyondFiles[roodiniKey]) == tealPNG
+                && entry?["files"] as? [String: String] == ["PhotoCraft": "PhotoCraft.png"] && entry?["unlisted"] == nil
+                && entry?["beyond"] as? [String: String] == [
+                    "blender": "beyond-blender.png", "krita": "beyond-krita.png", roodiniKey: "beyond-\(roodiniKey).png",
+                    "*blender": "beyond-blender-files.png", "*" + roodiniKey: "beyond-\(roodiniKey)-files.png",
+                ]
+                && zipped == [
+                    "Beyond/blender.png", "Beyond/krita.png", "Beyond/\(roodiniKey).png", "FileTypes/blender-files.png",
+                    "FileTypes/\(roodiniKey)-files.png", "PhotoCraft.png", "bettericon-pack.json",
+                ],
+            "a personal pack keeps art for apps beyond ArtCraft's apart, where an earlier version reads nothing it does not know: an added app's is its own, another's stays with the pack, and a ZIP has both in Beyond and FileTypes: \(imported.icons.keys.sorted()) \(imported.beyondApps.sorted()) \(zipped)")
+        var edit = host.published.storedFiles(imported)
+        edit["PhotoCraft"] = red
+        let edited = try pack(host.library.store(name: imported.name, author: imported.author, files: edit, editing: imported))
+        let elsewhere = try PackLibrary(root.appendingPathComponent("Other library"))
+        elsewhere.formats = host.published.formats
+        let reimported = try pack(elsewhere.importPack(zip), in: elsewhere)
+        try check(
+            edited.id == packID && contents(edited.icons["PhotoCraft"]) == redPNG && edited.icons.keys.sorted() == ["PhotoCraft", "blender"]
+                && edited.beyondIcons.keys.sorted() == ["krita", roodiniKey] && edited.beyondFiles.keys.sorted() == [roodiniKey]
+                && edited.unlisted.keys.sorted() == ["blender"] && reimported.icons.keys.sorted() == ["PhotoCraft", "blender"]
+                && reimported.beyondIcons.keys.sorted() == ["krita", roodiniKey] && reimported.beyondFiles.keys.sorted() == [roodiniKey]
+                && reimported.unlisted.keys.sorted() == ["blender"],
+            "an edit of the pack keeps its art for the apps that are not added here, and the ZIP brings all of it back")
+        // A published pack: the helper names the apps beyond ArtCraft's that are not added, with the art that is on this Mac.
+        let listed = try PublishedPacks.packs(from: Data("""
+            [{"ID": "Craft-Icons-Checks/Beyond", "Name": "Beyond", "Author": "Checks", "Status": "Downloaded", "Icons": {}, "FileIcons": {},
+              "AppFileIcons": {}, "CanApps": false, "CanFiles": false, "HasPreview": false,
+              "BeyondIcons": {"krita": "\(red.path)", "gimp": ""}, "BeyondFileIcons": {"krita": "\(root.path)/missing.png", "gimp": "\(teal.path)"}}]
+            """.utf8)).first
+        let copied = listed.map(host.published.storedFiles) ?? [:]
+        try check(
+            listed?.beyondApps == ["gimp", "krita"] && listed?.beyondIcons.mapValues(\.path) == ["krita": red.path]
+                && listed?.beyondFiles.mapValues(\.path) == ["gimp": teal.path] && listed?.icons.isEmpty == true
+                && copied.mapValues(\.path) == ["krita": red.path, "*gimp": teal.path],
+            "a published pack names the apps beyond ArtCraft's that it has art for, and a personal copy takes the art that is here along: \(copied.keys.sorted())")
+        // The pack editor has rows for the added app and its files, and none for apps that are not added.
+        _ = await js(host, "send('select', {id: '\(packID)', group: 'apps'}); true")
+        _ = await jsUntil(host, "model.pack.id === '\(packID)' && !working")
+        _ = await js(host, "send('editor', {mode: 'edit', group: 'apps'}); true")
+        _ = await jsUntil(host, "el('editor').open")
+        let editorRows = await js(host, "Object.fromEntries([...el('assignments').children].map(r => [r.children[0].textContent, r.children[1].textContent]))") as? [String: String] ?? [:]
+        _ = await js(host, "el('editor').close(); true")
+        _ = await jsUntil(host, "!el('editor').open", 10)
+        let packPreview = await js(host, "model.preview.map((item) => item.name + ':' + Boolean(item.added))") as? [String] ?? []
+        try check(
+            editorRows["Blender"] == "beyond-blender.png" && editorRows["Blender files"] == "beyond-blender-files.png"
+                && editorRows["PhotoCraft"] == "PhotoCraft.png" && !editorRows.keys.contains { $0.lowercased().contains("krita") || $0.lowercased().contains("roodini") }
+                && packPreview == ["Blender:true", "PhotoCraft:false"],
+            "the pack editor has a row for an added app's icon and one for its files, and the pack's preview marks the added app: \(editorRows.filter { $0.value != "Unassigned" }) \(packPreview)")
+
+        // Apply offers the pack's art for other apps on this Mac first. Not now is remembered until BetterIcon quits.
+        func applyPack(_ wait: Int) async -> [(title: String, info: String, buttons: [String])] {
+            let before = ModalStub.alerts.count
+            _ = await settled(host)
+            _ = await js(host, "el('status').textContent = ''; send('review', {restore: false}); true")
+            _ = await waitUntil(30) { ModalStub.alerts.count >= before + wait }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            _ = await settled(host)
+            return Array(ModalStub.alerts.dropFirst(before))
+        }
+        ModalStub.answer = { title, _ in title == "Icons for more of your apps" ? "Not now" : nil }
+        let offered = await applyPack(2)
+        let offeredAgain = await applyPack(1)
+        let unchanged = await tiles()
+        try check(
+            offered.map { $0.title } == ["Icons for more of your apps", "Review Beyond pack (personal)"] && offered.first?.buttons == ["Add them", "Not now"]
+                && offered.first?.info == "Beyond pack (personal) also has icons for other apps on this Mac: Krita and \(roodiniName).\n\nAdd them to BetterIcon, so that they get their icons too? You can remove any of them again in Settings, under Beyond ArtCraft."
+                && offeredAgain.map { $0.title } == ["Review Beyond pack (personal)"] && unchanged == withBlender && choices()?.customApps == ["Blender"]
+                && clean(krita) && clean(photo),
+            "Apply offers to add the other apps on this Mac that the pack has art for, and Not now is remembered: \(offered.map { $0.title }) \(offeredAgain.map { $0.title }) \(offered.first?.info ?? "")")
+        let secondID = try host.library.importPack(folder(
+            root.appendingPathComponent("Second pack"), ["FilmCraft.png": tealPNG, "Beyond/Inkpad.png": redPNG, "Beyond/Krita.png": redPNG]))
+        let alone = try pack(secondID)
+        // A pack with art for apps that are not added and nothing else is still listed among the app icon packs.
+        let bare = try pack(host.library.importPack(folder(root.appendingPathComponent("Only beyond"), ["Beyond/Krita.png": redPNG])))
+        _ = await js(host, "send('select', {id: '\(secondID)', group: 'apps'}); true")
+        let aloneSelected = await jsUntil(host, "model.pack.id === '\(secondID)' && !working")
+        ModalStub.answer = { title, buttons in title == "Icons for more of your apps" ? "Add it" : buttons.first }
+        let accepted = await applyPack(2)
+        let appliedLine = await statusUntil(host, "2 icons applied.", 30)
+        let withInkpad = ["Blender:blender:true", "FilmCraft:FilmCraft:false", "Inkpad:inkpad:true"] + plain.dropFirst()
+        let inkpadAdded = await tilesBecome(withInkpad)
+        try check(
+            alone.icons.keys.sorted() == ["FilmCraft"] && alone.beyondApps == ["inkpad", "krita"] && aloneSelected
+                && bare.icons.isEmpty && bare.canApps && !bare.canFiles && bare.beyondIcons.keys.sorted() == ["krita"]
+                && accepted.map { $0.title } == ["Icons for more of your apps", "Review Second pack (personal)"] && accepted.first?.buttons == ["Add it", "Not now"]
+                && accepted.first?.info == "Second pack (personal) also has an icon for Inkpad, which is on this Mac.\n\nAdd Inkpad to BetterIcon, so that it gets its icon too? You can remove it again in Settings, under Beyond ArtCraft."
+                && appliedLine && inkpadAdded && !clean(inkpad) && clean(krita) && choices()?.customApps == ["Blender", "Inkpad"]
+                && storedPrefs(install)?.appliedPack == secondID,
+            "a yes adds the app, and the Apply that follows gives it the pack's icon; an app the user said Not now to is not offered again: \(accepted.map { $0.title }) \(accepted.first?.info ?? "")")
+        retire(hosts)
+
+        // The files an added app opens take the pack's art for them, in a folder kept up to date and chosen one by one, as
+        // the files of an ArtCraft app's other types do. A type a system runs never does. They get their own icons back
+        // when the app leaves BetterIcon.
+        let fileHome = root.appendingPathComponent("files")
+        let fileApps = fileHome.appendingPathComponent("Applications")
+        for folder in [fileApps, fileHome.appendingPathComponent("Shared")] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let opener = try app("Blender", in: fileApps)
+        let fileInstall = try Installation(resources: resources, fixture: fileHome)
+        try Choices.update(fileInstall.state) {
+            $0.beyondArtCraft = true
+            $0.customApps = ["Blender"]
+        }
+        Craft.useKnown(state: fileInstall.state, catalog: nil)
+        let table = OpenerTable()
+        table.open("blend", with: opener)
+        table.open("sh", with: opener)
+        FileOpeners.lookup = { table.opener($0) }
+        let filePublished = try PublishedPacks(resources: resources, state: fileInstall.state)
+        let fileLibrary = try PackLibrary(fileInstall.state.appendingPathComponent("Packs"))
+        fileLibrary.formats = filePublished.formats
+        let fileID = try fileLibrary.importPack(folder(root.appendingPathComponent("File pack"), ["Beyond/Blender.png": redPNG, "FileTypes/Blender-files.png": tealPNG]))
+        let filePack = try pack(fileID, in: fileLibrary)
+        let keptFolder = try folder(root.appendingPathComponent("files/Kept"), ["a.blend": Data("a".utf8), "b.sh": Data("b".utf8), "c.pcraft": Data("c".utf8)])
+        let picked = try folder(root.appendingPathComponent("files/Picked"), ["e.blend": Data("e".utf8)])
+        let a = keptFolder.appendingPathComponent("a.blend"), b = keptFolder.appendingPathComponent("b.sh"), e = picked.appendingPathComponent("e.blend")
+        let engine = FolderIcons(formats: filePublished.formats), fileStoreRoot = fileInstall.state.appendingPathComponent("Project File Icons")
+        let fileStore = AppIcons(fileStoreRoot)
+        let given = engine.apply(keptFolder, art: [:], unlisted: filePack.unlisted, openers: FileOpeners())
+        let plans = fileStore.filePlans(
+            [e, b], pack: filePack, artwork: [:], formats: filePublished.formats, restore: false, unlisted: engine.unlisted, openers: FileOpeners())
+        for plan in plans.plans { _ = try fileStore.perform(plan.review, apps: plan.apps, pack: plan.pack) }
+        try check(
+            filePack.unlisted.keys.sorted() == ["blender"] && filePack.canFiles && given.changed == 1 && markedUnlisted(a) && !marked(b)
+                && !marked(keptFolder.appendingPathComponent("c.pcraft")) && (try? customFlag(e)) == true && (try? customFlag(b)) != true
+                && plans.skipped.map { $0.name } == ["b.sh"] && record(fileStoreRoot, e.path)?["path"] as? String == e.path
+                && fileStore.documents(outside: Set(filePublished.formats.map(\.Key))).map(\.path) == [e.path],
+            "a file an added app opens takes the pack's art for that app's files, in a folder and chosen by itself; a type a system runs does not: \(given) \(plans.skipped)")
+        _ = try updatePreferences(fileInstall.state) {
+            $0.fileSelected = fileID
+            $0.fileFolders = [keptFolder.path: fileID]
+        }
+        let fileHost = try startHost(fileInstall)
+        hosts.append(fileHost)
+        _ = await settled(fileHost)
+        let atStart = await jsUntil(fileHost, "model.settings.beyond.on && model.apps.some((app) => app.craft === 'blender' && app.added) && !working", 30)
+        let late = keptFolder.appendingPathComponent("late.blend")
+        try Data("l".utf8).write(to: late)
+        try Data("s".utf8).write(to: keptFolder.appendingPathComponent("late.sh"))
+        let reached = await waitUntil(30) { markedUnlisted(late) }
+        try check(
+            atStart && reached && !marked(keptFolder.appendingPathComponent("late.sh")) && markedUnlisted(a),
+            "the setting and the added apps are read at the start, and a new file of the added app's in a folder kept up to date gets its icon")
+        ModalStub.answer = { title, _ in title.hasPrefix("Remove ") ? "Remove" : nil }
+        _ = await js(fileHost, "el('status').textContent = ''; send('removeApp', {key: 'blender'}); true")
+        let fileRemoved = await statusUntil(fileHost, "Removed Blender from BetterIcon. The app itself is still installed.", 30)
+        let released = await waitUntil(30) { !marked(a) && !marked(late) }
+        try check(
+            fileRemoved && released && (try? customFlag(e)) != true && !fileStore.hasRecord(e.path) && fm.fileExists(atPath: opener.path)
+                && Choices.load(fileInstall.state)?.customApps == nil && contents(e) == Data("e".utf8),
+            "when the app leaves BetterIcon, the files that took its art have their own icons back, in the folder kept up to date and those chosen one by one")
+    }
     /// The Launcher's eye: the hidden apps faintly at their places while it is open, Show in Launcher, and that a hidden app
-    /// does not open. It changes only what the Launcher shows.
+    /// opens like any other. It changes only what the Launcher shows.
     @MainActor static func launcherEyeChecks(resources: URL, root: URL) async throws {
         let icon = resources.appendingPathComponent("BetterIcon.icns")
         let user = root.appendingPathComponent("Applications")
@@ -3119,17 +3591,22 @@ import WebKit
             && launchList() == ["FilmCraft", "GridCraft"] && storedPrefs(install)?.hiddenApps == savedBefore.0 && storedPrefs(install)?.appOrder == savedBefore.1,
             "the open eye shows the hidden app faintly at its place, and changes nothing saved nor the menu's launch list: \(fainted), \(open), \(described)")
 
-        // A faint tile is selected by a click, for its menu. It does not open, by a click, by Return or by a message.
-        let statusBefore = await statusText(host)
+        // A faint tile opens like any other: by a click, which also selects it for its menu, by Return and by a message.
+        // Nothing is started here: the app that would open is noted, and the window stays.
+        var launched = [String]()
+        host.openApp = { app, _ in launched.append(app.deletingPathExtension().lastPathComponent) }
+        let faintTip = await js(host, "[...el('apps').children].find((tile) => tile.dataset.name === 'PhotoCraft').title") as? String ?? ""
         _ = await js(host, "[...el('apps').children].find((tile) => tile.dataset.name === 'PhotoCraft').click(); true")
         let chosen = await js(host, "selected.apps === model.apps.find((app) => app.key === 'PhotoCraft').id") as? Bool == true
+        let byClick = await waitUntil(10) { launched.count == 1 }
         _ = await js(host, "document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true})); true")
+        let byReturn = await waitUntil(10) { launched.count == 2 }
         let hiddenID = await idOf("PhotoCraft")
         _ = await js(host, "send('launch', {id: '\(hiddenID)'}); true")
-        try await Task.sleep(nanoseconds: 800_000_000)
-        let statusAfter = await statusText(host)
-        try check(chosen && host.window.isVisible && statusAfter == statusBefore,
-            "a hidden app does not open, by a click, by Return or when the page asks for it: \(chosen), \(host.window.isVisible), \(statusAfter)")
+        let byMessage = await waitUntil(10) { launched.count == 3 }
+        try check(chosen && byClick && byReturn && byMessage && launched == ["PhotoCraft", "PhotoCraft", "PhotoCraft"]
+            && faintTip.hasSuffix("Click to open. Hidden from the Launcher: right-click and choose Show in Launcher."),
+            "a hidden app opens like any other, by a click, by Return and when the page asks for it, and its tile says so: \(chosen), \(launched), \(faintTip)")
 
         let hiddenMenu = await menuOf("PhotoCraft")
         _ = await js(host, "el('menu').hidden = true; true")
@@ -3185,18 +3662,17 @@ import WebKit
         try check(reopened[1] == "false" && tucked,
             "the eye is closed each time the window opens: \(reopened)")
 
-        // Typed letters: the hidden app is found only while the eye is open, and Return still doesn't open it.
+        // Typed letters: the hidden app is found only while the eye is open, and Return opens it.
         _ = await js(host, "el('launcherEye').click(); document.dispatchEvent(new KeyboardEvent('keydown', {key: 'g', bubbles: true})); true")
         let found = await tilesBecome(["GridCraft"])
         _ = await js(host, "document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true})); true")
-        try await Task.sleep(nanoseconds: 600_000_000)
-        let stays = host.window.isVisible
+        let opensFound = await waitUntil(10) { launched.last == "GridCraft" }
         _ = await js(host, "document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); el('launcherEye').click(); document.dispatchEvent(new KeyboardEvent('keydown', {key: 'g', bubbles: true})); true")
         let missing = await tilesBecome([])
         let nothing = await js(host, "el('empty').textContent") as? String ?? ""
         _ = await js(host, "document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); true")
-        try check(found && stays && missing && nothing == "No apps match ‘g’. Backspace edits the filter. Escape clears it.",
-            "typed letters find a hidden app only while the eye is open, and Return does not open it: \(nothing)")
+        try check(found && opensFound && missing && nothing == "No apps match ‘g’. Backspace edits the filter. Escape clears it.",
+            "typed letters find a hidden app only while the eye is open, and Return opens it: \(nothing), \(launched)")
 
         // Every app hidden.
         _ = await js(host, "send('hideApp', {key: 'PhotoCraft'}); send('hideApp', {key: 'FilmCraft'}); true")
@@ -9317,6 +9793,7 @@ import WebKit
         try await part("settings page") { try await settingsChecks(resources: resources, root: out.appendingPathComponent("settings")) }
         try await part("launcher choices") { try await launcherChoiceChecks(resources: resources, root: out.appendingPathComponent("choices")) }
         try await part("launcher eye") { try await launcherEyeChecks(resources: resources, root: out.appendingPathComponent("eye")) }
+        try await part("beyond ArtCraft") { try await beyondChecks(resources: resources, root: out.appendingPathComponent("beyond")) }
         try await part("app updates") { try await appUpdateChecks(resources: resources, root: out.appendingPathComponent("updates")) }
         try await part("update in place") { try await updateInPlaceChecks(resources: resources, root: out.appendingPathComponent("in-place")) }
         try await part("update feed") { try await updateFeedChecks(resources: resources, root: out.appendingPathComponent("feed")) }

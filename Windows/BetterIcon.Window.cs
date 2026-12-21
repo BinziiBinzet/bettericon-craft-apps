@@ -172,6 +172,7 @@ namespace BetterIcon.Tray
                 }
                 catch (Exception error) { Report(error); }
             };
+            BuildBeyondSettings(packs);
 
             TableLayoutPanel shared = AppSettingsSection("SharedShortcutsSettingsSection", SettingsTexts.Shared);
             autoSharedSwitch.Name = "AutomaticSharedSwitch";
@@ -364,6 +365,7 @@ namespace BetterIcon.Tray
 
                 OfferSetting("WebPSupportSetting", webpOffered); webpSetting.Enabled = idle && !webpInstalling;
                 OfferSetting("SetupDownloadsSetting", setupOffered); setupDownloadsSetting.Enabled = !setupDownloading;
+                UpdateBeyondSettings(idle);
 
                 foreach (IGrouping<TableLayoutPanel, SettingRow> section in appSettingsRows.Values.GroupBy(row => row.Section)) section.Key.Visible = section.Any(row => row.Offered);
             }

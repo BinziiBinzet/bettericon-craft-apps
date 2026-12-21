@@ -149,6 +149,8 @@ struct PublishedPacks {
         environment["BETTERICON_WEBP_READABLE"] = readsWebP ? "1" : "0"
         // The helper also gives icons to the further apps ArtCraft Launcher's catalog names.
         environment["BETTERICON_APPS"] = Craft.furtherNames.joined(separator: "\n")
+        // And to the apps the user added beyond ArtCraft's, each under the key of its name.
+        environment["BETTERICON_CUSTOM_APPS"] = Craft.custom.map(\.name).joined(separator: "\n")
         process.environment = environment
         process.standardOutput = output
         process.standardError = errors
@@ -171,6 +173,8 @@ struct PublishedPacks {
         let Fallbacks: [String: [String]]?
         /// The apps whose AppFileIcons art also draws file types outside the list (round S2 of the helper).
         let UnlistedFileIconApps: [String]?
+        /// Art for apps beyond ArtCraft's that are not added: key to file, "" while the pack is not on this computer.
+        let BeyondIcons, BeyondFileIcons: [String: String]?
     }
     /// The helper's pack list, after an action such as acquire. A download fetches an icon's WebP twin and leaves out its
     /// PNG; with readsWebP false it fetches the PNG twins instead.
@@ -216,13 +220,22 @@ struct PublishedPacks {
             // The helper may list an app while the pack is not on the computer. Only art that is here counts.
             let opted = Set(item.UnlistedFileIconApps ?? [])
             let lostAppFiles = Set(item.AppFileIcons.keys).subtracting(appFiles.keys)
-            return Pack(id: item.ID, name: item.Name, author: item.Author, icons: icons, documents: documents,
+            var pack = Pack(id: item.ID, name: item.Name, author: item.Author, icons: icons, documents: documents,
                  appFiles: appFiles, status: item.Status, canApps: item.CanApps, canFiles: item.CanFiles,
                  hasPreview: item.HasPreview, hasFilePreview: item.HasFilePreview ?? false,
                  previousIDs: item.PreviousIDs ?? [], unlisted: appFiles.filter { opted.contains($0.key) }, leftOut: leftOut,
                  lost: Pack.Lost(
                     icons: Set(item.Icons.keys).subtracting(icons.keys), documents: Set(item.FileIcons.keys).subtracting(documents.keys),
                     appFiles: lostAppFiles, unlisted: lostAppFiles.intersection(opted)))
+            // Art for apps that are not added draws nothing. The pack names the apps, and keeps the art that is here for
+            // a personal copy.
+            func here(_ files: [String: String]?) -> [String: URL] {
+                (files ?? [:]).filter { !$0.value.isEmpty }.mapValues { URL(fileURLWithPath: $0) }.filter { Artwork.usable($0.value) }
+            }
+            pack.beyondIcons = here(item.BeyondIcons)
+            pack.beyondFiles = here(item.BeyondFileIcons)
+            pack.beyondApps = Set((item.BeyondIcons ?? [:]).keys).union((item.BeyondFileIcons ?? [:]).keys)
+            return pack
         }
     }
     /// Has the helper remove the earlier downloads of a pack, which the download now in use supersedes. An update is a new
@@ -319,10 +332,13 @@ struct PublishedPacks {
         return dest
     }
     /// Everything a pack stores, for an edit or a personal copy: its app icons, the art for each listed format, and each
-    /// app's art for the file types outside the list, under "*" and the app's name.
+    /// app's art for the file types outside the list, under "*" and the app's name. Its art for apps beyond ArtCraft's
+    /// that are not added here goes along the same way, under each app's key.
     func storedFiles(_ pack: Pack) -> [String: URL] {
         var stored = pack.icons.merging(fileArt(pack)) { _, doc in doc }
         for (app, art) in pack.unlisted { stored[sharedFileArt + app] = art }
+        for (app, art) in pack.beyondIcons { stored[app] = art }
+        for (app, art) in pack.beyondFiles { stored[sharedFileArt + app] = art }
         return stored
     }
     /// The file type pack's count for Manage Icons when the pack also draws file types outside the list, such as

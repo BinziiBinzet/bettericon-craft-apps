@@ -1,6 +1,6 @@
 # BetterIcon Help
 
-Use **Launcher** to open your installed ArtCraft apps. Use **Manage Icons** to give apps and files a matching look, mix two different packs, or make a pack of your own. You can use Launcher without changing a single icon.
+Use **Launcher** to open your installed ArtCraft apps. Use **Manage Icons** to give apps and files a matching look, mix two different packs, or make a pack of your own. You can use Launcher without changing a single icon. BetterIcon looks after ArtCraft apps only, unless you [add other apps](#add-other-apps) yourself.
 
 *Click a screenshot to enlarge it. The examples come from Windows, macOS and Linux. Version numbers and available packs may differ on your computer.*
 
@@ -13,6 +13,7 @@ Use **Launcher** to open your installed ArtCraft apps. Use **Manage Icons** to g
 | [Change app icons](#change-app-icons) | [Update BetterIcon](#update-bettericon) |
 | [Change one icon](#change-one-icon) | [Troubleshoot a problem](#troubleshooting) |
 | [Change file icons](#change-file-icons) | [Quit or uninstall](#quit-or-uninstall) |
+| [Add other apps](#add-other-apps) | |
 | [Restore original icons](#restore-original-icons) | [Use the command line](#command-line) |
 
 ## Quick start
@@ -85,14 +86,14 @@ To return to the usual order, click **Settings → Launcher → App order → Re
 Right-click a tile and choose **Hide from Launcher** to take it out of the grid and, on Windows and Mac, the launch menu. The app stays installed and its shortcuts and icons stay in place.
 
 1. In **Launcher**, clear any search and click the **eye** beside the gear. Hidden apps appear faintly in their usual positions.
-2. Right-click the faint tile and choose **Show in Launcher**. You can now open the app again.
+2. Right-click the faint tile and choose **Show in Launcher**. The app is back in the grid.
 3. Click the eye again to hide the remaining faint tiles. The eye closes each time you reopen Launcher.
 
 [![Windows Launcher with the eye open, several faint icons and Show in Launcher highlighted in the right-click menu.](screenshots/help/show-in-launcher-windows.png)](screenshots/help/show-in-launcher-windows.png)
 
 *Here the faint notebook is NoteCraft. The last menu item brings back just that app.*
 
-Clicking a faint tile won't launch it. The eye is gray when there are no hidden apps to show.
+A faint tile still opens its app when you click it. The eye is gray when there are no hidden apps to show.
 
 ### Use developer builds
 
@@ -140,7 +141,9 @@ To change **only PhotoCraft** and leave your other apps alone, make a pack with 
 
 *Scroll inside the list to find PhotoCraft. After you choose an image, its filename replaces **Unassigned** on that row.*
 
-To replace one design **within a set**, first select the app pack you want to start from in **Manage Icons**. Right-click the app in the preview or Launcher and choose **Choose icon…**. Pick an image. Windows and Mac save the choice immediately. On Linux, finish with **Save pack**. A built-in pack becomes a personal copy. An existing personal pack is edited in place. **Apply icons…** reviews the whole resulting pack.
+**The quick way is the Launcher.** Right-click an app's tile, choose **Choose icon…** and pick an image. The app gets the icon straight away, with no review. BetterIcon keeps it in the pack that is applied: a built-in pack becomes a personal copy, a personal pack is edited in place, and with the original icons applied BetterIcon starts a pack of your own. The Launcher shows that pack from then on. On Windows, expect the administrator request if one of the app's shortcuts is shared.
+
+To replace one design **within a set** without applying it yet, select the app pack you want to start from in **Manage Icons**, right-click the app in the preview and choose **Choose icon…**. Pick an image. Windows and Mac save the choice immediately. On Linux, finish with **Save pack**. A built-in pack becomes a personal copy. An existing personal pack is edited in place. **Apply icons…** reviews the whole resulting pack.
 
 ## Change file icons
 
@@ -169,11 +172,38 @@ Finder stores the icon on each file. After clicking **Apply file icons…**, sel
 
 BetterIcon leaves files with their own custom icons alone. A Finder icon replaces the thumbnail and changes file metadata, so a sync service may notice the change. The file contents stay the same. If you edit or update a pack used by a watched folder, that folder's icons can update automatically.
 
+## Add other apps
+
+BetterIcon changes only ArtCraft apps until you turn on **Settings → Icons beyond ArtCraft**. A **Beyond ArtCraft** section then appears in Settings, and BetterIcon also looks after the apps you add there. It never touches an app you haven't added.
+
+1. Click the **gear**, then turn on **Icons beyond ArtCraft** under **Apps and icon packs**.
+2. Under **Beyond ArtCraft**, click **Add app…** and choose the app.
+3. The app gets a tile in **Launcher**. Right-click it and choose **Choose icon…** to give it an icon straight away, or apply a pack that has one for it.
+
+| | Where **Add app…** looks |
+| --- | --- |
+| **Windows** | Shortcuts on your Desktop and in the Start menu, with a search box. **Browse…** takes a shortcut file from one of those places. |
+| **Mac** | A file panel. Choose an app in an Applications folder, on your Desktop or in an apps folder you added in Settings. |
+| **Linux** | The apps your applications menu shows, with a search box. For an app elsewhere, add its folder with **Another applications folder** first. |
+
+An added app goes by its whole name. For example, a shortcut called **PhotoCraft with Roodini** counts as PhotoCraft until you add it, and is an app of its own afterwards. Capital letters, spaces and punctuation don't matter, so **Blender** and **blender** are the same app. You can add up to 64 apps, and you can [hide](#bring-back-a-hidden-app) their tiles like any other.
+
+| To | Do this |
+| --- | --- |
+| Give the app's files an icon | In a pack of your own, choose artwork on the **<App> files** row, select the pack under **File type icon pack** and click **Apply file icons…**. The icon covers the file types that app opens. File types your system runs, such as scripts and installers, are never changed. |
+| Put its own icon back | Right-click its tile and choose **Restore original icon**. |
+| Remove the app from BetterIcon | Right-click its tile and choose **Remove from BetterIcon…**, or click **Remove…** in Settings. The app and the files it opens get their own icons back. **The app itself stays installed.** |
+| Stop altogether | Turn **Icons beyond ArtCraft** off. Every added app gets its own icons back, and BetterIcon remembers your list for next time. |
+
+**Packs can carry icons for other apps.** A pack that does says so beside its icon count, such as **12 icons + 3 beyond ArtCraft**. When you apply one and it has an icon for an app on this computer that you haven't added, BetterIcon offers to add the app first. **Not now** changes nothing. See [Import artwork](#import-artwork) for how such a pack is laid out.
+
+On Windows, an app's file types are the ones its own program opens, so an app whose shortcut starts another program with a script, such as Python, has none. On Linux they are the types the app is the default for. On Mac, BetterIcon sets the icon on the files and folders you choose, as for ArtCraft files.
+
 ## Restore original icons
 
 | What to undo | What to click |
 | --- | --- |
-| One app | Right-click the app in **Launcher** or the app preview and choose **Restore ArtCraft default**. |
+| One app | Right-click the app in **Launcher** or the app preview and choose **Restore ArtCraft default**. For an app you added, the item is **Restore original icon**. |
 | App icons | In **Manage Icons**, click **Restore app defaults…**. With **ArtCraft default** selected, click **Restore ArtCraft defaults…**. |
 | File icons | Click **Restore file icons…**. With **Original file icons** selected, click **Restore original file icons…**. On Mac, choose the files or folders to restore. |
 
@@ -205,6 +235,19 @@ My pack/
 ```
 
 `pcraft.png` gives PhotoCraft projects their own design. `PhotoCraft-files.png` supplies a fallback for other PhotoCraft formats, including eligible unlisted types that open in PhotoCraft by default. To assign an image with any filename, use **New pack…** instead.
+
+Artwork for [other apps](#add-other-apps) goes in a subfolder called `Beyond`, each image named for its app. Art for the files such an app opens goes in `FileTypes`, named for the app with `-files` after it.
+
+```text
+My pack/
+  PhotoCraft.png
+  Beyond/
+    Blender.png
+  FileTypes/
+    Blender-files.png
+```
+
+The pack's own folder is for ArtCraft apps only, so an image for another app is read only from `Beyond`. BetterIcon keeps this artwork with the pack even when the app isn't added on your computer, and exports it again. Versions before this one ignore both.
 
 PNG, still WebP, self-contained SVG and ICO work across platforms. For a pack you can share, keep images within 4,096 pixels per side and 16 MB each, and the unpacked folder under 128 MB. BetterIcon stores imported WebP artwork as PNG. See the [Community Guide (PDF)](community/making-icons-for-artcraft.pdf) for artwork and packaging examples.
 
@@ -262,7 +305,8 @@ Click the **gear** at the lower right of either tab. **Back** or **Esc** returns
 | --- | --- |
 | **General** | **Open at login** starts BetterIcon in the background on Windows and macOS 13 or later. **Launcher shortcut → Change…** sets the shortcut. **Check for BetterIcon updates** controls checks for the app itself, and **Check now** looks at once. |
 | **Launcher** | **App order → Reset** restores the usual order. **Show developer builds in the Launcher** includes nightly builds. **Show dev tag on developer builds** controls the badge independently. |
-| **Apps and icon packs** | **Installed apps → Refresh** scans for apps. **Available icon packs → Refresh** checks the catalog. **Built-in packs → Restore** brings back removed published packs. |
+| **Apps and icon packs** | **Installed apps → Refresh** scans for apps. **Available icon packs → Refresh** checks the catalog. **Built-in packs → Restore** brings back removed published packs. **Icons beyond ArtCraft** lets you [add other apps](#add-other-apps). |
+| **Beyond ArtCraft**, while that switch is on | **Add app…** adds an app. **Remove…** makes BetterIcon leave an app alone again, and uninstalls nothing. |
 | **Apps and icon packs** on Mac and Linux | Click **Add…** beside **Another apps folder** on Mac or **Another applications folder** on Linux. Choose the folder containing the apps on Mac or their `.desktop` entries on Linux. |
 | **Shared shortcuts** on Windows | **Apply…** handles pending shared shortcuts. **Apply icons to shared shortcuts automatically** is available where Windows grants access without a prompt. |
 | **Downloads** on Windows | **WebP support → Install…** adds image support if needed. **Chosen in Setup → Download** resumes optional downloads after a failure or after you click **Stop**. |

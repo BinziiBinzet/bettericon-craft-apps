@@ -69,7 +69,7 @@ namespace BetterIcon.Tray
                 string key = FileIconClassesKey(directory, live);
                 using (RegistryKey overlay = live ? Registry.CurrentUser.OpenSubKey(key, true) : Registry.CurrentUser.CreateSubKey(key))
                 using (RegistryKey choices = live ? Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts") : null) {
-                    ProjectIconStore store = new ProjectIconStore(directory, live ? Registry.ClassesRoot : overlay, overlay, choices, live);
+                    ProjectIconStore store = new ProjectIconStore(directory, live ? Registry.ClassesRoot : overlay, overlay, choices, live, AddedPrograms());
                     List<ProjectIconChange> plan = await Task.Run(() => store.Review(formats, applications, unlisted, restoring));
                     int count = plan.Count(row => row.CanChange);
                     if (plan.Count == 0) {
@@ -113,11 +113,12 @@ namespace BetterIcon.Tray
                 if (!Directory.Exists(directory) || !Directory.EnumerateFiles(directory, "*.json").Any()) return new List<Notice>();
                 bool live = fixtureLog == null;
                 string key = FileIconClassesKey(directory, live);
+                Dictionary<string, string> added = AddedPrograms();
                 List<ProjectReconcileRow> rows = await Task.Run(() => {
                     using (RegistryKey overlay = live ? Registry.CurrentUser.OpenSubKey(key, true) : Registry.CurrentUser.CreateSubKey(key))
                     using (RegistryKey choices = live ? Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts") : null) {
                         if (overlay == null) return new List<ProjectReconcileRow>();
-                        return new ProjectIconStore(directory, live ? Registry.ClassesRoot : overlay, overlay, choices, live).Reconcile();
+                        return new ProjectIconStore(directory, live ? Registry.ClassesRoot : overlay, overlay, choices, live, added).Reconcile();
                     }
                 });
                 if (IsDisposed || Disposing) return new List<Notice>();

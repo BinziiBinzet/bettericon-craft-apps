@@ -1389,6 +1389,63 @@ func TestSeedCatalog(t *testing.T) {
 // Only FileTypes art published as <App><sep>files.<ext>, as craftApp.files reads it, may draw file types outside
 // ProjectFileTypes.json. A pack answers the same before and after it is downloaded, and an older download answers for the
 // files AppFileIcons lists.
+// Art for apps beyond ArtCraft's: in a pack's Beyond folder, and for their files in FileTypes under <app>-files. What a
+// published path is never depends on the apps the user added; whose art it is does.
+func TestBeyondApps(t *testing.T) {
+	defer useCustom("")
+	keys := map[string]string{"PhotoCraft with Roodini": "photocraftwithroodini", "7-Zip File Manager": "app7zipfilemanager", "Notepad++": "notepad",
+		"BLENDER": "blender", "": "", " Blender": "", "Tab\tbed": "", "\u5fae\u4fe1": "", strings.Repeat("a", 41): "", strings.Repeat("A", 40): strings.Repeat("a", 40)}
+	for name, want := range keys {
+		if got := customKey(name); got != want {
+			t.Errorf("customKey(%q) = %q, want %q", name, got, want)
+		}
+	}
+	l := &library{}
+	paths := map[string]string{
+		"Craft-Icons-Test/Pack/Beyond/Blender.png":                     "Craft-Icons-Test/Pack/Beyond/blender.png blender false true",
+		"Craft-Icons-Test/Pack/Beyond/7-Zip File Manager.svg":          "Craft-Icons-Test/Pack/Beyond/app7zipfilemanager.svg app7zipfilemanager false true",
+		"Craft-Icons-Test/Beyond/Gimp.png":                             "Craft-Icons-Test/Beyond/gimp.png gimp false true",
+		"Craft-Icons-Test/Pack/Beyond/!!!.png":                         "",
+		"Craft-Icons-Test/Pack/Deep/Beyond/Blender.png":                "",
+		"Craft-Icons-Test/Pack/FileTypes/Gimp-files.png":               "Craft-Icons-Test/Pack/FileTypes/gimp-files.png gimp true true",
+		"Craft-Icons-Test/Pack/FileTypes/7-Zip File Manager_files.ico": "Craft-Icons-Test/Pack/FileTypes/app7zipfilemanager-files.ico app7zipfilemanager true true",
+		"Craft-Icons-Test/Pack/FileTypes/Gimp.png":                     "",
+		"Craft-Icons-Test/Pack/Blender.png":                            "",
+		"Craft-Icons-Test/Pack/PhotoCraft with Roodini.png":            "Craft-Icons-Test/Pack/PhotoCraft.png PhotoCraft false false",
+		"Craft-Icons-Test/Pack/FileTypes/PhotoCraft-files.png":         "Craft-Icons-Test/Pack/FileTypes/PhotoCraft-files.png PhotoCraft true false",
+	}
+	// The same answers with no app added and with some: a refreshed list stays readable when apps come and go.
+	for _, added := range []string{"", "Blender\nGimp\nPhotoCraft with Roodini\nPhotoCraft\n\n" + strings.Repeat("x", 41)} {
+		useCustom(added)
+		for source, want := range paths {
+			_, a, ok := l.identify(source)
+			got := ""
+			if ok {
+				got = fmt.Sprintf("%s %s %t %t", a.File, a.Key, a.AppFiles, a.Beyond)
+			}
+			if got != want {
+				t.Errorf("identify(%q) with %q added = %q, want %q", source, added, got, want)
+			}
+		}
+	}
+	if len(customApps) != 3 || customApps["blender"] != "Blender" || customApps["photocraftwithroodini"] != "PhotoCraft with Roodini" {
+		t.Fatalf("added apps: %v", customApps)
+	}
+	// Only an added app's art for its files counts as art for the file types it opens.
+	var assets []asset
+	for _, source := range []string{"Craft-Icons-Test/Pack/FileTypes/Gimp-files.png", "Craft-Icons-Test/Pack/FileTypes/Krita-files.png", "Craft-Icons-Test/Pack/FileTypes/PhotoCraft-files.png", "Craft-Icons-Test/Pack/Beyond/Blender.png"} {
+		_, a, _ := l.identify(source)
+		assets = append(assets, a)
+	}
+	if got := unlistedFileIconApps(assets, false); !slices.Equal(got, []string{"PhotoCraft", "gimp"}) {
+		t.Fatalf("apps with art for their other files: %v", got)
+	}
+	useCustom("")
+	if got := unlistedFileIconApps(assets, false); !slices.Equal(got, []string{"PhotoCraft"}) {
+		t.Fatalf("with no app added: %v", got)
+	}
+}
+
 func TestUnlistedFileIconApps(t *testing.T) {
 	res, state := t.TempDir(), t.TempDir()
 	write := func(file, data string) {

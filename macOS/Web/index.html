@@ -196,6 +196,18 @@
                 <div><span class="option-name" id="builtInName">Built-in packs</span><span class="option-hint" id="builtInHint">Bring back the published packs you took off the lists.</span></div>
                 <button type="button" id="restoreBuiltIn" aria-label="Restore built-in packs" aria-describedby="builtInHint" title="Bring back the published packs you removed.">Restore</button>
               </div>
+              <div class="option" id="beyondRow" title="Let BetterIcon also change the icons of other apps that you add." hidden>
+                <label for="beyond"><span class="option-name">Icons beyond ArtCraft</span><span class="option-hint" id="beyondHint"></span></label>
+                <input id="beyond" type="checkbox" role="switch" aria-describedby="beyondHint" />
+              </div>
+            </section>
+            <section id="beyondSettings" aria-labelledby="beyondTitle" hidden>
+              <h2 id="beyondTitle">Beyond ArtCraft</h2>
+              <div class="option" id="addedAppsRow">
+                <div><span class="option-name" id="addedAppsName">Your apps</span><span class="option-hint" id="addedAppsHint"></span></div>
+                <button type="button" id="addApp" aria-describedby="addedAppsHint" title="Choose an app for BetterIcon to give an icon to.">Add app…</button>
+              </div>
+              <div id="addedApps"></div>
             </section>
           </div>
         </div>

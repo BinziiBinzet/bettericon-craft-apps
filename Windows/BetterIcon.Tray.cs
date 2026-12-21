@@ -125,6 +125,11 @@ namespace BetterIcon.Tray
         public bool HasDownload { get { return NeedsDownload || UpdateAvailable; } }
         public string LibraryId { get; set; }
         public ThemeIcon[] Icons { get; set; }
+        // Art for apps that are no app of BetterIcon's on this PC, by the key of each app's name: apps beyond ArtCraft's
+        // that the user has not added. It is kept with the pack, and is the app's art once the app is added.
+        public Dictionary<string, string> BeyondIcons { get; set; }
+        // The same for such apps' art for their files.
+        public Dictionary<string, string> BeyondFileIcons { get; set; }
         // FileIcons draws one file format. AppFileIcons draws every file type an app opens.
         public Dictionary<string, string> FileIcons { get; set; }
         public Dictionary<string, string> AppFileIcons { get; set; }
@@ -236,6 +241,8 @@ namespace BetterIcon.Tray
         // The further apps of ArtCraft Launcher's catalog (ArtCraftApps.Further), set for every request. The worker gives
         // icons to them too.
         public string[] Apps { get; set; }
+        // The apps the user added beyond ArtCraft's (ArtCraftApps.Custom), set for every request in the same way.
+        public string[] CustomApps { get; set; }
         // The further file types of the published list (ProjectFormat.Further), set for every request in the same way.
         public string[] FileTypes { get; set; }
         public string ExpectedStateHash { get; set; }
@@ -371,6 +378,11 @@ namespace BetterIcon.Tray
         // version again, and neither is an earlier one.
         public bool CheckForUpdates { get; set; }
         public string SkippedUpdate { get; set; }
+        // Icons beyond ArtCraft's apps: off unless the user turns it on in Settings, and then for the apps they added
+        // there, by the names their shortcuts have. With it off BetterIcon changes nothing of another program's, and the
+        // names stay for when it is turned on again.
+        public bool BeyondArtCraft { get; set; }
+        public string[] CustomApps { get; set; }
         string appearanceMode = "System", appIconStyle = "sage", appIconVariant = "Auto";
         public string AppearanceMode { get { return appearanceMode; } set { appearanceMode = value == "Dark" || value == "Light" ? value : "System"; } }
         public string AppIconStyle { get { return appIconStyle; } set { appIconStyle = AppBranding.Styles.Contains(value) ? value : "sage"; } }
@@ -379,7 +391,7 @@ namespace BetterIcon.Tray
         public Preferences()
         {
             Hotkey = new HotkeySettings(); DefaultShortcuts = new string[0]; ShowAppNames = true; ShowDevTag = true; ShowDeveloperBuilds = true; CheckForUpdates = true;
-            HiddenApps = new string[0]; AppOrder = new string[0];
+            HiddenApps = new string[0]; AppOrder = new string[0]; CustomApps = new string[0];
         }
     }
 
@@ -408,7 +420,7 @@ namespace BetterIcon.Tray
                 string input = Path.Combine(folder, "request.json"), output = Path.Combine(folder, "response.json");
                 try {
                     JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 16777216 };
-                    request.Apps = ArtCraftApps.Further; request.FileTypes = ProjectFormat.Further;
+                    request.Apps = ArtCraftApps.Further; request.CustomApps = ArtCraftApps.Custom; request.FileTypes = ProjectFormat.Further;
                     File.WriteAllText(input, json.Serialize(request), new UTF8Encoding(false));
                     ProcessStartInfo start = new ProcessStartInfo {
                         FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe"),
@@ -846,7 +858,7 @@ namespace BetterIcon.Tray
             if (!painting) { Invalidate(e.Bounds); return; }
             LauncherTile tile = e.Item as LauncherTile;
             bool hidden = tile != null && tile.Hidden;
-            bool down = !hidden && !InputBlocked && (pressed == e.Item || dragged == e.Item);
+            bool down = !InputBlocked && (pressed == e.Item || dragged == e.Item);
             bool active = !down && !InputBlocked && (hovered == null ? e.Item.Selected : hovered == e.Item);
             // Return opens the selected app also while the pointer lights up another one: a frame tells it from the rest.
             bool framed = hidden ? active : !down && !active && !InputBlocked && e.Item.Selected && ContainsFocus;
@@ -967,6 +979,7 @@ namespace BetterIcon.Tray
             library = new PackLibrary(Path.Combine(state, "packs"));
             if (fixture != null) fixtureLog = Path.Combine(state, "tray-events.jsonl");
             preferences = ReadPreferences() ?? preferences;
+            UseAddedApps();
             // What would act by itself stays off with new settings in the place of the user's own (see also InitializeLoginItem).
             if (settingsTrouble != null) { preferences.AutoReapplyShared = false; preferences.CheckForUpdates = false; }
             if (preferences.Hotkey == null) preferences.Hotkey = new HotkeySettings();
@@ -1133,10 +1146,14 @@ namespace BetterIcon.Tray
             BuildLoadingIndicator();
             iconMenu.ShowItemToolTips = true; iconMenu.Items.Add(chooseAppIcon); iconMenu.Items.Add(restoreIconDefault);
             iconMenu.Items.Add(hideAppLine); iconMenu.Items.Add(hideApp);
+            // An app the user added, beyond ArtCraft's, can leave BetterIcon again. Nothing is uninstalled.
+            iconMenu.Items.Add(removeFromBetterIconLine); iconMenu.Items.Add(removeFromBetterIcon);
+            removeFromBetterIcon.ToolTipText = BeyondTexts.RemoveItemTip;
+            removeFromBetterIcon.Click += async delegate { AppEntry target = iconMenuTarget; if (!busy && target != null) await RemoveAddedApp(target.Application, true); };
             hideApp.ToolTipText = LauncherTexts.HideTip;
             hideApp.Click += delegate { HideOrShowTarget(); };
             apps.Reordered += ReorderApps;
-            chooseAppIcon.Click += async delegate { AppEntry target = iconMenuTarget; if (!busy && target != null) await ChooseAppIcon(target); };
+            chooseAppIcon.Click += async delegate { AppEntry target = iconMenuTarget; if (!busy && target != null) await ChooseAppIcon(target, iconMenuOnLauncher); };
             restoreIconDefault.Click += async delegate {
                 AppEntry target = iconMenuTarget;
                 if (!busy && target != null) await RestoreIcons(target.Application);
@@ -1527,7 +1544,13 @@ namespace BetterIcon.Tray
         {
             PublishedLists published = PublishedLists.Read(PublishedLists.Folder(stateDirectory));
             bool apps = ArtCraftApps.Use(ArtCraftApps.CatalogNames(ArtCraftCatalogPath()).Concat(published.Names));
-            return ProjectFormat.Use(published.Formats) || apps;
+            bool added = UseAddedApps();
+            return ProjectFormat.Use(published.Formats) || apps || added;
+        }
+        // The apps the user added beyond ArtCraft's, which count only while that setting is on. True when they changed.
+        bool UseAddedApps()
+        {
+            return ArtCraftApps.UseCustom(preferences.BeyondArtCraft ? preferences.CustomApps ?? new string[0] : null);
         }
         async Task<bool> ReadCatalog(bool online)
         {
@@ -1803,7 +1826,11 @@ namespace BetterIcon.Tray
         string AppliedArtwork(ThemeEntry applied, AppEntry entry)
         {
             string path;
-            if (preferences.AppliedArtwork != null && preferences.AppliedArtwork.TryGetValue(entry.Application, out path) && Usable(path)) return path;
+            if (preferences.AppliedArtwork != null && preferences.AppliedArtwork.TryGetValue(entry.Application, out path)) {
+                // An empty record: an icon chosen on another tile made this the applied pack, and this app was not applied.
+                if (path == "") return null;
+                if (Usable(path)) return path;
+            }
             ThemeIcon artwork = applied == null ? null : applied.Icons.FirstOrDefault(icon => icon.Application == entry.Application);
             return artwork == null || !Usable(PreviewPath(artwork)) ? null : PreviewPath(artwork);
         }
@@ -2091,9 +2118,10 @@ namespace BetterIcon.Tray
         }
         void LaunchSelected()
         {
-            // A hidden app is selected by a click, for its menu. It opens once it is back in the Launcher.
+            // A hidden app opens like any other while the eye shows it, as the user asked on December 20: hiding keeps an app
+            // out of the way, and its faint tile still opens it.
             LauncherTile tile = apps.SelectedItems.Count == 1 ? apps.SelectedItems[0] as LauncherTile : null;
-            if (tile != null && !tile.Hidden) Launch(tile.Entry);
+            if (tile != null) Launch(tile.Entry);
         }
         void ShowIconMenu(IconGridView grid, Point? point)
         {
@@ -2123,7 +2151,14 @@ namespace BetterIcon.Tray
             DescribeHiding(target, grid == apps);
             chooseAppIcon.Enabled = !developer && PackLibrary.Applications.Contains(target.Application);
             string name = AppNames.Display(target.Application);
-            chooseAppIcon.ToolTipText = developer ? "A developer build shows the icon of its app." : "Choose an SVG, PNG or ICO for " + name + ". Built-in packs are saved as a personal copy.";
+            iconMenuOnLauncher = grid == apps;
+            // An app the user added has no ArtCraft default: its own icon is the one it came with.
+            bool added = !developer && ArtCraftApps.IsCustom(target.Application);
+            restoreIconDefault.Text = added ? BeyondTexts.RestoreItem : "Restore ArtCraft default...";
+            removeFromBetterIcon.Visible = removeFromBetterIconLine.Visible = added && grid == apps;
+            removeFromBetterIcon.Enabled = added;
+            chooseAppIcon.ToolTipText = developer ? "A developer build shows the icon of its app."
+                : grid == apps ? String.Format(BeyondTexts.ChooseTip, name) : "Choose an SVG, PNG or ICO for " + name + ". Built-in packs are saved as a personal copy.";
             restoreIconDefault.Enabled = !developer && catalog.Apps.Any(app => app.Application == target.Application && app.CanRestoreDefault);
             restoreIconDefault.ToolTipText = restoreIconDefault.Enabled ? "Restore only " + name + ". Choose everywhere, current user or all users before reviewing the shortcuts." : "No BetterIcon backup or existing default to restore for this app.";
             Point anchor = point ?? new Point(item.Bounds.Left + item.Bounds.Width / 2, item.Bounds.Bottom);
@@ -2131,7 +2166,7 @@ namespace BetterIcon.Tray
         }
         void Launch(AppEntry entry)
         {
-            if (busy || IsHiddenApp(entry)) return;
+            if (busy) return;
             try {
                 if (entry.DeveloperBuild) {
                     if (!File.Exists(entry.Target)) throw new FileNotFoundException("This developer build is no longer installed. Refresh the installed apps in Settings.");
@@ -2217,6 +2252,9 @@ namespace BetterIcon.Tray
             if (busy || SelectedTheme == null) return;
             if (SelectedTheme.IsDefault) { await RestoreIcons(); return; }
             ThemeEntry selected = SelectedTheme;
+            // With icons beyond ArtCraft on, the pack's art for other apps on this PC is offered first. Once they are
+            // added, the lists are read again and the pack has their art.
+            if (await OfferBeyondApps(selected)) { await ApplyTheme(); return; }
             // Every image of the pack is lost: the line says which, and what to do.
             if (!selected.NeedsDownload && selected.IconCount == 0) { status.Text = LeftOutText(selected, false) ?? "This pack has no app icons."; return; }
             string theme = selected.Id, scope = ChooseShortcutScope(false);
@@ -2355,7 +2393,8 @@ namespace BetterIcon.Tray
                         if (!matches.Any(app => app.RestoreAvailable) && matches.Any(app => app.UsingDefaultIcon)) {
                             RememberRestoredShortcuts(matches.Where(app => app.UsingDefaultIcon).Select(app => new ResultItem { Shortcut = app.Shortcut, Status = "Restored" }).ToArray(), true);
                             RenderSelection();
-                            status.Text = name + " is using its ArtCraft default icon. Its Windows shortcut was already at the default.";
+                            // An app the user added has no ArtCraft default: its own icon is the one it came with.
+                            status.Text = name + (ArtCraftApps.IsCustom(application) ? " is using its own icon." : " is using its ArtCraft default icon.") + " Its Windows shortcut was already at the default.";
                             return;
                         }
                     }
@@ -2372,7 +2411,7 @@ namespace BetterIcon.Tray
                 ResultItem[] shared = readable.Where(r => scope == "AllUsers" || (scope == "Both" && r.Scope == "AllUsers")).ToArray();
                 string where = scope == "AllUsers" ? "shared locations (administrator access required)." : scope == "CurrentUser" ? "your locations."
                     : "your locations and the shared locations" + (shared.Length > 0 ? " (administrator access required for the shared ones)." : ".");
-                string note = "Restore " + (application == null ? "all original ArtCraft shortcuts" : "only " + name + " shortcuts") + " in " + where + (fixtureLog != null ? " Test shortcuts only." : "") + "\r\nLater user edits and app updates are preserved. Backups and icon files remain available for recovery." + UnreadRecords(unread.Select(r => r.Message));
+                string note = "Restore " + (application == null ? (ArtCraftApps.Custom.Length > 0 ? "all original shortcuts, ArtCraft's and those of the apps you added," : "all original ArtCraft shortcuts") : "only " + name + " shortcuts") + " in " + where + (fixtureLog != null ? " Test shortcuts only." : "") + "\r\nLater user edits and app updates are preserved. Backups and icon files remain available for recovery." + UnreadRecords(unread.Select(r => r.Message));
                 if (!Review("Review restoration", note, preview.Results.Select(r => new[] { r.Status, r.Shortcut, r.Message }), readable.Length > 0, "Restore original icons")) { status.Text = "Cancelled. No icons changed."; return; }
                 status.Text = "Restoring original icons...";
                 var results = new List<ResultItem>();

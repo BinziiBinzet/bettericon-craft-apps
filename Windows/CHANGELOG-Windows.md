@@ -1,5 +1,15 @@
 # Windows installer changelog
 
+## 1.39.0 - 2026-12-21
+
+- **Icons beyond ArtCraft.** BetterIcon can now give icons to other apps too. It is off until you turn on **Icons beyond ArtCraft** in Settings, and then it changes only the apps you add under **Beyond ArtCraft**: any shortcut on your Desktop or in the Start menu. An added app gets a tile in the Launcher, can be hidden there like any other, and has a row in the pack editor. The same goes for the Mac, with any app in an Applications folder, on the Desktop or in an apps folder you added, and for Linux, with any app your applications menu shows.
+- **An added app is an app of its own, by its whole name.** A shortcut such as PhotoCraft with Roodini used to count as PhotoCraft. Once added, it has its own icon. The same goes for the Mac and Linux.
+- **Remove from BetterIcon** on an added app's tile, and **Remove...** in Settings, make BetterIcon leave the app alone again: its shortcuts get the icon they came with. Nothing is uninstalled. Turning the setting off does the same for every added app, and remembers the apps. The same goes for the Mac and Linux.
+- **An icon chosen on a Launcher tile is on the app's shortcuts at once.** Right-click a tile, choose **Choose icon...**, and that app's shortcuts change right away, with no Apply. The icon is saved in the pack you applied: a personal copy of a built-in pack, the pack itself when it is one of yours, or a pack of your own when the original icons are applied. The Launcher shows that pack from then on, and only that app counts as applied: the others keep the icons they have. In the pack preview of Manage Icons, Choose icon still edits the pack you are looking at, and **Apply icons** puts it to use. The same goes for the Mac and Linux.
+- **An added app's files can have an icon too.** A pack's art for them, **<App> files** in the pack editor, draws every file type the app's own program opens; the review lists them first. Types that Windows runs, and ArtCraft's own formats, are never changed, and removing the app gives its file types their icons back. On the Mac the icon goes on the files and folders you choose, for the files that open with that app; on Linux on the file types the app is the default for.
+- **A hidden app opens from its faint tile.** With the eye open, a click or Enter on a hidden app opens it, as on any other tile. The same goes for the Mac and Linux.
+- **Packs can carry icons for other apps.** They are in the pack's **Beyond** folder, each named for its app, such as `Beyond/Blender.png`, and an app's art for its files is `FileTypes/Blender-files.png`; versions before this one leave both alone. A pack that has some says so beside its icon count. When you apply one and an app it has an icon for is on this PC, BetterIcon offers to add the app; nothing changes until you say yes. The same goes for the Mac and Linux.
+
 ## 1.38.0 - 2026-12-18
 
 - **Help is a click away.** The **?** beside the gear in the Launcher and in Manage Icons, and at the lower right of Settings, opens the BetterIcon guide in your browser. The same goes for the Mac and Linux.
