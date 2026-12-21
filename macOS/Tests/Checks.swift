@@ -3274,6 +3274,19 @@ import WebKit
             later && record(store, roodini.path)?["art"] as? String == roodiniArt && contents(applied()?.icons[roodiniKey]) == tealPNG
                 && previewed == ["FilmCraft:false", roodiniName + ":true"],
             "an icon chosen in a pack's preview is saved in that pack and changes no app until Apply; the preview marks the added app: \(previewed)")
+        // That edit was not applied. An icon chosen on another tile next joins the same pack, which keeps the edit, and
+        // only that app counts as applied: the edited app keeps the artwork it was given.
+        let recordedBefore = storedPrefs(install)?.appliedArt?[roodiniKey]
+        ModalStub.urls = [red]
+        _ = await js(host, "el('status').textContent = ''; send('chooseIcon', {craft: 'FilmCraft', now: true}); true")
+        let afterEdit = await statusUntil(host, "FilmCraft now has the icon you chose.", 30)
+        _ = await settled(host)
+        let recordedAfter = storedPrefs(install)?.appliedArt
+        try check(
+            afterEdit && recordedBefore != nil && recordedAfter?[roodiniKey] == recordedBefore && applied()?.id == own?.id
+                && contents(applied()?.icons[roodiniKey]) == tealPNG && record(store, roodini.path)?["art"] as? String == roodiniArt
+                && recordedAfter?["FilmCraft"] == applied()?.icons["FilmCraft"]?.path && contents(applied()?.icons["FilmCraft"]) == redPNG,
+            "after the applied pack is edited, an icon chosen on another tile joins it and keeps the edit, and only that app counts as applied: \(recordedAfter?[roodiniKey] ?? "none")")
 
         // Removing asks, says that nothing is uninstalled, and gives the app its own icon back.
         ModalStub.answer = { title, _ in title.hasPrefix("Remove ") ? "Cancel" : nil }

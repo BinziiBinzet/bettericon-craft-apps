@@ -1094,7 +1094,7 @@ namespace BetterIcon.Tray
         async Task<ThemeEntry> SaveAppIcon(AppEntry target, string path, bool onApplied)
         {
             if (busy) return null;
-            ThemeEntry basis = onApplied ? AppliedTheme() : SelectedTheme;
+            ThemeEntry basis = onApplied ? AppliedPack() : SelectedTheme;
             SetBusy(true, "Saving icon for " + AppNames.Display(target.Application) + "...");
             try {
                 ThemeEntry saved = await Task.Run(() => library.ReplaceAppIcon(basis, target.Application, path));

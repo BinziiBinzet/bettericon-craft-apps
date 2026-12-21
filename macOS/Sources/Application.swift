@@ -2708,10 +2708,14 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 let done = result.changed.count, left = plan.rows.count - done
                 if done > 0 {
                     self.savePrefs(removing: result.changed, applied: { stored in
-                        // What the tiles of apps this pack has no art for showed until now, they keep showing.
+                        // Only this app changed. What the tiles of the other apps showed until now, they keep showing:
+                        // their recorded artwork stays, also where the pack was edited since without an Apply, and an
+                        // app with none recorded takes the pack's, as its tile showed it.
                         let earlier = stored.appliedArt ?? [:]
                         stored.noteApplied(plan, result, pack: pack)
-                        stored.appliedArt = earlier.merging(pack.icons.mapValues(\.path)) { _, chosen in chosen }
+                        var art = earlier.merging(pack.icons.mapValues(\.path)) { kept, _ in kept }
+                        if let chosen = pack.icons[craft] { art[craft] = chosen.path }
+                        stored.appliedArt = art
                     })
                     self.watchAppFolders()
                     for path in result.changed { self.outstanding[path] = nil }

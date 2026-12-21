@@ -513,7 +513,7 @@ namespace BetterIcon.Tray
                         trouble = SharedFailure(error, "Only your own shortcuts changed.");
                     }
                 }
-                if (done > 0) RememberAppliedIcons(selected);
+                if (done > 0) RememberAppliedIcons(selected, application);
                 status.Text = trouble ?? (done == 0 ? String.Format(BeyondTexts.NoShortcuts, name, selected.Name)
                     : (done == 1 ? String.Format(BeyondTexts.AppliedOne, name) : String.Format(BeyondTexts.AppliedMany, name, done))
                         + (left == 0 ? "" : left == 1 ? BeyondTexts.LeftOne : String.Format(BeyondTexts.LeftMany, left)));
@@ -528,12 +528,32 @@ namespace BetterIcon.Tray
         }
         // The Launcher shows this pack from now on: it is the applied one with the chosen icon in it. What the tiles
         // of apps it has no art for showed until now, they keep showing.
-        void RememberAppliedIcons(ThemeEntry selected)
+        // Only the one app's shortcuts changed. The pack becomes the one the Launcher shows, and every other app of it keeps
+        // the artwork its tile showed: what is recorded for it, else the art of the pack that was applied until now, else
+        // its shortcut's own icon (an empty record). So art in the pack that was never applied is not shown as if it were.
+        void RememberAppliedIcons(ThemeEntry selected, string application)
         {
             Dictionary<string, string> art = new Dictionary<string, string>(preferences.AppliedArtwork ?? new Dictionary<string, string>());
-            foreach (ThemeIcon icon in selected.Icons) art[icon.Application] = PreviewPath(icon);
+            ThemeEntry before = AppliedTheme();
+            foreach (ThemeIcon icon in selected.Icons) {
+                if (icon.Application == application) { art[icon.Application] = PreviewPath(icon); continue; }
+                if (art.ContainsKey(icon.Application)) continue;
+                ThemeIcon shown = before == null || before.IsDefault ? null : before.Icons.FirstOrDefault(old => old.Application == icon.Application);
+                art[icon.Application] = shown == null ? "" : PreviewPath(shown);
+            }
             preferences.AppliedTheme = selected.Id; preferences.AppliedArtwork = art;
             SavePreferences();
+        }
+        // The pack a Launcher tile's Choose icon saves in: the applied pack. A personal pack edited since it was applied has
+        // a newer revision, which AppliedTheme does not find; the pack as it is now is that same pack, so the icon joins it
+        // and no new pack is started.
+        ThemeEntry AppliedPack()
+        {
+            ThemeEntry applied = AppliedTheme();
+            string id = preferences.AppliedTheme;
+            if (applied != null || catalog == null || String.IsNullOrEmpty(id) || !id.StartsWith("User/", StringComparison.Ordinal)) return applied;
+            string[] parts = id.Split('/');
+            return parts.Length != 3 ? null : catalog.Themes.FirstOrDefault(theme => theme.Managed && theme.LibraryId == parts[1] && !theme.NeedsDownload);
         }
     }
 }

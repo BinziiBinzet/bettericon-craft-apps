@@ -1826,7 +1826,11 @@ namespace BetterIcon.Tray
         string AppliedArtwork(ThemeEntry applied, AppEntry entry)
         {
             string path;
-            if (preferences.AppliedArtwork != null && preferences.AppliedArtwork.TryGetValue(entry.Application, out path) && Usable(path)) return path;
+            if (preferences.AppliedArtwork != null && preferences.AppliedArtwork.TryGetValue(entry.Application, out path)) {
+                // An empty record: an icon chosen on another tile made this the applied pack, and this app was not applied.
+                if (path == "") return null;
+                if (Usable(path)) return path;
+            }
             ThemeIcon artwork = applied == null ? null : applied.Icons.FirstOrDefault(icon => icon.Application == entry.Application);
             return artwork == null || !Usable(PreviewPath(artwork)) ? null : PreviewPath(artwork);
         }

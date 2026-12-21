@@ -7805,7 +7805,9 @@ BEYOND_APP_TITLES = (
     "Remove on an added app asks and says that nothing is uninstalled: Cancel changes nothing, and Remove gives the app "
     "its own icon back, takes its file types along and takes it off BetterIcon's lists",
     "turning the switch off with apps added asks first, gives each its own icon back and keeps the names, and turning it "
-    "on again brings the apps back with nothing changed")
+    "on again brings the apps back with nothing changed",
+    "after the applied pack is edited, an icon chosen on another tile joins it and keeps the edit, and only that app "
+    "counts as applied: the edited app keeps the artwork it was given")
 
 
 @group(*BEYOND_APP_TITLES)
@@ -8015,6 +8017,21 @@ def beyond_in_app(app, js, settle):
         in_it = (again and app.catalog.prefs.get("appliedPack") == own and pack is not None and
                  sorted(pack.icons) == ["GridCraft", "blender"] and icon_of("GridCraft") == arts["second"].read_bytes() and
                  icon_of("Blender") == arts["first"].read_bytes() and app.status == texts.APPLIED_ONE.format("GridCraft"))
+        # An edit of the applied pack that is not applied: the next icon chosen on a tile joins the pack and keeps it, and
+        # only that app counts as applied.
+        recorded = dict(app.catalog.prefs.get("appliedArt") or {})
+        app.packs.save(pack.name, pack.author, {**pack.icons, "blender": arts["third"]}, own)
+        app.render()
+        edited = pick_icon("GridCraft", arts["fourth"])
+        now = app.packs.all.get(own)
+        after = app.catalog.prefs.get("appliedArt") or {}
+        ok = (edited and app.catalog.prefs.get("appliedPack") == own and now is not None and
+              now.icons["blender"].read_bytes() == arts["third"].read_bytes() and "blender" in recorded and
+              after.get("blender") == recorded["blender"] and Path(after["blender"]).read_bytes() == arts["first"].read_bytes() and
+              after.get("GridCraft") == str(now.icons["GridCraft"]) and icon_of("GridCraft") == arts["fourth"].read_bytes() and
+              icon_of("Blender") == arts["first"].read_bytes() and tile("Blender") == app.art(Path(recorded["blender"])))
+        check(ok, BEYOND_APP_TITLES[11] + ("" if ok else f"; {edited}, {recorded}, {after}, {app.status!r}"))
+
         published = next((one for one in sorted(app.packs.all.values(), key=lambda one: one.order)
                           if not one.personal and one.id != DEFAULT_ID and one.status != "Download" and one.icons), None)
         copied, copy = False, None

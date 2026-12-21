@@ -134,6 +134,21 @@ static class BeyondTests
                 IconOf(Path.Combine(links, "FilmCraft.lnk")).StartsWith(fixture.StateDirectory, StringComparison.OrdinalIgnoreCase) && IconOf(roodini) == after && IconOf(photo) == photoBefore,
                 "The next icon chosen on a tile joins the first in the same pack, and each is on its own app's shortcut (" + status.Text + ")");
 
+            // An edit of the applied pack in Manage Icons is not applied. A tile's Choose icon still saves in that pack, which
+            // keeps the edit, and only its own app's shortcut and tile change.
+            await Step(form, () => (Task)Call(form, "ChangeAppIcon", Tile(form, "PhotoCraft").Entry, green));
+            ThemeEntry changed = (ThemeEntry)typeof(LauncherForm).GetProperty("SelectedTheme", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form, null);
+            bool lost = (ThemeEntry)Call(form, "AppliedTheme") == null;
+            await Step(form, () => (Task)Call(form, "ChangeAppIconAndApply", Tile(form, Roodini).Entry, green, true));
+            ThemeEntry third = (ThemeEntry)Call(form, "AppliedTheme");
+            string photoTile = ((KeyValuePair<string, int>)Call(form, "TileArtwork", Tile(form, "PhotoCraft").Entry, ((AppEntry[])Call(form, "OrderedLauncherEntries")), third, false)).Key;
+            check(changed != null && changed.LibraryId == applied.LibraryId && lost && third != null && third.LibraryId == applied.LibraryId &&
+                third.Icons.Select(icon => icon.Application).OrderBy(app => app, StringComparer.Ordinal).SequenceEqual(new[] { "FilmCraft", "PhotoCraft", RoodiniKey }) &&
+                IconOf(roodini) != after && IconOf(photo) == photoBefore && live.AppliedArtwork["PhotoCraft"] == "" &&
+                !photoTile.StartsWith(fixture.StateDirectory, StringComparison.OrdinalIgnoreCase),
+                "After the applied pack is edited, a tile's Choose icon saves in that same pack and keeps the edit; the edited app's shortcut and tile keep the icon they have (" + lost + ", " + photoTile + ")");
+            after = IconOf(roodini);
+
             // Removing asks, says that nothing is uninstalled, and gives the shortcut its own icon back.
             await Step(form, () => (Task)Call(form, "RemoveAddedApp", RoodiniKey, true), BeyondTexts.RemoveTitle, false);
             bool kept = live.CustomApps.Length == 1 && IconOf(roodini) == after;
