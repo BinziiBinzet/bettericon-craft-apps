@@ -1,10 +1,10 @@
 # BetterIcon-Craft Apps for Windows
 
-BetterIcon **1.40.0** for Windows lets you choose separate icon packs for app shortcuts and for the file types ArtCraft apps open.
+BetterIcon **1.41.0** for Windows lets you choose separate icon packs for app shortcuts and for the file types ArtCraft apps open.
 
 ## Start here
 
-Run the installer (`BetterIcon-1.40.0-Windows.exe`) on Windows 10/11 with .NET Framework 4.8 or later.
+Run the installer (`BetterIcon-1.41.0-Windows.exe`) on Windows 10/11 with .NET Framework 4.8 or later.
 
 The installer carries the list of packs and a small preview of each. Click a pack in the list, or highlight it and press Enter, to download and verify its artwork. From 1.29.0 a download takes one file per icon: its lighter WebP copy where this PC reads WebP through Windows' own decoder, and the PNG otherwise. Both pickers share each download and keep it for future launches. From 1.29.1 an update takes every file the earlier download still holds unchanged from this PC, fetches only the rest, and then removes the earlier download; shortly after each start BetterIcon also removes copies that updates with earlier versions left behind. A copy that is in use stays until the pack's next download or the next start. Earlier releases also came in a Bundled edition with every pack inside. From 1.28.0 there is one installer. After an upgrade from an edition that carried every pack, BetterIcon downloads the packs you had chosen again at the first start, so both pickers open as you left them. Without a connection it keeps your choices and tries again at the next start or pack refresh.
 
@@ -72,7 +72,7 @@ The dedicated 32px artwork supplies the 16/24/32-pixel app-icon frames, includin
 
 Click **Launcher shortcut** at the bottom left of the Launcher tab, or open **Settings** and choose **Change...** beside **Launcher shortcut**. Use the dialog to change the combination or uncheck **Enable system-wide hotkey**. Changes take effect when you save and persist across launches. Choose Ctrl and/or Alt, optionally Shift, plus a letter, number, function key (except reserved F12), or Space. If another app owns the combination, an inline error keeps your previous shortcut active. The dialog also reports whether the saved shortcut is registered; the popup remains accessible from the tray if it is unavailable. Exit releases the shortcut; no keyboard hook or permanent Windows hotkey setting is installed.
 
-The tray finds existing shortcuts in both your own and the shared Desktop/Start menu. It includes the ArtCraft Launcher and custom Craft launchers, and skips shortcuts whose installed target is missing. Portable apps without these shortcuts need a shortcut added to one of those locations, followed by **Refresh** beside **Installed apps** in **Settings**. The tray's right-click menu also lists apps for direct launching. Duplicate launch variants are shown separately so their arguments are preserved.
+The tray finds existing shortcuts in both your own and the shared Desktop/Start menu. It includes the ArtCraft Launcher and custom Craft launchers, and skips shortcuts whose installed target is missing. Portable apps without these shortcuts need a shortcut added to one of those locations, followed by **Refresh** beside **Installed apps** in **Settings**. The tray's right-click menu also lists apps for direct launching. Duplicate launch variants are shown separately so their arguments are preserved. An app that also starts at sign-in, from a shortcut in a Startup folder, has one tile: the one that opens it. Icons go on both shortcuts.
 
 BetterIcon opens with the apps and icon packs it showed last and looks for changes in the background, so the window can be used at once. An app you installed or removed while BetterIcon was closed shows up a few seconds after it opens. The first start after an update looks before the window can be used.
 
@@ -92,7 +92,7 @@ Click the gear at the bottom right of the Launcher tab or of Manage Icons, or ri
 
 - **General:** **Open at login**, the **Launcher shortcut** and **Check for BetterIcon updates**, with **Check now** to look at once and **What's new...** while there is a newer version (see **Updating BetterIcon**).
 - **Launcher:** **App order**, with **Reset** while the apps are in your own order; and **Show developer builds in the Launcher** and **Show dev tag on developer builds**, while a developer build is installed.
-- **Apps and icon packs:** **Refresh** for the installed apps, **Refresh** for the available icon packs, **Restore** for the built-in packs you took off the lists, and the switch **Icons beyond ArtCraft** (see **Apps beyond ArtCraft**).
+- **Apps and icon packs:** **Refresh** for the installed apps, **Refresh** for the available icon packs, **Restore** for the built-in packs you took off the lists, and the switch **Customize icons beyond ArtCraft?** (see **Apps beyond ArtCraft**).
 - **Beyond ArtCraft**, while that switch is on: **Add app...** and **Remove...** for the apps you added.
 - **Shared shortcuts:** **Apply icons to shared shortcuts automatically**, where Windows gives administrator access without asking, and **Apply...** while shared shortcuts wait for your icons.
 - **Downloads:** **Install...** for WebP support and **Download** for what you chose in Setup, while either is still to do. Both open Manage Icons, where the progress shows and a download can be stopped.
@@ -151,7 +151,7 @@ When switching icon packs, a loading message names the selected pack and an anim
 
 ### Apps beyond ArtCraft
 
-BetterIcon changes only ArtCraft's apps until you turn on **Icons beyond ArtCraft** in Settings. Then the **Beyond ArtCraft** section appears, and BetterIcon also changes the apps you add there, and no other.
+BetterIcon changes only ArtCraft's apps until you turn on **Customize icons beyond ArtCraft?** in Settings. Then the **Beyond ArtCraft** section appears, and BetterIcon also changes the apps you add there, and no other.
 
 - **Add app...** lists the shortcuts on your Desktop and in the Start menu, yours and the shared ones, that BetterIcon does not change yet. It is also in the menu of the Launcher's empty space: right-click between the tiles, or press Shift+F10 with no tile chosen. Up to 64 apps.
 - **Browse...** takes a shortcut file from one of those places, or a program file (`.exe`) from anywhere. A program that a shortcut there starts is that shortcut's app. For a program that none starts, BetterIcon makes a shortcut in your Start menu, named for the program, and adds it; **Remove from BetterIcon...** deletes that shortcut again, and says so first. BetterIcon never deletes a shortcut it did not make.
@@ -159,9 +159,11 @@ BetterIcon changes only ArtCraft's apps until you turn on **Icons beyond ArtCraf
 - **It is an app like the others** from then on: a tile in the Launcher that can be hidden, a row in the pack editor, **Choose icon...** and **Restore original icon...** in its menu.
 - **Remove from BetterIcon...** in its tile's menu, or **Remove...** in Settings, makes BetterIcon leave it alone again. Its shortcuts, and the files it opens, get the icons they came with. Nothing is uninstalled. Turning the switch off does this for every added app and remembers the apps for the next time.
 
-**Its file types.** An added app has no file types in BetterIcon's list. A pack's art for its files, the row **<App> files** in the pack editor, draws every file type that the app's own program opens: the program its shortcuts start. The review lists those types before anything changes. A shortcut that starts another program with arguments, as a script's shortcut starts Python, names no program of the app's own, so such an app has no file types. A type that Windows runs or installs is never changed, and neither is one of ArtCraft's own formats.
+**Its file types.** An added app has no file types in BetterIcon's list. A pack's art for its files, the row **<App> files** in the pack editor, draws every file type that the app's own program opens: the program its shortcuts start. The review lists those types before anything changes. A shortcut that starts another program with arguments, as a script's shortcut starts Python, names no program of the app's own, so such an app has no file types. A Startup shortcut beside the app's other one doesn't count here, whatever its arguments. A type that Windows runs or installs is never changed, and neither is one of ArtCraft's own formats.
 
 **In packs.** A pack's art for other apps is in its `Beyond` folder, each image named for its app, such as `Beyond/Blender.png`, and the art for an app's files is `FileTypes/Blender-files.png`. A ZIP that BetterIcon exports has both, and versions before this one leave them alone. The pack's own folder names ArtCraft's apps only. A pack with such art says how many of its icons are beyond ArtCraft. When you apply one while the switch is on, and an app it has art for is on this PC and not added, BetterIcon offers to add it first; **Not now** changes nothing and is not asked again until BetterIcon starts anew. Art for an app you have not added stays with the pack, also when you edit, copy or export it.
+
+**Expanded packs**, such as **Ink Expanded**, are in the app pack list while the switch is on: a style's 24 ArtCraft icons and 90 more for other apps. One downloads when you choose it (3 to 21 MB, or up to 134 MB where this PC can't read WebP); Setup's **Optional downloads** leaves them out. With the switch off they leave the list. The icons you applied from one stay, and the pack you had chosen is chosen again when the switch is back on. For pack authors: such a pack is in the repository's `Expanded-Icons-<author>` folder instead of `Craft-Icons-<author>`, under a name none of the author's other packs has. Its ID starts with `Craft-Icons-<author>/` like any pack's. Versions before this one don't look in that folder, so they never list it.
 
 ### File types outside BetterIcon's list
 
@@ -212,7 +214,7 @@ Use reasonably short folder paths. This version requires shortcut and installed 
 
 ## Themes and matching
 
-A source checkout contains **32 themes** and **452 app icons**. Modern Flat combines the eight former variants into one 13-icon pack. In Windows 1.26.1, an existing Modern Flat selection follows the combined pack. If an older downloaded design is marked **Update available**, select it to get the current artwork. The circleb Origami Animals pack is a separate import ZIP in the existing circleb folder. [Creator credits and sources](../README.md#community-icon-packs)
+A source checkout contains **68 themes**, 13 of them expanded packs. Modern Flat combines the eight former variants into one 13-icon pack. In Windows 1.26.1, an existing Modern Flat selection follows the combined pack. If an older downloaded design is marked **Update available**, select it to get the current artwork. The circleb Origami Animals pack is a separate import ZIP in the existing circleb folder. [Creator credits and sources](../README.md#community-icon-packs)
 
 OmegaDarling's themes use the `Craft-Icons-OmegaDarling` artwork folder while retaining legacy `Craft-Icons-Zach` IDs so saved selections, applied icons, and restore records remain compatible. Their public author credit is **OmegaDarling** in the app and command-line theme listing.
 

@@ -678,9 +678,58 @@ try {
         Check ((& $fileCause 0x80070070) -ceq 'the disk is full' -and (& $fileCause 0x80070027) -ceq 'the disk is full' -and (& $fileCause 0x80070005) -ceq (& $fileCause 0x80070020) -and (& $fileCause 0x80070005) -notlike '*path*') 'A full disk and a file that is in use are named in plain words, not in Windows'' own'
     } finally { $env:BETTERICON_PACK_SOURCE = $priorSource; $env:BETTERICON_WEBP_DECODER = $priorDecoder }
 
+    # ---- Expanded packs: in folders of their own, listed only while icons beyond ArtCraft are on ----------------------
+    $env:BETTERICON_DOWNLOAD_STATE = Join-Path $root 'expanded'
+    $ex = 'Expanded-Icons-OmegaDarling/'
+    $plainInk = Item 'Craft-Icons-OmegaDarling/Ink/PhotoCraft.png' 'plain ink'
+    $expandedInk = @((Item ($ex + 'Ink Expanded/PhotoCraft.png') 'ink'), (Item ($ex + 'Ink Expanded/Beyond/Blender.png') 'ink blender'), (Item ($ex + 'Ink Expanded/Beyond/7-Zip File Manager.png') 'ink zip'))
+    $expandedPop = Item ($ex + 'Pop Expanded/PhotoCraft.png') 'pop'
+    $notPacks = & $module { param($paths) @(foreach ($path in $paths) { [int][bool](Get-CatalogAsset $path) }) -join '' } @(($ex + 'PhotoCraft.png'), ($ex + 'Beyond/Blender.png'), 'Expanded-Icons-/Ink/PhotoCraft.png', 'expanded-icons-Someone/Ink/PhotoCraft.png', 'Expanded-Icons-Someone/Ink/PhotoCraft.png')
+    # Another author's two folders with one pack name: the pack every version lists has the name, whichever row comes first.
+    $sameRegular = Item 'Craft-Icons-Someone/Twin/PhotoCraft.png' 'regular'; $sameExpanded = Item 'Expanded-Icons-Someone/Twin/PhotoCraft.png' 'expanded'
+    $expandedLines = [string[]](@($seed) + @(& $module { param($items) ConvertTo-PackCatalogRows $items } (@($plainInk, $expandedPop, $sameRegular, $sameExpanded) + $expandedInk)))
+    $either = foreach ($lines in @(,$expandedLines) + @(,[string[]](@($expandedLines[0]) + @($expandedLines[($expandedLines.Count - 1)..1])))) {
+        $twin = (& $module { param($l, $s) Read-PackSnapshot $l $s } $lines $env:BETTERICON_DOWNLOAD_STATE)['Craft-Icons-Someone/Twin']
+        [string]$twin.Expanded + ' ' + $twin.Folder + ' ' + $twin.Assets.Count
+    }
+    [IO.File]::WriteAllLines((Join-Path $win 'OnDemand.tsv'), $expandedLines)
+    & $module { $script:DownloadCatalog = $null; $script:AvailableCatalog = $null; $script:TestOffline = $false }
+    $listedPacks = @(Get-BetterIconTheme)
+    $ink = $listedPacks | Where-Object Id -ceq 'Craft-Icons-Zach/Ink Expanded'; $regularInk = $listedPacks | Where-Object Id -ceq 'Craft-Icons-Zach/Ink'
+    Check ($listedPacks.Count -eq 4 -and $ink.Expanded -and !$regularInk.Expanded -and $ink.Author -ceq 'OmegaDarling' -and $ink.Pack -ceq 'Craft-Icons-Zach' -and $ink.Name -ceq 'Ink Expanded' -and $ink.IconCount -eq 1 -and
+        (@($ink.BeyondApps) -join ',') -ceq 'app7zipfilemanager,blender' -and $ink.Status -ceq 'Download' -and $notPacks -ceq '00001' -and (@($either) -join '|') -ceq 'False Craft-Icons-Someone 1|False Craft-Icons-Someone 1') `
+        "A pack in an author's Expanded-Icons folder is marked as expanded under an ID like any pack's, needs a name of its own, and never takes a regular pack's"
+    # The worker hands the mark to the tray, and its update check counts them only for lists that show them.
+    $expandedNews = Item ($ex + 'Edgework Expanded/PhotoCraft.png') 'edgework'
+    SetTree ('5' * 40) (@($plainInk, $sameRegular, $sameExpanded, $expandedNews, (Item $expandedPop.path 'pop two')) + $expandedInk)
+    $quietCheck = Get-BetterIconPackUpdates; $loudCheck = Get-BetterIconPackUpdates -Expanded
+    $beforeReads = & $module { $script:TestTreeReads }
+    $switched = Get-BetterIconPackUpdates -Previous $quietCheck -Expanded; $switchedBack = Get-BetterIconPackUpdates -Previous $loudCheck
+    $repeatedLoud = Get-BetterIconPackUpdates -Previous $loudCheck -Expanded
+    Check ($quietCheck.Count -eq 0 -and $loudCheck.Count -eq 2 -and $switched.Count -eq 2 -and $switchedBack.Count -eq 0 -and $repeatedLoud.Count -eq 2 -and (& $module { $script:TestTreeReads }) -eq ($beforeReads + 2)) `
+        'New and changed expanded packs count only while the lists show them, and a kept answer is not used once that changed'
+    # A download has the Beyond folder too, and one that fails leaves nothing of it behind.
+    $priorSource = $env:BETTERICON_PACK_SOURCE
+    try {
+        $shortSource = Join-Path $root 'expanded source short'; $wholeSource = Join-Path $root 'expanded source'
+        Offer $shortSource $expandedInk[0].path 'ink'; Offer $shortSource $expandedInk[1].path 'ink blender'
+        Offer $wholeSource $expandedInk[0].path 'ink'; Offer $wholeSource $expandedInk[1].path 'ink blender'; Offer $wholeSource $expandedInk[2].path 'ink zip'
+        $env:BETTERICON_PACK_SOURCE = $shortSource; $stopped = $false
+        try { Install-BetterIconDownloadedPack -Theme $ink.Id } catch { $stopped = $true }
+        $leftBehind = @(Get-ChildItem -LiteralPath (Join-Path $env:BETTERICON_DOWNLOAD_STATE 'downloads') -Directory -Recurse -Filter '.loading-*' -ErrorAction SilentlyContinue).Count
+        $env:BETTERICON_PACK_SOURCE = $wholeSource
+        Install-BetterIconDownloadedPack -Theme $ink.Id
+        & $module { $script:DownloadCatalog = $null; $script:AvailableCatalog = $null }
+        $here = @(Get-BetterIconTheme | Where-Object Id -ceq $ink.Id)[0]
+        $hereFiles = @(Get-ChildItem -LiteralPath $here.Path -File -Recurse | ForEach-Object { $_.FullName.Substring($here.Path.Length + 1).Replace('\', '/') } | Sort-Object) -join ','
+    } finally { $env:BETTERICON_PACK_SOURCE = $priorSource }
+    Check ($stopped -and $leftBehind -eq 0 -and $here.Downloaded -and $here.Expanded -and $hereFiles -ceq '.complete,Beyond/app7zipfilemanager.png,Beyond/blender.png,PhotoCraft.png' -and $here.Path -like '*\Expanded-Icons-OmegaDarling\Ink Expanded') `
+        'An expanded pack downloads with its icons for other apps, and a download that fails leaves nothing of it behind'
+
     # Setup's optional downloads: only packs that are not on this computer, with the sizes the package measured.
     $env:BETTERICON_DOWNLOAD_STATE = Join-Path $root 'setup'
-    $setupRows = @((Item 'Craft-Icons-Setup/AppOne/PhotoCraft.png' 'one'), (Item 'Craft-Icons-Setup/AppTwo/PhotoCraft.png' 'two'), (Item 'Craft-Icons-Setup/Files/FileTypes/pcraft.png' 'files'))
+    # An expanded pack is none of them: it downloads when it is chosen.
+    $setupRows = @((Item 'Craft-Icons-Setup/AppOne/PhotoCraft.png' 'one'), (Item 'Craft-Icons-Setup/AppTwo/PhotoCraft.png' 'two'), (Item 'Craft-Icons-Setup/Files/FileTypes/pcraft.png' 'files'), (Item 'Expanded-Icons-Setup/AppTwo Expanded/PhotoCraft.png' 'three'))
     $setupLines = [string[]](@($seed) + @(& $module { param($items) ConvertTo-PackCatalogRows $items } $setupRows))
     [IO.File]::WriteAllLines((Join-Path $win 'OnDemand.tsv'), $setupLines)
     & $module {
@@ -881,6 +930,8 @@ try {
             There = $elsewhere['Craft-Icons-Bulk/Pack 9'].Path.StartsWith($other, [StringComparison]::OrdinalIgnoreCase) }
     } $longLines $state (Join-Path $root 'another state')
     Check ($longLines.Count -gt 500 -and $twice.Count -eq 300 -and $twice.Status -ceq 'Download' -and $twice.Kept -and !$twice.Same -and $twice.Signature -and $twice.Icons -eq 2 -and $twice.Here -and $twice.There) 'A long pack list read twice gives each reader packs of its own, under the state folder it asked for'
+    $fetchNames = & $module { @(foreach ($name in 'PhotoCraft.png','FileTypes/psd.png','Beyond/blender.png','Beyond/app7zipfilemanager.svg','Beyond/FileTypes/psd.png','beyond/blender.png','Other/blender.png','Beyond/','Beyond/../x.png') { [int](Test-PackFetchName $name) }) -join '' }
+    Check ($fetchNames -ceq '111100000') "One run of curl fetches a pack's own icons, its file type icons and its icons for other apps, and names no other folder"
     $fetchFolder = Join-Path $root 'fetch refused'; [void][IO.Directory]::CreateDirectory($fetchFolder)
     $refused = & $module {
         param($folder)

@@ -21,8 +21,9 @@ static class PackTests
         string state = Path.Combine(root, "pack-tests-state"); Directory.CreateDirectory(state);
         PackLibrary library = new PackLibrary(Path.Combine(state, "packs"));
         ThemeEntry[] omega = catalog.Themes.Where(t => t.Pack == "Craft-Icons-Zach").ToArray();
-        check(omega.Length == 24 && omega.All(t => t.Author == "OmegaDarling" && t.ToString().Contains("OmegaDarling") && t.Id.StartsWith("Craft-Icons-Zach/")), "OmegaDarling credits are public while existing pack IDs stay stable");
-        check(catalog.Themes.Length == 55 && catalog.Themes.Sum(t => t.IconCount) == 626 && !catalog.Themes.Any(t => t.Name == "OilSlick"), "Thirteen OmegaDarling app packs are present in the 55-theme catalog with 626 app icons (" + catalog.Themes.Length + " themes, " + catalog.Themes.Sum(t => t.IconCount) + " icons)");
+        check(omega.Length == 37 && omega.Count(t => t.Expanded) == 13 && omega.All(t => t.Author == "OmegaDarling" && t.ToString().Contains("OmegaDarling") && t.Id.StartsWith("Craft-Icons-Zach/")), "OmegaDarling credits are public while existing pack IDs stay stable");
+        int icons = catalog.Themes.Where(t => !t.Expanded).Sum(t => t.IconCount), more = catalog.Themes.Where(t => t.Expanded).Sum(t => t.IconCount);
+        check(catalog.Themes.Length == 68 && icons == 626 && more == 312 && !catalog.Themes.Any(t => t.Name == "OilSlick"), "Thirteen OmegaDarling app packs are present in the 68-theme catalog with 626 app icons, and their expanded packs with 24 each (" + catalog.Themes.Length + " themes, " + icons + " and " + more + " icons)");
         ThemeEntry[] komplett = catalog.Themes.Where(t => t.Pack == "Craft-Icons-Komplett").ToArray(), mike = catalog.Themes.Where(t => t.Pack == "Craft-Icons-Mike22").ToArray();
         check(komplett.Length == 5 && komplett.All(t => t.IconCount == 0 && t.Icons.Length == 0 && t.FileIconCount == 14 && t.AppFileIcons.Count == 14 && t.AppFileIcons.Values.All(File.Exists)),
             "Komplett's document artwork is file type artwork for the apps it draws");
@@ -340,6 +341,14 @@ static class PackTests
         string[] words = { said(named), said(drawing), WebpArtwork.HeaderProblem(new byte[64], 64, out width, out height), WebpArtwork.HeaderProblem(webp, webp.Length, out width, out height), WebpArtwork.Problem(ended, false) };
         check(words.SequenceEqual(new[] { "PhotoCraft: The file is named .ico but is not an icon file.", "PhotoCraft: This SVG has editing data BetterIcon can't read. Save it again as a plain SVG, without Illustrator's editing capabilities.", WebpArtwork.Damaged, null, WebpArtwork.Damaged }),
             "A PNG named .ico and an SVG with Illustrator's editing data are not called damaged, and a WebP full of zeros or with an end of zeros is (" + String.Join(" | ", words) + ")");
+        // A whole WebP ends in some zeros when its last rows are empty: the published icons have up to 114 at this size.
+        string quiet = Path.Combine(art, "quiet.webp"); Func<int, string> ending = zeros => {
+            byte[] bytes = Enumerable.Repeat((byte)7, 4000).ToArray(); new byte[] { 82, 73, 70, 70, 0x98, 0x0f, 0, 0, 87, 69, 66, 80, 86, 80, 56, 76, 0x8c, 0x0f, 0, 0, 0x2f, 0xff, 0xc3, 0xff, 0 }.CopyTo(bytes, 0);
+            Array.Clear(bytes, bytes.Length - zeros, zeros); File.WriteAllBytes(quiet, bytes); return WebpArtwork.Problem(quiet, false) ?? "whole";
+        };
+        string[] endings = new[] { 0, 64, 114, 576, 577, 2000 }.Select(ending).ToArray(); WebpArtwork.HeaderProblem(File.ReadAllBytes(quiet), 4000, out width, out height);
+        check(width == 1024 && height == 1024 && endings.SequenceEqual(new[] { "whole", "whole", "whole", "whole", WebpArtwork.Damaged, WebpArtwork.Damaged }),
+            "A WebP that ends in the zeros its empty last rows leave is not called damaged, and one with more of them than such rows can leave is (" + width + " x " + height + ": " + String.Join(" | ", endings) + ")");
 
         // A link where BetterIcon made a folder: what is behind it is somebody else's.
         ThemeEntry linked = library.Save("Linked", new Dictionary<string, string> { { "PhotoCraft", files["PhotoCraft"] }, { ".pdf", files[".pdf"] } }, null);
@@ -579,8 +588,8 @@ static class PackTests
                 && ArtCraftApps.DefaultCatalog() == Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ArtCraft Launcher", "launcher-catalog.json"),
                 "StencilCraft and FontCraft are apps without ArtCraft Launcher, whose catalog is looked for in the account's local app data");
             ThemeEntry[] stencil = catalog.Themes.Where(t => t.Icons.Any(icon => icon.Application == "StencilCraft")).ToArray();
-            check(stencil.Length == 13 && stencil.All(t => t.Pack == "Craft-Icons-Zach") && catalog.Themes.Count(t => t.AppFileIcons != null && t.AppFileIcons.ContainsKey("StencilCraft")) == 2,
-                "Thirteen OmegaDarling packs give StencilCraft its icon, and two give it file type art");
+            check(stencil.Count(t => !t.Expanded) == 13 && stencil.Count(t => t.Expanded) == 13 && stencil.All(t => t.Pack == "Craft-Icons-Zach") && catalog.Themes.Count(t => t.AppFileIcons != null && t.AppFileIcons.ContainsKey("StencilCraft")) == 2,
+                "Thirteen OmegaDarling packs and their expanded packs give StencilCraft its icon, and two give it file type art");
             string toml = "[launcher]\nid = \"artcraft-launcher\"\nname = \"ArtCraft Launcher\"\n"
                 + "[[apps]]\nid = \"photocraft\"\nname = \"PhotoCraft\"\n[apps.releases.stable]\nname = \"Not an app\"\n"
                 + "[[apps]]\nid = \"paperinkcraft\"\nname = \"Paper Ink Craft\" # a further app\n[apps.details]\nname = \"Details\"\n"

@@ -1446,6 +1446,119 @@ func TestBeyondApps(t *testing.T) {
 	}
 }
 
+// Expanded packs are in folders of their own. They are given with a mark, for the app to list while icons beyond ArtCraft
+// are on, and are told as new only then.
+func TestExpandedPacks(t *testing.T) {
+	l := &library{}
+	for source, want := range map[string]string{
+		"Expanded-Icons-OmegaDarling/Ink Expanded/PhotoCraft.png":       "Craft-Icons-Zach/Ink Expanded|Ink Expanded|OmegaDarling|true|Expanded-Icons-OmegaDarling/Ink Expanded/PhotoCraft.png",
+		"Expanded-Icons-OmegaDarling/Ink Expanded/Beyond/Notepad++.png": "Craft-Icons-Zach/Ink Expanded|Ink Expanded|OmegaDarling|true|Expanded-Icons-OmegaDarling/Ink Expanded/Beyond/notepad.png",
+		"Expanded-Icons-Test/Set/FileTypes/Blender-files.png":           "Craft-Icons-Test/Set|Set|Test|true|Expanded-Icons-Test/Set/FileTypes/blender-files.png",
+		"Craft-Icons-OmegaDarling/Ink/PhotoCraft.png":                   "Craft-Icons-Zach/Ink|Ink|OmegaDarling|false|Craft-Icons-OmegaDarling/Ink/PhotoCraft.png",
+		"Craft-Icons-Test/PhotoCraft.png":                               "Craft-Icons-Test/Root|Root|Test|false|Craft-Icons-Test/PhotoCraft.png",
+		"Expanded-Icons-Test/PhotoCraft.png":                            "",
+		"Expanded-Icons-Test/Beyond/Blender.png":                        "",
+		"Expanded-Icons-/Set/PhotoCraft.png":                            "",
+		"Craft-Icons-/Set/PhotoCraft.png":                               "",
+		"Expanded-Icons-Test/Set/Deep/PhotoCraft.png":                   "",
+		"Extended-Icons-Test/Set/PhotoCraft.png":                        "",
+	} {
+		p, a, ok := l.identify(source)
+		got := ""
+		if ok {
+			got = fmt.Sprintf("%s|%s|%s|%t|%s", p.ID, p.Name, p.Author, p.Expanded, a.File)
+		}
+		if got != want {
+			t.Errorf("identify(%q) = %q, want %q", source, got, want)
+		}
+	}
+
+	// The two of one name stay apart, in whichever order they come: the pack every version lists keeps the name.
+	revision := strings.Repeat("1", 40)
+	row := func(source string) string {
+		_, a, _ := l.identify(source)
+		return strings.Join([]string{blob(source), a.File, source, "-"}, "\t")
+	}
+	both := []string{row("Craft-Icons-Test/Set/PhotoCraft.png"), row("Expanded-Icons-Test/Set/PhotoCraft.png"), row("Expanded-Icons-Test/Set/Beyond/Blender.png")}
+	for i := 0; i < 2; i++ {
+		s, err := l.readSnapshot([]byte(revision + "\n" + strings.Join(both, "\n") + "\n"))
+		if p := s.Packs["Craft-Icons-Test/Set"]; err != nil || len(s.Packs) != 1 || p.Expanded || len(p.Assets) != 1 || p.Assets[0].File != "Craft-Icons-Test/Set/PhotoCraft.png" {
+			t.Fatalf("one name in two folders: %v %+v", err, s.Packs)
+		}
+		slices.Reverse(both)
+	}
+
+	// Main gains a pack everyone lists and an expanded one.
+	first, second := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	files := []string{"Craft-Icons-Test/Set/PhotoCraft.png"}
+	added := []string{"Craft-Icons-Test/New/PhotoCraft.png", "Expanded-Icons-Test/Set Expanded/PhotoCraft.png", "Expanded-Icons-Test/Set Expanded/Beyond/Blender.png"}
+	snapshotOf := func(revision string, sources []string) snapshot {
+		rows := []string{revision}
+		for _, source := range sources {
+			rows = append(rows, row(source))
+		}
+		s, err := l.readSnapshot([]byte(strings.Join(rows, "\n") + "\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	tree := []map[string]any{}
+	for _, source := range append(slices.Clone(files), added...) {
+		tree = append(tree, map[string]any{"path": source, "sha": blob(source), "type": "blob", "mode": "100644", "size": 10})
+	}
+	asked := 0
+	transport := client.Transport
+	t.Cleanup(func() { client.Transport = transport })
+	client.Transport = serve(func(r *http.Request) (*http.Response, error) {
+		if missing := unpublished(r); missing != nil {
+			return missing, nil
+		}
+		var b []byte
+		switch p := r.URL.Path; {
+		case strings.HasSuffix(p, "/heads/main"):
+			b, _ = json.Marshal(map[string]any{"object": map[string]any{"sha": second, "type": "commit"}})
+		case strings.HasSuffix(p, "/trees/"+second):
+			asked++
+			b, _ = json.Marshal(map[string]any{"truncated": false, "tree": tree})
+		default:
+			t.Fatalf("unexpected request %s", r.URL)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(b))), Header: make(http.Header)}, nil
+	})
+	l = &library{state: t.TempDir()}
+	l.seed = snapshotOf(first, files)
+	l.latest = l.seed
+	check := func(expanded string, previous updateCheck, count, trees int) updateCheck {
+		t.Helper()
+		t.Setenv("BETTERICON_EXPANDED", expanded)
+		got, err := l.checkUpdates(previous)
+		if err != nil || got.Count != count || asked != trees {
+			t.Fatalf("with BETTERICON_EXPANDED=%q: %+v, %v after %d lists, want %d after %d", expanded, got, err, asked, count, trees)
+		}
+		return got
+	}
+	off := check("", updateCheck{}, 1, 1)
+	check("", off, 1, 1)
+	// An answer kept from before the setting changed is not used, either way.
+	on := check("1", off, 2, 2)
+	check("1", on, 2, 2)
+	check("", on, 1, 3)
+	// An expanded pack the list has already is not new.
+	l.latest = snapshotOf(first, append(slices.Clone(files), added[1:]...))
+	check("1", updateCheck{}, 1, 4)
+
+	// The list gives every pack, an expanded one with its mark.
+	l.latest = snapshotOf(first, append(slices.Clone(files), added...))
+	marks := map[string]bool{}
+	for _, v := range l.list() {
+		marks[v.ID] = v.Expanded
+	}
+	if want := map[string]bool{"Craft-Icons-Test/Set": false, "Craft-Icons-Test/New": false, "Craft-Icons-Test/Set Expanded": true}; !maps.Equal(marks, want) {
+		t.Fatalf("listed: %v", marks)
+	}
+}
+
 func TestUnlistedFileIconApps(t *testing.T) {
 	res, state := t.TempDir(), t.TempDir()
 	write := func(file, data string) {

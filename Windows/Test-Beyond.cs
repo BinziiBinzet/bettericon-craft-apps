@@ -39,12 +39,13 @@ static class BeyondTests
         await work;
         await AppUpdateTests.Until(() => !(bool)Field(form, "busy"), 60);
     }
-    static void Link(string path, string target)
+    static void Link(string path, string target, string arguments = null)
     {
         Type type = Type.GetTypeFromProgID("WScript.Shell");
         object shell = Activator.CreateInstance(type);
         object link = type.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { path });
         link.GetType().InvokeMember("TargetPath", BindingFlags.SetProperty, null, link, new object[] { target });
+        if (arguments != null) link.GetType().InvokeMember("Arguments", BindingFlags.SetProperty, null, link, new object[] { arguments });
         link.GetType().InvokeMember("Save", BindingFlags.InvokeMethod, null, link, null);
         System.Runtime.InteropServices.Marshal.FinalReleaseComObject(link); System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shell);
     }
@@ -72,6 +73,10 @@ static class BeyondTests
         // Blender's shortcut starts a program of its own with no arguments. Nothing here opens it.
         string program = Path.Combine(Environment.SystemDirectory, "notepad.exe");
         Link(blender, program);
+        // Blender also starts at sign-in, from a Startup shortcut with an argument of its own, as Arke does.
+        string signIn = Path.Combine(links, "Startup", "Blender.lnk");
+        Directory.CreateDirectory(Path.GetDirectoryName(signIn));
+        Link(signIn, program, "--background");
         string red = Picture(root, "beyond-red.png", Color.Firebrick), green = Picture(root, "beyond-green.png", Color.SeaGreen);
         // A shortcut that is neither on the Desktop nor in the Start menu.
         string elsewhere = Path.Combine(root, "Beyond Elsewhere.lnk");
@@ -108,6 +113,30 @@ static class BeyondTests
             check(live.BeyondArtCraft && File.ReadAllText(saved).Contains("\"BeyondArtCraft\":true") && Offered(form, "AddedAppsSetting") && !Offered(form, "RemoveAppSetting") &&
                 ((ToggleSwitch)Field(form, "beyondSwitch")).Checked && status.Text == BeyondTexts.TurnedOn && offered.SequenceEqual(new[] { "Blender", Roodini }),
                 "Turned on, Settings shows the section, and the apps to add are the shortcuts that are no app of BetterIcon's yet, without uninstallers (" + String.Join(", ", offered) + "; " + status.Text + ")");
+            // Expanded packs are in the lists only while the setting is on. One is on this PC, and is the chosen one when the
+            // setting goes off. The packs are put beside the fixture's own, as the worker gives them, the published expanded ones
+            // among them.
+            ThemeEntry[] bundled = (ThemeEntry[])Field(form, "bundledThemes"); int published = bundled.Count(theme => theme.Expanded);
+            ComboBox themes = (ComboBox)Field(form, "themes");
+            string chosenBefore = ((ThemeEntry)themes.SelectedItem).Id, ink = "Craft-Icons-Checks/Ink Expanded";
+            Func<string, bool, ThemeEntry> expandedPack = (style, download) => new ThemeEntry { Id = "Craft-Icons-Checks/" + style + " Expanded", Name = style + " Expanded", Pack = "Craft-Icons-Checks", Author = "Checks", Expanded = true,
+                NeedsDownload = download, Downloaded = !download, IconCount = 1, Icons = download ? new ThemeIcon[0] : new[] { new ThemeIcon { Application = "PhotoCraft", Path = red, PreviewPath = red } },
+                FileIcons = new Dictionary<string, string>(), AppFileIcons = new Dictionary<string, string>(), UnlistedFileIconApps = new string[0], LeftOut = new LeftOutItem[0],
+                BeyondIcons = new Dictionary<string, string> { { "krita", download ? "" : red } }, BeyondFileIcons = new Dictionary<string, string>() };
+            AppUpdateTests.Set(form, "bundledThemes", bundled.Concat(new[] { expandedPack("Ink", false), expandedPack("Pop", true) }).ToArray());
+            // What the lists hold, the chosen pack, the saved choice, the number Settings gives and Setup's offer to download all.
+            Func<string> lists = () => themes.Items.OfType<ThemeEntry>().Count(theme => theme.Expanded) + " " + ((ThemeEntry)themes.SelectedItem).Id + " " + live.Theme + " " +
+                (((ThemeEntry[])Call(form, "ListableThemes")).Length - bundled.Length) + " " + ((List<string>)Call(form, "SetupPackIds", new SetupDownloadRequest { AppPacks = true, FilePacks = true })).Count(id => id.EndsWith(" Expanded", StringComparison.Ordinal));
+            Call(form, "ReloadPacks", ink, null); await AppUpdateTests.Until(() => !(bool)Field(form, "busy"), 60);
+            string listedOn = lists();
+            await Step(form, () => (Task)Call(form, "ToggleBeyond"));
+            string listedOff = lists(), savedChoice = File.ReadAllText(saved).Contains("\"Theme\":\"" + ink + "\"") ? "saved" : "lost", another = ((ThemeEntry)themes.SelectedItem).Id;
+            await Step(form, () => (Task)Call(form, "ToggleBeyond"));
+            string listedAgain = lists();
+            AppUpdateTests.Set(form, "bundledThemes", bundled); Call(form, "ReloadPacks", chosenBefore, null); await AppUpdateTests.Until(() => !(bool)Field(form, "busy"), 60);
+            string label = String.Join("|", Words((Control)Field(form, "beyondSwitch").GetType().GetProperty("Parent").GetValue(Field(form, "beyondSwitch"), null)));
+            check(listedOn == published + 2 + " " + ink + " " + ink + " 2 0" && listedAgain == listedOn && listedOff == "0 " + another + " " + ink + " " + -published + " 0" && another != ink && savedChoice == "saved" && BeyondTexts.Setting == "Customize icons beyond ArtCraft?" && label.Contains(BeyondTexts.Setting),
+                "Expanded packs are in the lists only while the setting is on, and a chosen one is chosen again when it is back on (" + listedOn + " | " + listedOff + " | " + savedChoice + " | " + listedAgain + " | " + label + ")");
             string onEmpty = rightClickEmpty();
             ToolStripMenuItem launcherAdd = (ToolStripMenuItem)Field(form, "launcherAddApp");
             check(grid.GetItemAt(empty.X, empty.Y) == null && offEmpty == "no menu" && onEmpty == "menu " + BeyondTexts.AddButton && launcherAdd.ToolTipText == BeyondTexts.AddTip,
@@ -180,16 +209,21 @@ static class BeyondTests
             // Turning it off gives every added app its own icon back, and remembers the apps.
             string addedBlender = (string)await (Task<string>)Call(form, "AddApp", blender);
             await AppUpdateTests.Until(() => AppOf(form, "Blender") == "blender", 60);
-            string plain = IconOf(blender);
+            LauncherTile[] blenders = grid.Items.Cast<LauncherTile>().Where(shown => shown.Entry.Application == "blender").ToArray();
+            int shortcuts = ((Catalog)Field(form, "catalog")).Apps.Count(entry => entry.Application == "blender");
+            check(shortcuts == 2 && blenders.Length == 1 && String.Equals(blenders[0].Entry.Shortcut, blender, StringComparison.OrdinalIgnoreCase),
+                "An added app that also starts at sign-in has one tile, which opens it by its other shortcut (" + shortcuts + " shortcuts, tiles: " + String.Join(", ", blenders.Select(shown => shown.Entry.Shortcut)) + ")");
+            string plain = IconOf(blender), plainSignIn = IconOf(signIn);
             await Step(form, () => (Task)Call(form, "ChangeAppIconAndApply", Tile(form, "Blender").Entry, red, true));
             string dressed = IconOf(blender);
-            await Step(form, () => (Task)Call(form, "ToggleBeyond"), BeyondTexts.Setting, false);
+            bool dressedBoth = dressed != plain && IconOf(signIn) == dressed;
+            await Step(form, () => (Task)Call(form, "ToggleBeyond"), BeyondTexts.OffTitle, false);
             bool stays = live.BeyondArtCraft && IconOf(blender) == dressed;
-            await Step(form, () => (Task)Call(form, "ToggleBeyond"), BeyondTexts.Setting, true);
+            await Step(form, () => (Task)Call(form, "ToggleBeyond"), BeyondTexts.OffTitle, true);
             await AppUpdateTests.Until(() => Tile(form, "Blender") == null, 60);
-            check(addedBlender == null && dressed != plain && stays && !live.BeyondArtCraft && live.CustomApps.SequenceEqual(new[] { "Blender" }) && ArtCraftApps.Custom.Length == 0 && IconOf(blender) == plain &&
+            check(addedBlender == null && dressedBoth && IconOf(signIn) == plainSignIn && stays && !live.BeyondArtCraft && live.CustomApps.SequenceEqual(new[] { "Blender" }) && ArtCraftApps.Custom.Length == 0 && IconOf(blender) == plain &&
                 Tile(form, "Blender") == null && !Offered(form, "AddedAppsSetting") && status.Text == BeyondTexts.TurnedOff,
-                "Turned off again, each added app has its own icon back and leaves the Launcher, and BetterIcon remembers it for the next time (" + stays + ", " + status.Text + ")");
+                "Turned off again, each added app has its own icon back, on the shortcut that starts it at sign-in too, and leaves the Launcher, and BetterIcon remembers it for the next time (" + dressedBoth + ", " + stays + ", " + status.Text + ")");
             await Step(form, () => (Task)Call(form, "ToggleBeyond"));
             await AppUpdateTests.Until(() => AppOf(form, "Blender") == "blender", 60);
             check(live.BeyondArtCraft && AppOf(form, "Blender") == "blender" && status.Text == BeyondTexts.TurnedOnWith && IconOf(blender) == plain,
@@ -225,8 +259,8 @@ static class BeyondTests
                 "Changing one icon of a pack keeps its art for the apps that are not added on this PC");
             pack = edited;
 
-            // An added app's file types are the ones its own program opens. Its art for them reaches those and no type
-            // that Windows runs, and goes when the app leaves BetterIcon.
+            // An added app's file types are the ones its own program opens, also when its Startup shortcut starts that with an
+            // argument. Its art for them reaches those and no type that Windows runs, and goes when the app leaves BetterIcon.
             Dictionary<string, string> programs = (Dictionary<string, string>)Call(form, "AddedPrograms");
             string classes = @"Software\BetterIcon-Fixtures\beyond-" + Guid.NewGuid().ToString("N"), records = Path.Combine(root, "beyond-file-icons");
             string planned = "", written = null, gone = "unset"; int back = -1;

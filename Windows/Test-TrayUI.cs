@@ -130,6 +130,17 @@ static class TrayTests
         Check(picked.Length == 1 && picked[0].Scope == "CurrentUser", "Without a Start menu folder, a personal copy is the Launcher's entry");
         picked = LaunchEntries.Pick(new[] { photoVariant, effectDesktop, photoMenu, effectMenu }, roots);
         Check(picked.SequenceEqual(new[] { photoVariant, photoMenu, effectMenu }), "Launcher entries keep the catalog's order");
+        // Shortcuts in the Startup folders start their apps at sign-in. Windows spells the shared folder StartUp.
+        string[] startup = { menu + @"\Startup", shared + @"\Startup" };
+        AppEntry photoSignIn = entry("PhotoCraft", "PhotoCraft", menu + @"\Startup\PhotoCraft.lnk", photo, "--background");
+        AppEntry effectSignIn = entry("EffectCraft", "EffectCraft", shared + @"\StartUp\EffectCraft.lnk", effect, "");
+        AppEntry addedMenu = entry("comfydesktop", "Comfy Desktop", shared + @"\Comfy Desktop.lnk", @"C:\Program Files\Comfy\comfy.exe", "");
+        AppEntry addedSignIn = entry("comfydesktop", "ComfyDesktop", menu + @"\Startup\ComfyDesktop.lnk", @"C:\Program Files\Comfy\comfy.exe", "--hidden");
+        picked = LaunchEntries.Pick(new[] { photoSignIn, photoShared, effectSignIn, effectDesktop, addedSignIn, addedMenu }, roots, startup);
+        Check(picked.SequenceEqual(new[] { photoShared, effectDesktop, addedMenu }), "An app that also starts at sign-in has one Launcher entry, its other shortcut, whatever arguments its Startup shortcut has");
+        AppEntry agentSignIn = entry("PhotoCraft", "PhotoCraft Agent", menu + @"\Startup\PhotoCraft Agent.lnk", photo, "--agent");
+        picked = LaunchEntries.Pick(new[] { effectSignIn, photoMenu, agentSignIn }, roots, startup);
+        Check(picked.SequenceEqual(new[] { effectSignIn, photoMenu, agentSignIn }), "A Startup shortcut keeps its Launcher entry when its app has no other shortcut by that name");
     }
     static Point TabDivider(TabControl tabs) { return tabs.PointToScreen(tabs.GetTabRect(1).Location); }
     static IntPtr MousePoint(Rectangle rect)
@@ -1538,7 +1549,7 @@ static class TrayTests
             File.WriteAllText(Path.Combine(workerState, "manifest.json"), "{\"Product\":\"BetterIcon-Craft Apps Windows\",\"SchemaVersion\":1,\"Version\":\"1.1.0\",\"Scope\":\"CurrentUser\",\"Entries\":[]}");
             WorkerClient client = new WorkerClient(args[1], new FixtureConfig { ShortcutDirectory = new[] { root }, StateDirectory = workerState });
             WorkerReply catalog = client.Run(new WorkerRequest { Action = "Catalog", Scope = "CurrentUser" }, false).GetAwaiter().GetResult();
-            Check(catalog.Success && catalog.Catalog.Themes.Length == 55 && catalog.Catalog.Apps.Length == 1 && catalog.Catalog.Apps[0].Application == "PhotoCraft", "Native process invokes the catalog worker with a real fixture shortcut");
+            Check(catalog.Success && catalog.Catalog.Themes.Length == 68 && catalog.Catalog.Themes.Count(theme => theme.Expanded) == 13 && catalog.Catalog.Apps.Length == 1 && catalog.Catalog.Apps[0].Application == "PhotoCraft", "Native process invokes the catalog worker with a real fixture shortcut");
             WorkerReply preview = client.Run(new WorkerRequest { Action = "RestorePreview", Scope = "CurrentUser" }, false).GetAwaiter().GetResult();
             Check(preview.Success && preview.StateHash.Length == 64 && preview.Results.Length == 0, "Native restore worker hashes an existing manifest with inherited module paths");
             PackTests.Run(root, args[1], catalog.Catalog, Check);

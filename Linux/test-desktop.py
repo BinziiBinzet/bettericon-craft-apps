@@ -4735,7 +4735,8 @@ BEYOND_TITLES = (
     "name that can be no app's has none",
     "an added app is found by its menu entry's whole name before ArtCraft's own rule, only while it is added, and none "
     "takes an ArtCraft app's name or is past the 64th",
-    "the catalog helper is told the added apps' names, one per line, beside ArtCraft's further apps",
+    "the catalog helper is told the added apps' names, one per line, beside ArtCraft's further apps, and whether the lists "
+    "show expanded packs",
     "the apps that can be added are the menu's other apps by name, each once, without BetterIcon itself, ArtCraft's own "
     "apps and uninstallers",
     "a personal pack keeps art for an added app under its key, and for an app that is not added, through an edit and in "
@@ -4809,9 +4810,13 @@ def beyond_rules(cat, photo):
         named = told.get("BETTERICON_CUSTOM_APPS")
         module.use_custom(())
         with patch.object(packs_module.subprocess, "run", run):
-            packs_module.Packs(payload, cat.data)
+            listing = packs_module.Packs(payload, cat.data)
+            unlisted = told.get("BETTERICON_EXPANDED")
+            listing.expanded = True
+            listing.run("list")
         ok = (named == "PhotoCraft with Roodini\nBlender" and told.get("BETTERICON_CUSTOM_APPS") == "" and
-              told.get("BETTERICON_APPS") == "\n".join(module.EXTRA_APPS))
+              told.get("BETTERICON_APPS") == "\n".join(module.EXTRA_APPS) and
+              (unlisted, told.get("BETTERICON_EXPANDED")) == ("0", "1"))
         check(ok, BEYOND_TITLES[2] + ("" if ok else f"; {named!r}, {told.get('BETTERICON_CUSTOM_APPS')!r}"))
 
         own_entry = user / module.OWN_ENTRY
@@ -5535,7 +5540,7 @@ def offer_checks(packs):
     catalog = hashlib.sha256((payload / "Catalog/packs.tsv").read_bytes().replace(b"\r\n", b"\n")).hexdigest()
     published = [p for key, p in packs.builtin.items() if key != DEFAULT_ID]
     check(sizes.is_file() and f"#catalog\t{catalog}" in sizes.read_text().splitlines() and
-          all(packs.sizes.get(p.id, 0) > 0 for p in published) and len(published) == 55, OFFER_TITLES[0])
+          all(packs.sizes.get(p.id, 0) > 0 for p in published) and len(published) == 68, OFFER_TITLES[0])
     root = home.parent / "offer-homes"
 
     def start(scenario, name, prepare=None):
@@ -7240,14 +7245,17 @@ def core():
           list(lists.formats) == list(lists.own_formats) and not catalog_module.nightly_entry("com.example.widgetcraft.nightly.desktop"),
           "without main's lists, BetterIcon has its own apps and file types again")
     packs = Packs(payload, cat.data)
-    check(len(packs.builtin) == 56 and not (payload / "Packs").exists() and
+    expanded = [p for p in packs.builtin.values() if p.expanded]
+    check(len(packs.builtin) == 69 and not (payload / "Packs").exists() and
+          len(expanded) == 13 and all(p.can_apps and not p.can_files and len(p.beyond) == 90 for p in expanded) and
           all(p.status == "Download" and not p.icons and not p.app_files for key, p in packs.builtin.items() if key != DEFAULT_ID),
-          "the installer lists 55 packs and carries none of their artwork")
+          "the installer lists 68 packs, 13 of them expanded ones with icons for 90 other apps, and carries none of their "
+          "artwork")
     komplett = [p for key, p in packs.builtin.items() if key.startswith("Craft-Icons-Komplett/")]
     mike = [p for key, p in packs.builtin.items() if key.startswith("Craft-Icons-Mike22/")]
     check(len(komplett) == 5 and all(not p.can_apps and p.can_files and not p.icons for p in komplett) and
           len(mike) == 3 and all(p.can_apps and p.can_files for p in mike) and
-          sum(p.can_files for p in packs.builtin.values()) == 20 and sum(p.can_apps for p in packs.builtin.values()) == 40,
+          sum(p.can_files for p in packs.builtin.values()) == 20 and sum(p.can_apps and not p.expanded for p in packs.builtin.values()) == 40,
           "Komplett's five packs and Mike22's three file type sets are file type packs")
     both = "Craft-Icons-Mike22/CraftApps AIO November - Dark"
     # Cardboard's PNG files serve as PNG art in the checks below, so it is fetched as a computer that can't read WebP
@@ -7817,7 +7825,9 @@ BEYOND_APP_TITLES = (
     "Choose program… refuses a file that is not a program, and one whose path a menu entry can't start, with the "
     "reason, and adds and writes nothing",
     "Remove on an app added by its program file says that the menu entry BetterIcon made goes too, and deletes it once "
-    "it has its own icon back; an entry BetterIcon did not write stays")
+    "it has its own icon back; an entry BetterIcon did not write stays",
+    "expanded packs are in the lists only while the switch is on, a chosen one is chosen again when it is back on, and the "
+    "offer to download every pack leaves them out")
 
 
 @group(*BEYOND_APP_TITLES)
@@ -7950,9 +7960,9 @@ def beyond_in_app(app, js, settle):
         js("el('launcherSettings').click(); true")
         on_page = shown("settings", manage)
         first = [js("model.settings.beyond"), js("[el('beyondRow').hidden, el('beyondSettings').hidden, el('beyond').checked, el('beyondHint').textContent]"),
-                 js("el('beyondTitle').textContent")]
+                 js("el('beyondTitle').textContent"), js("document.querySelector('label[for=beyond] .option-name').textContent")]
         ok = opened and on_page and first == [dict(on=False, apps=[], none=texts.APPS_NONE), [False, True, False, texts.SETTING_OFF],
-                                              "Beyond ArtCraft"]
+                                              "Beyond ArtCraft", "Customize icons beyond ArtCraft?"]
         check(ok, BEYOND_APP_TITLES[0] + ("" if ok else f"; {opened}, {on_page}, {first}"))
         off_empty = empty_menus()
 
@@ -7961,6 +7971,37 @@ def beyond_in_app(app, js, settle):
         on_empty = empty_menus()
         ok = turned and off_empty == [[], []] and on_empty == [["Add app…"], ["Add app…"]]
         check(ok, BEYOND_APP_TITLES[12] + ("" if ok else f"; {off_empty}, {on_empty}"))
+
+        # An expanded pack, as the helper gives one. It is on this computer, and the one chosen when the switch goes off.
+        def expanded_row(style, state):
+            return dict(ID=f"Craft-Icons-Bitest/{style} Expanded", Name=f"{style} Expanded", Author="Bitest", Status=state,
+                        Expanded=True, Icons={"PhotoCraft": str(arts["first"])} if state == "Downloaded" else {}, FileIcons={},
+                        AppFileIcons={}, BeyondIcons={"krita": ""}, CanApps=True, CanFiles=False, HasPreview=False)
+        known, chosen_before, ink = list(app.packs.rows), app.catalog.prefs["selected"], "Craft-Icons-Bitest/Ink Expanded"
+        app.packs.use_catalog(known + [expanded_row("Ink", "Downloaded"), expanded_row("Pop", "Download")])
+        app.catalog.update(selected=ink)
+        app.render()
+
+        def lists():
+            return js("[model.settings.beyond.on, model.packs.filter((pack) => pack.id.startsWith('Craft-Icons-Bitest/')).length, "
+                      "model.pack.id, model.settings.packs]")
+        shown_on, offered = lists(), [pack.id for pack in app.offered_packs() if pack.expanded]
+        marks = [app.packs.expanded]
+        js("el('beyond').click(); true")
+        wait(lambda: app.catalog.prefs.get("beyondArtCraft") is False and js("!el('beyond').checked"))
+        shown_off = lists()
+        marks.append(app.packs.expanded)
+        js("el('beyond').click(); true")
+        wait(lambda: app.catalog.prefs.get("beyondArtCraft") is True and js("el('beyond').checked"))
+        shown_again = lists()
+        marks.append(app.packs.expanded)
+        app.packs.use_catalog(known)
+        app.catalog.update(selected=chosen_before)
+        app.render()
+        ok = (shown_on[:3] == shown_again[:3] == [True, 2, ink] and shown_off[:3] == [False, 0, DEFAULT_ID] and
+              shown_on[3] == shown_off[3] + 2 + sum(row.get("Expanded") is True for row in known) and offered == [] and
+              marks == [True, False, True])
+        check(ok, BEYOND_APP_TITLES[17] + ("" if ok else f"; {shown_on}, {shown_off}, {shown_again}, {offered}, {marks}"))
         section = [app.status, js("el('addedAppsHint').textContent"), js("el('addedApps').children.length"), js("el('beyondHint').textContent")]
         cancelled = use_list()
         js("el('addApp').click(); true")
@@ -7970,7 +8011,8 @@ def beyond_in_app(app, js, settle):
         added = wait(lambda: picked["done"] and not pop.native and app.catalog.prefs.get("customApps") == ["Blender"], 20)
         listed = cancelled["listed"] or []
         ok = (turned and section == [texts.TURNED_ON, texts.APPS_NONE, 0,
-                                     "BetterIcon also changes the icons of the apps you add under Beyond ArtCraft."] and
+                                     "BetterIcon also changes the icons of the apps you add under Beyond ArtCraft, and lists the "
+                                     "expanded icon packs."] and
               none and added and cancelled["title"] == picked["title"] == texts.ADD_TITLE and not cancelled["late"] and
               not picked["late"] and {"Blender", "GIMP", "Other app"} <= set(listed) and
               not {"Uninstall Blender", "GridCraft", "PhotoCraft", "FilmCraft"} & set(listed) and

@@ -3,6 +3,8 @@
 A published app pack gets a contact sheet of all its apps in compact and large sizes. The compact
 image fits the original picker frame. Artwork in a pack's FileTypes folder gets its own sample strip,
 listed as <pack>/FileTypes. Komplett's legacy file packs keep their original file preview keys.
+An expanded pack's sheets show 24 well-known apps beyond ArtCraft's (EXPANDED_SAMPLE), since its
+style's own pack shows ArtCraft's.
 
 An icon may come in several formats. Its tile shows the first usable one in the order WebP,
 PNG, SVG, ICO, as the Mac and Linux apps do for published packs. Windows prefers SVG, then ICO,
@@ -43,6 +45,15 @@ LARGE_SHEET_VERSION = 2
 LARGE_APP_SIZE = (240, 240)
 LARGE_APP_MAX_BYTES = 256 * 1024
 FILE_ONLY_AUTHOR = "Komplett"
+# A folder of the published repository holds one author's packs. Those in an expanded folder are listed only while icons
+# beyond ArtCraft are on, under IDs like any pack's.
+PACK_FOLDER, EXPANDED_FOLDER = "Craft-Icons-", "Expanded-Icons-"
+# What an expanded pack's sheets show, in this order, by the names its Beyond folder has in the catalog.
+EXPANDED_SAMPLE = (
+    "blender", "discord", "firefox", "googlechrome", "adobephotoshop", "notion", "obsstudio", "whatsapp",
+    "chatgpt", "claude", "dropbox", "microsoftedge", "adobepremierepro", "zoom", "plex", "brave",
+    "fileexplorer", "settings", "epicgameslauncher", "googlegemini", "outlook", "windowsterminal", "calculator", "everything",
+)
 # The formats of one icon, best first.
 ORDER = (".webp", ".png", ".svg", ".ico")
 # Why a WebP cannot be used. The apps show the same texts.
@@ -226,6 +237,8 @@ def main(redraw=()):
         sys.exit("Pillow lacks WebP support.")
     # Each tile lists its files as (path, SHA-256), one for each format.
     packs, files = defaultdict(lambda: defaultdict(list)), defaultdict(lambda: defaultdict(list))
+    # An expanded pack's apps beyond ArtCraft's, those of the sample.
+    samples = defaultdict(lambda: defaultdict(list))
     featured = {}
     features_path = OUTPUT / "featured-apps.tsv"
     if features_path.is_file():
@@ -245,11 +258,17 @@ def main(redraw=()):
         next(stream)  # Artwork commit followed by the per-file inventory.
         for _, name, source, digest in csv.reader(stream, delimiter="\t"):
             canonical = Path(name)
-            if not name.startswith("Craft-Icons-"):
+            if not name.startswith((PACK_FOLDER, EXPANDED_FOLDER)):
                 continue
-            author = canonical.parts[0].removeprefix("Craft-Icons-")
-            folders = [part for part in canonical.parts[1:-1] if part != "FileTypes"]
+            expanded = name.startswith(EXPANDED_FOLDER)
+            author = canonical.parts[0].removeprefix(EXPANDED_FOLDER if expanded else PACK_FOLDER)
+            folders = [part for part in canonical.parts[1:-1] if part not in ("FileTypes", "Beyond")]
             theme = folders[0] if folders else "Root"
+            if "Beyond" in canonical.parts:
+                # Art for apps beyond ArtCraft's, which only an expanded pack's sheets show.
+                if expanded and canonical.stem in EXPANDED_SAMPLE:
+                    add(samples[author, theme][canonical.stem], ROOT / source, digest, f"Duplicate {canonical.stem} in {author}/{theme}")
+                continue
             if "FileTypes" in canonical.parts:
                 # One design for all of an app's files is named after the app.
                 kind = canonical.stem.removesuffix("-files")
@@ -301,6 +320,9 @@ def main(redraw=()):
         icons = packs.get((author, theme))
         if icons:
             apps = sorted(icons, key=lambda app: (app != "ArtCraftLauncher", app.casefold()))
+            sample = samples.get((author, theme))
+            if sample:
+                icons, apps = sample, sorted(sample, key=EXPANDED_SAMPLE.index)
             app = featured.get((author, theme))
             if app:
                 if app not in icons:

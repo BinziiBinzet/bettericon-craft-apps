@@ -76,7 +76,8 @@ namespace BetterIcon.Tray
     // The Launcher and the tray's launch menu show one entry per app and launch. Shortcuts with the same name that open
     // the same program with the same arguments, such as an app's Start menu shortcut and the copy its installer puts on
     // the desktop, share one entry. A differently named shortcut, such as "PhotoCraft with OpenFill", keeps its own. The Start menu's shortcut wins over a desktop one, then a personal one over a shared one.
-    // Apply and Restore still work on every shortcut.
+    // A shortcut in a Startup folder starts its app at sign-in and is no way to open it: beside the app's other shortcut by
+    // that name it has no entry. Apply and Restore still work on every shortcut.
     public static class LaunchEntries
     {
         public static string[] StartMenuRoots()
@@ -84,14 +85,31 @@ namespace BetterIcon.Tray
             return new[] { Environment.SpecialFolder.Programs, Environment.SpecialFolder.CommonPrograms }
                 .Select(folder => Environment.GetFolderPath(folder)).Where(folder => !String.IsNullOrEmpty(folder)).ToArray();
         }
-        public static AppEntry[] Pick(IEnumerable<AppEntry> apps, IEnumerable<string> startMenuRoots)
+        // The two Startup folders, which are inside the Start menu's.
+        public static string[] StartupRoots()
         {
-            if (apps == null) return new AppEntry[0];
-            string[] roots = (startMenuRoots ?? new string[0]).Where(root => !String.IsNullOrEmpty(root)).Select(root => root.TrimEnd('\\') + "\\").ToArray();
-            Func<AppEntry, int> place = app => app.Shortcut != null && roots.Any(root => app.Shortcut.StartsWith(root, StringComparison.OrdinalIgnoreCase)) ? 0 : 1;
-            return apps.Select((app, index) => new { App = app, Index = index })
+            return new[] { Environment.SpecialFolder.Startup, Environment.SpecialFolder.CommonStartup }
+                .Select(folder => Environment.GetFolderPath(folder)).Where(folder => !String.IsNullOrEmpty(folder)).ToArray();
+        }
+        static string[] Folders(IEnumerable<string> roots) { return (roots ?? new string[0]).Where(root => !String.IsNullOrEmpty(root)).Select(root => root.TrimEnd('\\') + "\\").ToArray(); }
+        static bool Below(AppEntry app, string[] folders) { return app.Shortcut != null && folders.Any(folder => app.Shortcut.StartsWith(folder, StringComparison.OrdinalIgnoreCase)); }
+        // The shortcuts that open their apps, in the order given. One in a Startup folder, often with arguments of its own
+        // as Arke's with --background, is among them only when its app has no other shortcut by that name. Names are the
+        // same when their letters and digits are, as for an added app.
+        public static AppEntry[] Opening(IEnumerable<AppEntry> apps, IEnumerable<string> startupRoots)
+        {
+            AppEntry[] all = (apps ?? new AppEntry[0]).ToArray();
+            string[] startup = Folders(startupRoots);
+            Func<AppEntry, string> named = app => (app.Application ?? "") + "\n" + (ArtCraftApps.CustomKey(app.Name) ?? (app.Name ?? "").Trim());
+            HashSet<string> opened = new HashSet<string>(all.Where(app => !Below(app, startup)).Select(named), StringComparer.OrdinalIgnoreCase);
+            return all.Where(app => !Below(app, startup) || !opened.Contains(named(app))).ToArray();
+        }
+        public static AppEntry[] Pick(IEnumerable<AppEntry> apps, IEnumerable<string> startMenuRoots, IEnumerable<string> startupRoots = null)
+        {
+            string[] roots = Folders(startMenuRoots);
+            return Opening(apps, startupRoots).Select((app, index) => new { App = app, Index = index })
                 .GroupBy(item => Key(item.App) ?? "\u0001" + item.Index, StringComparer.OrdinalIgnoreCase)
-                .Select(group => group.OrderBy(item => place(item.App)).ThenBy(item => item.App.Scope == "AllUsers" ? 1 : 0).ThenBy(item => item.Index).First())
+                .Select(group => group.OrderBy(item => Below(item.App, roots) ? 0 : 1).ThenBy(item => item.App.Scope == "AllUsers" ? 1 : 0).ThenBy(item => item.Index).First())
                 .OrderBy(item => item.Index).Select(item => item.App).ToArray();
         }
         static string Key(AppEntry app)
@@ -122,6 +140,9 @@ namespace BetterIcon.Tray
         // Downloaded to this PC, and no longer in the pack list: it stays listed until Remove pack clears its copy, and it
         // cannot be downloaded again.
         public bool Withdrawn { get; set; }
+        // An expanded pack: a style's icons for ArtCraft's apps and for many others. The lists show it only while the
+        // setting for icons beyond ArtCraft is on (ListableThemes).
+        public bool Expanded { get; set; }
         public bool HasDownload { get { return NeedsDownload || UpdateAvailable; } }
         public string LibraryId { get; set; }
         public ThemeIcon[] Icons { get; set; }
@@ -248,6 +269,8 @@ namespace BetterIcon.Tray
         public string ExpectedStateHash { get; set; }
         public string PackDirectory { get; set; }
         public PackUpdateCheck PreviousPackCheck { get; set; }
+        // The update check counts expanded packs only while the lists show them.
+        public bool ExpandedPacks { get; set; }
         // Re-apply passes: shortcuts and apps to leave alone, and whether shortcuts installed later get the applied pack.
         public SkipItem[] Skip { get; set; }
         public string[] SkipApps { get; set; }
@@ -1513,7 +1536,7 @@ namespace BetterIcon.Tray
             nextPackCheck = DateTime.UtcNow.AddMinutes(30);
             int generation = packCheckGeneration;
             try {
-                var request = new WorkerRequest { Action = "CheckPackUpdates", Scope = Scope, PreviousPackCheck = packUpdateCheck };
+                var request = new WorkerRequest { Action = "CheckPackUpdates", Scope = Scope, PreviousPackCheck = packUpdateCheck, ExpandedPacks = preferences.BeyondArtCraft };
                 WorkerReply reply = await worker.Run(request, false);
                 // A manual refresh may have acknowledged the same changes while we were checking.
                 if (!IsDisposed && !Disposing && generation == packCheckGeneration) SetPackUpdateCheck(reply.PackCheck);
@@ -1579,10 +1602,11 @@ namespace BetterIcon.Tray
                     packCheckGeneration++;
                     SetPackUpdateCheck(null);
                     previewStore.Refresh();
-                    int added = bundledThemes.Count(t => !previous.Contains(t.Id));
-                    int updated = bundledThemes.Count(t => t.UpdateAvailable);
+                    ThemeEntry[] listable = ListableThemes();
+                    int added = listable.Count(t => !previous.Contains(t.Id));
+                    int updated = listable.Count(t => t.UpdateAvailable);
                     string result = added == 0 ? "Pack list is up to date." : added + (added == 1 ? " new pack found." : " new packs found.");
-                    result += " " + bundledThemes.Length + " packs available.";
+                    result += " " + listable.Length + " packs available.";
                     if (updated > 0) result += " Artwork updates available for " + updated + ".";
                     PackRefreshResult(result, ToolTipIcon.Info, leftOut);
                 }
@@ -1853,6 +1877,13 @@ namespace BetterIcon.Tray
         {
             return fixtureSettings != null ? fixtureSettings.StartMenuDirectory ?? new string[0] : LaunchEntries.StartMenuRoots();
         }
+        // In a fixture, a Startup folder in one of its shortcut folders stands in for Windows' two.
+        string[] StartupRoots()
+        {
+            if (fixtureSettings == null) return LaunchEntries.StartupRoots();
+            return (fixtureSettings.ShortcutDirectory ?? new string[0]).Concat(fixtureSettings.SharedShortcutDirectory ?? new string[0])
+                .Where(root => !String.IsNullOrEmpty(root)).Select(root => Path.Combine(root, "Startup")).ToArray();
+        }
         // Where ArtCraft Launcher keeps its developer builds. A fixture has only the folder it names.
         string DeveloperRoot()
         {
@@ -1894,7 +1925,7 @@ namespace BetterIcon.Tray
         // Every entry, in the usual order, the hidden ones too.
         AppEntry[] AllLauncherEntries()
         {
-            AppEntry[] shortcuts = LaunchEntries.Pick(catalog.Apps, LaunchRoots());
+            AppEntry[] shortcuts = LaunchEntries.Pick(catalog.Apps, LaunchRoots(), StartupRoots());
             // Hidden in the tray menu, the developer builds stay out, and the shortcuts are all the Launcher shows.
             return preferences.ShowDeveloperBuilds ? DeveloperBuilds.Merge(shortcuts, developerBuilds) : shortcuts;
         }

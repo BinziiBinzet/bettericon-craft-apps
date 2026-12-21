@@ -153,7 +153,11 @@ type updateCheck struct {
 	Count    int    `json:"count"`
 }
 
+// checkUpdates counts the packs that are new or changed on main. Expanded packs count only while the app lists them,
+// which it says in BETTERICON_EXPANDED. The baseline says so too, so an answer kept from before the setting changed is
+// not used again.
 func (l *library) checkUpdates(previous updateCheck) (updateCheck, error) {
+	expanded := os.Getenv("BETTERICON_EXPANDED") == "1"
 	revision, err := head("main")
 	if err != nil {
 		return updateCheck{}, err
@@ -168,6 +172,9 @@ func (l *library) checkUpdates(previous updateCheck) (updateCheck, error) {
 		rows = append(rows, id+"\t"+signature)
 	}
 	sort.Strings(rows)
+	if expanded {
+		rows = append(rows, expandedFolder)
+	}
 	result := updateCheck{Revision: revision, Baseline: checksum([]byte(strings.Join(rows, "\n")))}
 	if revision == l.latest.Revision {
 		return result, nil
@@ -181,7 +188,7 @@ func (l *library) checkUpdates(previous updateCheck) (updateCheck, error) {
 	}
 	for id, p := range l.visiblePacks(published.Packs) {
 		// The picker may retain a downloaded Modern Flat when it is no longer published.
-		if _, present := published.Packs[id]; present && known[id] != p.signature() {
+		if _, present := published.Packs[id]; present && (expanded || !p.Expanded) && known[id] != p.signature() {
 			result.Count++
 		}
 	}
@@ -450,6 +457,7 @@ func (l *library) prune(only string) error {
 	}
 	return failed
 }
+
 // forget removes a pack's download from this computer, for the app's "Clear local copy": its receipt, and in every
 // signature folder each file of this pack's artwork, from the copy in use and any earlier one; and the same for the packs
 // it replaced. Folders left empty go too. The pack stays in the list, to download again. The receipts go first, so list
@@ -514,6 +522,7 @@ func (l *library) forget(id string) error {
 	}
 	return failed
 }
+
 // thumbnail gives the file of a pack's preview. An app pack's square preview stands in for its strip while the square
 // one was made from that strip's artwork; stripOnly asks for the strip all the same. When the square preview cannot be
 // read or fetched, the strip is shown.

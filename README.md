@@ -4,7 +4,7 @@ Launch your installed ArtCraft apps from the Windows or Linux system tray or the
 
 **[Download BetterIcon for Windows, macOS, or Linux](https://github.com/BinziiBinzet/bettericon-craft-apps/releases/latest)** · **[BetterIcon Help](docs/HELP.md)**
 
-The features below are from **BetterIcon 1.40.0**, and the screenshots from 1.30.0. To make your own icons, read the [Community Guide (PDF)](docs/community/making-icons-for-artcraft.pdf) and try the [Daybreak starter pack](docs/community/daybreak-starter-pack.zip?raw=true).
+The features below are from **BetterIcon 1.41.0**, and the screenshots from 1.30.0. To make your own icons, read the [Community Guide (PDF)](docs/community/making-icons-for-artcraft.pdf) and try the [Daybreak starter pack](docs/community/daybreak-starter-pack.zip?raw=true).
 
 ## BetterIcon in action
 
@@ -18,7 +18,7 @@ Open **Manage Icons** and choose an **App icon pack** and a **File type icon pac
 
 ### Customize the icons for your files
 
-BetterIcon 1.40.0 recognizes **104 file extensions, each with its own optional design**, from native ArtCraft projects to common formats. A pack can give GLB, glTF, and OBJ models separate icons, or use one design for a group of related formats, as packs made for earlier versions do. Pack authors can also provide artwork for unlisted types that open by default in an ArtCraft app. The source catalog adds four LoopCraft formats for song projects, mixer states, channel states and scripts. Applying icons keeps your default apps in place.
+BetterIcon 1.41.0 recognizes **104 file extensions, each with its own optional design**, from native ArtCraft projects to common formats. A pack can give GLB, glTF, and OBJ models separate icons, or use one design for a group of related formats, as packs made for earlier versions do. Pack authors can also provide artwork for unlisted types that open by default in an ArtCraft app. The source catalog adds four LoopCraft formats for song projects, mixer states, channel states and scripts. Applying icons keeps your default apps in place.
 
 - **Windows** applies one icon per file class in File Explorer. Formats that an app registers together, such as the images PhotoCraft opens, change as a group. A class that opens just one listed extension uses that extension’s design. An ArtCraft app’s class qualifies for catch-all artwork when it is the default for at least one unlisted extension and no listed extension. If the class also opens a listed type by default, that type’s icon rules apply to the whole class.
 - **Linux** applies icons per MIME type for your account. Artwork for other file types applies to eligible MIME types that no listed extension uses. BetterIcon removes the icon when the default opener moves away from the ArtCraft app and brings it back if the app becomes the default again. Press **F5** to refresh an open GNOME Files window. File managers may still show content thumbnails.
@@ -40,7 +40,7 @@ Open **Launcher** from the tray or menu bar, or use the configurable keyboard sh
 
 **Hide and arrange.** Right-click an app in the Launcher and choose **Hide from Launcher** to take it off the Launcher and the launch list of the tray or menu bar menu. Its icons and shortcuts stay as they are. The eye beside the gear shows the hidden apps faintly at their places; a hidden app still opens from its faint tile, and you right-click one and choose **Show in Launcher** to bring it back. Drag an app to put the apps in your own order; a bar shows where it will go. **Settings** has **Reset** under **Launcher**, which returns the apps to the usual order. An app you install later goes after the ones you arranged.
 
-**Other apps.** BetterIcon changes only ArtCraft apps until you turn on **Icons beyond ArtCraft** in Settings. Then **Add app…** under **Beyond ArtCraft**, or in the menu of the Launcher's empty space, adds any app of yours, also one you point to by its program file: it gets a tile in the Launcher, an icon of its own from **Choose icon…** or from a pack that has one, and an icon for the files it opens. **Remove from BetterIcon…** gives the app its own icons back and uninstalls nothing. A pack carries such artwork in a `Beyond` folder. The [guide](docs/HELP.md#add-other-apps) has the steps.
+**Other apps.** BetterIcon changes only ArtCraft apps until you turn on **Customize icons beyond ArtCraft?** in Settings. Then **Add app…** under **Beyond ArtCraft**, or in the menu of the Launcher's empty space, adds any app of yours, also one you point to by its program file: it gets a tile in the Launcher, an icon of its own from **Choose icon…** or from a pack that has one, and an icon for the files it opens. **Remove from BetterIcon…** gives the app its own icons back and uninstalls nothing. A pack carries such artwork in a `Beyond` folder. While the switch is on, the app pack list also has the [expanded packs](#expanded-packs), with icons for 90 other apps each. The [guide](docs/HELP.md#add-other-apps) has the steps.
 
 <img src="docs/screenshots/1.30.0/launcher-macos.png" width="600" alt="BetterIcon’s macOS Launcher in light appearance showing 19 installed apps with OmegaDarling’s Cardboard artwork.">
 
@@ -111,6 +111,10 @@ Export personal packs as ZIPs to share them, or submit your artwork in a pull re
 OmegaDarling’s nine animal styles each include 24 app icons and 104 file extensions, plus a NoteCraft Markdown alternate. NoteCraft uses a koala, LoopCraft a woodpecker, StencilCraft a glasswing butterfly, and FontCraft a platypus. BetterIcon 1.32.0 and later apply the glasswing with the pack. The ZIPs include full-size PNGs for manual use. Most community icons also come as a lighter WebP copy, at most 1,024 pixels per side. BetterIcon 1.29.0 and later download the WebP where the computer can read it and the PNG otherwise. [Browse and download OmegaDarling’s packs](Craft-Icons-OmegaDarling/)
 
 Existing `Craft-Icons-Zach` theme IDs remain compatible.
+
+#### Expanded packs
+
+Thirteen of OmegaDarling’s styles also come as an expanded pack: Cardboard, DomiSkew, Edgework, Foldmark, HyGel, Ink, Irridiant, KnivesAndFeathers, NegativeSpace, Pop, Skewd, Skewd on Circles and Skewd on Squares. Each has the style’s 24 ArtCraft icons and 90 more for other apps, such as Blender, Discord, Firefox and Notion. BetterIcon lists them in the app icon pack picker while **Customize icons beyond ArtCraft?** is on in **Settings**, and gives icons only to the apps you add there. Each one downloads when you choose it: 3 to 21 MB, or up to 134 MB on a computer that can’t read WebP. [Browse the artwork](Expanded-Icons-OmegaDarling/).
 
 | Creator | Collection |
 | --- | --- |

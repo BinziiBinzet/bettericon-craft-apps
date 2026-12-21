@@ -174,6 +174,29 @@ class PackPreviewTests(unittest.TestCase):
             pixels = preview.convert("RGBA").getcolors(preview.width * preview.height)
         self.assertEqual({pixel for _, pixel in pixels if pixel[3] == 255}, set(colours))
 
+    def test_expanded_pack_shows_apps_beyond_artcraft(self):
+        colours = [(9 * index, 60 + 7 * index, 220 - 8 * index, 255) for index in range(len(self.tool.EXPANDED_SAMPLE))]
+        expanded = "Expanded-Icons-Artist/Solid Expanded"
+        self.add(f"{PACK}/PhotoCraft.png", solid(RED, "PNG"))
+        # Such art in a regular pack is left out of its sheet.
+        self.add(f"{PACK}/Beyond/blender.png", solid(GREEN, "PNG"))
+        self.add(f"{expanded}/PhotoCraft.png", solid(RED, "PNG"))
+        self.add(f"{expanded}/Beyond/strokeit.png", solid(GREEN, "PNG"))
+        for app, colour in reversed(list(zip(self.tool.EXPANDED_SAMPLE, colours))):
+            self.add(f"{expanded}/Beyond/{app}.png", solid(colour, "PNG"))
+        # One with none of the sample's apps shows its ArtCraft icons, like any pack.
+        self.add("Expanded-Icons-Artist/Other Expanded/PhotoCraft.png", solid(BLUE, "PNG"))
+        self.assertEqual(self.build(), "")
+        rows = {row[0]: row for row in self.index()}
+        self.assertEqual(list(rows), ["Craft-Icons-Artist/Other Expanded", PACK, PACK + " Expanded"])
+        self.assertEqual(rows[PACK + " Expanded"][4], ",".join(self.tool.EXPANDED_SAMPLE[:3]))
+        self.assertEqual(self.opaque_colours(PACK), {RED})
+        self.assertEqual(self.opaque_colours(PACK + " Expanded"), set(colours))
+        self.assertEqual(self.opaque_colours("Craft-Icons-Artist/Other Expanded"), {BLUE})
+        with (self.previews / "LargeApps/catalog.tsv").open(encoding="utf-8", newline="") as stream:
+            large = {row[0]: row for row in csv.reader(stream, delimiter="\t")}
+        self.assertEqual(large[PACK + " Expanded"][4], rows[PACK + " Expanded"][2])
+
     def test_pale_app_sets_have_a_dark_preview_backing(self):
         pale = (221, 226, 239, 255)
         for index in range(4):

@@ -125,22 +125,14 @@ namespace BetterIcon.Tray
             try {
                 FileInfo file = new FileInfo(path);
                 if (!file.Exists || file.Length < 1 || file.Length > MaxBytes) return Damaged;
-                byte[] head = new byte[30], end = new byte[64];
-                int read = 0, last = 0;
+                byte[] head = new byte[30];
                 using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)) {
-                    int count;
-                    while (read < head.Length && (count = stream.Read(head, read, head.Length - read)) > 0) read += count;
-                    if (file.Length >= 2 * end.Length) {
-                        stream.Seek(-end.Length, SeekOrigin.End);
-                        while (last < end.Length && (count = stream.Read(end, last, end.Length - last)) > 0) last += count;
-                    }
+                    if (Fill(stream, head) < head.Length) return Damaged;
+                    int width, height;
+                    string cause = HeaderProblem(head, file.Length, out width, out height);
+                    if (cause != null) return cause;
+                    if (EndsUnwritten(stream, width, height)) return Damaged;
                 }
-                if (read < head.Length) return Damaged;
-                // The end never reached the disk, as after a power cut. Packed pictures don't end like that, but decoders draw it.
-                if (last == end.Length && Array.TrueForAll(end, value => value == 0)) return Damaged;
-                int width, height;
-                string cause = HeaderProblem(head, file.Length, out width, out height);
-                if (cause != null) return cause;
                 string decoder = shared ? SharedDecoder : Decoder;
                 if (decoder == null) return MissingDecoderCause(shared);
                 if (decode) using (Bitmap image = DecodeWith(decoder, File.ReadAllBytes(path))) { }
@@ -149,6 +141,24 @@ namespace BetterIcon.Tray
             catch (IOException error) { return Cause(error); }
             catch (UnauthorizedAccessException) { return Damaged; }
             catch (ArgumentException) { return Damaged; }
+        }
+        static int Fill(Stream stream, byte[] bytes)
+        {
+            int read = 0, count;
+            while (read < bytes.Length && (count = stream.Read(bytes, read, bytes.Length - read)) > 0) read += count;
+            return read;
+        }
+        // Whether the end of a picture never reached the disk, as after a power cut: it is all zeros then, and decoders draw
+        // it as if nothing were wrong. A whole picture can end in zeros too, when its last rows are empty. libwebp marks empty
+        // blocks of 16 x 16 pixels unless they are fewer than one in 40, and one it leaves unmarked takes at most three
+        // bytes, so more zeros than one for every eight blocks, and some to spare, are no picture's end. The published icon
+        // with the most has 114, at 1024 pixels, where 577 is the first number that counts as damage.
+        static bool EndsUnwritten(Stream stream, int width, int height)
+        {
+            byte[] end = new byte[65 + (width + 15) / 16 * ((height + 15) / 16) / 8];
+            if (stream.Length < 2 * end.Length) return false;
+            stream.Seek(-end.Length, SeekOrigin.End);
+            return Fill(stream, end) == end.Length && Array.TrueForAll(end, value => value == 0);
         }
         // A cause text from an exception this class threw, or C2 for anything else.
         static string Cause(Exception error)

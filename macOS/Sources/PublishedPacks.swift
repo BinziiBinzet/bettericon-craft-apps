@@ -151,6 +151,8 @@ struct PublishedPacks {
         environment["BETTERICON_APPS"] = Craft.furtherNames.joined(separator: "\n")
         // And to the apps the user added beyond ArtCraft's, each under the key of its name.
         environment["BETTERICON_CUSTOM_APPS"] = Craft.custom.map(\.name).joined(separator: "\n")
+        // The update check counts expanded packs only while the lists show them.
+        environment["BETTERICON_EXPANDED"] = Craft.beyondOn ? "1" : "0"
         process.environment = environment
         process.standardOutput = output
         process.standardError = errors
@@ -175,6 +177,7 @@ struct PublishedPacks {
         let UnlistedFileIconApps: [String]?
         /// Art for apps beyond ArtCraft's that are not added: key to file, "" while the pack is not on this computer.
         let BeyondIcons, BeyondFileIcons: [String: String]?
+        let Expanded: Bool?
     }
     /// The helper's pack list, after an action such as acquire. A download fetches an icon's WebP twin and leaves out its
     /// PNG; with readsWebP false it fetches the PNG twins instead.
@@ -235,6 +238,7 @@ struct PublishedPacks {
             pack.beyondIcons = here(item.BeyondIcons)
             pack.beyondFiles = here(item.BeyondFileIcons)
             pack.beyondApps = Set((item.BeyondIcons ?? [:]).keys).union((item.BeyondFileIcons ?? [:]).keys)
+            pack.expanded = item.Expanded == true
             return pack
         }
     }

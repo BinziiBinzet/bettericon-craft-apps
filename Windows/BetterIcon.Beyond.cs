@@ -19,9 +19,9 @@ namespace BetterIcon.Tray
 {
     public static class BeyondTexts
     {
-        public const string Setting = "Icons beyond ArtCraft";
-        public const string SettingOff = "BetterIcon changes only ArtCraft apps. Turn this on to add other apps and give them icons too.";
-        public const string SettingOn = "BetterIcon also changes the icons of the apps you add under Beyond ArtCraft.";
+        public const string Setting = "Customize icons beyond ArtCraft?";
+        public const string SettingOff = "BetterIcon changes only ArtCraft apps. Turn this on to add other apps and to list the expanded icon packs, which have icons for many of them.";
+        public const string SettingOn = "BetterIcon also changes the icons of the apps you add under Beyond ArtCraft, and lists the expanded icon packs.";
         public const string Section = "Beyond ArtCraft";
         public const string Apps = "Your apps";
         public const string AppsNone = "Add any app from your Desktop or Start menu, or any program file. It gets a tile in the Launcher, and packs can have an icon for it and one for the files it opens.";
@@ -39,6 +39,7 @@ namespace BetterIcon.Tray
         public const string TurnedOn = "BetterIcon can now change the icons of other apps. Add one under Beyond ArtCraft.";
         public const string TurnedOnWith = "Your added apps are back in BetterIcon. Apply your pack again to give them its icons.";
         public const string TurnedOff = "BetterIcon changes only ArtCraft apps again.";
+        public const string OffTitle = "Icons beyond ArtCraft";
         public const string OffQuestion = "Turn off icons beyond ArtCraft?\r\n\r\nBetterIcon gives {0}, and the files they open, the icons they came with and leaves them alone. Nothing is uninstalled, and BetterIcon remembers these apps for when you turn this on again.";
         public const string TurningOff = "Giving your added apps their own icons back...";
         public const string Added = "Added {0}. Right-click its tile in the Launcher to choose an icon for it.";
@@ -222,7 +223,7 @@ namespace BetterIcon.Tray
             bool on = !preferences.BeyondArtCraft;
             string[] keys = PackLibrary.Applications.Where(ArtCraftApps.IsCustom).ToArray();
             if (!on && keys.Length > 0) {
-                if (!AskBeyond(BeyondTexts.Setting, String.Format(BeyondTexts.OffQuestion, AppNames.Join(keys.Select(AppNames.Display).ToArray())), BeyondTexts.OffYes, BeyondTexts.Cancel)) { UpdateAppSettings(); return; }
+                if (!AskBeyond(BeyondTexts.OffTitle, String.Format(BeyondTexts.OffQuestion, AppNames.Join(keys.Select(AppNames.Display).ToArray())), BeyondTexts.OffYes, BeyondTexts.Cancel)) { UpdateAppSettings(); return; }
                 if (!await LeaveAddedApps(keys, BeyondTexts.TurningOff)) { UpdateAppSettings(); return; }
             }
             preferences.BeyondArtCraft = on;
@@ -231,9 +232,13 @@ namespace BetterIcon.Tray
             try { WritePreferences(); }
             catch (IOException) { result += " This could not be saved."; }
             catch (UnauthorizedAccessException) { result += " This could not be saved."; }
-            // The apps and the packs' art for them come and go with the setting.
-            if (some) await RefreshInstalledApps(); else { UseAddedApps(); BuildTrayMenu(); }
+            // The apps, the packs' art for them and the expanded packs come and go with the setting.
+            if (some) await RefreshInstalledApps(); else { UseAddedApps(); ReloadPacks(null, null); }
             status.Text = result;
+            // So do the new ones among those packs. A check that is under way counts for the setting as it was; the next one
+            // is due at once then.
+            packCheckGeneration++; SetPackUpdateCheck(null); nextPackCheck = DateTime.MinValue;
+            if (automaticPackChecks) { Task check = CheckForPackUpdates(); }
         }
 
         // A question with its two answers in words: the first is the one Enter takes.
@@ -488,13 +493,14 @@ namespace BetterIcon.Tray
         // The program of each added app, by its full path: the one its shortcuts start, when they start it without
         // arguments and name one program between them. Its file types are the ones that program opens. A shortcut that
         // starts a program with arguments, as PhotoCraft with Roodini starts Python with its script, names none; neither
-        // does one that starts a host, an ArtCraft program, or a program another added app also starts.
+        // does one that starts a host, an ArtCraft program, or a program another added app also starts. A shortcut that starts
+        // the app at sign-in is not looked at beside its other one: Arke's, with --background, had cost the app its file types.
         internal Dictionary<string, string> AddedPrograms()
         {
             var found = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             if (catalog == null || catalog.Apps == null) return found;
             var shared = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (IGrouping<string, AppEntry> group in catalog.Apps.Where(entry => !entry.DeveloperBuild && entry.Application != null && ArtCraftApps.IsCustom(entry.Application)).GroupBy(entry => entry.Application)) {
+            foreach (IGrouping<string, AppEntry> group in LaunchEntries.Opening(catalog.Apps, StartupRoots()).Where(entry => !entry.DeveloperBuild && entry.Application != null && ArtCraftApps.IsCustom(entry.Application)).GroupBy(entry => entry.Application)) {
                 if (group.Any(entry => !String.IsNullOrWhiteSpace(entry.Arguments))) continue;
                 string[] targets = group.Select(entry => ProgramPath(entry.Target)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
                 if (targets.Length != 1 || targets[0] == null) continue;

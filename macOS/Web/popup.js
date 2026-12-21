@@ -695,8 +695,8 @@ function beyondSettings(beyond) {
   if (!beyond) return;
   el("beyond").checked = beyond.on;
   text("beyondHint", beyond.on
-    ? "BetterIcon also changes the icons of the apps you add under Beyond ArtCraft."
-    : "BetterIcon changes only ArtCraft apps. Turn this on to add other apps and give them icons too.");
+    ? "BetterIcon also changes the icons of the apps you add under Beyond ArtCraft, and lists the expanded icon packs."
+    : "BetterIcon changes only ArtCraft apps. Turn this on to add other apps and to list the expanded icon packs, which have icons for many of them.");
   const apps = beyond.apps || [];
   text("addedAppsHint", apps.length
     ? counted(apps.length, "app.", "apps.") + " Each has a tile in the Launcher, and packs can have an icon for it and one for the files it opens."

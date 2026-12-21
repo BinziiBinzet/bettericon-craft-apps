@@ -891,6 +891,8 @@ namespace BetterIcon.Tray
             wantedThemeId = wanted != null && wanted.Id != ThemeEntry.OpeningThemeId ? wanted.Id : null;
             // A personal pack stays the saved choice while the list of them can't be read.
             if (personalPacksUnread && chosen != null && chosen.StartsWith("User/", StringComparison.Ordinal)) wantedThemeId = chosen;
+            // An expanded pack stays the saved choice while its setting is off, and is chosen again when it is back on.
+            if (!preferences.BeyondArtCraft && bundledThemes.Any(t => t.Id == chosen && t.Expanded)) wantedThemeId = chosen;
             fillingThemes = true;
             try { themes.Items.Clear(); themes.Items.AddRange(catalog.Themes); themes.SelectedItem = catalog.Themes.FirstOrDefault(t => t.Id == chosen && !t.NeedsDownload) ?? catalog.Themes.FirstOrDefault(t => t.Name == "Cardboard" && !t.NeedsDownload) ?? defaults; }
             finally { fillingThemes = false; }
@@ -907,14 +909,17 @@ namespace BetterIcon.Tray
         }
         // The list of personal packs is there and can't be read just now.
         bool personalPacksUnread;
+        // The published packs the lists can show. With icons beyond ArtCraft off, an expanded pack is as one the user took
+        // off them. One that is applied stays applied (AppliedTheme looks in bundledThemes).
+        ThemeEntry[] ListableThemes() { return preferences.BeyondArtCraft ? bundledThemes : bundledThemes.Where(theme => !theme.Expanded).ToArray(); }
         // The published packs that are not hidden, and the personal ones. Whatever is wrong with the list of those, the
         // published packs are there to use.
         ThemeEntry[] ListedPacks()
         {
             ThemeEntry[] packs;
             personalPacksUnread = false;
-            try { packs = library.VisibleThemes(bundledThemes); }
-            catch (Exception error) { Trace.WriteLine("BetterIcon personal packs: " + error.Message); personalPacksUnread = true; packs = bundledThemes; }
+            try { packs = library.VisibleThemes(ListableThemes()); }
+            catch (Exception error) { Trace.WriteLine("BetterIcon personal packs: " + error.Message); personalPacksUnread = true; packs = ListableThemes(); }
             string news = library.TakeNews();
             if (news != null) TellWhenUp("BetterIcon's list of your icon packs", news);
             return packs;

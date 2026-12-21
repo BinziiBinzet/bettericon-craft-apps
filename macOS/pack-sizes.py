@@ -23,11 +23,12 @@ MODERN_FLAT = "Craft-Icons-VimiummuimiV/Modern Flat"
 
 def pack_id(source):
     parts = source.split("/")
-    depth = len(parts) - (1 if len(parts) >= 2 and parts[-2] == "FileTypes" else 0)
-    if not parts[0].startswith("Craft-Icons-") or depth not in (2, 3):
+    depth = len(parts) - (1 if len(parts) >= 2 and parts[-2] in ("FileTypes", "Beyond") else 0)
+    expanded = parts[0].startswith("Expanded-Icons-")
+    if not (expanded or parts[0].startswith("Craft-Icons-")) or depth not in ((3,) if expanded else (2, 3)):
         raise ValueError("Not a pack file: " + source)
-    group = "Craft-Icons-Zach" if parts[0] == "Craft-Icons-OmegaDarling" else parts[0]
-    return group + "/" + (parts[1] if depth == 3 else "Root")
+    author = parts[0].split("-Icons-", 1)[1]
+    return "Craft-Icons-" + ("Zach" if author == "OmegaDarling" else author) + "/" + (parts[1] if depth == 3 else "Root")
 
 
 def blob(data):

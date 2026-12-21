@@ -135,7 +135,8 @@ class BT:
     for its shortcuts and the applications menu for its Start menu."""
     APPS_NONE = ("Add any app from your applications menu or Desktop, or any program file. It gets a tile in the "
                  "Launcher, and packs can have an icon for it and one for the files it opens.")
-    SETTING_OFF = "BetterIcon changes only ArtCraft apps. Turn this on to add other apps and give them icons too."
+    SETTING_OFF = ("BetterIcon changes only ArtCraft apps. Turn this on to add other apps and to list the expanded icon "
+                   "packs, which have icons for many of them.")
     TURNED_ON = "BetterIcon can now change the icons of other apps. Add one under Beyond ArtCraft."
     TURNED_ON_WITH = "Your added apps are back in BetterIcon. Apply your pack again to give them its icons."
     TURNED_OFF = "BetterIcon changes only ArtCraft apps again."
@@ -448,7 +449,7 @@ class BetterIcon(Gtk.Application):
         self.catalog_busy = False
         self.worker = ThreadPoolExecutor(max_workers=1)
         self.pack_check_timer = None
-        self.pack_check_active = False
+        self.pack_check_active = self.pack_check_again = False
         self.pack_check = None
         self.pack_refresh_generation = 0
         # Several at once, so a strip that has to come from GitHub never holds up one that is on this computer.
@@ -535,6 +536,7 @@ class BetterIcon(Gtk.Application):
         # Asked before this start saves anything: no earlier BetterIcon left preferences, data or an installation.
         new = self.catalog.new_installation()
         self.packs = Packs(RES, self.catalog.data)
+        self.packs.expanded = self.beyond_on()
         changes = {} if self.catalog.prefs.get("appliedPack") else dict(appliedPack=self.catalog.applied_at_start())
         if new:
             # A new installation offers once, in its window, to download every pack. An upgraded one never does.
@@ -660,12 +662,17 @@ class BetterIcon(Gtk.Application):
     def pack(self):
         p = self.catalog.prefs
         pack = self.packs.all.get(p["selected"])
-        return pack if pack and pack.status != "Download" and pack.can_apps else self.packs.all[DEFAULT_ID]
+        return pack if pack and pack.status != "Download" and pack.can_apps and self.shows(pack) else self.packs.all[DEFAULT_ID]
 
     @property
     def file_pack(self):
         pack = self.packs.all.get(self.catalog.prefs.get("fileSelected"))
-        return pack if pack and pack.status != "Download" and pack.can_files else self.packs.all[DEFAULT_ID]
+        return pack if pack and pack.status != "Download" and pack.can_files and self.shows(pack) else self.packs.all[DEFAULT_ID]
+
+    def shows(self, pack):
+        """Whether a pack can be in the lists: an expanded one only while icons beyond ArtCraft are on. With them off it
+        is as one the user took off the lists. It stays the saved choice, and one that is applied stays applied."""
+        return self.beyond_on() or not pack.expanded
 
     def keep(self, **changes):
         """Save preferences while BetterIcon starts. Where they can't be saved, as on a full disk, they still count until
@@ -1802,7 +1809,7 @@ class BetterIcon(Gtk.Application):
         drawn = sorted((originals if pack.id == DEFAULT_ID else pack.icons).items(), key=lambda item: (item[0] != LEAD, item[0]))
         preview = [dict(id=k, name=app_name(k), craft=k, image=self.art(v), **({"added": True} if k in CUSTOM else {}))
                    for k, v in drawn]
-        choices = sorted((x for x in self.packs.all.values() if x.id not in p["hidden"]), key=lambda x: x.order)
+        choices = sorted((x for x in self.packs.all.values() if x.id not in p["hidden"] and self.shows(x)), key=lambda x: x.order)
         file_pack = self.file_pack
         tiles = [dict(name=t["name"], hint=t["hint"], image=self.art(t["path"])) for t in self.packs.file_tiles(file_pack)]
         state = dict(filePack=file_pack.model(), fileCount=len(self.packs.file_art(file_pack)), filePreview=tiles,
@@ -1846,10 +1853,11 @@ class BetterIcon(Gtk.Application):
 
     def offered_packs(self, apps=True, files=True):
         """The published packs, shown in the lists, that are not on this computer yet: those with app icons, those with
-        file type artwork, or both."""
+        file type artwork, or both. An expanded pack is downloaded when it is chosen: it repeats its style's own pack, at
+        several times the size."""
         hidden = self.catalog.prefs.get("hidden") or []
         return [pack for pack in sorted(self.packs.all.values(), key=lambda pack: pack.order)
-                if not pack.personal and pack.id != DEFAULT_ID and pack.id not in hidden
+                if not pack.personal and not pack.expanded and pack.id != DEFAULT_ID and pack.id not in hidden
                 and pack.status in ("Download", "Update available") and ((apps and pack.can_apps) or (files and pack.can_files))]
 
     def download_offer(self):
@@ -2032,13 +2040,22 @@ class BetterIcon(Gtk.Application):
         # reach the 'changed' signal, and with it the file icon check, every 30 minutes.
         Gtk.IconTheme.get_default().rescan_if_needed()
         self.backstop()
+        self.count_new_packs()
+        return GLib.SOURCE_CONTINUE
+
+    def count_new_packs(self):
+        """Ask GitHub, on a thread, how many packs in the lists are new or updated."""
         if self.catalog_busy or self.pack_check_active:
-            return GLib.SOURCE_CONTINUE
-        self.pack_check_active = True
+            return
+        self.pack_check_active, self.pack_check_again = True, False
         generation = self.pack_refresh_generation
 
         def complete(result, error=None):
             self.pack_check_active = False
+            if self.pack_check_again and self.pack_check_timer is not None:
+                # The switch for icons beyond ArtCraft was turned meanwhile, and with it which packs count.
+                self.count_new_packs()
+                return GLib.SOURCE_REMOVE
             if self.pack_check_timer is None or generation != self.pack_refresh_generation:
                 return GLib.SOURCE_REMOVE
             if error is not None:
@@ -2063,7 +2080,6 @@ class BetterIcon(Gtk.Application):
 
         # A metadata request can still be waiting for GitHub when the tray app quits.
         Thread(target=check, args=(self.pack_check,), daemon=True).start()
-        return GLib.SOURCE_CONTINUE
 
     def backstop(self):
         """After half an hour without a check, one runs anyway, for changes no folder watch reports, such as an entry in
@@ -2105,7 +2121,7 @@ class BetterIcon(Gtk.Application):
         prefs, wanted = self.catalog.prefs, []
         for key, files in ((prefs.get("selected"), False), (prefs.get("fileSelected"), True)):
             pack = self.packs.all.get(key)
-            if (pack and pack.status == "Download" and key not in wanted
+            if (pack and pack.status == "Download" and key not in wanted and self.shows(pack)
                     and (pack.can_files if files else pack.can_apps and key != OPENING_PACK)):
                 wanted.append(key)
         if not wanted or self.catalog_busy:
@@ -2780,6 +2796,13 @@ class BetterIcon(Gtk.Application):
         def switch():
             self.catalog.update(beyondArtCraft=on)
             self.use_added()
+            # Expanded packs come and go with the switch, and so do the new ones among them. A check that is under way
+            # counts for the switch as it was, so another follows it.
+            self.packs.expanded = on
+            self.pack_refresh_generation += 1
+            self.pack_check = None
+            self.pack_check_again = self.pack_check_active
+            self.count_new_packs()
             self.status = (BT.TURNED_ON_WITH if self.added_names() else BT.TURNED_ON) if on else BT.TURNED_OFF
         if on or not names:
             switch()

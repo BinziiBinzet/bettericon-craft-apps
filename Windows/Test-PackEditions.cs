@@ -500,7 +500,9 @@ static partial class PackEditionTests
                 int after = combo.Items.OfType<ThemeEntry>().Count(t => !t.IsDefault);
                 Check(refresh.Enabled && File.Exists(snapshot) && after >= 27 && after >= before && Find(combo, id) != null,
                     "The button reads the public catalog, refreshes the app dropdown (" + before + " to " + after + ") and is ready to use again. " + Field<Label>(form, "status").Text);
-                Check(SettingHint(form, "AvailablePacksSetting").StartsWith(Field<ThemeEntry[]>(form, "bundledThemes").Length + " packs in the list."), "The Settings page counts the refreshed list: " + SettingHint(form, "AvailablePacksSetting"));
+                ThemeEntry[] published = Field<ThemeEntry[]>(form, "bundledThemes");
+                Check(published.Count(t => t.Expanded) >= 13 && !combo.Items.OfType<ThemeEntry>().Any(t => t.Expanded) && SettingHint(form, "AvailablePacksSetting").StartsWith(published.Count(t => !t.Expanded) + " packs in the list."),
+                    "The Settings page counts the refreshed list, without the expanded packs that are not in it: " + SettingHint(form, "AvailablePacksSetting"));
                 var fileCombo = Field<ComboBox>(form, "fileThemes");
                 Check(fileCombo.Items.OfType<ThemeEntry>().Count(t => t.Pack == "Craft-Icons-Komplett") == 5 && fileCombo.Items.OfType<ThemeEntry>().All(t => t.HasFileIcons), "The file type dropdown lists the refreshed file type packs");
                 Check(!Directory.Exists(Path.Combine(state, "downloads")) && !Directory.Exists(Path.Combine(state, "pack-previews")), "Refreshing requests metadata without downloading packs or WebP artwork");

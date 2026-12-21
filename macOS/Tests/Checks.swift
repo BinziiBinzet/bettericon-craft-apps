@@ -329,14 +329,15 @@ import WebKit
         let published = try PublishedPacks(resources: resources, state: root.appendingPathComponent("test-pack-cache"))
         var packs = try published.list()
         try check(
-            packs.count == 55 && packs.allSatisfy { $0.status == "Download" && $0.icons.isEmpty && $0.appFiles.isEmpty }
+            packs.count == 68 && packs.allSatisfy { $0.status == "Download" && $0.icons.isEmpty && $0.appFiles.isEmpty }
+                && packs.filter { $0.expanded && $0.canApps && !$0.canFiles && $0.beyondApps.count == 90 }.count == 13
                 && !fm.fileExists(atPath: resources.appendingPathComponent("Packs").path),
-            "the installer lists 55 packs and carries none of their artwork")
+            "the installer lists 68 packs, 13 of them expanded ones with icons for 90 other apps, and carries none of their artwork")
         let komplett = packs.filter { $0.id.hasPrefix("Craft-Icons-Komplett/") }
         let mike = packs.filter { $0.id.hasPrefix("Craft-Icons-Mike22/") }
         try check(komplett.count == 5 && komplett.allSatisfy { !$0.canApps && $0.canFiles && $0.icons.isEmpty }
             && mike.count == 3 && mike.allSatisfy { $0.canApps && $0.canFiles }
-            && packs.filter(\.canFiles).count == 19 && packs.filter(\.canApps).count == 39,
+            && packs.filter(\.canFiles).count == 19 && packs.filter { $0.canApps && !$0.expanded }.count == 39,
             "Komplett's five packs and Mike22's three file type sets are file type packs")
         // Cardboard's PNG files serve as PNG art in the checks below, so it is fetched without its WebP twins. The others
         // come as the Mac fetches them: an icon's WebP twin alone.
@@ -2457,7 +2458,9 @@ import WebKit
         }
         // No saved preferences: a new installation, which offers the downloads.
         let install = try Installation(resources: resources, fixture: root)
-        let seed = try PublishedPacks(resources: resources, state: root.appendingPathComponent("seed-cache")).list()
+        let everyPack = try PublishedPacks(resources: resources, state: root.appendingPathComponent("seed-cache")).list()
+        // The offer has every pack but the expanded ones.
+        let seed = everyPack.filter { !$0.expanded }
         let lock = NSLock()
         var requested = [String](), pruned = [(id: String, at: Date)]()
         var first = true
@@ -2474,7 +2477,7 @@ import WebKit
                 entered.signal()
                 _ = proceed.wait(timeout: .now() + 60)
             }
-            return seed.map { pack in
+            return everyPack.map { pack in
                 var copy = pack
                 if done.contains(pack.id) { copy.status = "Downloaded" }
                 return copy
@@ -3154,13 +3157,14 @@ import WebKit
             return host.library.visible(host.builtins).first { $0.id == id }
         }
         let plain = ["FilmCraft:FilmCraft:false", "PhotoCraft:PhotoCraft:false", roodiniName + ":PhotoCraft:false"]
-        let offHint = "BetterIcon changes only ArtCraft apps. Turn this on to add other apps and give them icons too."
-        let onHint = "BetterIcon also changes the icons of the apps you add under Beyond ArtCraft."
+        let offHint = "BetterIcon changes only ArtCraft apps. Turn this on to add other apps and to list the expanded icon packs, which have icons for many of them."
+        let onHint = "BetterIcon also changes the icons of the apps you add under Beyond ArtCraft, and lists the expanded icon packs."
 
         // Off at first.
         let offPage = await js(host, """
             model.settings.beyond.on === false && model.settings.beyond.apps.length === 0 && !el('beyondRow').hidden && el('beyondSettings').hidden
               && !el('beyond').checked && el('beyondHint').textContent === '\(offHint)'
+              && document.querySelector('label[for=beyond] .option-name').textContent === 'Customize icons beyond ArtCraft?'
             """) as? Bool == true
         // The Launcher's empty space, by a right-click there and by the keyboard's menu with no tile chosen.
         let emptyMenus = """
@@ -3213,6 +3217,36 @@ import WebKit
         let onEmpty = await js(host, emptyMenus) as? String ?? "?"
         try check(onEmpty == "menu Add app…, menu Add app…",
             "turned on, a right-click on the Launcher's empty space, or its menu key with no tile chosen, offers Add app…: \(onEmpty)")
+
+        // An expanded pack, as the helper gives one. It is on this Mac, and the one chosen when the switch goes off.
+        let expandedID = "Craft-Icons-Checks/Ink Expanded", listedBefore = host.builtins, chosenBefore = host.prefs.selected
+        let expandedArt = root.appendingPathComponent("expanded.png")
+        try redPNG.write(to: expandedArt)
+        let expandedRow: (String, String) -> [String: Any] = { id, status in
+            ["ID": id, "Name": id.components(separatedBy: "/")[1], "Author": "Checks", "Status": status, "Expanded": true,
+             "Icons": status == "Download" ? [String: String]() : ["PhotoCraft": expandedArt.path], "FileIcons": [String: String](),
+             "AppFileIcons": [String: String](), "BeyondIcons": ["krita": ""], "CanApps": true, "CanFiles": false, "HasPreview": false]
+        }
+        let expandedPacks = try PublishedPacks.packs(from: JSONSerialization.data(withJSONObject: [
+            expandedRow(expandedID, "Downloaded"), expandedRow("Craft-Icons-Checks/Pop Expanded", "Download"),
+        ]))
+        host.builtins = listedBefore + expandedPacks
+        _ = await js(host, "send('select', {id: '\(expandedID)', group: 'apps'}); true")
+        let expandedListed = "model.packs.filter((pack) => pack.id.startsWith('Craft-Icons-Checks/')).length"
+        let shownOn = await jsUntil(host, "\(expandedListed) === 2 && model.pack.id === '\(expandedID)' && !working", 20)
+        let packsOn = await js(host, "model.settings.packs") as? Int ?? -1
+        _ = await js(host, "el('beyond').click(); true")
+        let goneOff = await jsUntil(host, "model.settings.beyond.on === false && \(expandedListed) === 0 && model.pack.id !== '\(expandedID)' && !working", 20)
+        let packsOff = await js(host, "model.settings.packs") as? Int ?? -1, toldOff = Craft.beyondOn
+        _ = await js(host, "el('beyond').click(); true")
+        let backOn = await jsUntil(host, "model.settings.beyond.on === true && \(expandedListed) === 2 && model.pack.id === '\(expandedID)' && !working", 20)
+        let toldOn = Craft.beyondOn
+        host.builtins = listedBefore
+        host.prefs.selected = chosenBefore
+        try check(
+            shownOn && goneOff && backOn && packsOn == packsOff + 2 + listedBefore.filter(\.expanded).count && !toldOff && toldOn
+                && expandedPacks.allSatisfy(\.expanded),
+            "expanded packs are in the lists only while the switch is on, and a chosen one is chosen again when it is back on: \(shownOn) \(goneOff) \(backOn) \(packsOn) \(packsOff)")
 
         // An app is added by its name, and is an app of its own from then on. A panel that is closed adds nothing.
         ModalStub.response = .cancel
@@ -4874,9 +4908,11 @@ import WebKit
         let sizes = PackSizes.load(resources)
         let table = (try? String(contentsOf: resources.appendingPathComponent("Catalog/pack-sizes.tsv"), encoding: .utf8)) ?? ""
         let catalog = try String(contentsOf: resources.appendingPathComponent("Catalog/packs.tsv"), encoding: .utf8)
-        let seed = try PublishedPacks(resources: resources, state: root.appendingPathComponent("size-cache")).list()
+        let everyPack = try PublishedPacks(resources: resources, state: root.appendingPathComponent("size-cache")).list()
+        // The offer has every pack but the expanded ones, which are not in the lists either.
+        let seed = everyPack.filter { !$0.expanded }
         try check(
-            !sizes.isEmpty && Set(sizes.keys) == Set(seed.map(\.id)) && sizes.values.allSatisfy { $0 > 0 }
+            !sizes.isEmpty && Set(sizes.keys) == Set(everyPack.map(\.id)) && sizes.values.allSatisfy { $0 > 0 } && seed.count == everyPack.count - 13
                 && table.contains("#catalog\t" + digest(Data(catalog.replacingOccurrences(of: "\r\n", with: "\n").utf8))),
             "the installer knows the download size of every pack in its catalog")
         func size(_ packs: [Pack]) -> String {
@@ -4898,7 +4934,7 @@ import WebKit
             let done = downloaded
             lock.unlock()
             if id == failing { throw Problem("The artwork service is unreachable.") }
-            return seed.map { pack in
+            return everyPack.map { pack in
                 var copy = pack
                 if done.contains(pack.id) { copy.status = "Downloaded" }
                 return copy
@@ -6360,7 +6396,7 @@ import WebKit
         let icon = resources.appendingPathComponent("BetterIcon.icns")
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         let seed = try PublishedPacks(resources: resources, state: root.appendingPathComponent("size-cache")).list()
-        let total = seed.filter { !$0.isDefault && !$0.personal }.count
+        let total = seed.filter { !$0.isDefault && !$0.personal && !$0.expanded }.count
         var hosts = [Application]()
         defer { retire(hosts) }
         /// The pack list the helper returns once these packs are downloaded.
