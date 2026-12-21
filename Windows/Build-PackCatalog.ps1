@@ -18,7 +18,7 @@ $encoding = [Console]::OutputEncoding
 try {
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
     $tree = @(git -C $root -c core.quotepath=false ls-tree -l -r $revision | ForEach-Object {
-        if ($_ -cmatch '^([0-7]{6}) (blob) ([a-f0-9]{40})\s+(\d+)\t(Craft-Icons-.+)$') {
+        if ($_ -cmatch '^([0-7]{6}) (blob) ([a-f0-9]{40})\s+(\d+)\t((?:Craft|Expanded)-Icons-.+)$') {
             [pscustomobject]@{ mode=$matches[1]; type=$matches[2]; sha=$matches[3]; size=[long]$matches[4]; path=$matches[5] }
         }
     })

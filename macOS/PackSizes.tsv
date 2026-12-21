@@ -1,5 +1,5 @@
 # Download size in bytes and file count of each pack in the installer's catalog where the computer reads WebP, then the size where it can't. Written by macOS/pack-sizes.py.
-#catalog	53c99761878bcc68711cb8e3782574c0ebb9f84b9c1aaafdee9f8a2cd8989224
+#catalog	31add40e6cec08ba3efe6063d582c68a31d54699a9372f3d9d6ebf552219fca0
 Craft-Icons-4NovemberKilo/Mascots	1401282	9	56021705
 Craft-Icons-Cryogenn/ArtCraft iconPackage - Dark	351324	8	646862
 Craft-Icons-Cryogenn/ArtCraft iconPackage - Light	286242	8	1044558
@@ -28,28 +28,41 @@ Craft-Icons-Pøziel/Solid - Official App - Dark	56090	14	166943
 Craft-Icons-Pøziel/Solid - Official App - Light	57260	14	171236
 Craft-Icons-VimiummuimiV/Modern Flat	166778	13	1282181
 Craft-Icons-Zach/Cardboard	6479962	24	56412492
+Craft-Icons-Zach/Cardboard Expanded	21430794	114	134132033
 Craft-Icons-Zach/Cardboard_filetypes	7430920	104	67114128
 Craft-Icons-Zach/DomiSkew	1621686	24	2798042
+Craft-Icons-Zach/DomiSkew Expanded	6100456	114	21439823
 Craft-Icons-Zach/DomiSkew_filetypes	1814044	22	3130182
 Craft-Icons-Zach/Edgework	130788	24	130788
+Craft-Icons-Zach/Edgework Expanded	3997659	114	7636704
 Craft-Icons-Zach/Edgework_filetypes	2670208	104	5918664
 Craft-Icons-Zach/Foldmark	249269	24	249269
+Craft-Icons-Zach/Foldmark Expanded	4035992	114	7523443
 Craft-Icons-Zach/Foldmark_filetypes	2841448	104	6761966
 Craft-Icons-Zach/HyGel	4049968	24	34846855
+Craft-Icons-Zach/HyGel Expanded	10159334	114	99637775
 Craft-Icons-Zach/HyGel_filetypes	4713156	104	27668768
 Craft-Icons-Zach/Ink	800804	24	11132016
+Craft-Icons-Zach/Ink Expanded	3116069	114	15334576
 Craft-Icons-Zach/Ink_filetypes	2568660	104	16386453
 Craft-Icons-Zach/Irridiant	9879366	24	41264915
+Craft-Icons-Zach/Irridiant Expanded	20514946	114	114584471
 Craft-Icons-Zach/Irridiant_filetypes	4371150	104	16359213
 Craft-Icons-Zach/KnivesAndFeathers	4305324	24	52050036
+Craft-Icons-Zach/KnivesAndFeathers Expanded	8184968	114	62159925
 Craft-Icons-Zach/KnivesAndFeathers_filetypes	4045958	104	29760762
 Craft-Icons-Zach/NegativeSpace	1482996	24	27733107
+Craft-Icons-Zach/NegativeSpace Expanded	4373635	114	31465531
 Craft-Icons-Zach/NegativeSpace_filetypes	3133322	104	19900602
 Craft-Icons-Zach/Pop	1645724	24	26751171
+Craft-Icons-Zach/Pop Expanded	4785773	114	32026436
 Craft-Icons-Zach/Pop_filetypes	2514884	104	13840782
 Craft-Icons-Zach/Skewd	4917980	24	35127642
+Craft-Icons-Zach/Skewd Expanded	8684802	114	121283532
 Craft-Icons-Zach/Skewd on Circles	3927522	24	32223966
+Craft-Icons-Zach/Skewd on Circles Expanded	7409818	114	102205752
 Craft-Icons-Zach/Skewd on Squares	3342326	24	27546931
+Craft-Icons-Zach/Skewd on Squares Expanded	7254950	114	98529989
 Craft-Icons-Zach/Skewd_filetypes	3284358	22	20009325
 Craft-Icons-circleb/Root	1031254	15	14802248
 Craft-Icons-kOdeNeRA/Minimal Symbols	164686	11	1059095

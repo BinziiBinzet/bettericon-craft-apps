@@ -174,9 +174,9 @@ BetterIcon leaves files with their own custom icons alone. A Finder icon replace
 
 ## Add other apps
 
-BetterIcon changes only ArtCraft apps until you turn on **Settings → Icons beyond ArtCraft**. A **Beyond ArtCraft** section then appears in Settings, and BetterIcon also looks after the apps you add there. It never touches an app you haven't added.
+BetterIcon changes only ArtCraft apps until you turn on **Settings → Customize icons beyond ArtCraft?**. A **Beyond ArtCraft** section then appears in Settings, and BetterIcon also looks after the apps you add there. It never touches an app you haven't added.
 
-1. Click the **gear**, then turn on **Icons beyond ArtCraft** under **Apps and icon packs**.
+1. Click the **gear**, then turn on **Customize icons beyond ArtCraft?** under **Apps and icon packs**.
 2. Under **Beyond ArtCraft**, click **Add app…** and choose the app. You can also right-click an empty part of **Launcher** and choose **Add app…** there.
 3. The app gets a tile in **Launcher**. Right-click it and choose **Choose icon…** to give it an icon straight away, or apply a pack that has one for it.
 
@@ -193,9 +193,14 @@ An added app goes by its whole name. For example, a shortcut called **PhotoCraft
 | Give the app's files an icon | In a pack of your own, choose artwork on the **<App> files** row, select the pack under **File type icon pack** and click **Apply file icons…**. The icon covers the file types that app opens. File types your system runs, such as scripts and installers, are never changed. |
 | Put its own icon back | Right-click its tile and choose **Restore original icon**. |
 | Remove the app from BetterIcon | Right-click its tile and choose **Remove from BetterIcon…**, or click **Remove…** in Settings. The app and the files it opens get their own icons back. **The app itself stays installed.** |
-| Stop altogether | Turn **Icons beyond ArtCraft** off. Every added app gets its own icons back, and BetterIcon remembers your list for next time. |
+| Stop altogether | Turn **Customize icons beyond ArtCraft?** off. Every added app gets its own icons back, and BetterIcon remembers your list for next time. |
 
 **Packs can carry icons for other apps.** A pack that does says so beside its icon count, such as **12 icons + 3 beyond ArtCraft**. When you apply one and it has an icon for an app on this computer that you haven't added, BetterIcon offers to add the app first. **Not now** changes nothing. See [Import artwork](#import-artwork) for how such a pack is laid out.
+
+**Expanded packs have icons for many other apps.** While the switch is on, the **App icon pack** list also has packs such as **Ink Expanded**. Each is one of OmegaDarling's styles with its 24 ArtCraft icons and 90 more, for apps such as Blender, Discord, Firefox and Notion.
+
+- One downloads when you choose it: 3 to 21 MB, or up to 134 MB on a computer that can't read WebP. The offers to download every pack at once leave them out.
+- Turn the switch off and they leave the list. ArtCraft apps keep the icons you applied from one, and the pack you had chosen is chosen again when you turn the switch back on.
 
 On Windows, an app's file types are the ones its own program opens, so an app whose shortcut starts another program with a script, such as Python, has none. On Linux they are the types the app is the default for. On Mac, BetterIcon sets the icon on the files and folders you choose, as for ArtCraft files.
 
@@ -305,7 +310,7 @@ Click the **gear** at the lower right of either tab. **Back** or **Esc** returns
 | --- | --- |
 | **General** | **Open at login** starts BetterIcon in the background on Windows and macOS 13 or later. **Launcher shortcut → Change…** sets the shortcut. **Check for BetterIcon updates** controls checks for the app itself, and **Check now** looks at once. |
 | **Launcher** | **App order → Reset** restores the usual order. **Show developer builds in the Launcher** includes nightly builds. **Show dev tag on developer builds** controls the badge independently. |
-| **Apps and icon packs** | **Installed apps → Refresh** scans for apps. **Available icon packs → Refresh** checks the catalog. **Built-in packs → Restore** brings back removed published packs. **Icons beyond ArtCraft** lets you [add other apps](#add-other-apps). |
+| **Apps and icon packs** | **Installed apps → Refresh** scans for apps. **Available icon packs → Refresh** checks the catalog. **Built-in packs → Restore** brings back removed published packs. **Customize icons beyond ArtCraft?** lets you [add other apps](#add-other-apps) and lists the expanded icon packs. |
 | **Beyond ArtCraft**, while that switch is on | **Add app…** adds an app. **Remove…** makes BetterIcon leave an app alone again, and uninstalls nothing. |
 | **Apps and icon packs** on Mac and Linux | Click **Add…** beside **Another apps folder** on Mac or **Another applications folder** on Linux. Choose the folder containing the apps on Mac or their `.desktop` entries on Linux. |
 | **Shared shortcuts** on Windows | **Apply…** handles pending shared shortcuts. **Apply icons to shared shortcuts automatically** is available where Windows grants access without a prompt. |

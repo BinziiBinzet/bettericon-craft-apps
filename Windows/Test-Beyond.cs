@@ -113,6 +113,30 @@ static class BeyondTests
             check(live.BeyondArtCraft && File.ReadAllText(saved).Contains("\"BeyondArtCraft\":true") && Offered(form, "AddedAppsSetting") && !Offered(form, "RemoveAppSetting") &&
                 ((ToggleSwitch)Field(form, "beyondSwitch")).Checked && status.Text == BeyondTexts.TurnedOn && offered.SequenceEqual(new[] { "Blender", Roodini }),
                 "Turned on, Settings shows the section, and the apps to add are the shortcuts that are no app of BetterIcon's yet, without uninstallers (" + String.Join(", ", offered) + "; " + status.Text + ")");
+            // Expanded packs are in the lists only while the setting is on. One is on this PC, and is the chosen one when the
+            // setting goes off. The packs are put beside the fixture's own, as the worker gives them, the published expanded ones
+            // among them.
+            ThemeEntry[] bundled = (ThemeEntry[])Field(form, "bundledThemes"); int published = bundled.Count(theme => theme.Expanded);
+            ComboBox themes = (ComboBox)Field(form, "themes");
+            string chosenBefore = ((ThemeEntry)themes.SelectedItem).Id, ink = "Craft-Icons-Checks/Ink Expanded";
+            Func<string, bool, ThemeEntry> expandedPack = (style, download) => new ThemeEntry { Id = "Craft-Icons-Checks/" + style + " Expanded", Name = style + " Expanded", Pack = "Craft-Icons-Checks", Author = "Checks", Expanded = true,
+                NeedsDownload = download, Downloaded = !download, IconCount = 1, Icons = download ? new ThemeIcon[0] : new[] { new ThemeIcon { Application = "PhotoCraft", Path = red, PreviewPath = red } },
+                FileIcons = new Dictionary<string, string>(), AppFileIcons = new Dictionary<string, string>(), UnlistedFileIconApps = new string[0], LeftOut = new LeftOutItem[0],
+                BeyondIcons = new Dictionary<string, string> { { "krita", download ? "" : red } }, BeyondFileIcons = new Dictionary<string, string>() };
+            AppUpdateTests.Set(form, "bundledThemes", bundled.Concat(new[] { expandedPack("Ink", false), expandedPack("Pop", true) }).ToArray());
+            // What the lists hold, the chosen pack, the saved choice, the number Settings gives and Setup's offer to download all.
+            Func<string> lists = () => themes.Items.OfType<ThemeEntry>().Count(theme => theme.Expanded) + " " + ((ThemeEntry)themes.SelectedItem).Id + " " + live.Theme + " " +
+                (((ThemeEntry[])Call(form, "ListableThemes")).Length - bundled.Length) + " " + ((List<string>)Call(form, "SetupPackIds", new SetupDownloadRequest { AppPacks = true, FilePacks = true })).Count(id => id.EndsWith(" Expanded", StringComparison.Ordinal));
+            Call(form, "ReloadPacks", ink, null); await AppUpdateTests.Until(() => !(bool)Field(form, "busy"), 60);
+            string listedOn = lists();
+            await Step(form, () => (Task)Call(form, "ToggleBeyond"));
+            string listedOff = lists(), savedChoice = File.ReadAllText(saved).Contains("\"Theme\":\"" + ink + "\"") ? "saved" : "lost", another = ((ThemeEntry)themes.SelectedItem).Id;
+            await Step(form, () => (Task)Call(form, "ToggleBeyond"));
+            string listedAgain = lists();
+            AppUpdateTests.Set(form, "bundledThemes", bundled); Call(form, "ReloadPacks", chosenBefore, null); await AppUpdateTests.Until(() => !(bool)Field(form, "busy"), 60);
+            string label = String.Join("|", Words((Control)Field(form, "beyondSwitch").GetType().GetProperty("Parent").GetValue(Field(form, "beyondSwitch"), null)));
+            check(listedOn == published + 2 + " " + ink + " " + ink + " 2 0" && listedAgain == listedOn && listedOff == "0 " + another + " " + ink + " " + -published + " 0" && another != ink && savedChoice == "saved" && BeyondTexts.Setting == "Customize icons beyond ArtCraft?" && label.Contains(BeyondTexts.Setting),
+                "Expanded packs are in the lists only while the setting is on, and a chosen one is chosen again when it is back on (" + listedOn + " | " + listedOff + " | " + savedChoice + " | " + listedAgain + " | " + label + ")");
             string onEmpty = rightClickEmpty();
             ToolStripMenuItem launcherAdd = (ToolStripMenuItem)Field(form, "launcherAddApp");
             check(grid.GetItemAt(empty.X, empty.Y) == null && offEmpty == "no menu" && onEmpty == "menu " + BeyondTexts.AddButton && launcherAdd.ToolTipText == BeyondTexts.AddTip,
@@ -193,9 +217,9 @@ static class BeyondTests
             await Step(form, () => (Task)Call(form, "ChangeAppIconAndApply", Tile(form, "Blender").Entry, red, true));
             string dressed = IconOf(blender);
             bool dressedBoth = dressed != plain && IconOf(signIn) == dressed;
-            await Step(form, () => (Task)Call(form, "ToggleBeyond"), BeyondTexts.Setting, false);
+            await Step(form, () => (Task)Call(form, "ToggleBeyond"), BeyondTexts.OffTitle, false);
             bool stays = live.BeyondArtCraft && IconOf(blender) == dressed;
-            await Step(form, () => (Task)Call(form, "ToggleBeyond"), BeyondTexts.Setting, true);
+            await Step(form, () => (Task)Call(form, "ToggleBeyond"), BeyondTexts.OffTitle, true);
             await AppUpdateTests.Until(() => Tile(form, "Blender") == null, 60);
             check(addedBlender == null && dressedBoth && IconOf(signIn) == plainSignIn && stays && !live.BeyondArtCraft && live.CustomApps.SequenceEqual(new[] { "Blender" }) && ArtCraftApps.Custom.Length == 0 && IconOf(blender) == plain &&
                 Tile(form, "Blender") == null && !Offered(form, "AddedAppsSetting") && status.Text == BeyondTexts.TurnedOff,

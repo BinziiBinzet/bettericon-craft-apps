@@ -165,9 +165,9 @@ namespace BetterIcon.Tray
                 if (busy) return;
                 try {
                     // The lists are on Manage Icons, under this page: the status line says what came back.
-                    int listed = library.VisibleThemes(bundledThemes).Length;
+                    int listed = library.VisibleThemes(ListableThemes()).Length;
                     library.RestoreBundled(); ReloadLibrary(null);
-                    int back = library.VisibleThemes(bundledThemes).Length - listed;
+                    int back = library.VisibleThemes(ListableThemes()).Length - listed;
                     status.Text = back <= 0 ? SettingsTexts.BuiltInNone : back == 1 ? SettingsTexts.BuiltInOne : String.Format(SettingsTexts.BuiltInMany, back);
                 }
                 catch (Exception error) { Report(error); }
@@ -349,7 +349,7 @@ namespace BetterIcon.Tray
                 int found = catalog == null ? 0 : catalog.Apps.Select(app => app.Application).Distinct(StringComparer.OrdinalIgnoreCase).Count();
                 DescribeSetting("InstalledAppsSetting", null, catalog == null ? SettingsTexts.AppsLooking
                     : (found == 1 ? SettingsTexts.AppsOne : String.Format(SettingsTexts.AppsMany, found)) + SettingsTexts.AppsAfter);
-                int listed = bundledThemes.Length, waiting = packUpdateCheck == null ? 0 : packUpdateCheck.Count;
+                int listed = ListableThemes().Length, waiting = packUpdateCheck == null ? 0 : packUpdateCheck.Count;
                 DescribeSetting("AvailablePacksSetting", null, (listed == 1 ? SettingsTexts.PacksOne : String.Format(SettingsTexts.PacksMany, listed)) +
                     (waiting == 0 ? SettingsTexts.PacksAfter : waiting == 1 ? SettingsTexts.PacksWaitingOne : String.Format(SettingsTexts.PacksWaitingMany, waiting)));
                 refreshAppsSetting.Enabled = refreshPacksSetting.Enabled = builtInPacksSetting.Enabled = idle;

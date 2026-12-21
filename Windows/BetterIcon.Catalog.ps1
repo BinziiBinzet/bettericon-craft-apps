@@ -109,7 +109,7 @@ function Get-CatalogAsset([string]$Path) {
     # changes the object it gives. A path that is no artwork is kept as null, and still gives no output.
     $known = $null
     if ($script:CatalogAssets.TryGetValue($Path, [ref]$known)) { if ($null -ne $known) { return $known }; return }
-    if ($script:CatalogAssets.Count -ge 50000) { $script:CatalogAssets.Clear() }
+    if ($script:CatalogAssets.Count -ge 50000) { $script:CatalogAssets.Clear(); $script:CatalogFolders.Clear() }
     $known = Read-CatalogAsset $Path
     $script:CatalogAssets[$Path] = $known
     if ($null -ne $known) { return $known }
@@ -117,8 +117,22 @@ function Get-CatalogAsset([string]$Path) {
 
 function Read-CatalogAsset([string]$Path) {
     $p = $Path.Split('/')
-    if ($p.Length -lt 2 -or $p.Length -gt 4 -or !$p[0].StartsWith('Craft-Icons-') -or $p[0].Length -le 12) { return }
-    foreach ($part in $p) { if (!(Test-PackPathPart $part)) { return } }
+    if ($p.Length -lt 2 -or $p.Length -gt 4) { return }
+    # A folder at the top of the repository holds one author's packs. Those in an Expanded-Icons- folder are for people who
+    # customize icons beyond ArtCraft's, and BetterIcon lists them only then. A folder of their own keeps them from versions
+    # before 1.41, which take only a Craft-Icons- one. The pack helper of the Mac and Linux apps has the same rule.
+    $expanded = $p[0].StartsWith('Expanded-Icons-', [StringComparison]::Ordinal)
+    $author = if ($expanded) { $p[0].Substring(15) } elseif ($p[0].StartsWith('Craft-Icons-', [StringComparison]::Ordinal)) { $p[0].Substring(12) } else { '' }
+    if (!$author) { return }
+    # Whether a folder's names are allowed is asked once: the thousands of files in the pack list share a few hundred folders.
+    $folder = $Path.Substring(0,$Path.LastIndexOf('/') + 1)
+    $allowed = $false
+    if (!$script:CatalogFolders.TryGetValue($folder, [ref]$allowed)) {
+        $allowed = $true
+        foreach ($part in $p[0..($p.Length - 2)]) { if (!(Test-PackPathPart $part)) { $allowed = $false; break } }
+        $script:CatalogFolders[$folder] = $allowed
+    }
+    if (!$allowed -or !(Test-PackPathPart $p[-1])) { return }
     $ext = [IO.Path]::GetExtension($p[-1]).ToLowerInvariant()
     if ($ext -notin '.png','.svg','.ico','.webp') { return }
     $base = [IO.Path]::GetFileNameWithoutExtension($p[-1])
@@ -127,14 +141,14 @@ function Read-CatalogAsset([string]$Path) {
     # Versions before 1.39, and the pack helper of the Mac and Linux apps, take such a path for no artwork.
     $beyond = $p[-2] -ceq 'Beyond'
     $depth = if ($doc -or $beyond) { $p.Length - 1 } else { $p.Length }
-    if ($depth -notin 2,3) { return }
+    # An expanded pack has a name of its own: art right in its author's folder would be the author's Root pack.
+    if ($depth -notin 2,3 -or ($expanded -and $depth -ne 3)) { return }
     if ($beyond) {
         # The key of the app's name, whether or not the app is added on this PC, so that the answer never depends on
         # which apps are. Whose art it then is, the pack's reader decides (Read-PackSnapshotLines).
         $key = Get-CustomApplicationKey $base
         if (!$key) { return }
-        $folder = $Path.Substring(0,$Path.LastIndexOf('/') + 1)
-        return [pscustomobject]@{ Group=$p[0]; Name=$(if ($depth -eq 2) { 'Root' } else { $p[1] }); File='Beyond/' + $key + $ext;
+        return [pscustomobject]@{ Group=$p[0]; Author=$author; Expanded=$expanded; Name=$(if ($depth -eq 2) { 'Root' } else { $p[1] }); File='Beyond/' + $key + $ext;
             Canonical=$folder + $key + $ext; App=$key; Document=$false; AppFiles=$false; Beyond=$true }
     }
     # In FileTypes, an extension names one format. Any other name that starts with an
@@ -150,8 +164,7 @@ function Read-CatalogAsset([string]$Path) {
                 if ($base -notmatch '^(.+)[ _.-]files\z') { return }
                 $key = Get-CustomApplicationKey $Matches[1]
                 if (!$key -or (Get-CanonicalApplication $key) -and !$script:CustomApplications.ContainsKey($key)) { return }
-                $folder = $Path.Substring(0,$Path.LastIndexOf('/') + 1)
-                return [pscustomobject]@{ Group=$p[0]; Name=$(if ($depth -eq 2) { 'Root' } else { $p[1] }); File='FileTypes/' + $key + '-files' + $ext;
+                return [pscustomobject]@{ Group=$p[0]; Author=$author; Expanded=$expanded; Name=$(if ($depth -eq 2) { 'Root' } else { $p[1] }); File='FileTypes/' + $key + '-files' + $ext;
                     Canonical=$folder + $key + '-files' + $ext; App=$key; Document=$true; AppFiles=$true; Beyond=$true }
             }
             $appFiles = $true
@@ -161,9 +174,8 @@ function Read-CatalogAsset([string]$Path) {
         if (!$app) { return }
     }
     $name = if ($depth -eq 2) { 'Root' } else { $p[1] }
-    $folder = $Path.Substring(0,$Path.LastIndexOf('/') + 1)
     $stem = if ($appFiles) { $app + '-files' } else { $app }
-    [pscustomobject]@{ Group=$p[0]; Name=$name; File=$(if ($doc) { 'FileTypes/' + $stem + $ext } else { $stem + $ext });
+    [pscustomobject]@{ Group=$p[0]; Author=$author; Expanded=$expanded; Name=$name; File=$(if ($doc) { 'FileTypes/' + $stem + $ext } else { $stem + $ext });
         Canonical=$folder + $stem + $ext; App=$app; Document=$doc; AppFiles=$appFiles; Beyond=$false }
 }
 
@@ -208,10 +220,16 @@ function Read-PackSnapshotLines([string[]]$Lines, [string]$State) {
         if ($f.Length -ne 4 -or $f[0] -cnotmatch '^[a-f0-9]{40}$' -or ($f[3] -ne '-' -and $f[3] -cnotmatch '^[a-f0-9]{64}$')) { throw 'Invalid pack checksum.' }
         $asset = Get-CatalogAsset $f[2]
         if (!$asset -or $asset.Canonical -cne $f[1]) { throw 'Invalid artwork path in the pack catalog.' }
-        $group = if ($asset.Group -eq 'Craft-Icons-OmegaDarling') { 'Craft-Icons-Zach' } else { $asset.Group }
+        # An expanded pack's ID has the form of any pack's: the preview index takes no other.
+        $group = 'Craft-Icons-' + $(if ($asset.Author -eq 'OmegaDarling') { 'Zach' } else { $asset.Author })
         $id = $group + '/' + $asset.Name
+        if ($packs.Contains($id) -and $packs[$id].Expanded -ne $asset.Expanded) {
+            # Two folders never make one pack. The name is the pack's that every version lists.
+            if ($asset.Expanded) { continue }
+            $packs.Remove($id)
+        }
         if (!$packs.Contains($id)) {
-            $packs[$id] = [pscustomobject]@{ Id=$id; Name=$asset.Name; Author=$asset.Group.Substring(12); Pack=$group;
+            $packs[$id] = [pscustomobject]@{ Id=$id; Name=$asset.Name; Author=$asset.Author; Pack=$group; Expanded=$asset.Expanded;
                 Folder=$asset.Group; Revision=$revision; Signature=''; Assets=[ordered]@{}; IconCount=0; FileIconCount=0; Path=''; Status='Download';
                 Downloaded=$false; UpdateAvailable=$false; PublishedFileIconCount=0; FileIcons=@{}; AppFileIcons=@{}; FileIconChoices=@{}; AppFileIconChoices=@{};
                 UnlistedFileIconApps=[string[]]@(); BeyondApps=[string[]]@(); Rows=[Collections.Generic.List[string]]::new() }
@@ -221,19 +239,27 @@ function Read-PackSnapshotLines([string[]]$Lines, [string]$State) {
         $pack.Assets[$asset.File] = [pscustomobject]@{ File=$asset.File; Source=$f[2]; Blob=$f[0]; Hash=$f[3]; Document=$asset.Document; App=$asset.App; AppFiles=$asset.AppFiles; Beyond=$asset.Beyond }
         $pack.Rows.Add($line)
     }
+    # Plain loops from here on: pipelines over every file took a tenth of a second of each reading.
+    $added = $script:CustomApplications
+    $own = [Collections.Generic.HashSet[string]]::new([string[]]@($script:Applications), [StringComparer]::OrdinalIgnoreCase)
     foreach ($pack in $packs.Values) {
         $names = [string[]]$pack.Assets.Keys
         [Array]::Sort($names,[StringComparer]::Ordinal)
-        $identity = ($names | ForEach-Object { $_ + [char]9 + $pack.Assets[$_].Blob }) -join [char]10
+        $identity = @(foreach ($name in $names) { $name + [char]9 + $pack.Assets[$name].Blob }) -join [char]10
         $sha = [Security.Cryptography.SHA256]::Create()
         try { $pack.Signature = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($identity))).Replace('-','').ToLowerInvariant() } finally { $sha.Dispose() }
         $pack.Path = Join-Path (Join-Path (Join-Path (Join-Path $State 'downloads') $pack.Signature) $pack.Folder) $pack.Name
         # Art in the Beyond folder is an app's icon once the user has added the app. Until then the pack only names the app
         # (BeyondApps), so that the tray can offer to add it. For an ArtCraft app the Beyond folder is no place.
-        $added = $script:CustomApplications
-        $own = [Collections.Generic.HashSet[string]]::new([string[]]@($script:Applications), [StringComparer]::OrdinalIgnoreCase)
-        $pack.IconCount = @($pack.Assets.Values | Where-Object { !$_.Document -and (!$_.Beyond -or $added.ContainsKey($_.App)) } | ForEach-Object { if ($_.Beyond) { $added[$_.App] } else { $_.App } } | Sort-Object -Unique).Count
-        $pack.BeyondApps = [string[]]@($pack.Assets.Values | Where-Object { $_.Beyond -and !$own.Contains($_.App) } | ForEach-Object App | Sort-Object -Unique)
+        $drawn = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $others = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($asset in $pack.Assets.Values) {
+            if (!$asset.Beyond) { if (!$asset.Document) { [void]$drawn.Add($asset.App) }; continue }
+            if (!$asset.Document -and $added.ContainsKey($asset.App)) { [void]$drawn.Add($added[$asset.App]) }
+            if (!$own.Contains($asset.App)) { [void]$others.Add($asset.App) }
+        }
+        $pack.IconCount = $drawn.Count
+        $pack.BeyondApps = [string[]]@($others | Sort-Object)
         Set-PackFileIcons $pack
         # Known before a download, so a pack can be listed as file artwork right away.
         $pack.FileIconCount = $pack.FileIcons.Count + $pack.AppFileIcons.Count
@@ -261,7 +287,8 @@ function Set-PackFileIcons($Pack) {
     $Pack.FileIcons = @{}; $Pack.AppFileIcons = @{}; $Pack.FileIconChoices = @{}; $Pack.AppFileIconChoices = @{}
     foreach ($pair in @(@($formats, $Pack.FileIcons, $Pack.FileIconChoices), @($applications, $Pack.AppFileIcons, $Pack.AppFileIconChoices))) {
         foreach ($key in @($pair[0].Keys)) {
-            $ordered = [string[]]@($pair[0][$key] | Sort-Object { $rank[[IO.Path]::GetExtension($_).ToLowerInvariant()] }, { $_ })
+            $ordered = $pair[0][$key].ToArray()
+            if ($ordered.Length -gt 1) { $ordered = [string[]]@($ordered | Sort-Object { $rank[[IO.Path]::GetExtension($_).ToLowerInvariant()] }, { $_ }) }
             $pair[2][$key] = $ordered
             $pair[1][$key] = $ordered[0]
         }
@@ -360,8 +387,10 @@ function Get-PublishedPackSnapshot([string]$Revision, [string]$Seed, [string]$St
 }
 
 function Get-BetterIconPackUpdates {
+    # How many packs are new or changed on main. Expanded packs count only while the lists show them (-Expanded). The
+    # baseline says so too, so an answer kept from before the setting changed is not used again.
     [CmdletBinding()]
-    param([object]$Previous)
+    param([object]$Previous, [switch]$Expanded)
     $revision = Get-PublishedPackRevision
     $state = Get-PackState
     # A new app or file type on main reaches this computer with the background check, without a refresh by hand.
@@ -375,7 +404,7 @@ function Get-BetterIconPackUpdates {
 
     $ids = [string[]]$baseline.Packs.Keys
     [Array]::Sort($ids, [StringComparer]::OrdinalIgnoreCase)
-    $identity = ($ids | ForEach-Object { $_.ToUpperInvariant() + [char]9 + $baseline.Packs[$_].Signature }) -join [char]10
+    $identity = (@($ids | ForEach-Object { $_.ToUpperInvariant() + [char]9 + $baseline.Packs[$_].Signature }) + @(if ($Expanded) { 'Expanded-Icons-' })) -join [char]10
     $sha = [Security.Cryptography.SHA256]::Create()
     try { $fingerprint = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($identity))).Replace('-','').ToLowerInvariant() }
     finally { $sha.Dispose() }
@@ -391,6 +420,7 @@ function Get-BetterIconPackUpdates {
     }
     $published = Get-PublishedPackSnapshot $revision $seed[0] $state
     foreach ($pack in $published.Packs.Values) {
+        if ($pack.Expanded -and !$Expanded) { continue }
         $known = $baseline.Packs[$pack.Id]
         if (!$known -or $known.Signature -cne $pack.Signature) { $result.Count++ }
     }

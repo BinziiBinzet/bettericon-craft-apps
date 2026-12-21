@@ -509,7 +509,7 @@ static class SettingsTests
             bool helpOpens = (string)Field(form, "pageOpened") == LauncherForm.SettingsTexts.HelpPage;
             check(helpDrawn && helpPlaced && helpOpens, "Help stands beside the gear in the Launcher and in Manage Icons and at the right of the Settings page's foot, as large as the gears, and opens the guide (" +
                 helpDrawn + ", " + helpPlaced + ", " + helpOpens + ", " + launcherEye.Bounds + " " + launcherHelp.Bounds + " " + launcherCog.Bounds + ")");
-            Catalog catalog = (Catalog)Field(form, "catalog"); ThemeEntry[] published = (ThemeEntry[])Field(form, "bundledThemes");
+            Catalog catalog = (Catalog)Field(form, "catalog"); ThemeEntry[] published = ((ThemeEntry[])Field(form, "bundledThemes")).Where(theme => !theme.Expanded).ToArray();
             int found = catalog.Apps.Select(app => app.Application).Distinct(StringComparer.OrdinalIgnoreCase).Count();
             string shortcutHint = SettingsPage.Any(form, "LauncherShortcutSetting").Hint.Text;
             check(SettingsPage.Any(form, "InstalledAppsSetting").Hint.Text.StartsWith(found + (found == 1 ? " app found." : " apps found.")) &&

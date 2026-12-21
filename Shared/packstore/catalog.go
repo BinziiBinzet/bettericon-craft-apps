@@ -22,6 +22,7 @@ type format struct {
 	Key, Application string
 	Aliases          []string
 }
+
 // A Document draws one file format. AppFiles draws every file type its app opens.
 type asset struct {
 	Blob, File, Source, Hash, Key string
@@ -33,6 +34,8 @@ type asset struct {
 type pack struct {
 	ID, Name, Author, Revision string
 	Assets                     []asset
+	// Expanded: the pack is in an author's folder of expanded packs (expandedFolder).
+	Expanded bool
 }
 type preview struct {
 	File, Hash string
@@ -85,7 +88,15 @@ type view struct {
 	// art for the files it opens. The file where the pack is on this computer, else "". The host offers to add such an
 	// app when it is installed. The art of an added app is in Icons and AppFileIcons under its key, like any app's.
 	BeyondIcons, BeyondFileIcons map[string]string `json:",omitempty"`
+	// An expanded pack: a style's icons for ArtCraft's apps and for many others. The app lists it only while its setting
+	// for icons beyond ArtCraft is on. It is always given, since the pack in use may be one after the setting is off.
+	Expanded bool `json:",omitempty"`
 }
+
+// A folder at the top of the published repository holds one author's packs. Those in an expandedFolder are for people who
+// customize icons beyond ArtCraft's, and the apps list them only then. A folder of their own keeps them from versions
+// before 1.41, which take only a packFolder's. Their IDs are like any pack's, since the preview index refuses others.
+const packFolder, expandedFolder = "Craft-Icons-", "Expanded-Icons-"
 
 // The preview index lists the strip for a pack's file type artwork under the pack's ID and this suffix.
 const fileSet = "/FileTypes"
@@ -109,6 +120,7 @@ var hex64 = regexp.MustCompile("^[0-9a-f]{64}$")
 var previewName = regexp.MustCompile("^[A-Za-z0-9-]+[.]webp$")
 var badPart = regexp.MustCompile("[<>:\"/\\\\|?*\\x00-\\x1f]|[. ]$")
 var excluded = regexp.MustCompile("(?i)(^|[\\W_])(uninstall|uninstaller|remove|setup|help|documentation)([\\W_]|$)")
+
 // builtinApps are the apps BetterIcon gives icons to, by the names lists show: the apps of ArtCraft Launcher's catalog,
 // ArtCraft Launcher itself, and FontCraft, which is no ArtCraft app but which BetterIcon also knows. They are the names in
 // the resources' ArtCraftApps.json, sorted (useLists), the one list every platform's build carries. compiledApps stands
@@ -258,6 +270,7 @@ func useApps(extra string) {
 }
 
 func checksum(b []byte) string { v := sha256.Sum256(b); return hex.EncodeToString(v[:]) }
+
 // craftName is the key of the app a file's stem names, or "". When the names of two apps match, as a name of one word
 // would within a longer one, the longer name wins.
 func craftName(stem string) string {
@@ -274,7 +287,15 @@ func craftName(stem string) string {
 }
 func (l *library) identify(source string) (pack, asset, bool) {
 	parts := strings.Split(source, "/")
-	if len(parts) < 2 || len(parts) > 4 || !strings.HasPrefix(parts[0], "Craft-Icons-") || len(parts[0]) <= 12 {
+	if len(parts) < 2 || len(parts) > 4 {
+		return pack{}, asset{}, false
+	}
+	author, known := strings.CutPrefix(parts[0], packFolder)
+	expanded := false
+	if !known {
+		author, expanded = strings.CutPrefix(parts[0], expandedFolder)
+	}
+	if (!known && !expanded) || author == "" {
 		return pack{}, asset{}, false
 	}
 	for _, part := range parts {
@@ -326,24 +347,24 @@ func (l *library) identify(source string) (pack, asset, bool) {
 	} else {
 		key = craftName(stem)
 	}
-	if key == "" || depth < 2 || depth > 3 {
+	// An expanded pack has a name of its own: art right in its author's folder would be the author's Root pack.
+	if key == "" || depth < 2 || depth > 3 || (expanded && depth != 3) {
 		return pack{}, asset{}, false
 	}
 	name := "Root"
 	if depth == 3 {
 		name = parts[1]
 	}
-	group := parts[0]
-	author := strings.TrimPrefix(group, "Craft-Icons-")
-	if group == "Craft-Icons-OmegaDarling" {
-		group = "Craft-Icons-Zach"
+	group := packFolder + author
+	if author == "OmegaDarling" {
+		group = packFolder + "Zach"
 	}
 	file := strings.TrimPrefix(key, ".")
 	if appFiles {
 		file += "-files"
 	}
 	canonical := path.Join(path.Dir(source), file+ext)
-	return pack{ID: group + "/" + name, Name: name, Author: author}, asset{Source: source, Key: key, File: canonical, Document: doc, AppFiles: appFiles, Beyond: beyond}, true
+	return pack{ID: group + "/" + name, Name: name, Author: author, Expanded: expanded}, asset{Source: source, Key: key, File: canonical, Document: doc, AppFiles: appFiles, Beyond: beyond}, true
 }
 
 // appLevel reports whether list puts a file in AppFileIcons: an app's art in FileTypes, or an app icon of a Komplett pack.
@@ -402,7 +423,13 @@ func (l *library) readSnapshot(b []byte) (snapshot, error) {
 		}
 		seen[k] = true
 		if existing, ok := s.Packs[p.ID]; ok {
-			p = existing
+			// Two folders never make one pack. The name is the pack's that every version lists.
+			if p.Expanded && !existing.Expanded {
+				continue
+			}
+			if p.Expanded == existing.Expanded {
+				p = existing
+			}
 		}
 		a.Blob = fields[0]
 		a.Hash = fields[3]
@@ -572,6 +599,7 @@ func (l *library) previousIDs(id string) []string {
 	}
 	return nil
 }
+
 // webpReadable reports whether the app running the helper reads WebP pack artwork: it sets BETTERICON_WEBP_READABLE to 1
 // when it does. The helper decodes nothing itself; downloads and the downloaded state follow this answer.
 func webpReadable() bool { return os.Getenv("BETTERICON_WEBP_READABLE") == "1" }
@@ -711,7 +739,7 @@ func (l *library) list() []view {
 		if l.currentID(id) != id {
 			continue
 		}
-		v := view{ID: id, Name: p.Name, Author: p.Author, Status: "Download", Icons: map[string]string{}, FileIcons: map[string]string{}, AppFileIcons: map[string]string{}}
+		v := view{ID: id, Name: p.Name, Author: p.Author, Expanded: p.Expanded, Status: "Download", Icons: map[string]string{}, FileIcons: map[string]string{}, AppFileIcons: map[string]string{}}
 		v.PreviousIDs = l.previousIDs(id)
 		_, v.HasPreview = l.previews[id]
 		_, v.HasFilePreview = l.previews[id+fileSet]

@@ -56,6 +56,7 @@ function Get-TrayTheme($Pack) {
         NeedsDownload = ($Pack.Status -eq 'Download'); Downloaded = ($Pack.PSObject.Properties['Downloaded'] -and $Pack.Downloaded);
         UpdateAvailable = ($Pack.PSObject.Properties['UpdateAvailable'] -and $Pack.UpdateAvailable);
         Withdrawn = [bool]($Pack.PSObject.Properties['Withdrawn'] -and $Pack.Withdrawn);
+        Expanded = [bool]($Pack.PSObject.Properties['Expanded'] -and $Pack.Expanded);
         PublishedFileIconCount = $(if ($Pack.PSObject.Properties['PublishedFileIconCount']) { [int]$Pack.PublishedFileIconCount } else { 0 });
         Icons = $icons; FileIcons = $files; AppFileIcons = $appFiles; UnlistedFileIconApps = [string[]]@($unlisted); LeftOut = $leftOut }
 }
@@ -247,7 +248,9 @@ try {
         }
         'CheckPackUpdates' {
             $previous = if ($request.PSObject.Properties['PreviousPackCheck']) { $request.PreviousPackCheck }
-            $reply.PackCheck = Get-BetterIconPackUpdates -Previous $previous
+            # Whether the lists show expanded packs, which then count among the new ones.
+            $expanded = [bool]($request.PSObject.Properties['ExpandedPacks'] -and $request.ExpandedPacks)
+            $reply.PackCheck = Get-BetterIconPackUpdates -Previous $previous -Expanded:$expanded
         }
         { $_ -in 'Catalog','RefreshPackCatalog' } {
             if ($request.Action -eq 'RefreshPackCatalog') { Update-BetterIconPackCatalog }
@@ -283,12 +286,13 @@ try {
         }
         'SetupStatus' {
             # What Setup's optional downloads page offers: the packs of each list that are not on this computer yet, and
-            # their download sizes. A pack with both kinds of artwork is in both lists and downloads once.
+            # their download sizes. A pack with both kinds of artwork is in both lists and downloads once. An expanded pack
+            # downloads when it is chosen: it repeats its style's own pack, at several times the size.
             if ($scope -ne 'CurrentUser') { throw 'Downloads are stored in the current user account.' }
             $sizes = & $module { Get-PackDownloadSizes }
             $status = @{ AppPacks = @(); FilePacks = @(); AppBytes = [long]0; FileBytes = [long]0; AppUnknown = 0; FileUnknown = 0 }
             foreach ($pack in @(Get-BetterIconTheme)) {
-                if ($pack.Status -ne 'Download') { continue }
+                if ($pack.Status -ne 'Download' -or ($pack.PSObject.Properties['Expanded'] -and $pack.Expanded)) { continue }
                 $theme = Get-TrayTheme $pack
                 foreach ($list in @(@('App', ($theme.IconCount -gt 0)), @('File', ($theme.FileIconCount -gt 0)))) {
                     if (!$list[1]) { continue }

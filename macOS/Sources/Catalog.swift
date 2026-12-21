@@ -95,6 +95,7 @@ enum Craft {
     private static var added: [(key: String, name: String)] = []
     /// Where the added apps outside the folders BetterIcon looks in are: their bundles' paths, as last told.
     private static var places: [String] = []
+    private static var customizing = false
     /// The apps among these names: a name that can be no app's, one whose key an ArtCraft app or an earlier name has, and
     /// any past the 64th is left out, as the pack helper leaves them out (useCustom in Shared/packstore/catalog.go).
     private static func pick(_ names: [String], beside apps: [App]) -> [(key: String, name: String)] {
@@ -148,6 +149,13 @@ enum Craft {
         let keys = Set(added.map(\.key))
         return places.map { URL(fileURLWithPath: $0).standardizedFileURL }
             .filter { customKey($0.deletingPathExtension().lastPathComponent).map(keys.contains) == true }
+    }
+    /// Whether the setting for icons beyond ArtCraft is on, as useKnown last found it. The pack helper is told, and then
+    /// counts expanded packs among the new ones.
+    static var beyondOn: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return customizing
     }
     /// The apps the user added, in the order they were added: each key with the name it was added under.
     static var custom: [(key: String, name: String)] {
@@ -268,6 +276,9 @@ enum Craft {
         // The apps the user added beyond ArtCraft's count while the setting for them is on. Both are kept beside the
         // preferences, where an earlier version leaves them.
         let choices = Choices.load(state), on = choices?.beyondArtCraft == true
+        lock.lock()
+        customizing = on
+        lock.unlock()
         let more = useCustom(on ? choices?.customApps ?? [] : [], places: on ? choices?.customAppPlaces ?? [] : [])
         return known || more
     }
@@ -660,6 +671,8 @@ struct Pack {
     /// such app the pack has art for, also where that art is not on this Mac.
     var beyondIcons = [String: URL](), beyondFiles = [String: URL]()
     var beyondApps = Set<String>()
+    /// A published pack for people who customize icons beyond ArtCraft's. The lists show it only while that setting is on.
+    var expanded = false
     /// Items none of whose files can be used, so they are left out: how lists name the item, and why.
     var leftOut = [String: String]()
     /// The same items by the keys of the artwork above. The pack has them, so what they drew stays as it is until their

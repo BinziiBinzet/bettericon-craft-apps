@@ -2,8 +2,11 @@
 
 ## Unreleased
 
+- **Expanded icon packs.** Thirteen of OmegaDarling's styles now have an expanded pack, such as Ink Expanded: the style's 24 ArtCraft icons and 90 more for other apps, Blender, Discord, Firefox and Notion among them. They are in the app pack list while **Customize icons beyond ArtCraft?** is on. One downloads when you choose it, 3 to 21 MB where the computer reads WebP; Setup's **Optional downloads** leaves them out. The same goes for the Mac and Linux.
+- **The setting for other apps has a clearer name.** **Icons beyond ArtCraft** in Settings is now **Customize icons beyond ArtCraft?**.
 - **An app that also starts at sign-in has one tile.** An app with a second shortcut in a Startup folder, such as Arke, was in the Launcher and the tray menu twice. It now has the one tile that opens it. Icons still go on both shortcuts, and removing an added app still gives both their own icon back.
 - **Such an app's files can have an icon too.** When the Startup shortcut had options of its own, BetterIcon found no file types for an app you added.
+- **Whole WebP icons are no longer called damaged.** Since 1.37, BetterIcon for Windows took a WebP picture whose last rows are empty for one that was cut off. That concerned 11 icons of Skewd on Squares and 2 of Skewd: BetterIcon downloaded their larger PNG files instead, and left those icons out of a pack downloaded before 1.37. They are back without a new download.
 
 ## 1.40.0 - 2026-12-21
 

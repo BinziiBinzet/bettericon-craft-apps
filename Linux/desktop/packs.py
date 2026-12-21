@@ -90,6 +90,8 @@ class Pack:
     # used}. It stays with the pack, and is the app's art once the app is added: it is then among icons and unlisted.
     beyond: dict = field(default_factory=dict)
     beyond_files: dict = field(default_factory=dict)
+    # A published pack for people who customize icons beyond ArtCraft's. The lists show it only while that setting is on.
+    expanded: bool = False
 
     @property
     def order(self):
@@ -405,6 +407,9 @@ class Packs:
         self.use_published_formats()
         # Each published pack's download size, for the offer a new installation makes.
         self.sizes = pack_sizes(resources / "Catalog/pack-sizes.tsv", webp.available())
+        # Whether the lists show expanded packs, as the setting for icons beyond ArtCraft says (BetterIcon.use_added). The
+        # helper's update check then counts them among the new ones.
+        self.expanded = False
         # The packs being downloaded now, each with an event set when its download ends (see acquire).
         self._acquiring, self._acquiring_lock = {}, threading.Lock()
         self.rows = []
@@ -428,7 +433,7 @@ class Packs:
         # The helper also gives icons to the further apps ArtCraft Launcher's catalog names, and to the apps the user
         # added beyond ArtCraft's: their art is then among each pack's own.
         env = dict(os.environ, BETTERICON_WEBP_READABLE="1" if readable else "0", BETTERICON_APPS="\n".join(EXTRA_APPS),
-                   BETTERICON_CUSTOM_APPS="\n".join(CUSTOM.values()))
+                   BETTERICON_CUSTOM_APPS="\n".join(CUSTOM.values()), BETTERICON_EXPANDED="1" if self.expanded else "0")
         proc = subprocess.run([self.helper, self.resources, self.cache, action, *args],
                               capture_output=True, text=True, encoding="utf8", env=env)
         if proc.returncode:
@@ -620,7 +625,7 @@ class Packs:
                     can_apps=row["CanApps"], can_files=row["CanFiles"], has_preview=row["HasPreview"],
                     app_files=app_files, has_file_preview=row.get("HasFilePreview", False), left_out=self._ordered(left),
                     lost=lost, choices=choices, unlisted=unlisted, beyond=kept(row.get("BeyondIcons")),
-                    beyond_files=kept(row.get("BeyondFileIcons")))
+                    beyond_files=kept(row.get("BeyondFileIcons")), expanded=row.get("Expanded") is True)
 
     @staticmethod
     def _ordered(left):

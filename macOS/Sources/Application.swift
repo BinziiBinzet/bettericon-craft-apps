@@ -57,6 +57,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private let checkPackUpdates: ((PackUpdateCheck?) throws -> PackUpdateCheck)?
     private var packUpdateTimer: Timer?
     private var checkingPackUpdates = false
+    private var checkPacksAgain = false
     private var triedChosenPacks = false
     private var packRefreshGeneration = 0
     private var packUpdates: PackUpdateCheck?
@@ -237,7 +238,9 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     }
     let themes: Themes
     var prefs: Preferences
-    private var packs: [Pack] { library.visible(builtins) }
+    /// What the lists show. With icons beyond ArtCraft off, an expanded pack is as one the user took off them: it is not
+    /// offered or chosen, and one that is applied stays applied (builtins has it).
+    private var packs: [Pack] { library.visible(beyondOn ? builtins : builtins.filter { !$0.expanded }) }
     private var fallback: Pack { packs.first { $0.id == "Craft-Icons-Zach/Cardboard" && $0.status != "Download" } ?? .defaults }
     private var selected: Pack { packs.first { $0.id == prefs.selected && $0.status != "Download" && $0.canApps } ?? fallback }
     private var apps = [AppEntry]() { didSet { originalsLargest = nil } }
@@ -1166,10 +1169,11 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             "apps": group(missing.filter(\.canApps)), "files": group(missing.filter(\.canFiles)), "both": group(missing),
         ]
     }
-    /// The published packs that are not on this Mac yet: those with app icons, those with file type artwork, or both.
+    /// The published packs that are not on this Mac yet: those with app icons, those with file type artwork, or both. An
+    /// expanded pack is downloaded when it is chosen: it repeats its style's own pack, at several times the size.
     private func offeredPacks(apps: Bool, files: Bool) -> [Pack] {
         packs.filter { pack in
-            !pack.personal && !pack.isDefault && ["Download", "Update available"].contains(pack.status)
+            !pack.personal && !pack.isDefault && !pack.expanded && ["Download", "Update available"].contains(pack.status)
                 && ((apps && pack.canApps) || (files && pack.canFiles))
         }
     }
@@ -2037,12 +2041,15 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private func checkForPackUpdates() {
         guard let checkPackUpdates, !checkingPackUpdates else { return }
         checkingPackUpdates = true
+        checkPacksAgain = false
         let generation = packRefreshGeneration, previous = packUpdates
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let result = Result { try checkPackUpdates(previous) }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.checkingPackUpdates = false
+                // The switch for icons beyond ArtCraft was turned meanwhile, and with it which packs count.
+                if self.checkPacksAgain { return self.checkForPackUpdates() }
                 // A manual refresh may have acknowledged the changes while this check was running.
                 guard generation == self.packRefreshGeneration, case .success(let updates) = result else { return }
                 self.packUpdates = updates
@@ -2776,11 +2783,21 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             render()
             return
         }
+        let switched = on != beyondOn
         beyondOn = on
         beyondNames = names
         beyondPlaces = kept
         if let told { status = told }
-        guard Craft.useKnown(state: install.state, catalog: install.artcraftCatalog) else {
+        let changed = Craft.useKnown(state: install.state, catalog: install.artcraftCatalog)
+        if switched {
+            // Expanded packs come and go with the switch, and so do the new ones among them. A check that is under way
+            // counts for the switch as it was, so another follows it.
+            packRefreshGeneration += 1
+            packUpdates = nil
+            checkPacksAgain = checkingPackUpdates
+            checkForPackUpdates()
+        }
+        guard changed else {
             render()
             then?()
             return

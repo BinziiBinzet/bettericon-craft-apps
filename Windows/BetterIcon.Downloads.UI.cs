@@ -411,13 +411,14 @@ namespace BetterIcon.Tray
             }
             RebuildTrayMenu();
         }
-        // Packs of the lists Setup named that are not on this computer yet, each once.
+        // Packs of the lists Setup named that are not on this computer yet, each once. Setup counts no expanded pack
+        // (SetupStatus): one downloads when it is chosen.
         List<string> SetupPackIds(SetupDownloadRequest request)
         {
             var ids = new List<string>();
             if (catalog == null) return ids;
-            if (request.AppPacks) ids.AddRange(themes.Items.OfType<ThemeEntry>().Where(theme => !theme.IsDefault && !theme.Managed && theme.NeedsDownload).Select(theme => theme.Id));
-            if (request.FilePacks) ids.AddRange(fileThemes.Items.OfType<ThemeEntry>().Where(theme => !theme.Managed && theme.NeedsDownload).Select(theme => theme.Id));
+            if (request.AppPacks) ids.AddRange(themes.Items.OfType<ThemeEntry>().Where(theme => !theme.IsDefault && !theme.Managed && !theme.Expanded && theme.NeedsDownload).Select(theme => theme.Id));
+            if (request.FilePacks) ids.AddRange(fileThemes.Items.OfType<ThemeEntry>().Where(theme => !theme.Managed && !theme.Expanded && theme.NeedsDownload).Select(theme => theme.Id));
             return ids.Distinct().ToList();
         }
         ThemeEntry CurrentPack(string id)

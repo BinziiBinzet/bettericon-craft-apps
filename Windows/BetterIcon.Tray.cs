@@ -140,6 +140,9 @@ namespace BetterIcon.Tray
         // Downloaded to this PC, and no longer in the pack list: it stays listed until Remove pack clears its copy, and it
         // cannot be downloaded again.
         public bool Withdrawn { get; set; }
+        // An expanded pack: a style's icons for ArtCraft's apps and for many others. The lists show it only while the
+        // setting for icons beyond ArtCraft is on (ListableThemes).
+        public bool Expanded { get; set; }
         public bool HasDownload { get { return NeedsDownload || UpdateAvailable; } }
         public string LibraryId { get; set; }
         public ThemeIcon[] Icons { get; set; }
@@ -266,6 +269,8 @@ namespace BetterIcon.Tray
         public string ExpectedStateHash { get; set; }
         public string PackDirectory { get; set; }
         public PackUpdateCheck PreviousPackCheck { get; set; }
+        // The update check counts expanded packs only while the lists show them.
+        public bool ExpandedPacks { get; set; }
         // Re-apply passes: shortcuts and apps to leave alone, and whether shortcuts installed later get the applied pack.
         public SkipItem[] Skip { get; set; }
         public string[] SkipApps { get; set; }
@@ -1531,7 +1536,7 @@ namespace BetterIcon.Tray
             nextPackCheck = DateTime.UtcNow.AddMinutes(30);
             int generation = packCheckGeneration;
             try {
-                var request = new WorkerRequest { Action = "CheckPackUpdates", Scope = Scope, PreviousPackCheck = packUpdateCheck };
+                var request = new WorkerRequest { Action = "CheckPackUpdates", Scope = Scope, PreviousPackCheck = packUpdateCheck, ExpandedPacks = preferences.BeyondArtCraft };
                 WorkerReply reply = await worker.Run(request, false);
                 // A manual refresh may have acknowledged the same changes while we were checking.
                 if (!IsDisposed && !Disposing && generation == packCheckGeneration) SetPackUpdateCheck(reply.PackCheck);
@@ -1597,10 +1602,11 @@ namespace BetterIcon.Tray
                     packCheckGeneration++;
                     SetPackUpdateCheck(null);
                     previewStore.Refresh();
-                    int added = bundledThemes.Count(t => !previous.Contains(t.Id));
-                    int updated = bundledThemes.Count(t => t.UpdateAvailable);
+                    ThemeEntry[] listable = ListableThemes();
+                    int added = listable.Count(t => !previous.Contains(t.Id));
+                    int updated = listable.Count(t => t.UpdateAvailable);
                     string result = added == 0 ? "Pack list is up to date." : added + (added == 1 ? " new pack found." : " new packs found.");
-                    result += " " + bundledThemes.Length + " packs available.";
+                    result += " " + listable.Length + " packs available.";
                     if (updated > 0) result += " Artwork updates available for " + updated + ".";
                     PackRefreshResult(result, ToolTipIcon.Info, leftOut);
                 }

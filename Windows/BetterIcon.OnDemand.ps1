@@ -455,6 +455,11 @@ function Test-PackFetchParallel([string]$Curl) {
     return $script:PackFetchParallel
 }
 
+function Test-PackFetchName([string]$File) {
+    # Whether curl's list can name a pack's file: plain ASCII, in the pack's folder or one of the two it can have in it.
+    $File -cmatch '^(?:(?:FileTypes|Beyond)/)?[A-Za-z0-9][A-Za-z0-9 ._-]{0,119}\z'
+}
+
 function Invoke-PackFetch([string]$Stage, [object[]]$Files) {
     # Fetches files (Url, File: a name under the folder) into the folder in one run of Windows' curl, over connections it
     # keeps open, several at once where this curl can. False when that did not happen: no curl, a name its list cannot
@@ -464,7 +469,7 @@ function Invoke-PackFetch([string]$Stage, [object[]]$Files) {
     if (![IO.File]::Exists($curl)) { return $false }
     foreach ($file in $Files) {
         # The list is plain ASCII, read by curl from the folder itself, so no path of this account is written into it.
-        if ($file.File -cnotmatch '^(?:FileTypes/)?[A-Za-z0-9][A-Za-z0-9 ._-]{0,119}\z' -or $file.Url -cnotmatch '^https://raw\.githubusercontent\.com/[A-Za-z0-9._~%/!*''()-]+\z') { return $false }
+        if (!(Test-PackFetchName $file.File) -or $file.Url -cnotmatch '^https://raw\.githubusercontent\.com/[A-Za-z0-9._~%/!*''()-]+\z') { return $false }
     }
     $list = Join-Path $Stage $script:PackFetchList
     $lines = [Collections.Generic.List[string]]::new()
@@ -633,7 +638,7 @@ function Install-BetterIconDownloadedPack {
         if ($_.Exception.Message.StartsWith("Couldn't download ", [StringComparison]::Ordinal)) { throw }
         & $fail (Get-FileCause $_)
     } finally {
-        # The stage is a fresh private folder containing only known flat catalog filenames. Whatever happens to it, the
+        # The stage is a fresh private folder containing only known catalog filenames. Whatever happens to it, the
         # lock is released and the download's own error is the one reported.
         try {
             if ([IO.Directory]::Exists($stage)) {
@@ -641,7 +646,7 @@ function Install-BetterIconDownloadedPack {
                     $file = Join-Path $stage $asset.File
                     if ([IO.File]::Exists($file)) { [IO.File]::SetAttributes($file, [IO.FileAttributes]::Normal); [IO.File]::Delete($file) }
                 }
-                if ([IO.Directory]::Exists((Join-Path $stage 'FileTypes'))) { [IO.Directory]::Delete((Join-Path $stage 'FileTypes')) }
+                foreach ($folder in 'FileTypes','Beyond') { if ([IO.Directory]::Exists((Join-Path $stage $folder))) { [IO.Directory]::Delete((Join-Path $stage $folder)) } }
                 [IO.File]::Delete((Join-Path $stage '.webp-problems')); [IO.File]::Delete((Join-Path $stage '.webp-unchecked'))
                 [IO.File]::Delete((Join-Path $stage $script:PackFetchList))
                 [IO.File]::Delete((Join-Path $stage '.complete')); [IO.Directory]::Delete($stage)

@@ -62,7 +62,7 @@ try {
 }
 finally { $archive.Dispose() }
 $exe = Join-Path $payload 'Windows\BetterIcon-Tray.exe'
-if (-not (Test-Path -LiteralPath (Join-Path $payload 'Windows\OnDemand.tsv')) -or @(Get-ChildItem -LiteralPath $payload -Directory -Filter 'Craft-Icons-*').Count) {
+if (-not (Test-Path -LiteralPath (Join-Path $payload 'Windows\OnDemand.tsv')) -or @(Get-ChildItem -LiteralPath $payload -Directory | Where-Object Name -match '^(Craft|Expanded)-Icons-').Count) {
     throw 'The package carries pack artwork. Build it with Build-WindowsPackage.ps1 from this version.'
 }
 foreach ($relative in @('LICENSE','Windows\BetterIcon-Tray.exe','Windows\BetterIcon.TrayWorker.ps1','Windows\BetterIcon.Windows.psm1','Windows\BetterIcon.ShellLink.cs')) {

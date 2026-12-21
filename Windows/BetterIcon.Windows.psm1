@@ -37,14 +37,26 @@ $script:BuiltinApplications = [string[]]@(foreach ($app in (Get-Content -Literal
 })
 if ($script:BuiltinApplications.Count -lt 1 -or $script:BuiltinApplications.Count -gt 256) { throw 'The list of ArtCraft apps (ArtCraftApps.json) is missing or damaged.' }
 
+# The keys of names asked about, an empty one for a name that can be no app's: the expanded packs name the same 90 apps in
+# each of their styles. And whether the names of a folder in the pack list are allowed (Read-CatalogAsset).
+$script:CustomKeys = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+$script:CatalogFolders = [Collections.Generic.Dictionary[string,bool]]::new([StringComparer]::Ordinal)
+
 function Get-CustomApplicationKey([string]$Name) {
     # The key of an app the user added, beyond ArtCraft's: its name's ASCII letters and digits, in lower case, so that
     # Blender's shortcut and a pack's blender.png name one app. Nothing for a name that can be no app's: an empty one, one
     # longer than 64 characters, with a space at either end or a control character, or whose letters and digits are no
     # key. The tray has the same rule (ArtCraftApps.CustomKey).
-    if (!$Name -or $Name.Length -gt 64 -or $Name -cne $Name.Trim() -or $Name -cmatch '\p{Cc}') { return }
-    $key = ([string](Get-NameSpelling $Name)).ToLowerInvariant()
-    if ($key -cmatch '^[a-z][a-z0-9]{0,39}\z') { $key }
+    if (!$Name -or $Name.Length -gt 64) { return }
+    $key = $null
+    if (!$script:CustomKeys.TryGetValue($Name, [ref]$key)) {
+        $key = ''
+        if ($Name -ceq $Name.Trim() -and $Name -cnotmatch '\p{Cc}') { $key = ([string](Get-NameSpelling $Name)).ToLowerInvariant() }
+        if ($key -cnotmatch '^[a-z][a-z0-9]{0,39}\z') { $key = '' }
+        if ($script:CustomKeys.Count -ge 5000) { $script:CustomKeys.Clear() }
+        $script:CustomKeys[$Name] = $key
+    }
+    if ($key) { $key }
 }
 
 function Get-NameSpelling([string]$Name) {
@@ -513,8 +525,12 @@ function Get-BetterIconTheme {
             $name = if ($theme.FullName -eq $pack.FullName) { 'Root' } else { $theme.Name }
             # IDs persist in preferences and reviewed plans. Keep them stable when
             # the public artwork directory changes its author name.
-            $packId = if ($pack.Name -eq 'Craft-Icons-OmegaDarling') { 'Craft-Icons-Zach' } else { $pack.Name }
-            $author = if ($packId -eq 'Craft-Icons-Zach') { 'OmegaDarling' } else { $pack.Name -replace '^Craft-Icons-','' }
+            # An expanded pack's ID has the form of any pack's (Read-CatalogAsset).
+            $expanded = $pack.Name.StartsWith('Expanded-Icons-', [StringComparison]::Ordinal)
+            if ($expanded -and $name -eq 'Root') { continue }
+            $packId = $pack.Name -replace '^Expanded-Icons-', 'Craft-Icons-'
+            if ($packId -eq 'Craft-Icons-OmegaDarling') { $packId = 'Craft-Icons-Zach' }
+            $author = if ($packId -eq 'Craft-Icons-Zach') { 'OmegaDarling' } else { $packId -replace '^Craft-Icons-','' }
             # A Komplett pack's app icon is that app's art for all its files, never named <App>-files: such an app does not
             # opt in, as the catalog decides for a published Komplett pack (Get-UnlistedFileIconApps).
             $unlisted = $documents.Unlisted
@@ -522,7 +538,7 @@ function Get-BetterIconTheme {
                 $drawn = @($icons | ForEach-Object { Get-AppName $_.BaseName -Icon })
                 $unlisted = Get-SortedNames @($unlisted | Where-Object { $_ -cnotin $drawn })
             }
-            [pscustomobject]@{ Id = "$packId/$name"; Pack = $packId; Author = $author; Name = $name; Path = $theme.FullName;
+            [pscustomobject]@{ Id = "$packId/$name"; Pack = $packId; Author = $author; Name = $name; Expanded = $expanded; Path = $theme.FullName;
                 IconCount = @($icons | ForEach-Object { Get-AppName $_.BaseName -Icon } | Sort-Object -Unique).Count; Status = 'Available';
                 FileIcons = $documents.Formats; AppFileIcons = $documents.Applications; FileProblems = $documents.Problems; UnlistedFileIconApps = $unlisted }
         }
