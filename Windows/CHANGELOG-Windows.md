@@ -1,6 +1,6 @@
 # Windows installer changelog
 
-## Unreleased
+## 1.40.0 - 2026-12-21
 
 - **Add an app from the Launcher.** With icons beyond ArtCraft on, right-click an empty part of the Launcher and choose **Add app...**. The same goes for the Mac and Linux.
 - **Add any program by its file.** **Browse...** in **Add app...** now takes a program file (`.exe`) as well as a shortcut. If no shortcut on the Desktop or in the Start menu starts it, BetterIcon makes one in your Start menu, named for the program, and deletes it again when you remove the app from BetterIcon. On the Mac, **Add app...** takes an app from any folder; on Linux, **Choose program...** takes any program file and gives it a menu entry.
