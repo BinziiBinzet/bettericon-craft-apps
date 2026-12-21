@@ -53,7 +53,8 @@ sys.excepthook = import_failed
 gi.require_version("WebKit2", "4.1")
 
 from catalog import (CRAFT, CUSTOM, DEFAULT_ID, DEFAULT_KEY, EXTRA_APPS, LEAD, MORE_CUSTOM, OPENING_PACK, PROJECT, VERSION,
-                     Catalog, DesktopIcons, artcraft_apps, custom_key, locked, other_apps, use_apps, use_custom, use_known_apps,
+                     Catalog, DesktopIcons, artcraft_apps, custom_key, is_program, locked, made_entry, other_apps, program_entries,
+                     program_name, use_apps, use_custom, use_known_apps, write_entry,
                      developer_builds, developer_list, developer_packages, developer_root, developer_stamp,
                      launch_entries, load_json, log, reason, short_path, with_developer_builds)
 from project_icons import ProjectIcons, ReviewChanged
@@ -132,8 +133,8 @@ class UT:
 class BT:
     """What the window says about icons beyond ArtCraft's apps: the Windows app's words (BeyondTexts), with desktop entries
     for its shortcuts and the applications menu for its Start menu."""
-    APPS_NONE = ("Add any app from your applications menu or Desktop. It gets a tile in the Launcher, and packs can have an "
-                 "icon for it and one for the files it opens.")
+    APPS_NONE = ("Add any app from your applications menu or Desktop, or any program file. It gets a tile in the "
+                 "Launcher, and packs can have an icon for it and one for the files it opens.")
     SETTING_OFF = "BetterIcon changes only ArtCraft apps. Turn this on to add other apps and give them icons too."
     TURNED_ON = "BetterIcon can now change the icons of other apps. Add one under Beyond ArtCraft."
     TURNED_ON_WITH = "Your added apps are back in BetterIcon. Apply your pack again to give them its icons."
@@ -147,8 +148,8 @@ class BT:
     ADD_TITLE, ADD_ACCEPT, ADD_TIP = "Add an app", "Add", "BetterIcon gives this app a tile in the Launcher and can change its icon."
     PICK = ("Choose the app to add. These are the apps in your applications menu and on your Desktop that BetterIcon does "
             "not change yet.")
-    PICK_NONE = ("BetterIcon found no other app in your applications menu or on your Desktop. To look in one more folder, "
-                 "use Another applications folder in Settings.")
+    PICK_NONE = ("BetterIcon found no other app in your applications menu or on your Desktop. Choose program… adds one by "
+                 "its program file. To look in one more folder, use Another applications folder in Settings.")
     SEARCH, SEARCH_TIP = "Search", "Type part of the app's name."
     ADDED = "Added {0}. Right-click its tile in the Launcher to choose an icon for it."
     NO_NAME = ("BetterIcon can't add “{0}”. It tells added apps apart by the letters A to Z and the digits in their names, "
@@ -159,8 +160,20 @@ class BT:
     REMOVE_TITLE, REMOVE_YES = "Remove {0} from BetterIcon?", "Remove"
     REMOVE_QUESTION = ("This does not uninstall {0}. BetterIcon only stops changing its icons: its desktop entries and the "
                        "files it opens get their own icons back, and it leaves BetterIcon's lists.")
+    REMOVE_MADE = ("This does not uninstall {0}. BetterIcon only stops changing its icons and removes the menu entry it "
+                   "made for {0}: the program file stays where it is, and the files it opens get their own icons back.")
     REMOVING = "Giving {0} its own icon back…"
     REMOVED = "Removed {0} from BetterIcon. The app itself is still installed."
+    REMOVED_MADE = "Removed {0} from BetterIcon, and the menu entry BetterIcon made for it. The program file is still there."
+    ENTRY_LEFT = " The menu entry BetterIcon made for it is still there: {0}."
+    PROGRAM = "Choose program…"
+    PROGRAM_TIP = ("Add an app that is not in this list by its program file, such as an AppImage. When no menu entry runs it, "
+                   "BetterIcon makes one in your applications menu.")
+    PROGRAM_TITLE = "Choose the program to add"
+    NOT_PROGRAM = "“{0}” is not a program file that can be started, so BetterIcon can't add it."
+    ENTRY_TAKEN = "BetterIcon can't make a menu entry for {0}, because {1} is there already."
+    ENTRY_FAILED = "BetterIcon can't make a menu entry for {0}: {1}."
+    ENTRY_UNUSABLE = "BetterIcon can't make a menu entry that starts “{0}”, so it can't add it."
     SAVING = "Saving icon for {0}…"
     APPLIED_ONE, APPLIED_MANY = "{0} now has the icon you chose.", "{0} now has the icon you chose, on {1} desktop entries."
     LEFT_ONE, LEFT_MANY = " 1 desktop entry was left as it is.", " {0} desktop entries were left as they are."
@@ -320,13 +333,20 @@ def previews_note(suffixes):
 
 class AddAppDialog(Gtk.Dialog):
     """The apps that can be added, to choose one from: every app a menu shows that BetterIcon does not change yet, by
-    name, under a field that narrows the list as a name is typed."""
+    name, under a field that narrows the list as a name is typed. Choose program… at the left adds an app that is not
+    listed by its program file: the dialog then answers PROGRAM."""
+    PROGRAM = 1
 
     def __init__(self, parent, apps):
         super().__init__(title=BT.ADD_TITLE, transient_for=parent, modal=True)
         # A row's place among all the rows gives its app.
         self.names = list(apps)
         self.set_default_size(440, 520)
+        program = self.add_button(BT.PROGRAM, self.PROGRAM)
+        program.set_tooltip_text(BT.PROGRAM_TIP)
+        actions = program.get_parent()
+        if isinstance(actions, Gtk.ButtonBox):
+            actions.set_child_secondary(program, True)
         self.add_button("Cancel", Gtk.ResponseType.CANCEL)
         self.add_button(BT.ADD_ACCEPT, Gtk.ResponseType.OK).set_tooltip_text(BT.ADD_TIP)
         self.set_default_response(Gtk.ResponseType.OK)
@@ -2807,26 +2827,80 @@ class BetterIcon(Gtk.Application):
         dialog = AddAppDialog(self.popup.win, other_apps(self.catalog.apps_dir, self.catalog.prefs["folders"]))
         self.popup.native = True
         try:
-            name = dialog.chosen() if dialog.run() == Gtk.ResponseType.OK else None
+            answer = dialog.run()
+            name = dialog.chosen() if answer == Gtk.ResponseType.OK else None
         finally:
             dialog.destroy()
             self.popup.native = False
             self.popup.win.present()
-        if name:
+        if answer == AddAppDialog.PROGRAM:
+            program = self.choose_file(BT.PROGRAM_TITLE, Gtk.FileChooserAction.OPEN)
+            if program:
+                self.add_program(program)
+        elif name:
             self.add_app(name)
+
+    def add_program(self, program):
+        """Choose program… in the list of apps to add: an app added by its program file, such as an AppImage. When a menu
+        entry runs that program and nothing else, its app is added as if it had been chosen in the list. Else BetterIcon
+        writes a menu entry for it in the user's applications folder, named after the file, and adds that; Remove takes
+        the entry away again. Returns why it could not be added, which the status line says, or None."""
+        problem, written = None, None
+        if not self.beyond_on():
+            problem = BT.SETTING_OFF
+        elif not is_program(program):
+            problem = BT.NOT_PROGRAM.format(Path(program).name)
+        else:
+            found = program_entries(self.catalog.apps_dir, program, self.catalog.prefs["folders"])
+            if found:
+                free = [name for name, _ in found if self.add_problem(name) is None]
+                return self.add_app(free[0] if free else found[0][0])
+            name = program_name(program)
+            problem = self.add_problem(name)
+            if problem is None:
+                key = custom_key(name)
+                new = made_entry(self.catalog.apps_dir, key) is None
+                try:
+                    written = write_entry(self.catalog.apps_dir, name, program)
+                except FileExistsError as exc:
+                    problem = BT.ENTRY_TAKEN.format(name, short_path(Path(exc.args[0])))
+                except ValueError:
+                    problem = BT.ENTRY_UNUSABLE.format(Path(program).name)
+                except OSError as exc:
+                    problem = BT.ENTRY_FAILED.format(name, reason(exc))
+                if problem is None:
+                    problem = self.add_app(name)
+                    if problem is not None and new:
+                        written.unlink(missing_ok=True)
+                    return problem
+        self.status = problem
+        self.render()
+        return problem
 
     def remove_added(self, key):
         """Remove… on an added app's row of the Settings page, and Remove from BetterIcon… on its tile. The question says
         that nothing is uninstalled. The app's entries and the files it opens get their own icons back, and the app
-        leaves BetterIcon's lists."""
+        leaves BetterIcon's lists. An app added by its program file also loses the menu entry BetterIcon made for it,
+        once that entry has its own icon back; an entry BetterIcon did not write stays."""
         name = CUSTOM.get(key) if isinstance(key, str) else None
-        if name is None or not self.question(BT.REMOVE_TITLE.format(name), BT.REMOVE_QUESTION.format(name), BT.REMOVE_YES):
+        made = made_entry(self.catalog.apps_dir, key) if name is not None else None
+        if name is None or not self.question(BT.REMOVE_TITLE.format(name),
+                                             (BT.REMOVE_MADE if made else BT.REMOVE_QUESTION).format(name), BT.REMOVE_YES):
             return
 
         def gone():
             self.catalog.update(customApps=[added for added in self.added_names() if custom_key(added) != key])
+            told = BT.REMOVED.format(name)
+            if made is not None and made_entry(self.catalog.apps_dir, key) == made:
+                try:
+                    made.unlink()
+                    told = BT.REMOVED_MADE.format(name)
+                except FileNotFoundError:
+                    told = BT.REMOVED_MADE.format(name)
+                except OSError as exc:
+                    told += BT.ENTRY_LEFT.format(reason(exc))
             self.use_added()
-            self.status = BT.REMOVED.format(name)
+            self.status = told
         self.leave_added([key], BT.REMOVING.format(name), gone)
 
     def leave_added(self, keys, message, then):

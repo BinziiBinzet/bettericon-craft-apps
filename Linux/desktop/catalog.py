@@ -741,6 +741,100 @@ def other_apps(apps_dir, folders=()):
     return dict(sorted(found.items(), key=lambda pair: (pair[0].casefold(), pair[0])))
 
 
+# An app added by its program file, when no menu entry runs that program, gets a menu entry that BetterIcon writes in the
+# user's applications folder, under this name and with this key in it. Removing the app removes that entry, and only an
+# entry with the key: BetterIcon never deletes an entry it did not write.
+ADDED_ENTRY, ADDED_MARK = "bettericon-added-{0}.desktop", "X-BetterIcon-Added"
+# What a program file's name may end in besides its name, left out of the app's name.
+PROGRAM_SUFFIX = re.compile(r"\.(?:appimage|sh|run|bin|py|x86_64)$", re.I)
+FIELD_CODE = re.compile(r"%[fFuUdDnNickvm]")
+
+
+def program_name(program):
+    """The name an app added by its program file has: the file's name without an ending such as .AppImage."""
+    return PROGRAM_SUFFIX.sub("", Path(program).name).strip()
+
+
+def is_program(program):
+    """Whether a file is a program that can be started: a file, not a desktop entry, that may be run."""
+    path = Path(program)
+    return path.suffix.lower() != ".desktop" and path.is_file() and os.access(path, os.X_OK)
+
+
+def exec_line(program):
+    """An Exec= value that runs this program file and nothing else, quoted as the Desktop Entry spec asks: in double
+    quotes, with ", `, $ and \\ escaped, and % doubled."""
+    text = str(program)
+    for letter in '\\"`$':
+        text = text.replace(letter, "\\" + letter)
+    return '"' + text.replace("%", "%%") + '"'
+
+
+def entry_program(info):
+    """The program file a menu entry runs, as a full path, when it runs one with no arguments besides field codes such
+    as %F; else None."""
+    try:
+        ok, argv = GLib.shell_parse_argv(info.get_commandline() or "")
+    except (GLib.Error, TypeError):
+        return None
+    argv = [arg.replace("%%", "%") for arg in (argv or []) if not FIELD_CODE.fullmatch(arg)]
+    if not ok or len(argv) != 1:
+        return None
+    found = argv[0] if "/" in argv[0] else shutil.which(argv[0])
+    return os.path.realpath(found) if found else None
+
+
+def program_entries(apps_dir, program, folders=()):
+    """[(name, file)] of the menu entries BetterIcon sees that run this program file and nothing else, by name. An
+    uninstaller's, Setup's or Help's is left out, and so is BetterIcon's own."""
+    wanted, found = os.path.realpath(program), {}
+    for _, path, info, _, _ in shown_entries(apps_dir, folders):
+        name = info.get_display_name() or ""
+        if name and name not in found and not EXCLUDED.search(name) and path.name != OWN_ENTRY and entry_program(info) == wanted:
+            found[name] = path
+    return sorted(found.items(), key=lambda pair: (pair[0].casefold(), pair[0]))
+
+
+def made_entry(apps_dir, key):
+    """The menu entry BetterIcon wrote for the added app of this key, or None: the file of its name that has
+    BetterIcon's key, for an app of that key."""
+    path = Path(apps_dir) / ADDED_ENTRY.format(key)
+    try:
+        info = GLib.KeyFile()
+        info.load_from_file(str(path), GLib.KeyFileFlags.NONE)
+        mine = info.get_boolean("Desktop Entry", ADDED_MARK) and custom_key(info.get_string("Desktop Entry", "Name")) == key
+    except (GLib.Error, OSError):
+        return None
+    return path if mine else None
+
+
+def write_entry(apps_dir, name, program):
+    """Write the menu entry of an app added by its program file, and return it. Its icon is the generic one of a program
+    until the user chooses another. Raises FileExistsError when a file of its name is there that BetterIcon did not
+    write, OSError when it can't be written, and ValueError when the menu can't use it: then nothing is left behind."""
+    key = custom_key(name)
+    path = Path(apps_dir) / ADDED_ENTRY.format(key)
+    if os.path.lexists(path) and made_entry(apps_dir, key) is None:
+        raise FileExistsError(path)
+    group, entry = "Desktop Entry", GLib.KeyFile()
+    entry.set_string(group, "Type", "Application")
+    entry.set_string(group, "Name", name)
+    entry.set_string(group, "Exec", exec_line(program))
+    entry.set_string(group, "Icon", "application-x-executable")
+    entry.set_boolean(group, "Terminal", False)
+    entry.set_boolean(group, ADDED_MARK, True)
+    data = entry.to_data()[0]
+    atomic(path, data.encode(), 0o644)
+    try:
+        info = Gio.DesktopAppInfo.new_from_filename(str(path))
+    except (TypeError, GLib.Error):
+        info = None
+    if not info or entry_program(info) != os.path.realpath(program):
+        path.unlink(missing_ok=True)
+        raise ValueError(path)
+    return path
+
+
 def launch_entries(entries):
     """The entries the Launcher shows: one per app and launch. Entries with the same name that run the same command, such
     as an app's menu entry and a copy of it on the Desktop, share one tile, and the applications folder's entry is the

@@ -7807,7 +7807,17 @@ BEYOND_APP_TITLES = (
     "turning the switch off with apps added asks first, gives each its own icon back and keeps the names, and turning it "
     "on again brings the apps back with nothing changed",
     "after the applied pack is edited, an icon chosen on another tile joins it and keeps the edit, and only that app "
-    "counts as applied: the edited app keeps the artwork it was given")
+    "counts as applied: the edited app keeps the artwork it was given",
+    "a right-click on the Launcher's empty space, or its menu key with no tile chosen, offers Add app… while apps beyond "
+    "ArtCraft are on, and nothing while they are off",
+    "Choose program… adds an app by its program file: with no menu entry that runs it, BetterIcon writes one in the "
+    "user's applications folder, named after the file and starting that file whatever its path holds, and the app has a tile",
+    "Choose program… on a program that a menu entry already runs adds that entry's app, as if it had been chosen in the "
+    "list, and writes no entry",
+    "Choose program… refuses a file that is not a program, and one whose path a menu entry can't start, with the "
+    "reason, and adds and writes nothing",
+    "Remove on an app added by its program file says that the menu entry BetterIcon made goes too, and deletes it once "
+    "it has its own icon back; an entry BetterIcon did not write stays")
 
 
 @group(*BEYOND_APP_TITLES)
@@ -7850,6 +7860,25 @@ def beyond_in_app(app, js, settle):
             at.dispatchEvent(new MouseEvent('contextmenu', {{bubbles: true, cancelable: true, clientX: box.left + 8, clientY: box.top + 8}}));
             return true; }})()""")
         return js("el('menu').hidden ? [] : [...el('menu').querySelectorAll('button')].map((item) => item.textContent.trim())")
+
+    def empty_menus():
+        """The menus of the Launcher's empty space: by a right-click there, and by the menu key with no tile chosen."""
+        return js("""(() => {
+            const g = el('apps'), r = g.getBoundingClientRect(), seen = [];
+            const look = () => {
+              seen.push(el('menu').hidden ? [] : [...el('menu').querySelectorAll('button')].map((item) => item.textContent.trim() + (item.title ? '' : ' (no tip)')));
+              closeMenu();
+            };
+            closeMenu();
+            document.dispatchEvent(new PointerEvent('pointerdown'));
+            g.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX: r.right - 4, clientY: r.bottom - 4}));
+            look();
+            const before = selected.apps;
+            pressedLast = -1000; selected.apps = '';
+            g.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true}));
+            look();
+            selected.apps = before;
+            return seen; })()""")
 
     def pick_icon(name, art):
         """Choose icon… on an app's Launcher tile, with the file the chooser then gets."""
@@ -7925,9 +7954,13 @@ def beyond_in_app(app, js, settle):
         ok = opened and on_page and first == [dict(on=False, apps=[], none=texts.APPS_NONE), [False, True, False, texts.SETTING_OFF],
                                               "Beyond ArtCraft"]
         check(ok, BEYOND_APP_TITLES[0] + ("" if ok else f"; {opened}, {on_page}, {first}"))
+        off_empty = empty_menus()
 
         js("el('beyond').click(); true")
         turned = wait(lambda: app.catalog.prefs.get("beyondArtCraft") is True and js("!el('beyondSettings').hidden && el('beyond').checked"))
+        on_empty = empty_menus()
+        ok = turned and off_empty == [[], []] and on_empty == [["Add app…"], ["Add app…"]]
+        check(ok, BEYOND_APP_TITLES[12] + ("" if ok else f"; {off_empty}, {on_empty}"))
         section = [app.status, js("el('addedAppsHint').textContent"), js("el('addedApps').children.length"), js("el('beyondHint').textContent")]
         cancelled = use_list()
         js("el('addApp').click(); true")
@@ -8152,6 +8185,103 @@ def beyond_in_app(app, js, settle):
               js("model.settings.beyond.apps") == [dict(key="gimp", name="GIMP")] and left == [["gimp"]])
         check(ok, BEYOND_APP_TITLES[10] + ("" if ok else f"; {still}, {turned_off}, {asked}, {after_off}, {back}, {told!r}, "
                                                           f"{fixtures['GIMP'].read_bytes() == plain['GIMP']}, {left}"))
+
+        # Apps added by their program files. The program's folder has the characters an Exec= line must quote.
+        odd = folder / 'odd "dir" $x `z` \\w'
+        odd.mkdir()
+        tool = odd / "Tiny Tool.AppImage"
+        tool.write_text("#!/bin/sh\nexit 0\n")
+        tool.chmod(0o755)
+        made = user / "bettericon-added-tinytool.desktop"
+
+        def written():
+            return sorted(path.name for path in user.glob("bettericon-added-*.desktop"))
+
+        def choose_program(path):
+            """Add app…, then Choose program… in its list, then path in the file chooser. Returns what the button showed
+            and what the chooser saw."""
+            seen, began = dict(pressed=False, label=None, tip=None), time.monotonic()
+
+            def step():
+                found = shown_dialogs(desktop.AddAppDialog)
+                if time.monotonic() - began > 15:
+                    return False
+                if not found:
+                    return not seen["pressed"]
+                if not seen["pressed"]:
+                    button = found[0].get_widget_for_response(desktop.AddAppDialog.PROGRAM)
+                    seen.update(pressed=True, label=button.get_label(), tip=button.get_tooltip_text())
+                    press(found[0], desktop.AddAppDialog.PROGRAM)
+                return False
+            GLib.timeout_add(40, step)
+            chooser = use_chooser(path)
+            js("el('addApp').click(); true")
+            return seen, chooser
+
+        tried, chooser = choose_program(tool)
+        by_file = wait(lambda: chooser["done"] and not pop.native and not app.catalog_busy and
+                       "Tiny Tool" in app.catalog.prefs["customApps"], 30)
+        text = made.read_text() if made.is_file() else ""
+        info = module.Gio.DesktopAppInfo.new_from_filename(str(made)) if made.is_file() else None
+        ok = (by_file and tried["label"] == texts.PROGRAM and tried["tip"] == texts.PROGRAM_TIP and
+              chooser["title"] == texts.PROGRAM_TITLE and chooser["kind"] == "open" and not chooser["late"] and
+              app.catalog.prefs["customApps"] == ["GIMP", "Tiny Tool"] and app.status == texts.ADDED.format("Tiny Tool") and
+              written() == [made.name] and info is not None and info.get_display_name() == "Tiny Tool" and
+              module.entry_program(info) == os.path.realpath(tool) and "X-BetterIcon-Added=true" in text and
+              "Icon=application-x-executable" in text and module.made_entry(user, "tinytool") == made and
+              tile("Tiny Tool", "added") is True and tile("Tiny Tool", "craft") == "tinytool" and
+              dict(key="tinytool", name="Tiny Tool") in (js("model.settings.beyond.apps") or []))
+        check(ok, BEYOND_APP_TITLES[13] + ("" if ok else f"; {by_file}, {tried}, {chooser}, {app.catalog.prefs['customApps']}, "
+                                                          f"{app.status!r}, {written()}, {text!r}, "
+                                                          f"{info and module.entry_program(info)}"))
+
+        # Blender's entry is the fixture's: it runs /usr/bin/true and nothing else, as GIMP's, GridCraft's and the
+        # uninstaller's do. Blender is the one of them that can be added.
+        tried, chooser = choose_program(Path("/usr/bin/true"))
+        by_entry = wait(lambda: chooser["done"] and not pop.native and not app.catalog_busy and
+                        "Blender" in app.catalog.prefs["customApps"], 30)
+        ok = (by_entry and not chooser["late"] and app.catalog.prefs["customApps"] == ["GIMP", "Tiny Tool", "Blender"] and
+              app.status == texts.ADDED.format("Blender") and written() == [made.name] and tile("Blender", "added") is True and
+              fixtures["Blender"].read_bytes() == plain["Blender"])
+        check(ok, BEYOND_APP_TITLES[14] + ("" if ok else f"; {by_entry}, {chooser}, {app.catalog.prefs['customApps']}, "
+                                                          f"{app.status!r}, {written()}"))
+
+        tried, chooser = choose_program(arts["first"])
+        refused = wait(lambda: chooser["done"] and not pop.native and app.status == texts.NOT_PROGRAM.format("first.png"), 30)
+        # A menu can't start a program whose path holds %: Gio takes it for a field code.
+        (folder / "pct %y").mkdir()
+        unusable = folder / "pct %y" / "Pct Tool"
+        unusable.write_text("#!/bin/sh\nexit 0\n")
+        unusable.chmod(0o755)
+        tried, second = choose_program(unusable)
+        refused_too = wait(lambda: second["done"] and not pop.native and app.status == texts.ENTRY_UNUSABLE.format("Pct Tool"), 30)
+        ok = (refused and refused_too and not chooser["late"] and not second["late"] and
+              app.catalog.prefs["customApps"] == ["GIMP", "Tiny Tool", "Blender"] and written() == [made.name])
+        check(ok, BEYOND_APP_TITLES[15] + ("" if ok else f"; {refused}, {refused_too}, {chooser}, {second}, {app.status!r}, {written()}"))
+
+        # Its icon chosen on its tile first: the entry BetterIcon made keeps its mark when its icon changes.
+        js("el('settingsBack').click(); true")
+        shown("launcher", launcher)
+        picked = pick_icon("Tiny Tool", arts["third"])
+        changed = (picked and module.made_entry(user, "tinytool") == made and
+                   module.entry_icon(made.read_bytes()) not in (None, "application-x-executable"))
+
+        def remove_on_tile(name):
+            gone = answers(texts.REMOVE_YES)
+            menu_of("apps", name)
+            js("[...el('menu').querySelectorAll('button')].find((item) => item.textContent.trim() === 'Remove from BetterIcon…').click(); true")
+            wait(lambda: len(gone) == 1 and not pop.native and not app.catalog_busy and name not in app.catalog.prefs["customApps"], 40)
+            return (gone[0] if gone else {}), app.status
+
+        tool_asked, tool_told = remove_on_tile("Tiny Tool")
+        blender_asked, blender_told = remove_on_tile("Blender")
+        ok = (changed and tool_asked.get("text") == texts.REMOVE_MADE.format("Tiny Tool") and
+              tool_told == texts.REMOVED_MADE.format("Tiny Tool") and not made.exists() and tool.is_file() and
+              blender_asked.get("text") == texts.REMOVE_QUESTION.format("Blender") and blender_told == texts.REMOVED.format("Blender") and
+              fixtures["Blender"].read_bytes() == plain["Blender"] and app.catalog.prefs["customApps"] == ["GIMP"] and
+              written() == [] and tile("Tiny Tool", "name") is None)
+        check(ok, BEYOND_APP_TITLES[16] + ("" if ok else f"; {picked}, {changed}, {tool_asked}, {tool_told!r}, {blender_asked}, "
+                                                          f"{blender_told!r}, {written()}, {app.catalog.prefs['customApps']}"))
     finally:
         for dialog in shown_dialogs(Gtk.Dialog):
             dialog.response(Gtk.ResponseType.CANCEL)
@@ -8163,7 +8293,7 @@ def beyond_in_app(app, js, settle):
                 app.icons.apply(app.icons.review(app.catalog.entries, {}, True, craft))
             except (OSError, ValueError):
                 pass
-        for file in fixtures.values():
+        for file in [*fixtures.values(), *user.glob("bettericon-added-*.desktop")]:
             file.unlink(missing_ok=True)
         app.catalog.update(beyondArtCraft=False, customApps=[], **before, **lists)
         app.declined.clear()

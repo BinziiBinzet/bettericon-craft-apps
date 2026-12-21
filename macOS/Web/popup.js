@@ -186,6 +186,7 @@ const menuTips = {
   "Hide from Launcher": "Take this app off the Launcher. The eye beside Settings still shows it.",
   "Show in Launcher": "Put this app back in the Launcher.",
   "Choose icon…": "Pick an image of your own for this app.",
+  "Add app…": "Choose an app for BetterIcon to give an icon to.",
   "Restore ArtCraft default": "Put this app's original icon back. You see the change before it happens.",
   "From ZIP…": "Add a pack from a ZIP file.",
   "From folder…": "Add a pack from a folder of artwork.",
@@ -287,10 +288,23 @@ function tellSelected(id) {
   if (!tile) area.removeAttribute("aria-activedescendant");
   else if (area.getAttribute("aria-activedescendant") !== tile.id) area.setAttribute("aria-activedescendant", tile.id);
 }
-// The keyboard's menu: the same as a right-click opens, at the tile the keys act on.
+// The Launcher's empty space has a menu of its own: Add app…, as Settings has, while apps beyond ArtCraft are on.
+// With them off there is nothing to offer, and no menu.
+let beyondOn = false;
+function launcherMenu(x, y) {
+  if (!beyondOn) return;
+  if (x === undefined) {
+    const r = el("apps").getBoundingClientRect();
+    x = r.left + 12;
+    y = r.top + 12;
+  }
+  menu([["Add app…", () => send("addApp")]], x, y);
+}
+// The keyboard's menu: the same as a right-click opens, at the tile the keys act on, or the Launcher's own with none.
 function chosenMenu(id) {
   const tile = chosenTile(id),
     item = (id === "apps" ? model.apps : model.preview).find((one) => one.id === selected[id]);
+  if ((!tile || !item) && id === "apps") launcherMenu();
   if (!tile || !item) return;
   tile.scrollIntoView({ block: "nearest" });
   const r = tile.getBoundingClientRect();
@@ -675,6 +689,7 @@ function settings(s) {
 // Icons beyond ArtCraft's apps: off until the switch is turned on, and then for the apps the user adds. The section is
 // there only while it is on. Each added app has a row with Remove…, which uninstalls nothing.
 function beyondSettings(beyond) {
+  beyondOn = Boolean(beyond && beyond.on);
   el("beyondRow").hidden = !beyond;
   el("beyondSettings").hidden = !beyond || !beyond.on;
   if (!beyond) return;
@@ -1142,10 +1157,13 @@ document.addEventListener("pointerdown", (e) => {
 let pressedLast = -1000;
 document.addEventListener("pointerdown", () => { pressedLast = performance.now(); }, true);
 document.addEventListener("contextmenu", (e) => e.preventDefault());
-// The system's own key for a menu, Control-Return on a Mac, asks the list that has the focus and not the tile.
+// The system's own key for a menu, Control-Return on a Mac, asks the list that has the focus and not the tile. A
+// right-click between the Launcher's tiles asks for the Launcher's own menu.
 for (const id of ["apps", "preview"])
   el(id).addEventListener("contextmenu", (e) => {
-    if (e.target === el(id) && performance.now() - pressedLast > 500) chosenMenu(id);
+    if (e.target !== el(id)) return;
+    if (performance.now() - pressedLast > 500) chosenMenu(id);
+    else if (id === "apps" && !working && !activeDialog()) launcherMenu(e.clientX, e.clientY);
   });
 // Return held down presses once. What has the focus after that is another control.
 document.addEventListener("keydown", (e) => {
@@ -1200,7 +1218,7 @@ document.addEventListener("keydown", (e) => {
   if (page === "manage" && !el("preview").contains(document.activeElement)) return;
   const items = id === "apps" ? filtered() : model.preview;
   let i = items.findIndex((item) => item.id === selected[id]);
-  if (((e.key === "F10" && e.shiftKey) || e.key === "ContextMenu") && i >= 0) chosenMenu(id);
+  if (((e.key === "F10" && e.shiftKey) || e.key === "ContextMenu") && (i >= 0 || id === "apps")) chosenMenu(id);
   else if (e.key.startsWith("Arrow") && items.length) {
     const cols = Math.max(
       1,

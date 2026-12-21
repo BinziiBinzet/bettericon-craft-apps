@@ -188,6 +188,24 @@ namespace BetterIcon.Windows
             finally { Marshal.FinalReleaseComObject(instance); }
         }
 
+        // A new shortcut that starts a program, with no arguments, in the program's own folder. Its icon is the program's.
+        // The tray makes one only for a program the user added that no shortcut starts yet.
+        public static void Create(string path, string program, string description)
+        {
+            CheckShellPath(path);
+            CheckShellPath(program);
+            object instance = new ShellLinkObject();
+            try
+            {
+                IShellLinkW link = (IShellLinkW)instance;
+                link.SetPath(program);
+                link.SetWorkingDirectory(Path.GetDirectoryName(program) ?? "");
+                if (!String.IsNullOrEmpty(description)) link.SetDescription(description);
+                ((IPersistFile)instance).Save(path, true);
+            }
+            finally { Marshal.FinalReleaseComObject(instance); }
+        }
+
         public static void SetIcon(string path, string icon)
         {
             CheckShellPath(path);

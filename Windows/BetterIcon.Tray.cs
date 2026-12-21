@@ -383,6 +383,9 @@ namespace BetterIcon.Tray
         // names stay for when it is turned on again.
         public bool BeyondArtCraft { get; set; }
         public string[] CustomApps { get; set; }
+        // The shortcuts BetterIcon made, in the Start menu, for programs the user added by their program file. Each goes
+        // again when its app is removed from BetterIcon. An earlier version leaves the list alone.
+        public string[] MadeShortcuts { get; set; }
         string appearanceMode = "System", appIconStyle = "sage", appIconVariant = "Auto";
         public string AppearanceMode { get { return appearanceMode; } set { appearanceMode = value == "Dark" || value == "Light" ? value : "System"; } }
         public string AppIconStyle { get { return appIconStyle; } set { appIconStyle = AppBranding.Styles.Contains(value) ? value : "sage"; } }
@@ -391,7 +394,7 @@ namespace BetterIcon.Tray
         public Preferences()
         {
             Hotkey = new HotkeySettings(); DefaultShortcuts = new string[0]; ShowAppNames = true; ShowDevTag = true; ShowDeveloperBuilds = true; CheckForUpdates = true;
-            HiddenApps = new string[0]; AppOrder = new string[0]; CustomApps = new string[0];
+            HiddenApps = new string[0]; AppOrder = new string[0]; CustomApps = new string[0]; MadeShortcuts = new string[0];
         }
     }
 
@@ -2125,11 +2128,12 @@ namespace BetterIcon.Tray
         }
         void ShowIconMenu(IconGridView grid, Point? point)
         {
-            iconMenu.Close(); iconMenuTarget = null;
+            iconMenu.Close(); launcherMenu.Close(); iconMenuTarget = null;
             chooseAppIcon.Enabled = restoreIconDefault.Enabled = hideApp.Enabled = false;
             if (busy || !Enabled || catalog == null) return;
             ListViewItem item = point.HasValue ? grid.GetItemAt(point.Value.X, point.Value.Y) : grid.SelectedItems.Cast<ListViewItem>().FirstOrDefault();
-            if (item == null) return;
+            // The Launcher's empty space has a menu of its own: Add app..., while apps beyond ArtCraft are on.
+            if (item == null) { if (grid == apps) ShowLauncherMenu(point); return; }
             AppEntry target = item.Tag as AppEntry;
             // A developer build has no shortcut to give an icon to. Its tile follows its stable app's: it can only be hidden.
             bool developer = target != null && target.DeveloperBuild;

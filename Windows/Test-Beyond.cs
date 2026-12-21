@@ -23,13 +23,16 @@ static class BeyondTests
     static string AppOf(LauncherForm form, string name) { LauncherTile tile = Tile(form, name); return tile == null ? null : tile.Entry.Application; }
     static bool Offered(LauncherForm form, string row) { return (bool)Call(form, "AppSettingOffered", row); }
     static string IconOf(string shortcut) { return ShellLink.Read(shortcut).IconPath ?? ""; }
+    static IEnumerable<string> Words(Control control) { return new[] { control.Text ?? "" }.Concat(control.Controls.Cast<Control>().SelectMany(Words)); }
     // What a step does once the window is free again, with the question it asks on the way answered.
-    static async Task Step(LauncherForm form, Func<Task> action, string question = null, bool yes = true)
+    // The words the question showed go into seen.
+    static async Task Step(LauncherForm form, Func<Task> action, string question = null, bool yes = true, List<string> seen = null)
     {
         Task work = null;
         form.BeginInvoke(new Action(() => { work = action(); }));
         for (DateTime end = DateTime.UtcNow.AddSeconds(120); (work == null || !work.IsCompleted) && DateTime.UtcNow < end; await Task.Delay(40)) {
             Form asked = question == null ? null : Application.OpenForms.Cast<Form>().FirstOrDefault(open => open.Text == question && open.Visible);
+            if (asked != null && seen != null) seen.AddRange(Words(asked));
             if (asked != null) asked.DialogResult = yes ? DialogResult.OK : DialogResult.Cancel;
         }
         if (work == null || !work.IsCompleted) throw new Exception("A step did not end: " + (question ?? "no question"));
@@ -81,6 +84,17 @@ static class BeyondTests
             AppUpdateTests.Set(form, "trayAnchor", (Point?)Screen.PrimaryScreen.WorkingArea.Location);
             form.ShowManager(); form.TopMost = true; ((TabControl)Field(form, "pages")).SelectedIndex = 0; await Task.Delay(200);
 
+            // The Launcher's empty space: a point no tile covers.
+            ContextMenuStrip launcherMenu = (ContextMenuStrip)Field(form, "launcherMenu");
+            Point empty = new Point(grid.ClientSize.Width - 6, grid.ClientSize.Height - 6);
+            Func<string> rightClickEmpty = () => {
+                Call(form, "ShowIconMenu", grid, (Point?)empty);
+                string seen = (launcherMenu.Visible ? "menu " + String.Join("|", launcherMenu.Items.Cast<ToolStripItem>().Select(entry => entry.Text + (entry.Enabled ? "" : " (off)"))) : "no menu") + (iconMenu.Visible ? ", tile menu" : "");
+                launcherMenu.Close(); iconMenu.Close();
+                return seen;
+            };
+            string offEmpty = rightClickEmpty();
+
             // Off, as every copy starts.
             string asked = (string)await (Task<string>)Call(form, "AddApp", roodini);
             check(!live.BeyondArtCraft && live.CustomApps.Length == 0 && AppOf(form, Roodini) == "PhotoCraft" && Tile(form, "Blender") == null && ArtCraftApps.Custom.Length == 0 &&
@@ -94,6 +108,10 @@ static class BeyondTests
             check(live.BeyondArtCraft && File.ReadAllText(saved).Contains("\"BeyondArtCraft\":true") && Offered(form, "AddedAppsSetting") && !Offered(form, "RemoveAppSetting") &&
                 ((ToggleSwitch)Field(form, "beyondSwitch")).Checked && status.Text == BeyondTexts.TurnedOn && offered.SequenceEqual(new[] { "Blender", Roodini }),
                 "Turned on, Settings shows the section, and the apps to add are the shortcuts that are no app of BetterIcon's yet, without uninstallers (" + String.Join(", ", offered) + "; " + status.Text + ")");
+            string onEmpty = rightClickEmpty();
+            ToolStripMenuItem launcherAdd = (ToolStripMenuItem)Field(form, "launcherAddApp");
+            check(grid.GetItemAt(empty.X, empty.Y) == null && offEmpty == "no menu" && onEmpty == "menu " + BeyondTexts.AddButton && launcherAdd.ToolTipText == BeyondTexts.AddTip,
+                "A right-click on the Launcher's empty space offers Add app... while apps beyond ArtCraft are on, and nothing while they are off (" + offEmpty + " | " + onEmpty + ")");
 
             // Adding.
             string added = (string)await (Task<string>)Call(form, "AddApp", roodini);
@@ -247,6 +265,36 @@ static class BeyondTests
             check(declined && quiet && offer.Result && live.CustomApps.SequenceEqual(new[] { "Blender", Roodini }) && AppOf(form, Roodini) == RoodiniKey && now.BeyondIcons.Count == 0 && now.BeyondFileIcons.Count == 0 &&
                 now.Icons.Any(icon => icon.Application == RoodiniKey) && now.UnlistedFileIcons.ContainsKey(RoodiniKey) && BeyondTexts.OfferOne.Contains("Add {1} to BetterIcon") && both.Values.SequenceEqual(new[] { "blender" }),
                 "A pack with an icon for an app on this PC offers to add the app, changes nothing on Not now and does not ask again, and on yes the app is added and the art is its own (" + declined + ", " + quiet + ", " + offer.Result + ")");
+
+            // A program file that no shortcut starts gets a shortcut in the Start menu, named for the program, and is added by
+            // it. A program a shortcut already starts is that shortcut's app, and a file that is no program is refused.
+            string charmap = Path.Combine(Environment.SystemDirectory, "charmap.exe");
+            string mapName = (string)typeof(LauncherForm).GetMethod("ProgramName", BindingFlags.NonPublic | BindingFlags.Static).Invoke(null, new object[] { charmap });
+            string mapLink = Path.Combine(links, mapName + ".lnk"), mapKey = ArtCraftApps.CustomKey(mapName);
+            bool noLink = !File.Exists(mapLink);
+            string byProgram = (string)await (Task<string>)Call(form, "AddApp", charmap);
+            await AppUpdateTests.Until(() => AppOf(form, mapName) == mapKey, 60);
+            string madeStatus = status.Text;
+            LinkInfo madeLink = File.Exists(mapLink) ? ShellLink.Read(mapLink) : null;
+            string twice = (string)await (Task<string>)Call(form, "AddApp", charmap);
+            string started = (string)await (Task<string>)Call(form, "AddApp", program);
+            string picture = (string)await (Task<string>)Call(form, "AddApp", red);
+            string[] madeNow = live.MadeShortcuts.ToArray(), named = Directory.GetFiles(links, "*.lnk").Select(Path.GetFileNameWithoutExtension).Where(file => file.StartsWith(mapName, StringComparison.OrdinalIgnoreCase)).ToArray();
+            check(noLink && mapKey != null && byProgram == null && AppOf(form, mapName) == mapKey && madeLink != null && String.Equals(madeLink.Target, charmap, StringComparison.OrdinalIgnoreCase) && madeLink.Arguments == "" &&
+                madeNow.SequenceEqual(new[] { mapLink }) && live.CustomApps.Contains(mapName) && File.ReadAllText(saved).Contains("MadeShortcuts") && madeStatus == String.Format(BeyondTexts.AddedMade, mapName) &&
+                twice == String.Format(BeyondTexts.AlreadyAdded, mapName) && named.Length == 1 && started == String.Format(BeyondTexts.AlreadyAdded, "Blender") &&
+                picture == String.Format(BeyondTexts.NotAProgram, Path.GetFileName(red)),
+                "A program file with no shortcut is added by a shortcut BetterIcon makes for it in the Start menu, named for the program; a program a shortcut already starts is that shortcut's app, and a picture is refused (" +
+                mapName + " | " + byProgram + " | " + madeStatus + " | " + twice + " | " + started + " | " + picture + " | " + String.Join(", ", named) + ")");
+
+            // Removing it deletes the shortcut BetterIcon made, and says so first.
+            List<string> question = new List<string>();
+            await Step(form, () => (Task)Call(form, "RemoveAddedApp", mapKey, true), BeyondTexts.RemoveTitle, true, question);
+            await AppUpdateTests.Until(() => Tile(form, mapName) == null, 60);
+            string removeMade = String.Format(BeyondTexts.RemoveMade, mapName).Trim();
+            check(!File.Exists(mapLink) && live.MadeShortcuts.Length == 0 && !live.CustomApps.Contains(mapName) && Tile(form, mapName) == null && status.Text == String.Format(BeyondTexts.RemovedMade, mapName) &&
+                question.Any(words => words.Contains(removeMade)) && File.Exists(blender) && File.Exists(roodini),
+                "Removing an app added by its program file deletes the shortcut BetterIcon made for it, and the question says so; other shortcuts stay (" + status.Text + ")");
             return false;
         });
     }
