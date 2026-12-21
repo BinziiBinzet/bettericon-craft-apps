@@ -39,12 +39,13 @@ static class BeyondTests
         await work;
         await AppUpdateTests.Until(() => !(bool)Field(form, "busy"), 60);
     }
-    static void Link(string path, string target)
+    static void Link(string path, string target, string arguments = null)
     {
         Type type = Type.GetTypeFromProgID("WScript.Shell");
         object shell = Activator.CreateInstance(type);
         object link = type.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { path });
         link.GetType().InvokeMember("TargetPath", BindingFlags.SetProperty, null, link, new object[] { target });
+        if (arguments != null) link.GetType().InvokeMember("Arguments", BindingFlags.SetProperty, null, link, new object[] { arguments });
         link.GetType().InvokeMember("Save", BindingFlags.InvokeMethod, null, link, null);
         System.Runtime.InteropServices.Marshal.FinalReleaseComObject(link); System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shell);
     }
@@ -72,6 +73,10 @@ static class BeyondTests
         // Blender's shortcut starts a program of its own with no arguments. Nothing here opens it.
         string program = Path.Combine(Environment.SystemDirectory, "notepad.exe");
         Link(blender, program);
+        // Blender also starts at sign-in, from a Startup shortcut with an argument of its own, as Arke does.
+        string signIn = Path.Combine(links, "Startup", "Blender.lnk");
+        Directory.CreateDirectory(Path.GetDirectoryName(signIn));
+        Link(signIn, program, "--background");
         string red = Picture(root, "beyond-red.png", Color.Firebrick), green = Picture(root, "beyond-green.png", Color.SeaGreen);
         // A shortcut that is neither on the Desktop nor in the Start menu.
         string elsewhere = Path.Combine(root, "Beyond Elsewhere.lnk");
@@ -180,16 +185,21 @@ static class BeyondTests
             // Turning it off gives every added app its own icon back, and remembers the apps.
             string addedBlender = (string)await (Task<string>)Call(form, "AddApp", blender);
             await AppUpdateTests.Until(() => AppOf(form, "Blender") == "blender", 60);
-            string plain = IconOf(blender);
+            LauncherTile[] blenders = grid.Items.Cast<LauncherTile>().Where(shown => shown.Entry.Application == "blender").ToArray();
+            int shortcuts = ((Catalog)Field(form, "catalog")).Apps.Count(entry => entry.Application == "blender");
+            check(shortcuts == 2 && blenders.Length == 1 && String.Equals(blenders[0].Entry.Shortcut, blender, StringComparison.OrdinalIgnoreCase),
+                "An added app that also starts at sign-in has one tile, which opens it by its other shortcut (" + shortcuts + " shortcuts, tiles: " + String.Join(", ", blenders.Select(shown => shown.Entry.Shortcut)) + ")");
+            string plain = IconOf(blender), plainSignIn = IconOf(signIn);
             await Step(form, () => (Task)Call(form, "ChangeAppIconAndApply", Tile(form, "Blender").Entry, red, true));
             string dressed = IconOf(blender);
+            bool dressedBoth = dressed != plain && IconOf(signIn) == dressed;
             await Step(form, () => (Task)Call(form, "ToggleBeyond"), BeyondTexts.Setting, false);
             bool stays = live.BeyondArtCraft && IconOf(blender) == dressed;
             await Step(form, () => (Task)Call(form, "ToggleBeyond"), BeyondTexts.Setting, true);
             await AppUpdateTests.Until(() => Tile(form, "Blender") == null, 60);
-            check(addedBlender == null && dressed != plain && stays && !live.BeyondArtCraft && live.CustomApps.SequenceEqual(new[] { "Blender" }) && ArtCraftApps.Custom.Length == 0 && IconOf(blender) == plain &&
+            check(addedBlender == null && dressedBoth && IconOf(signIn) == plainSignIn && stays && !live.BeyondArtCraft && live.CustomApps.SequenceEqual(new[] { "Blender" }) && ArtCraftApps.Custom.Length == 0 && IconOf(blender) == plain &&
                 Tile(form, "Blender") == null && !Offered(form, "AddedAppsSetting") && status.Text == BeyondTexts.TurnedOff,
-                "Turned off again, each added app has its own icon back and leaves the Launcher, and BetterIcon remembers it for the next time (" + stays + ", " + status.Text + ")");
+                "Turned off again, each added app has its own icon back, on the shortcut that starts it at sign-in too, and leaves the Launcher, and BetterIcon remembers it for the next time (" + dressedBoth + ", " + stays + ", " + status.Text + ")");
             await Step(form, () => (Task)Call(form, "ToggleBeyond"));
             await AppUpdateTests.Until(() => AppOf(form, "Blender") == "blender", 60);
             check(live.BeyondArtCraft && AppOf(form, "Blender") == "blender" && status.Text == BeyondTexts.TurnedOnWith && IconOf(blender) == plain,
@@ -225,8 +235,8 @@ static class BeyondTests
                 "Changing one icon of a pack keeps its art for the apps that are not added on this PC");
             pack = edited;
 
-            // An added app's file types are the ones its own program opens. Its art for them reaches those and no type
-            // that Windows runs, and goes when the app leaves BetterIcon.
+            // An added app's file types are the ones its own program opens, also when its Startup shortcut starts that with an
+            // argument. Its art for them reaches those and no type that Windows runs, and goes when the app leaves BetterIcon.
             Dictionary<string, string> programs = (Dictionary<string, string>)Call(form, "AddedPrograms");
             string classes = @"Software\BetterIcon-Fixtures\beyond-" + Guid.NewGuid().ToString("N"), records = Path.Combine(root, "beyond-file-icons");
             string planned = "", written = null, gone = "unset"; int back = -1;

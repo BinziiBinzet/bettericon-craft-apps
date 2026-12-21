@@ -1,5 +1,10 @@
 # Windows installer changelog
 
+## Unreleased
+
+- **An app that also starts at sign-in has one tile.** An app with a second shortcut in a Startup folder, such as Arke, was in the Launcher and the tray menu twice. It now has the one tile that opens it. Icons still go on both shortcuts, and removing an added app still gives both their own icon back.
+- **Such an app's files can have an icon too.** When the Startup shortcut had options of its own, BetterIcon found no file types for an app you added.
+
 ## 1.40.0 - 2026-12-21
 
 - **Add an app from the Launcher.** With icons beyond ArtCraft on, right-click an empty part of the Launcher and choose **Add app...**. The same goes for the Mac and Linux.

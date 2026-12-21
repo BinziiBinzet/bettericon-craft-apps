@@ -488,13 +488,14 @@ namespace BetterIcon.Tray
         // The program of each added app, by its full path: the one its shortcuts start, when they start it without
         // arguments and name one program between them. Its file types are the ones that program opens. A shortcut that
         // starts a program with arguments, as PhotoCraft with Roodini starts Python with its script, names none; neither
-        // does one that starts a host, an ArtCraft program, or a program another added app also starts.
+        // does one that starts a host, an ArtCraft program, or a program another added app also starts. A shortcut that starts
+        // the app at sign-in is not looked at beside its other one: Arke's, with --background, had cost the app its file types.
         internal Dictionary<string, string> AddedPrograms()
         {
             var found = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             if (catalog == null || catalog.Apps == null) return found;
             var shared = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (IGrouping<string, AppEntry> group in catalog.Apps.Where(entry => !entry.DeveloperBuild && entry.Application != null && ArtCraftApps.IsCustom(entry.Application)).GroupBy(entry => entry.Application)) {
+            foreach (IGrouping<string, AppEntry> group in LaunchEntries.Opening(catalog.Apps, StartupRoots()).Where(entry => !entry.DeveloperBuild && entry.Application != null && ArtCraftApps.IsCustom(entry.Application)).GroupBy(entry => entry.Application)) {
                 if (group.Any(entry => !String.IsNullOrWhiteSpace(entry.Arguments))) continue;
                 string[] targets = group.Select(entry => ProgramPath(entry.Target)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
                 if (targets.Length != 1 || targets[0] == null) continue;
