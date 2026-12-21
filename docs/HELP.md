@@ -177,14 +177,14 @@ BetterIcon leaves files with their own custom icons alone. A Finder icon replace
 BetterIcon changes only ArtCraft apps until you turn on **Settings → Icons beyond ArtCraft**. A **Beyond ArtCraft** section then appears in Settings, and BetterIcon also looks after the apps you add there. It never touches an app you haven't added.
 
 1. Click the **gear**, then turn on **Icons beyond ArtCraft** under **Apps and icon packs**.
-2. Under **Beyond ArtCraft**, click **Add app…** and choose the app.
+2. Under **Beyond ArtCraft**, click **Add app…** and choose the app. You can also right-click an empty part of **Launcher** and choose **Add app…** there.
 3. The app gets a tile in **Launcher**. Right-click it and choose **Choose icon…** to give it an icon straight away, or apply a pack that has one for it.
 
 | | Where **Add app…** looks |
 | --- | --- |
-| **Windows** | Shortcuts on your Desktop and in the Start menu, with a search box. **Browse…** takes a shortcut file from one of those places. |
-| **Mac** | A file panel. Choose an app in an Applications folder, on your Desktop or in an apps folder you added in Settings. |
-| **Linux** | The apps your applications menu shows, with a search box. For an app elsewhere, add its folder with **Another applications folder** first. |
+| **Windows** | Shortcuts on your Desktop and in the Start menu, with a search box. **Browse…** takes a shortcut file from one of those places, or any program file (`.exe`). A program that no shortcut starts gets one in your Start menu, which BetterIcon deletes again when you remove the app. |
+| **Mac** | A file panel. Choose any app, in any folder. |
+| **Linux** | The apps your applications menu shows, with a search box. **Choose program…** takes any program file, AppImages included. A program with no menu entry gets one, which BetterIcon deletes again when you remove the app. |
 
 An added app goes by its whole name. For example, a shortcut called **PhotoCraft with Roodini** counts as PhotoCraft until you add it, and is an app of its own afterwards. Capital letters, spaces and punctuation don't matter, so **Blender** and **blender** are the same app. You can add up to 64 apps, and you can [hide](#bring-back-a-hidden-app) their tiles like any other.
 

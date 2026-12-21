@@ -93,6 +93,8 @@ enum Craft {
     /// that order. They are apart from ArtCraft's apps: `names` has none of them.
     private static var wanted: [String] = []
     private static var added: [(key: String, name: String)] = []
+    /// Where the added apps outside the folders BetterIcon looks in are: their bundles' paths, as last told.
+    private static var places: [String] = []
     /// The apps among these names: a name that can be no app's, one whose key an ArtCraft app or an earlier name has, and
     /// any past the 64th is left out, as the pack helper leaves them out (useCustom in Shared/packstore/catalog.go).
     private static func pick(_ names: [String], beside apps: [App]) -> [(key: String, name: String)] {
@@ -125,15 +127,27 @@ enum Craft {
         if let first = key.first, first.value <= 57 { key.insert(contentsOf: "app".unicodeScalars, at: key.startIndex) }
         return (1...40).contains(key.count) ? String(key) : nil
     }
-    /// Sets the apps the user added, by the names they were added under. Returns whether the apps changed.
-    @discardableResult static func useCustom(_ names: [String]) -> Bool {
+    /// Sets the apps the user added, by the names they were added under, and where those outside the folders BetterIcon
+    /// looks in are. Returns whether the apps or their places changed.
+    @discardableResult static func useCustom(_ names: [String], places given: [String] = []) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         wanted = names
         let chosen = pick(names, beside: apps)
-        guard chosen.map(\.name) != added.map(\.name) else { return false }
+        let moved = given != places
+        places = given
+        guard chosen.map(\.name) != added.map(\.name) else { return moved }
         added = chosen
         return true
+    }
+    /// The added apps that are outside the folders BetterIcon looks in, as discovery finds them: the bundles kept for
+    /// apps that are added now. One that is gone, or is no added app's, is no app (AppCatalog.discover).
+    static var placed: [URL] {
+        lock.lock()
+        defer { lock.unlock() }
+        let keys = Set(added.map(\.key))
+        return places.map { URL(fileURLWithPath: $0).standardizedFileURL }
+            .filter { customKey($0.deletingPathExtension().lastPathComponent).map(keys.contains) == true }
     }
     /// The apps the user added, in the order they were added: each key with the name it was added under.
     static var custom: [(key: String, name: String)] {
@@ -253,8 +267,8 @@ enum Craft {
         let known = use(ArtCraftCatalog.names(catalog) + published.compactMap { $0["Name"] as? String })
         // The apps the user added beyond ArtCraft's count while the setting for them is on. Both are kept beside the
         // preferences, where an earlier version leaves them.
-        let choices = Choices.load(state)
-        let more = useCustom(choices?.beyondArtCraft == true ? choices?.customApps ?? [] : [])
+        let choices = Choices.load(state), on = choices?.beyondArtCraft == true
+        let more = useCustom(on ? choices?.customApps ?? [] : [], places: on ? choices?.customAppPlaces ?? [] : [])
         return known || more
     }
     /// The key of the app a name names, or nil. When two apps' names match, as a name of one word would within a longer
@@ -594,6 +608,10 @@ struct AppCatalog {
                 if let app = entry(item, scope: scope) { entries[app.url.path] = app }
             }
         }
+        // The added apps the user chose in other folders, where they were chosen. One that was moved or deleted is none.
+        for url in Craft.placed where entries[url.path] == nil {
+            if let app = entry(url, scope: url.path.hasPrefix(home) ? .personal : .shared) { entries[app.url.path] = app }
+        }
         if includeSystemReferences {
             let tiles =
                 CFPreferencesCopyAppValue("persistent-apps" as CFString, "com.apple.dock" as CFString)
@@ -918,6 +936,10 @@ struct Choices: Codable {
     /// turn it on, and the names those apps were added under, in that order. The names stay while it is off.
     var beyondArtCraft: Bool?
     var customApps: [String]?
+    /// Where the added apps that are outside the folders BetterIcon looks in are: each app's bundle path, from any folder
+    /// the user chose it in. An app added from one of those folders has none. A version without this key leaves it out
+    /// when it saves its choices: such an app then has no tile until it is added again.
+    var customAppPlaces: [String]?
     static func url(_ state: URL) -> URL { state.appendingPathComponent("choices.json") }
     /// The saved choices, or nil when none were saved. A file that cannot be read counts as choices made, with opening at
     /// login off, so it never leads to a registration.

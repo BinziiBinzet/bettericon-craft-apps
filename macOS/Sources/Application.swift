@@ -191,8 +191,9 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     /// the option.
     private var openAtLogin: Bool?
     /// Icons beyond ArtCraft, kept in choices.json: whether BetterIcon also changes the icons of apps the user added, and
-    /// the names those apps were added under, which stay while it is off.
-    private(set) var beyondOn = false, beyondNames = [String]()
+    /// the names those apps were added under, which stay while it is off, and where the ones outside the folders BetterIcon
+    /// looks in are.
+    private(set) var beyondOn = false, beyondNames = [String](), beyondPlaces = [String]()
     /// The apps a pack has art for that the user answered "Not now" for, by key, until BetterIcon quits.
     private var declinedBeyond = Set<String>()
     /// The Apple event AppKit is handling, which says whether macOS opened BetterIcon at login.
@@ -341,6 +342,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         openAtLogin = choices?.openAtLogin
         beyondOn = choices?.beyondArtCraft == true
         beyondNames = choices?.customApps ?? []
+        beyondPlaces = choices?.customAppPlaces ?? []
         // Before anything reads the apps: the further apps of ArtCraft Launcher's catalog and of main's list, which the
         // helper is told too.
         Craft.useKnown(state: install.state, catalog: install.artcraftCatalog)
@@ -2748,19 +2750,26 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     // added app is one more app everywhere else: it has a tile in the Launcher, rows in the pack editor and art in packs,
     // under the key Craft.customKey gives its name. Removing it gives the app and its files their own icons back and
     // uninstalls nothing.
-    static let beyondNone = "Add any app from your Applications folders or your Desktop. It gets a tile in the Launcher, "
+    static let beyondNone = "Add any app on this Mac, from any folder. It gets a tile in the Launcher, "
         + "and packs can have an icon for it and one for the files it opens."
     /// Names in a sentence: A, A and B, or A, B and C.
     static func listing(_ names: [String]) -> String {
         names.count < 3 ? names.joined(separator: " and ") : names.dropLast().joined(separator: ", ") + " and " + (names.last ?? "")
     }
     /// Save the setting and the added apps' names, and take them into use: the apps and the packs' art for them come and
-    /// go with them. The installed apps are then found again, and `then` runs once they are.
-    private func useBeyond(on: Bool, names: [String], told: String?, then: (() -> Void)? = nil) {
+    /// go with them. The places of apps outside the folders BetterIcon looks in are `places`, or the ones kept so far;
+    /// only those of apps among `names` stay, so an app that leaves is forgotten where it was. The installed apps are
+    /// then found again, and `then` runs once they are.
+    private func useBeyond(on: Bool, names: [String], places: [String]? = nil, told: String?, then: (() -> Void)? = nil) {
+        let keys = Set(names.compactMap(Craft.customKey))
+        let kept = (places ?? beyondPlaces).filter {
+            Craft.customKey(URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent).map(keys.contains) == true
+        }
         do {
             try Choices.update(install.state) {
                 $0.beyondArtCraft = on
                 $0.customApps = names.isEmpty ? nil : names
+                $0.customAppPlaces = kept.isEmpty ? nil : kept
             }
         } catch {
             report("Could not save this choice: " + error.localizedDescription)
@@ -2769,6 +2778,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         }
         beyondOn = on
         beyondNames = names
+        beyondPlaces = kept
         if let told { status = told }
         guard Craft.useKnown(state: install.state, catalog: install.artcraftCatalog) else {
             render()
@@ -2816,11 +2826,9 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         }
         if let known = beyondNames.first(where: { Craft.customKey($0) == key }) { return "\(known) is already one of your apps." }
         if beyondNames.count >= Craft.moreCustom { return "BetterIcon keeps up to \(Craft.moreCustom) added apps. Remove one first." }
+        // An app can be in any folder. A link to one is not the app: BetterIcon changes the app itself.
         let link = (try? bundle.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true
-        guard !link, install.catalog.holds(bundle, extraFolders: prefs.folders) else {
-            return "BetterIcon changes apps in your Applications folders, on your Desktop and in the apps folders you chose in "
-                + "Settings. Move this app into one of them, then add it."
-        }
+        guard !link else { return "This is a link to an app. Choose the app itself, then add it." }
         guard AppCatalog.startable(bundle), !DeveloperBuilds.holds(bundle, root: install.developerBuilds) else {
             return "This isn’t an app macOS can start, so BetterIcon can’t give it an icon."
         }
@@ -2830,7 +2838,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         guard beyondOn else { return }
         let panel = NSOpenPanel()
         panel.title = "Add an app"
-        panel.message = "Choose the app to add. BetterIcon gives it a tile in the Launcher and can change its icon."
+        panel.message = "Choose the app to add, from any folder. BetterIcon gives it a tile in the Launcher and can change its icon."
         panel.prompt = "Add"
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
@@ -2845,9 +2853,12 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             report(problem)
             return
         }
-        let name = chosen.standardizedFileURL.deletingPathExtension().lastPathComponent
+        let bundle = chosen.standardizedFileURL, name = bundle.deletingPathExtension().lastPathComponent
+        // An app outside the folders BetterIcon looks in is found where it was chosen.
+        let elsewhere = !install.catalog.holds(bundle, extraFolders: prefs.folders)
         useBeyond(
-            on: true, names: beyondNames + [name], told: "Added \(name). Right-click its tile in the Launcher to choose an icon for it.")
+            on: true, names: beyondNames + [name], places: elsewhere ? beyondPlaces + [bundle.path] : nil,
+            told: "Added \(name). Right-click its tile in the Launcher to choose an icon for it.")
     }
     /// The apps a pack has art for that are on this Mac and not added yet: asked once, and added on a yes. A no is
     /// remembered until BetterIcon quits. `then` runs either way, once the added apps are found.

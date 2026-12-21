@@ -1,10 +1,10 @@
 # BetterIcon-Craft Apps for Windows
 
-BetterIcon **1.39.0** for Windows lets you choose separate icon packs for app shortcuts and for the file types ArtCraft apps open.
+BetterIcon **1.40.0** for Windows lets you choose separate icon packs for app shortcuts and for the file types ArtCraft apps open.
 
 ## Start here
 
-Run the installer (`BetterIcon-1.39.0-Windows.exe`) on Windows 10/11 with .NET Framework 4.8 or later.
+Run the installer (`BetterIcon-1.40.0-Windows.exe`) on Windows 10/11 with .NET Framework 4.8 or later.
 
 The installer carries the list of packs and a small preview of each. Click a pack in the list, or highlight it and press Enter, to download and verify its artwork. From 1.29.0 a download takes one file per icon: its lighter WebP copy where this PC reads WebP through Windows' own decoder, and the PNG otherwise. Both pickers share each download and keep it for future launches. From 1.29.1 an update takes every file the earlier download still holds unchanged from this PC, fetches only the rest, and then removes the earlier download; shortly after each start BetterIcon also removes copies that updates with earlier versions left behind. A copy that is in use stays until the pack's next download or the next start. Earlier releases also came in a Bundled edition with every pack inside. From 1.28.0 there is one installer. After an upgrade from an edition that carried every pack, BetterIcon downloads the packs you had chosen again at the first start, so both pickers open as you left them. Without a connection it keeps your choices and tries again at the next start or pack refresh.
 
@@ -153,7 +153,8 @@ When switching icon packs, a loading message names the selected pack and an anim
 
 BetterIcon changes only ArtCraft's apps until you turn on **Icons beyond ArtCraft** in Settings. Then the **Beyond ArtCraft** section appears, and BetterIcon also changes the apps you add there, and no other.
 
-- **Add app...** lists the shortcuts on your Desktop and in the Start menu, yours and the shared ones, that BetterIcon does not change yet; **Browse...** takes a shortcut file from one of those places. Up to 64 apps.
+- **Add app...** lists the shortcuts on your Desktop and in the Start menu, yours and the shared ones, that BetterIcon does not change yet. It is also in the menu of the Launcher's empty space: right-click between the tiles, or press Shift+F10 with no tile chosen. Up to 64 apps.
+- **Browse...** takes a shortcut file from one of those places, or a program file (`.exe`) from anywhere. A program that a shortcut there starts is that shortcut's app. For a program that none starts, BetterIcon makes a shortcut in your Start menu, named for the program, and adds it; **Remove from BetterIcon...** deletes that shortcut again, and says so first. BetterIcon never deletes a shortcut it did not make.
 - **An added app is an app of its own, by its whole name.** A shortcut named `PhotoCraft with Roodini` counts as PhotoCraft until you add it. BetterIcon tells added apps apart by the letters A to Z and the digits of their names, in any case: `Blender`, `blender` and `BLENDER` are one app, and `Blender 4` is another.
 - **It is an app like the others** from then on: a tile in the Launcher that can be hidden, a row in the pack editor, **Choose icon...** and **Restore original icon...** in its menu.
 - **Remove from BetterIcon...** in its tile's menu, or **Remove...** in Settings, makes BetterIcon leave it alone again. Its shortcuts, and the files it opens, get the icons they came with. Nothing is uninstalled. Turning the switch off does this for every added app and remembers the apps for the next time.

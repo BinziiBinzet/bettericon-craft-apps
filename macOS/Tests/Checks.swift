@@ -3162,6 +3162,28 @@ import WebKit
             model.settings.beyond.on === false && model.settings.beyond.apps.length === 0 && !el('beyondRow').hidden && el('beyondSettings').hidden
               && !el('beyond').checked && el('beyondHint').textContent === '\(offHint)'
             """) as? Bool == true
+        // The Launcher's empty space, by a right-click there and by the keyboard's menu with no tile chosen.
+        let emptyMenus = """
+            (() => {
+              const g = el('apps'), r = g.getBoundingClientRect(), seen = [];
+              const look = () => {
+                const m = el('menu');
+                seen.push(m.hidden ? 'no menu' : 'menu ' + [...m.children].map((b) => b.textContent + (b.title === 'Choose an app for BetterIcon to give an icon to.' ? '' : ' (no tip)')).join('|'));
+                closeMenu();
+              };
+              document.dispatchEvent(new PointerEvent('pointerdown'));
+              g.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.right - 4, clientY: r.bottom - 4 }));
+              look();
+              const before = selected.apps;
+              pressedLast = -1000; selected.apps = '';
+              g.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+              look();
+              selected.apps = before;
+              return seen.join(', ');
+            })()
+            """
+        let offEmpty = await js(host, emptyMenus) as? String ?? "?"
+        try check(offEmpty == "no menu, no menu", "the Launcher's empty space has no menu while apps beyond ArtCraft are off: \(offEmpty)")
         let alertsAtStart = ModalStub.alerts.count
         ModalStub.urls = [blender]
         ModalStub.response = .OK
@@ -3186,8 +3208,11 @@ import WebKit
         try check(
             turnedOn && onLine && onPage && choices()?.beyondArtCraft == true && choices()?.customApps == nil && host.beyondOn
                 && !saved.contains("beyond") && !saved.contains("customApps")
-                && Application.beyondNone.hasPrefix("Add any app from your Applications folders or your Desktop."),
+                && Application.beyondNone.hasPrefix("Add any app on this Mac, from any folder."),
             "turned on, Settings has the Beyond ArtCraft section, and the choice is kept beside the preferences, where an earlier version leaves it")
+        let onEmpty = await js(host, emptyMenus) as? String ?? "?"
+        try check(onEmpty == "menu Add app…, menu Add app…",
+            "turned on, a right-click on the Launcher's empty space, or its menu key with no tile chosen, offers Add app…: \(onEmpty)")
 
         // An app is added by its name, and is an app of its own from then on. A panel that is closed adds nothing.
         ModalStub.response = .cancel
@@ -3213,8 +3238,12 @@ import WebKit
         // What can't be added, and why.
         let broken = user.appendingPathComponent("Broken.app")
         try fm.createDirectory(at: broken.appendingPathComponent("Contents"), withIntermediateDirectories: true)
-        let problems = [roodini, photo, unnamed, away, broken].map { host.addProblem($0) ?? "none" }
+        // A link to an app is not the app. An app in a folder BetterIcon does not look in can be added all the same.
+        let linked = away.deletingLastPathComponent().appendingPathComponent("Linked.app")
+        try fm.createSymbolicLink(at: linked, withDestinationURL: krita)
+        let problems = [roodini, photo, unnamed, linked, broken, away].map { host.addProblem($0) ?? "none" }
         try fm.removeItem(at: broken)
+        try fm.removeItem(at: linked)
         let alertsBefore = ModalStub.alerts.count
         ModalStub.urls = [photo]
         _ = await js(host, "el('addApp').click(); true")
@@ -3225,10 +3254,11 @@ import WebKit
             problems == [
                 "\(roodiniName) is already one of your apps.", "PhotoCraft is one of ArtCraft’s apps, which BetterIcon already changes.",
                 "BetterIcon can’t add “微信”. It tells added apps apart by the letters A to Z and the digits in their names, and needs between 1 and 40 of them.",
-                "BetterIcon changes apps in your Applications folders, on your Desktop and in the apps folders you chose in Settings. Move this app into one of them, then add it.",
+                "This is a link to an app. Choose the app itself, then add it.",
                 "This isn’t an app macOS can start, so BetterIcon can’t give it an icon.",
+                "none",
             ] && refused && ModalStub.alerts.last?.info == problems[1] && afterRefusal == withRoodini && choices()?.customApps == [roodiniName],
-            "an app that is added already, an ArtCraft app, one without letters in its name, one kept elsewhere and one that can't start are refused, each with its reason: \(problems)")
+            "an app that is added already, an ArtCraft app, one without letters in its name, a link to an app and one that can't start are refused, each with its reason; one in any other folder is not: \(problems)")
 
         // Its tile's menu.
         let mine = await menuOf(roodiniName)
@@ -3459,6 +3489,47 @@ import WebKit
                 && appliedLine && inkpadAdded && !clean(inkpad) && clean(krita) && choices()?.customApps == ["Blender", "Inkpad"]
                 && storedPrefs(install)?.appliedPack == secondID,
             "a yes adds the app, and the Apply that follows gives it the pack's icon; an app the user said Not now to is not offered again: \(accepted.map { $0.title }) \(accepted.first?.info ?? "")")
+
+        // An app from a folder BetterIcon does not look in: Add app… takes it, and BetterIcon remembers where it is. A
+        // restart finds it there, and Remove forgets the place.
+        ModalStub.urls = [away]
+        ModalStub.response = .OK
+        _ = await js(host, "el('status').textContent = ''; el('addApp').click(); true")
+        let withAway = ["Blender:blender:true", "FilmCraft:FilmCraft:false", "Inkpad:inkpad:true", "Inkscape:inkscape:true"] + plain.dropFirst()
+        let awayAdded = await tilesBecome(withAway)
+        let awayLine = await statusUntil(host, "Added Inkscape. Right-click its tile in the Launcher to choose an icon for it.", 10)
+        let awayKept = choices()?.customApps == ["Blender", "Inkpad", "Inkscape"] && choices()?.customAppPlaces == [away.path]
+            && host.beyondPlaces == [away.path] && Craft.placed.map(\.path) == [away.path]
+        try check(
+            awayAdded && awayLine && awayKept && !install.catalog.holds(away),
+            "an app in a folder BetterIcon does not look in can be added: it has a tile, and its place is kept beside its name: \(String(describing: choices()?.customAppPlaces))")
+        let restarted = try startHost(install)
+        hosts.append(restarted)
+        _ = await settled(restarted)
+        func restartedTiles() async -> [String] {
+            await js(restarted, "model.apps.map((app) => app.name + ':' + app.craft + ':' + Boolean(app.added))") as? [String] ?? []
+        }
+        var afterRestart = [String]()
+        let end = Date().addingTimeInterval(30)
+        while Date() < end {
+            afterRestart = await restartedTiles()
+            if afterRestart == withAway { break }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        let foundAway = install.catalog.discover().contains { $0.url.path == away.path && $0.craft == "inkscape" }
+        try check(
+            afterRestart == withAway && foundAway && restarted.beyondPlaces == [away.path],
+            "after a restart BetterIcon finds the app where it was chosen, with its tile: \(afterRestart)")
+        ModalStub.answer = { title, _ in title.hasPrefix("Remove ") ? "Remove" : nil }
+        _ = await js(restarted, "el('status').textContent = ''; send('removeApp', {key: 'inkscape'}); true")
+        let awayRemoved = await statusUntil(restarted, "Removed Inkscape from BetterIcon. The app itself is still installed.", 30)
+        _ = await settled(restarted)
+        let afterRemove = await restartedTiles()
+        try check(
+            awayRemoved && afterRemove == withInkpad && choices()?.customApps == ["Blender", "Inkpad"] && choices()?.customAppPlaces == nil
+                && restarted.beyondPlaces.isEmpty && Craft.placed.isEmpty && !install.catalog.discover().contains { $0.url.path == away.path }
+                && fm.fileExists(atPath: away.path),
+            "Remove from BetterIcon forgets where the app was, and the app stays where it is: \(afterRemove) \(String(describing: choices()?.customAppPlaces))")
         retire(hosts)
 
         // The files an added app opens take the pack's art for them, in a folder kept up to date and chosen one by one, as
