@@ -207,18 +207,23 @@ function Test-CommonShortcut([string]$Path) {
     return $false
 }
 
-function Get-RegularFiles([string]$Root, [string]$Extension, [switch]$AppArtwork) {
+function Get-RegularFiles([string]$Root, [string[]]$Extension, [switch]$AppArtwork) {
+    # The files of a folder and its subfolders with these extensions: those of the first, then those of the next. The
+    # folder is read once, however many there are.
     if (-not (Test-Path -LiteralPath $Root -PathType Container)) { return }
     Assert-RegularPath $Root
+    $found = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($one in $Extension) { $found[$one] = [Collections.Generic.List[object]]::new() }
     $pending = New-Object 'Collections.Generic.Stack[string]'
     $pending.Push($Root)
     while ($pending.Count -gt 0) {
         foreach ($item in @(Get-ChildItem -LiteralPath $pending.Pop() -Force -ErrorAction Stop)) {
             if (Test-RedirectedItem $item) { continue }
             if ($item.PSIsContainer) { if (!$AppArtwork -or $item.Name -ine 'FileTypes') { $pending.Push($item.FullName) } }
-            elseif ($item.Extension -ieq $Extension) { $item }
+            elseif ($found.ContainsKey($item.Extension)) { $found[$item.Extension].Add($item) }
         }
     }
+    foreach ($one in $Extension) { $found[$one] }
 }
 
 function Get-FoldedName([string]$Name) {
@@ -517,7 +522,7 @@ function Get-BetterIconTheme {
         if ((Test-Path -LiteralPath (Join-Path $pack.FullName 'FileTypes') -PathType Container) -or @(Get-ChildItem -LiteralPath $pack.FullName -File | Where-Object { $_.Extension -in '.ico','.png','.icns','.svg','.webp' -and (Get-AppName $_.BaseName -Icon) }).Count) { $themes = @($pack) + $themes }
         foreach ($theme in $themes) {
             if (Test-RedirectedItem $theme) { continue }
-            $icons = @(Get-RegularFiles $theme.FullName '.svg' -AppArtwork) + @(Get-RegularFiles $theme.FullName '.ico' -AppArtwork) + @(Get-RegularFiles $theme.FullName '.webp' -AppArtwork) + @(Get-RegularFiles $theme.FullName '.png' -AppArtwork)
+            $icons = @(Get-RegularFiles $theme.FullName '.svg','.ico','.webp','.png' -AppArtwork)
             $icons = @($icons | Where-Object { Get-AppName $_.BaseName -Icon })
             $documents = Get-ProjectFileArtwork $theme.FullName
             # Ignore non-artwork folders, including future tests or documentation.
@@ -562,7 +567,7 @@ function Resolve-Theme([string]$Theme, [string]$Repository) {
 function Get-IconMap($Theme, [hashtable]$Problems) {
     $map = @{}
     if ($Theme.Status -eq 'Download') { throw 'This pack has not been downloaded yet. Select it in BetterIcon first.' }
-    $files = @(Get-RegularFiles $Theme.Path '.svg' -AppArtwork) + @(Get-RegularFiles $Theme.Path '.ico' -AppArtwork) + @(Get-RegularFiles $Theme.Path '.webp' -AppArtwork) + @(Get-RegularFiles $Theme.Path '.png' -AppArtwork)
+    $files = @(Get-RegularFiles $Theme.Path '.svg','.ico','.webp','.png' -AppArtwork)
     foreach ($icon in @($files | Sort-Object FullName)) {
         $app = Get-AppName $icon.BaseName -Icon
         if ($app) {
@@ -606,14 +611,23 @@ function Get-BetterIconThemeIcon {
         [hashtable]$Problems)
     $selected = if ($PSCmdlet.ParameterSetName -eq 'Entry') { $InputObject } else { Resolve-Theme $Theme $Repository }
     $map = Get-IconMap $selected $Problems
-    $previews = @(Get-RegularFiles $selected.Path '.png' -AppArtwork)
+    # An SVG or a WebP is its own preview. The others get the app's PNG when there is one: the PNGs of each app, looked for
+    # once and only when an icon needs them.
+    $previews = $null
     foreach ($app in @($map.Keys | Sort-Object)) {
-        if (@($map[$app]).Count -eq 1) {
-            $png = @($previews | Where-Object { (Get-AppName $_.BaseName -Icon) -eq $app })
-            $path = $map[$app][0]
-            $extension = [IO.Path]::GetExtension($path)
-            [pscustomobject]@{ Application = $app; Path = $path; PreviewPath = $(if ($extension -ieq '.svg' -or $extension -ieq '.webp') { $path } elseif ($png.Count -eq 1) { $png[0].FullName } else { $path }) }
+        if (@($map[$app]).Count -ne 1) { continue }
+        $path = $map[$app][0]; $preview = $path
+        if ([IO.Path]::GetExtension($path) -notin '.svg','.webp') {
+            if ($null -eq $previews) {
+                $previews = @{}
+                foreach ($file in @(Get-RegularFiles $selected.Path '.png' -AppArtwork)) {
+                    $drawn = Get-AppName $file.BaseName -Icon
+                    if ($drawn) { $previews[$drawn] = @($previews[$drawn] | Where-Object { $_ }) + $file.FullName }
+                }
+            }
+            if (@($previews[$app] | Where-Object { $_ }).Count -eq 1) { $preview = @($previews[$app])[0] }
         }
+        [pscustomobject]@{ Application = $app; Path = $path; PreviewPath = $preview }
     }
 }
 
