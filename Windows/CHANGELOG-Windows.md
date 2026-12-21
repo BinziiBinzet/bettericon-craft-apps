@@ -1,6 +1,6 @@
 # Windows installer changelog
 
-## Unreleased
+## 1.41.0 - 2026-12-21
 
 - **Expanded icon packs.** Thirteen of OmegaDarling's styles now have an expanded pack, such as Ink Expanded: the style's 24 ArtCraft icons and 90 more for other apps, Blender, Discord, Firefox and Notion among them. They are in the app pack list while **Customize icons beyond ArtCraft?** is on. One downloads when you choose it, 3 to 21 MB where the computer reads WebP; Setup's **Optional downloads** leaves them out. The same goes for the Mac and Linux.
 - **The setting for other apps has a clearer name.** **Icons beyond ArtCraft** in Settings is now **Customize icons beyond ArtCraft?**.

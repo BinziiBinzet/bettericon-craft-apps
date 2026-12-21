@@ -1,10 +1,10 @@
 # BetterIcon-Craft Apps for Windows
 
-BetterIcon **1.40.0** for Windows lets you choose separate icon packs for app shortcuts and for the file types ArtCraft apps open.
+BetterIcon **1.41.0** for Windows lets you choose separate icon packs for app shortcuts and for the file types ArtCraft apps open.
 
 ## Start here
 
-Run the installer (`BetterIcon-1.40.0-Windows.exe`) on Windows 10/11 with .NET Framework 4.8 or later.
+Run the installer (`BetterIcon-1.41.0-Windows.exe`) on Windows 10/11 with .NET Framework 4.8 or later.
 
 The installer carries the list of packs and a small preview of each. Click a pack in the list, or highlight it and press Enter, to download and verify its artwork. From 1.29.0 a download takes one file per icon: its lighter WebP copy where this PC reads WebP through Windows' own decoder, and the PNG otherwise. Both pickers share each download and keep it for future launches. From 1.29.1 an update takes every file the earlier download still holds unchanged from this PC, fetches only the rest, and then removes the earlier download; shortly after each start BetterIcon also removes copies that updates with earlier versions left behind. A copy that is in use stays until the pack's next download or the next start. Earlier releases also came in a Bundled edition with every pack inside. From 1.28.0 there is one installer. After an upgrade from an edition that carried every pack, BetterIcon downloads the packs you had chosen again at the first start, so both pickers open as you left them. Without a connection it keeps your choices and tries again at the next start or pack refresh.
 
@@ -214,7 +214,7 @@ Use reasonably short folder paths. This version requires shortcut and installed 
 
 ## Themes and matching
 
-A source checkout contains **32 themes** and **452 app icons**. Modern Flat combines the eight former variants into one 13-icon pack. In Windows 1.26.1, an existing Modern Flat selection follows the combined pack. If an older downloaded design is marked **Update available**, select it to get the current artwork. The circleb Origami Animals pack is a separate import ZIP in the existing circleb folder. [Creator credits and sources](../README.md#community-icon-packs)
+A source checkout contains **68 themes**, 13 of them expanded packs. Modern Flat combines the eight former variants into one 13-icon pack. In Windows 1.26.1, an existing Modern Flat selection follows the combined pack. If an older downloaded design is marked **Update available**, select it to get the current artwork. The circleb Origami Animals pack is a separate import ZIP in the existing circleb folder. [Creator credits and sources](../README.md#community-icon-packs)
 
 OmegaDarling's themes use the `Craft-Icons-OmegaDarling` artwork folder while retaining legacy `Craft-Icons-Zach` IDs so saved selections, applied icons, and restore records remain compatible. Their public author credit is **OmegaDarling** in the app and command-line theme listing.
 
