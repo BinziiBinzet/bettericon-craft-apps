@@ -9,6 +9,9 @@ using System.Threading;
 using System.Windows.Forms;
 #if !FIXTURE_WINDOW
 using BetterIcon.Tray;
+using BetterIcon.Windows;
+using System.Security.Principal;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 #endif
 
@@ -30,6 +33,19 @@ static class FixtureProperties
     [DllImport("shell32.dll", PreserveSig = false)]
     static extern void SHGetPropertyStoreForWindow(IntPtr hwnd, ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out IPropertyStore store);
     [DllImport("ole32.dll")] static extern int PropVariantClear(ref Value value);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+    static extern void SHGetPropertyStoreFromParsingName(string path, IntPtr context, int flags, ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out IPropertyStore store);
+    // As an installer does it for its shortcut.
+    public static void SetShortcutId(string shortcut, string id)
+    {
+        Key key = new Key { Format = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), Id = AppId };
+        Guid iid = typeof(IPropertyStore).GUID;
+        IPropertyStore store;
+        SHGetPropertyStoreFromParsingName(shortcut, IntPtr.Zero, 2, ref iid, out store); // GPS_READWRITE
+        Value value = new Value { Type = 31, Text = Marshal.StringToCoTaskMemUni(id) };
+        try { store.SetValue(ref key, ref value); store.Commit(); }
+        finally { PropVariantClear(ref value); Marshal.ReleaseComObject(store); }
+    }
     public const uint RelaunchIcon = 3, AppId = 5;
     public static string Access(IntPtr window, uint property, bool write, string text = null)
     {
@@ -61,9 +77,13 @@ sealed class TaskbarFixtureForm : Form
     readonly Icon originalSmall, originalLarge, replacement;
     readonly System.Windows.Forms.Timer pulse = new System.Windows.Forms.Timer { Interval = 80 };
     readonly Stopwatch lifetime = Stopwatch.StartNew();
+    // What kind of window it is comes with the environment: on the line of the program an option would count.
+    static readonly string mode = Environment.GetEnvironmentVariable("BETTERICON_TEST_WINDOW") ?? "";
     protected override bool ShowWithoutActivation { get { return true; } }
+    // WS_EX_TRANSPARENT: clicks go through it.
+    protected override CreateParams CreateParams { get { CreateParams made = base.CreateParams; if (mode == "through") made.ExStyle |= 0x20; return made; } }
 
-    TaskbarFixtureForm(string channelDirectory, string artwork, string mode)
+    TaskbarFixtureForm(string channelDirectory, string artwork)
     {
         channel = channelDirectory;
         Text = "BetterIcon disposable taskbar test";
@@ -78,6 +98,10 @@ sealed class TaskbarFixtureForm : Form
         originalSmall = new Icon(Path.Combine(artwork, "original-small.ico"));
         originalLarge = new Icon(Path.Combine(artwork, "original-large.ico"));
         replacement = new Icon(Path.Combine(artwork, "app-changed.ico"));
+        if (mode == "tool") FormBorderStyle = FormBorderStyle.FixedToolWindow;
+        if (mode == "tiny") { FormBorderStyle = FormBorderStyle.None; Size = new Size(40, 30); }
+        if (mode == "clear") Opacity = 0;
+        if (mode == "untitled") Text = "";
         if (mode == "group" || mode == "group-empty") {
             if (mode == "group") FixtureProperties.Access(Handle, FixtureProperties.RelaunchIcon, true, Path.Combine(artwork, "original-large.ico") + ",0");
             FixtureProperties.Access(Handle, FixtureProperties.AppId, true, "BetterIcon.Test." + Guid.NewGuid().ToString("N"));
@@ -108,7 +132,7 @@ sealed class TaskbarFixtureForm : Form
     }
     [STAThread] static void Main(string[] args)
     {
-        using (TaskbarFixtureForm form = new TaskbarFixtureForm(args[0], args[1], args.Length > 2 ? args[2] : "")) {
+        using (TaskbarFixtureForm form = new TaskbarFixtureForm(args[0], args[1])) {
             Application.Run(form);
             form.pulse.Dispose();
             form.originalSmall.Dispose(); form.originalLarge.Dispose(); form.replacement.Dispose();
@@ -121,6 +145,9 @@ static class TaskbarWindowTests
     [DllImport("user32.dll", SetLastError = true)]
     static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, IntPtr kind, IntPtr data, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint process);
+    [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr hwnd, int command);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
     static readonly Color Small = Color.FromArgb(30, 210, 65), Large = Color.FromArgb(25, 140, 155),
                           PackA = Color.FromArgb(255, 92, 51), PackB = Color.FromArgb(58, 105, 235),
                           Changed = Color.FromArgb(241, 194, 59);
@@ -162,14 +189,23 @@ static class TaskbarWindowTests
         readonly Process child;
         readonly IntPtr window;
         public bool HasExited { get { return child.HasExited; } }
+        public IntPtr Window { get { return window; } }
+        public uint Id { get { return (uint)child.Id; } }
         public string Resource { get { return FixtureProperties.Access(window, FixtureProperties.RelaunchIcon, false); } }
         public string AppId { get { return FixtureProperties.Access(window, FixtureProperties.AppId, false); } }
-        public Fixture(string executable, string mode = "plain")
+        // Beyond every screen, where it stays, or on the first one, at the top of the others there.
+        public void Place(bool seen)
+        {
+            Point place = seen ? Screen.PrimaryScreen.WorkingArea.Location + new Size(40, 40) : new Point(-31000, -31000);
+            SetWindowPos(window, IntPtr.Zero, place.X, place.Y, 0, 0, 0x11); // SWP_NOSIZE, SWP_NOACTIVATE
+        }
+        public Fixture(string executable, string mode = "plain", string options = "")
         {
             Channel = Directory.CreateDirectory(Path.Combine(root, Guid.NewGuid().ToString("N"))).FullName;
-            ProcessStartInfo start = new ProcessStartInfo(executable, "\"" + Channel + "\" \"" + root + "\" " + mode) {
+            ProcessStartInfo start = new ProcessStartInfo(executable, "\"" + Channel + "\" \"" + root + "\" " + options) {
                 UseShellExecute = false, CreateNoWindow = true, WindowStyle = mode == "preview" ? ProcessWindowStyle.Normal : ProcessWindowStyle.Hidden
             };
+            start.EnvironmentVariables["BETTERICON_TEST_WINDOW"] = mode;
             child = Process.Start(start);
             try {
                 string ready = Path.Combine(Channel, "ready"); long value = 0;
@@ -218,6 +254,58 @@ static class TaskbarWindowTests
     {
         return new AppEntry { Application = name, Name = name, Target = target, AppliedIconPath = artwork };
     }
+    // What a Launcher tile finds before it switches to its app: the windows of other processes with their programs and app IDs,
+    // and the app ID of a shortcut. It is looked up away from the window's thread, as BetterIcon does.
+    static OpenWindow Listed(Fixture fixture)
+    {
+        foreach (OpenWindow window in Task.Run(() => RunningApp.Windows()).Result) if (window.Handle == fixture.Window) return window;
+        return null;
+    }
+    static IntPtr Found(string shortcut, string program, string arguments = "")
+    {
+        OpenWindow window = Task.Run(() => RunningApp.Match(RunningApp.AppIdOf(shortcut), program, arguments, false, RunningApp.Windows())).Result;
+        return window == null ? IntPtr.Zero : window.Handle;
+    }
+    static void CheckSwitching(Fixture first, Fixture unrelated, Fixture python, string photo, string otherPhoto, string generic, string appId)
+    {
+        Check(Listed(first) == null && Listed(unrelated) == null, "A window that lies beyond every screen, as that of a tray program can, is none to switch to");
+        foreach (Fixture each in new[] { first, unrelated, python }) each.Place(true);
+        OpenWindow own = Listed(first), plain = Listed(unrelated);
+        Check(own != null && own.Id == appId && String.Equals(own.Program, photo, StringComparison.OrdinalIgnoreCase) && !own.Minimized && !own.OtherDesktop && own.Options == "" &&
+            plain != null && plain.Id == null && String.Equals(plain.Program, otherPhoto, StringComparison.OrdinalIgnoreCase) && plain.Options == "",
+            "The windows of running apps are listed with their program, and with their app ID where they have one");
+        // Nobody sees these, so their app is not open.
+        List<string> listed = new List<string>();
+        foreach (string kind in new[] { "tool", "tiny", "clear", "through", "untitled", "plain" })
+            using (Fixture one = new Fixture(otherPhoto, kind)) { one.Place(true); if (Listed(one) != null) listed.Add(kind); }
+        Check(String.Join(" ", listed) == "plain", "A tool window, and one that is tiny, transparent, without a title or lets clicks through, is none to switch to (" + String.Join(" ", listed) + ")");
+        string link = Path.Combine(root, "With an ID.lnk"), bare = Path.Combine(root, "Without one.lnk");
+        ShellLink.Create(link, photo, "PhotoCraft"); ShellLink.Create(bare, photo, "PhotoCraft");
+        FixtureProperties.SetShortcutId(link, appId);
+        Check(RunningApp.AppIdOf(link) == appId && RunningApp.AppIdOf(bare) == null && RunningApp.AppIdOf(Path.Combine(root, "None.lnk")) == null && RunningApp.AppIdOf(null) == null,
+            "A shortcut's app ID is read, and a shortcut without one, or one that is gone, has none");
+        // The other program of that name has no ID: without the first window it would be found by neither rule.
+        Check(Found(link, photo) == first.Window && Found(bare, photo) == first.Window && Found(bare, otherPhoto) == unrelated.Window && Found(bare, generic) == IntPtr.Zero && Found(link, otherPhoto) == first.Window,
+            "The window is found by the shortcut's app ID and else by its program, one of the same name elsewhere is told apart, and Python's is no app's");
+        // The same program started with an option can be another app. It is at the top, and still each shortcut finds its own.
+        using (Fixture option = new Fixture(otherPhoto, "plain", "--safe-mode")) {
+            option.Place(true); OpenWindow with = Listed(option);
+            Check(with != null && with.Options == "--safe-mode" && Found(bare, otherPhoto) == unrelated.Window && Found(bare, otherPhoto, "--safe-mode") == option.Window && Found(bare, otherPhoto, "--another") == IntPtr.Zero,
+                "A window's program is known with the options it was started with, and is found by a shortcut with the same ones and by no other (" + (with == null ? "not listed" : with.Options) + ")");
+        }
+        ShowWindowAsync(first.Window, 7); // SW_SHOWMINNOACTIVE
+        WaitFor(delegate { return IsIconic(first.Window); }, "The window was not minimized");
+        Check(Listed(first).Minimized && Found(link, photo) == first.Window, "A minimized window is found as well");
+        RunningApp.BringForward(first.Window);
+        // For a moment it is neither minimized nor in its place yet, and then no window to switch to.
+        WaitFor(delegate { OpenWindow now = Listed(first); return now != null && !now.Minimized; }, "The window stayed minimized");
+        Check(true, "Bringing it forward opens it from the taskbar again");
+        // Programs of other users, an administrator's among them, are left alone.
+        System.Reflection.MethodInfo owner = typeof(RunningApp).GetMethod("OwnerOf", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        Func<SecurityIdentifier, bool> runsFor = user => owner.Invoke(null, new object[] { first.Id, user }) != null;
+        Check(runsFor(WindowsIdentity.GetCurrent().User) && !runsFor(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null)), "A program that runs for another user has no window to switch to");
+        foreach (Fixture each in new[] { first, unrelated, python }) each.Place(false);
+    }
     static void Run()
     {
         WriteIcon("original-small", Small); WriteIcon("original-large", Large); WriteIcon("app-changed", Changed);
@@ -232,6 +320,7 @@ static class TaskbarWindowTests
             string appId = first.AppId, originalResource = first.Resource;
             Check(appId.StartsWith("BetterIcon.Test.") && originalResource == Path.Combine(root, "original-large.ico") + ",0",
                 "The fixture supplies an explicit group identity and a separate taskbar group icon");
+            CheckSwitching(first, unrelated, python, photo, otherPhoto, generic, appId);
             using (RunningTaskbarIcons monitor = new RunningTaskbarIcons()) {
                 monitor.Update(new[] { Entry("PhotoCraft", photo, a), Entry("PhotoCraft", generic, a) });
                 first.Expect(PackA, PackA, "Applying a pack updates both icon slots on an already-running app");

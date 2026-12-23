@@ -1,10 +1,38 @@
 # Download size in bytes and file count of each pack in the installer's catalog where the computer reads WebP, then the size where it can't. Written by macOS/pack-sizes.py.
-#catalog	31add40e6cec08ba3efe6063d582c68a31d54699a9372f3d9d6ebf552219fca0
+#catalog	4f1d7d95e957e04c39c0388a48b6e5543dc40218552cc4a020a3f214e1c6cb4b
 Craft-Icons-4NovemberKilo/Mascots	1401282	9	56021705
+Craft-Icons-Aliasfoxkde/WebOS	145438	8	519559
+Craft-Icons-Antoine Baudrimont/Monochrome Icons	341310	7	574974
 Craft-Icons-Cryogenn/ArtCraft iconPackage - Dark	351324	8	646862
 Craft-Icons-Cryogenn/ArtCraft iconPackage - Light	286242	8	1044558
+Craft-Icons-Dead-Pianist/Icon Lab - 3D - Deep	1776602	17	3290953
+Craft-Icons-Dead-Pianist/Icon Lab - 3D - Mono	1729876	17	3389074
+Craft-Icons-Dead-Pianist/Icon Lab - 3D - Natural	1849986	17	3526671
+Craft-Icons-Dead-Pianist/Icon Lab - 3D - Original	1906678	17	3619507
+Craft-Icons-Dead-Pianist/Icon Lab - 3D - Pastel	1837162	17	3604386
+Craft-Icons-Dead-Pianist/Icon Lab - Duotone - Deep	304850	17	977140
+Craft-Icons-Dead-Pianist/Icon Lab - Duotone - Mono	297294	17	981098
+Craft-Icons-Dead-Pianist/Icon Lab - Duotone - Natural	302718	17	981460
+Craft-Icons-Dead-Pianist/Icon Lab - Duotone - Original	310442	17	984675
+Craft-Icons-Dead-Pianist/Icon Lab - Duotone - Pastel	301376	17	979324
+Craft-Icons-Dead-Pianist/Icon Lab - Flat - Deep	305448	17	967299
+Craft-Icons-Dead-Pianist/Icon Lab - Flat - Mono	300798	17	960848
+Craft-Icons-Dead-Pianist/Icon Lab - Flat - Natural	304886	17	969695
+Craft-Icons-Dead-Pianist/Icon Lab - Flat - Original	310110	17	964529
+Craft-Icons-Dead-Pianist/Icon Lab - Flat - Pastel	311078	17	993980
+Craft-Icons-Dead-Pianist/Icon Lab - Outline - Deep	409642	17	1263690
+Craft-Icons-Dead-Pianist/Icon Lab - Outline - Mono	402326	17	1257123
+Craft-Icons-Dead-Pianist/Icon Lab - Outline - Natural	410196	17	1262659
+Craft-Icons-Dead-Pianist/Icon Lab - Outline - Original	417058	17	1269174
+Craft-Icons-Dead-Pianist/Icon Lab - Outline - Pastel	408098	17	1256612
+Craft-Icons-Dead-Pianist/Icon Lab - Tahoe - Deep	3122956	17	5522149
+Craft-Icons-Dead-Pianist/Icon Lab - Tahoe - Mono	2966166	17	5319590
+Craft-Icons-Dead-Pianist/Icon Lab - Tahoe - Natural	3016264	17	5370895
+Craft-Icons-Dead-Pianist/Icon Lab - Tahoe - Original	3105518	17	5495281
+Craft-Icons-Dead-Pianist/Icon Lab - Tahoe - Pastel	2806242	17	5007166
 Craft-Icons-Devil Blanky/Cat Variant	148182	13	148182
 Craft-Icons-Devil Blanky/Mascots	312735	13	382620
+Craft-Icons-Gatlin Nicholson/GlassGloss	228956	8	891829
 Craft-Icons-Komplett/Dunkel	352050	14	7571918
 Craft-Icons-Komplett/Getoent	273360	14	4992642
 Craft-Icons-Komplett/Standard	330930	14	7151975
@@ -15,9 +43,35 @@ Craft-Icons-Mains/Engraved	1067444	12	4716617
 Craft-Icons-Mains/Holographic	1520810	12	4566632
 Craft-Icons-Mains/Papercraft	722324	12	3873051
 Craft-Icons-Mains/Stained Glass	1359890	12	5134336
+Craft-Icons-Mibea/Hatter	6072456	19	14789239
+Craft-Icons-Mibea/Hatter Mono	2720198	17	7875100
 Craft-Icons-Mike22/CraftApps AIO November - Dark	608206	29	624494
 Craft-Icons-Mike22/CraftApps AIO November - Light	606904	29	619111
 Craft-Icons-Mike22/CraftApps AIO November - Monochrome	482275	29	482275
+Craft-Icons-MilesRomney/Themify - Catppuccin	164870	7	453098
+Craft-Icons-MilesRomney/Themify - Catppuccin Latte	176376	7	469686
+Craft-Icons-MilesRomney/Themify - Ethereal	200636	7	489333
+Craft-Icons-MilesRomney/Themify - Everforest	178036	7	463889
+Craft-Icons-MilesRomney/Themify - Flexoki Light	164118	7	454360
+Craft-Icons-MilesRomney/Themify - Gruvbox	160814	7	446103
+Craft-Icons-MilesRomney/Themify - Hackerman	181286	7	470985
+Craft-Icons-MilesRomney/Themify - Jade Horse	189744	7	487431
+Craft-Icons-MilesRomney/Themify - Kanagawa	169352	7	468016
+Craft-Icons-MilesRomney/Themify - Last Horizon	188824	7	483997
+Craft-Icons-MilesRomney/Themify - Lumon	203654	7	510532
+Craft-Icons-MilesRomney/Themify - Lupine	169652	7	460964
+Craft-Icons-MilesRomney/Themify - Matte Black	154980	7	445867
+Craft-Icons-MilesRomney/Themify - Miasma	150006	7	440749
+Craft-Icons-MilesRomney/Themify - Nord	167552	7	455407
+Craft-Icons-MilesRomney/Themify - Retro 82	209494	7	498607
+Craft-Icons-MilesRomney/Themify - Ristretto	169104	7	459169
+Craft-Icons-MilesRomney/Themify - Rosé Pine	181428	7	463830
+Craft-Icons-MilesRomney/Themify - Solitude	172104	7	462803
+Craft-Icons-MilesRomney/Themify - Starship	174674	7	465954
+Craft-Icons-MilesRomney/Themify - Tokyo Night	139114	7	414580
+Craft-Icons-MilesRomney/Themify - Vantablack	134580	7	456586
+Craft-Icons-MilesRomney/Themify - White	129846	7	428990
+Craft-Icons-P3DROVFX/ii icon pack	1168716	13	1760673
 Craft-Icons-Pøziel/Outline - ArtCraft App - Dark	65198	14	194145
 Craft-Icons-Pøziel/Outline - ArtCraft App - Light	66526	14	202784
 Craft-Icons-Pøziel/Outline - Official App - Dark	65368	14	195832
@@ -26,6 +80,8 @@ Craft-Icons-Pøziel/Solid - ArtCraft App - Dark	56118	14	165591
 Craft-Icons-Pøziel/Solid - ArtCraft App - Light	57896	14	171887
 Craft-Icons-Pøziel/Solid - Official App - Dark	56090	14	166943
 Craft-Icons-Pøziel/Solid - Official App - Light	57260	14	171236
+Craft-Icons-SylEleuth/Gruvbox Plus Dark	522544	6	801502
+Craft-Icons-Syvixor/Skills Icons	2163652	15	3918832
 Craft-Icons-VimiummuimiV/Modern Flat	166778	13	1282181
 Craft-Icons-Zach/Cardboard	6479962	24	56412492
 Craft-Icons-Zach/Cardboard Expanded	21430794	114	134132033
@@ -66,5 +122,11 @@ Craft-Icons-Zach/Skewd on Squares Expanded	7254950	114	98529989
 Craft-Icons-Zach/Skewd_filetypes	3284358	22	20009325
 Craft-Icons-circleb/Root	1031254	15	14802248
 Craft-Icons-kOdeNeRA/Minimal Symbols	164686	11	1059095
+Craft-Icons-kgagne/limDE	214920	15	478641
 Craft-Icons-kristofp/Engraved Animals	968902	3	6743421
+Craft-Icons-kusaida/Adwair	901362	10	1310613
+Craft-Icons-moduldesign/Pixel Icons - Dark	79552	20	236229
+Craft-Icons-moduldesign/Pixel Icons - Light	79676	20	226914
+Craft-Icons-tijptjik/Rose Punk	629372	15	1102330
+Craft-Icons-tomtwentysix/Craft Adwaita	319156	18	906164
 Craft-Icons-หมาแดนซ์/Mascots	193794	4	1390603

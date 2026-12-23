@@ -1,4 +1,4 @@
-# The install snapshot and the last explicit online refresh share the same format.
+# The list BetterIcon was installed with and the one last fetched share the same format.
 # Each row identifies a Git blob, its installed filename, its source, and an optional SHA-256.
 $script:PublishedPackApi = 'https://api.github.com/repos/BinziiBinzet/bettericon-craft-apps/git'
 # Git's own listing of the repository's branches, as "git ls-remote" asks for it (Get-PublishedBranchRevision).
@@ -71,12 +71,31 @@ function Test-UnlistedFileArtName([string]$Stem, [string]$App) {
     # shared helper's allFilesNames, ^<App>[ _.-]files$ ignoring case, with ArtCraft[ _-]*Launcher and Craft[ _-]*Anything
     # for the two names artists may split. Letters match as Go folds them, which also takes the Kelvin sign for k and the long
     # s for s and nothing else beyond ASCII. Never \s: in .NET it also takes Unicode spaces, which the helper refuses. The
-    # personal-pack import has the same test (PackLibrary.UnlistedFileArtName).
+    # personal-pack import has the same test (ArtCraftApps.MatchFiles).
     if (!$Stem -or $App -cnotin $script:Applications) { return $false }
     # An added app's: its whole name, then the separator and "files".
-    if ($script:CustomApplications.ContainsKey($App)) { return ($Stem -match '^(.+)[ _.-]files\z' -and (Get-CustomApplicationKey $Matches[1]) -ceq $App) }
+    if ($script:CustomApplications.ContainsKey($App)) { return ((Get-FoldedName $Stem) -cmatch '^.+[ _.-]files\z' -and (Get-CustomApplicationKey $Stem.Substring(0, $Stem.Length - 6)) -ceq $App) }
     $spelling = Get-AppSpelling $App
     [regex]::IsMatch((Get-FoldedName $Stem), '^' + $spelling + '[ _.-]files\z', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
+}
+
+function Get-FileArtOwner([string]$Stem) {
+    # Whose art an image in a FileTypes folder is, by the stem of its name, for one that names no file type: an ArtCraft
+    # app's, or that of an app beyond them (Beyond), whether or not it is added on this PC. Art for all of an app's files has
+    # the app's whole name, one ASCII space, underscore, dot or hyphen, then "files", in any case: what stands before that
+    # says whose it is, so "PhotoCraft with Roodini-files" is not PhotoCraft's. Any other name that starts with an ArtCraft
+    # app, such as PhotoCraft-PSD, is that app's icon for every listed file type it opens. The pack helper has the same rule
+    # (identify), and so has the import of a personal pack (PackLibrary.AppForFile). Nothing for a name that is nobody's.
+    $folded = Get-FoldedName $Stem
+    if ($folded -cmatch '^.+[ _.-]files\z') {
+        foreach ($app in $script:ApplicationSpellings.GetEnumerator()) {
+            if ($folded -cmatch ('^' + $app.Value + '[ _.-]files\z')) { return [pscustomobject]@{ App = [string]$app.Key; Beyond = $false } }
+        }
+        $key = Get-CustomApplicationKey $Stem.Substring(0, $Stem.Length - 6)
+        if ($key -and ($script:CustomApplications.ContainsKey($key) -or !(Get-CanonicalApplication $key))) { return [pscustomobject]@{ App = $key; Beyond = $true } }
+    }
+    $app = Get-AppName $Stem -Icon -Own
+    if ($app) { [pscustomobject]@{ App = $app; Beyond = $false } }
 }
 
 function Get-SortedNames([string[]]$Names) {
@@ -151,23 +170,15 @@ function Read-CatalogAsset([string]$Path) {
         return [pscustomobject]@{ Group=$p[0]; Author=$author; Expanded=$expanded; Name=$(if ($depth -eq 2) { 'Root' } else { $p[1] }); File='Beyond/' + $key + $ext;
             Canonical=$folder + $key + $ext; App=$key; Document=$false; AppFiles=$false; Beyond=$true }
     }
-    # In FileTypes, an extension names one format. Any other name that starts with an
-    # app, such as PhotoCraft-PSD, is that app's icon for every file type it opens.
+    # In FileTypes, an extension names one format. Any other name is that of an app's art for its files. As with the Beyond
+    # folder, an app beyond ArtCraft's need not be added on this PC, and whose art it then is the pack's reader decides.
     $appFiles = $false
     if ($doc) {
         $app = $base.TrimStart('.').ToLowerInvariant()
         if ('.' + $app -notin $script:ProjectExtensions) {
-            $app = Get-AppName $base -Icon -Own
-            if (!$app) {
-                # Art for all the files of an app beyond ArtCraft's, under the app's key and "files": FileTypes/Blender-files.png.
-                # As with the Beyond folder, the app need not be added on this PC, and whose art it is the reader decides.
-                if ($base -notmatch '^(.+)[ _.-]files\z') { return }
-                $key = Get-CustomApplicationKey $Matches[1]
-                if (!$key -or (Get-CanonicalApplication $key) -and !$script:CustomApplications.ContainsKey($key)) { return }
-                return [pscustomobject]@{ Group=$p[0]; Author=$author; Expanded=$expanded; Name=$(if ($depth -eq 2) { 'Root' } else { $p[1] }); File='FileTypes/' + $key + '-files' + $ext;
-                    Canonical=$folder + $key + '-files' + $ext; App=$key; Document=$true; AppFiles=$true; Beyond=$true }
-            }
-            $appFiles = $true
+            $owner = Get-FileArtOwner $base
+            if (!$owner) { return }
+            $app = $owner.App; $beyond = $owner.Beyond; $appFiles = $true
         }
     } else {
         $app = Get-AppName $base -Icon -Own
@@ -176,7 +187,7 @@ function Read-CatalogAsset([string]$Path) {
     $name = if ($depth -eq 2) { 'Root' } else { $p[1] }
     $stem = if ($appFiles) { $app + '-files' } else { $app }
     [pscustomobject]@{ Group=$p[0]; Author=$author; Expanded=$expanded; Name=$name; File=$(if ($doc) { 'FileTypes/' + $stem + $ext } else { $stem + $ext });
-        Canonical=$folder + $stem + $ext; App=$app; Document=$doc; AppFiles=$appFiles; Beyond=$false }
+        Canonical=$folder + $stem + $ext; App=$app; Document=$doc; AppFiles=$appFiles; Beyond=$beyond }
 }
 
 function ConvertTo-PackCatalogRows($Entries) {
@@ -410,7 +421,7 @@ function Get-BetterIconPackUpdates {
     finally { $sha.Dispose() }
     $result = [pscustomobject]@{ Revision=$revision; Baseline=$fingerprint; Count=0 }
 
-    # A successful manual refresh acknowledges this exact published revision.
+    # The list on this PC was made from this very revision.
     if ($revision -ceq $baseline.Revision) { return $result }
     if ($Previous -and $Previous.PSObject.Properties['Revision'] -and $Previous.PSObject.Properties['Baseline'] -and
         $Previous.PSObject.Properties['Count'] -and $Previous.Revision -ceq $revision -and $Previous.Baseline -ceq $fingerprint -and
@@ -536,9 +547,9 @@ function Update-BetterIconPackCatalog {
     Assert-RegularPath $lockPath
     [void][IO.Directory]::CreateDirectory($folder)
     try { $lock = [IO.File]::Open($lockPath,'OpenOrCreate','ReadWrite','None') }
-    catch [IO.IOException] { throw 'A pack refresh is already in progress. Try again in a moment.' }
+    catch [IO.IOException] { throw 'BetterIcon is looking for them already. Try again in a moment.' }
     try { Update-PackSnapshot $state $folder }
-    catch { throw (Get-FetchFailure "Couldn't refresh the icon packs" (Get-FailureText $_) 'refresh') }
+    catch { throw (Get-FetchFailure "Couldn't look for icon packs" (Get-FailureText $_) 'choose Look now') }
     finally { $lock.Dispose() }
 }
 

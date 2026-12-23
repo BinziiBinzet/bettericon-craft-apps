@@ -4,7 +4,7 @@
 param([Parameter(Mandatory)][string]$RequestPath, [Parameter(Mandatory)][string]$ResponsePath)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-$reply = @{ Success = $false; Error = ''; Catalog = $null; Plan = @(); Results = @(); StateHash = '' }
+$reply = @{ Success = $false; Error = ''; Catalog = $null; Plan = @(); Results = @(); StateHash = ''; Strays = $null }
 # Komplett draws each app as a document. Its packs theme the files those apps open.
 $documentPacks = @('Craft-Icons-Komplett')
 function Get-TrayTheme($Pack) {
@@ -45,8 +45,10 @@ function Get-TrayTheme($Pack) {
     if ($Pack.PSObject.Properties['BeyondApps'] -and $Pack.BeyondApps -and $Pack.PSObject.Properties['Assets']) {
         foreach ($asset in @($Pack.Assets.Values | Where-Object { $_.PSObject.Properties['Beyond'] -and $_.Beyond -and $_.App -cin $Pack.BeyondApps } | Sort-Object File)) {
             $file = if ($Pack.Status -ne 'Download' -and $Pack.Path) { Join-Path $Pack.Path $asset.File } else { '' }
-            # SVG, then ICO, WebP and PNG, as everywhere: the first of an app's files in that order stands for it.
+            # SVG, then ICO, WebP and PNG, as everywhere: the first of an app's files in that order stands for it. A download has
+            # one of an icon's twins, and that one counts, whatever its format.
             $rank = @('.svg','.ico','.webp','.png').IndexOf([IO.Path]::GetExtension($asset.File).ToLowerInvariant())
+            if ($file -and ![IO.File]::Exists($file)) { $rank += 4 }
             $table = if ($asset.Document) { $beyondFiles } else { $beyond }
             if (!$table.ContainsKey($asset.App) -or $rank -lt $table[$asset.App].Rank) { $table[$asset.App] = @{ Rank = $rank; File = $file } }
         }
@@ -161,6 +163,10 @@ try {
     # The published list's further file types, named the same way and for the same reason.
     if ($request.PSObject.Properties['FileTypes']) { $env:BETTERICON_FILETYPES = @(foreach ($type in @($request.FileTypes)) { if ($type -is [string]) { $type } }) -join "`n" }
     $module = Import-Module (Join-Path $PSScriptRoot 'BetterIcon.Windows.psm1') -Force -PassThru
+    # What the tray knows of the added apps: their keys and programs. An elevated pass takes them too. They name paths, but
+    # those are only compared with what a shortcut starts, so they can take shortcuts away from an app and never add one
+    # that does not have its name.
+    if ($request.PSObject.Properties['AddedApps'] -and $null -ne $request.AddedApps) { & $module { param($Apps) Use-BetterIconApplications $env:BETTERICON_APPS $env:BETTERICON_CUSTOM_APPS $Apps } @($request.AddedApps) }
     # The tray's fixture mode names a file that stands for a running installer and a file of installer
     # sessions. Nothing inherited from the environment takes their place.
     $env:BETTERICON_INSTALLER_BUSY_FILE = $null; $env:BETTERICON_INSTALLER_LOG_FILE = $null
@@ -198,6 +204,12 @@ try {
         if (-not $request.PackDirectory -or -not [IO.Path]::IsPathRooted([string]$request.PackDirectory)) { throw 'Personal pack library path is missing.' }
         $themeOptions.Repository = [string]$request.PackDirectory
         $request.Theme = ([string]$request.Theme).Substring(5)
+    }
+    # Before the apps are read or an update's work is undone, once: other programs' shortcuts that have an added app's icon.
+    # Records that can't be read are told of elsewhere, and the tray asks again.
+    if ($request.Action -in 'Catalog','Reapply' -and $request.PSObject.Properties['ReturnStrays'] -and $request.ReturnStrays -eq $true) {
+        try { $reply.Strays = @(& $module { param($State) Restore-StrayShortcuts $State } ([string]$request.StateDirectory)) }
+        catch { Write-Verbose "Cannot give shortcuts their own icons back: $($_.Exception.Message)" }
     }
     # A preview or an Apply of one app's shortcuts alone. The module checks the name.
     $oneApp = @{}
@@ -270,6 +282,8 @@ try {
             $reply.DownloadedIcons = @($theme.Icons)
             $reply.DownloadedFileIcons = $theme.FileIcons
             $reply.DownloadedAppFileIcons = $theme.AppFileIcons
+            $reply.DownloadedBeyondIcons = $theme.BeyondIcons
+            $reply.DownloadedBeyondFileIcons = $theme.BeyondFileIcons
             $reply.DownloadedUnlistedFileIconApps = [string[]]@($theme.UnlistedFileIconApps)
             $reply.DownloadedLeftOut = @($theme.LeftOut)
         }
@@ -310,6 +324,8 @@ try {
                 if (-not $side.Named -or ($side.Links.Count -and $side.State)) {
                     $reply.Plan += @(Add-Scope 'AllUsers' (Get-BetterIconPlan -Theme $request.Theme -Scope AllUsers -ShortcutDirectory $side.Links -StateDirectory $side.State @themeOptions @oneApp))
                 }
+                # Every app has the pack's icon already: then the tray asks nothing.
+                if (-not $oneApp.Count) { $reply.InPlace = [bool](& $module { param($Plan) Test-PlanInPlace $Plan } $reply.Plan) }
             }
         }
         'ReapplyPreview' {
@@ -344,6 +360,8 @@ try {
             if ($request.PSObject.Properties['Application'] -and $null -ne $request.Application) {
                 $options.Application = [string]$request.Application
             }
+            # Several apps at once: Windows is then asked for permission once for all of them.
+            if ($request.PSObject.Properties['Applications'] -and $null -ne $request.Applications) { $options.Application = [string[]]@($request.Applications) }
             $state = if ($request.StateDirectory) { [string]$request.StateDirectory } else { Get-BetterIconStateDirectory $scope }
             $stateHash = Get-ManifestHash $state
             $reply.StateHash = $stateHash
@@ -363,7 +381,7 @@ try {
                 }
             }
             else {
-                if ($request.ExpectedStateHash -cne $stateHash) { throw 'The installation changed after preview. Review the restoration again.' }
+                if ($request.ExpectedStateHash -cne $stateHash) { throw 'Your apps changed while this window was open. No icons changed.' }
                 $options.ExpectedStateHash = [string]$request.ExpectedStateHash
                 $reply.Results = @(Restore-BetterIcon @options -Confirm:$false)
                 $reply.Apps = @(Get-BetterIconApplication -ShortcutDirectory $directories -StateDirectory $request.StateDirectory | Sort-Object Name,Scope,Shortcut)

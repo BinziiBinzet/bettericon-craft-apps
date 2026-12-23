@@ -4,6 +4,7 @@ import argparse
 import fcntl
 import hashlib
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -188,11 +189,9 @@ def main():
         for file in (DESKTOP, AUTOSTART, BIN):
             file.unlink(missing_ok=True)
         shutil.rmtree(ROOT)
-        print("BetterIcon was uninstalled. Your packs, desktop icon backups, applied file icons and settings are preserved. "
-              "File icons left applied also keep BetterIcon's registration of their file types; to remove both, "
-              "install BetterIcon again and restore the original file icons. App icons left applied keep the pack's "
-              "icons but no longer follow app updates, so a package update can leave an app's menu entry out of date; "
-              "to avoid that, install BetterIcon again and restore the app defaults.")
+        print("BetterIcon was uninstalled. Your packs, your settings and the icons you applied are preserved. To put the original "
+              "icons back, install BetterIcon again and restore them. App icons left applied keep the pack's icons but no longer "
+              "follow app updates, so a package update can leave an app's menu entry out of date.")
         return
     payload = PACKAGE / "app"
     inventory = (PACKAGE / "SHA256SUMS").read_text().splitlines()
@@ -208,7 +207,8 @@ def main():
         gi.require_version(ns, version)
     # An installation this one replaces makes it an upgrade, which BetterIcon reads at its first start: a new
     # installation offers to download the icon packs, an upgrade never does. Earlier versions' folders go below.
-    upgrade = (ROOT / "installed-by-bettericon").is_file()
+    # One that stopped before there was a version to run is none.
+    upgrade = (ROOT / "current").is_symlink()
     ROOT.mkdir(parents=True, exist_ok=True)
     (ROOT / "installed-by-bettericon").touch()
     if upgrade:
@@ -240,7 +240,13 @@ def main():
     header = "[Desktop Entry]\nType=Application\nName=BetterIcon for ArtCraft\n" + OWNER + "\n"
     entry = header + "Exec=" + quote_exec(BIN) + " --launcher\nIcon=" + str(icon) + "\nTerminal=false\nCategories=Utility;\nStartupWMClass=bettericon\n"
     write(DESKTOP, entry.encode(), 0o644)
-    write(AUTOSTART, (header + "Exec=" + quote_exec(BIN) + " --tray\nIcon=" + str(icon) + "\nTerminal=false\n").encode(), 0o644)
+    # Open at login in Settings copies this entry to where the desktop looks for the programs it starts then, or deletes it there. A
+    # first installation turns it on, and an upgrade leaves the choice alone, also one made in the desktop's own settings.
+    login = header + "Exec=" + quote_exec(BIN) + " --tray\nIcon=" + str(icon) + "\nTerminal=false\n"
+    write(ROOT / "login.desktop", login.encode(), 0o644)
+    if not upgrade or AUTOSTART.is_file():
+        chosen = re.findall(r"(?m)^(?:Hidden|X-.*Autostart-enabled)\s*=.*$", AUTOSTART.read_text(errors="replace")) if AUTOSTART.is_file() else []
+        write(AUTOSTART, (login + "".join(line + "\n" for line in chosen)).encode(), 0o644)
     shutil.copy2(PACKAGE / "setup-desktop.py", ROOT / "uninstall.py")
     webp_warning(env / "bin/python")
     if not options.no_start:

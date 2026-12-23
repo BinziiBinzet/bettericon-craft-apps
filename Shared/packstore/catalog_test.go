@@ -1341,6 +1341,18 @@ func TestModernFlatUpgrade(t *testing.T) {
 	}
 }
 
+// The Mac names the added apps by their keys, so the key of a key is that key.
+func TestKeysAsNames(t *testing.T) {
+	for _, key := range []string{"blender", "app7zip", "notepadalso2", "u5faeu4fe1", "ud83dudc0b", "caf", strings.Repeat("a", 40), strings.Repeat("u5fae", 8)} {
+		if got := customKey(key); got != key {
+			t.Errorf("customKey(%q) = %q, want the same", key, got)
+		}
+	}
+	if composed, apart := customKey("Caf\u00e9"), customKey("Cafe\u0301"); composed != "caf" || apart != "cafe" {
+		t.Errorf("a name in two forms has the keys %q and %q, which is why the Mac gives keys", composed, apart)
+	}
+}
+
 // The Mac and Linux apps start from the catalog and preview index that the Windows tools write.
 // A row this helper refuses would stop them, so the checked-in files must read here as they are staged.
 func TestSeedCatalog(t *testing.T) {
@@ -1394,7 +1406,7 @@ func TestSeedCatalog(t *testing.T) {
 func TestBeyondApps(t *testing.T) {
 	defer useCustom("")
 	keys := map[string]string{"PhotoCraft with Roodini": "photocraftwithroodini", "7-Zip File Manager": "app7zipfilemanager", "Notepad++": "notepad",
-		"BLENDER": "blender", "": "", " Blender": "", "Tab\tbed": "", "\u5fae\u4fe1": "", strings.Repeat("a", 41): "", strings.Repeat("A", 40): strings.Repeat("a", 40)}
+		"BLENDER": "blender", "": "", " Blender": "", "Tab\tbed": "", "\u5fae\u4fe1": "u5faeu4fe1", strings.Repeat("a", 41): "", strings.Repeat("A", 40): strings.Repeat("a", 40)}
 	for name, want := range keys {
 		if got := customKey(name); got != want {
 			t.Errorf("customKey(%q) = %q, want %q", name, got, want)
@@ -1443,6 +1455,149 @@ func TestBeyondApps(t *testing.T) {
 	useCustom("")
 	if got := unlistedFileIconApps(assets, false); !slices.Equal(got, []string{"PhotoCraft"}) {
 		t.Fatalf("with no app added: %v", got)
+	}
+}
+
+// The key of an app's name: the table every platform's own rule is checked with. A name without ASCII letters and digits
+// goes by its other characters.
+func TestAppKeys(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("testdata", "app-keys.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var table struct{ Keys []struct{ Name, Key string } }
+	if err := json.Unmarshal(b, &table); err != nil || len(table.Keys) < 26 {
+		t.Fatalf("the table of keys: %v, %d names", err, len(table.Keys))
+	}
+	for _, row := range table.Keys {
+		if got := customKey(row.Name); got != row.Key {
+			t.Errorf("customKey(%q) = %q, want %q", row.Name, got, row.Key)
+		}
+	}
+}
+
+// The list that comes with the app is written on Windows, which composes a name first and knows fewer capital letters. A
+// name without Latin letters can so have another key there: that key counts, and the list is read. The rows are as Windows
+// PowerShell wrote them: a Cherokee name, Japanese ones in decomposed form, and one that both read alike.
+func TestKeysFromWindows(t *testing.T) {
+	defer useCustom("")
+	l := &library{state: t.TempDir()}
+	list := func(rows ...string) []byte {
+		lines := []string{strings.Repeat("a", 40)}
+		for i := 0; i < len(rows); i += 2 {
+			lines = append(lines, strings.Join([]string{blob(rows[i+1]), "Craft-Icons-Test/Pack/" + rows[i], "Craft-Icons-Test/Pack/" + rows[i+1], "-"}, "\t"))
+		}
+		return []byte(strings.Join(lines, "\n"))
+	}
+	s, err := l.readSnapshot(list("Beyond/u13e3u13b3u13a9.png", "Beyond/\u13e3\u13b3\u13a9.png", "Beyond/u30acu30a4u30c9.png", "Beyond/\u30ab\u3099\u30a4\u30c8\u3099.png",
+		"FileTypes/u30acu30a4u30c9-files.webp", "FileTypes/\u30ab\u3099\u30a4\u30c8\u3099-files.webp", "Beyond/u5faeu4fe1.png", "Beyond/\u5fae\u4fe1.png", "PhotoCraft.png", "PhotoCraft.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.seed, l.latest = s, s
+	if v := l.list()[0]; !slices.Equal(slices.Sorted(maps.Keys(v.BeyondIcons)), []string{"u13e3u13b3u13a9", "u30acu30a4u30c9", "u5faeu4fe1"}) || !slices.Equal(slices.Sorted(maps.Keys(v.BeyondFileIcons)), []string{"u30acu30a4u30c9"}) {
+		t.Errorf("the pack has icons for %v and art for the files of %v", v.BeyondIcons, v.BeyondFileIcons)
+	}
+	// A row whose name is another folder's, another format's or another kind of name's is as wrong as it was.
+	for _, row := range [][]string{{"u5faeu4fe1.png", "Beyond/\u5fae\u4fe1.png"}, {"Beyond/u5faeu4fe1.svg", "Beyond/\u5fae\u4fe1.png"}, {"Beyond/blender.png", "Beyond/\u5fae\u4fe1.png"},
+		{"Beyond/u5faeu4fe1.png", "Beyond/Blender.png"}, {"FileTypes/u5faeu4fe1.png", "FileTypes/\u5fae\u4fe1-files.png"}, {"Beyond/u5faeu4fe1u5faeu4fe1u5faeu4fe1u5faeu4fe1u5fae.png", "Beyond/\u5fae\u4fe1.png"}} {
+		if _, err := l.readSnapshot(list(row...)); err == nil {
+			t.Errorf("%s is read as %s", row[1], row[0])
+		}
+	}
+}
+
+// Whose artwork an image is, by its path in a pack: the table every parser of these names is checked with, with no app
+// added and with the apps whose names come closest to the ones in it.
+func TestArtworkNames(t *testing.T) {
+	defer useCustom("")
+	b, err := os.ReadFile(filepath.Join("testdata", "artwork-names.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var table struct {
+		Added []string
+		Names []struct {
+			Path  string
+			Owner *string
+			All   bool
+		}
+	}
+	if err := json.Unmarshal(b, &table); err != nil || len(table.Names) < 31 || len(table.Added) < 4 {
+		t.Fatalf("the table of names: %v, %d names", err, len(table.Names))
+	}
+	l := &library{formats: []format{{Key: ".pcraft", Application: "PhotoCraft"}, {Key: ".psd", Application: "PhotoCraft"}}}
+	for _, added := range []string{"", strings.Join(table.Added, "\n")} {
+		useCustom(added)
+		if want := len(table.Added); added != "" && len(customApps) != want {
+			t.Fatalf("%d apps added, want %d", len(customApps), want)
+		}
+		for _, row := range table.Names {
+			_, a, ok := l.identify("Craft-Icons-Test/Pack/" + row.Path)
+			owner, want := "", ""
+			// An ArtCraft app has no art in the Beyond folder: list leaves it out.
+			if ok && !(a.Beyond && artcraftKey(a.Key)) {
+				owner = a.Key
+				if a.AppFiles {
+					owner = "*" + owner
+				}
+			}
+			if row.Owner != nil {
+				want = *row.Owner
+			}
+			if owner != want || (owner != "" && a.allFiles() != row.All) {
+				t.Errorf("%s with %q added is %q (all: %v), want %q (all: %v)", row.Path, added, owner, a.allFiles(), want, row.All)
+			}
+		}
+	}
+	// Letters are read as Go folds them: the Kelvin sign is DeckCraft's k. Of the words before "files", an ArtCraft app's
+	// own name counts before another app's key.
+	useCustom("")
+	for name, want := range map[string]string{"Dec\u212aCraft-files": "DeckCraft true false", "PhotoCraft-file\u017f": "PhotoCraft true false", "PhotoCraft Help-files": "photocrafthelp true true",
+		"PhotoCraft Help": "", "Uninstall PhotoCraft-PSD": "", strings.Repeat("b", 41) + "-files": ""} {
+		_, a, ok := l.identify("Craft-Icons-Test/Pack/FileTypes/" + name + ".png")
+		got := ""
+		if ok {
+			got = fmt.Sprintf("%s %t %t", a.Key, a.allFiles(), a.Beyond)
+		}
+		if got != want {
+			t.Errorf("FileTypes/%s is %q, want %q", name, got, want)
+		}
+	}
+}
+
+// A pack can be chosen for apps when it has an icon for any app, and for files when it has art for any files, whether or
+// not the user has added those apps. An image for an ArtCraft app in the Beyond folder counts for nothing.
+func TestPacksForOtherApps(t *testing.T) {
+	defer useCustom("")
+	l := &library{state: t.TempDir()}
+	rows := []string{strings.Repeat("a", 40)}
+	for _, source := range []string{"Icon/Beyond/Blender.png", "Files/FileTypes/Blender-files.png", "Both/Beyond/Blender.png", "Both/FileTypes/Krita-files.png",
+		"Mixed/Beyond/Blender.png", "Mixed/FileTypes/PhotoCraft-files.png", "Misplaced/Beyond/FilmCraft.png"} {
+		source = "Craft-Icons-Test/" + source
+		_, a, ok := l.identify(source)
+		if !ok {
+			t.Fatalf("not artwork: %s", source)
+		}
+		rows = append(rows, strings.Join([]string{blob(source), a.File, source, "-"}, "\t"))
+	}
+	s, err := l.readSnapshot([]byte(strings.Join(rows, "\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.seed, l.latest = s, s
+	want := map[string]string{"Icon": "true false", "Files": "false true", "Both": "true true", "Mixed": "true true", "Misplaced": "false false"}
+	for _, added := range []string{"", "Blender", "Blender\nKrita"} {
+		useCustom(added)
+		for _, v := range l.list() {
+			if got := fmt.Sprintf("%t %t", v.CanApps, v.CanFiles); got != want[v.Name] {
+				t.Errorf("%s with %q added can be chosen for apps and files: %s, want %s", v.Name, added, got, want[v.Name])
+			}
+			_, icon := v.BeyondIcons["blender"]
+			if named := v.Name == "Icon" || v.Name == "Both" || v.Name == "Mixed"; icon != (named && added == "") || len(v.BeyondIcons) > 1 {
+				t.Errorf("%s with %q added names the apps %v", v.Name, added, v.BeyondIcons)
+			}
+		}
 	}
 }
 

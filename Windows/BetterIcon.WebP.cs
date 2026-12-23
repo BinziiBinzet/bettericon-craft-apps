@@ -341,7 +341,7 @@ namespace BetterIcon.Tray
         public const string NotInstalled = "WebP support is not installed.";
         public const string Tampered = "WebP support was changed after it was installed, so BetterIcon won't load it. Install WebP support again.";
         public const string ElevatedRefused = "An elevated BetterIcon loads WebP support only from its administrators-only folder.";
-        public const string ElevatedUntrusted = "BetterIcon running as administrator, as it does for shared shortcuts, can't use the WebP support installed for your account. Install the free WebP Image Extensions from the Microsoft Store.";
+        public const string ElevatedUntrusted = "With Windows' permission, as for shared shortcuts, BetterIcon can't use the WebP support installed for your account. Install the free WebP Image Extensions from the Microsoft Store.";
         public const string SharedUnprotected = "BetterIcon's shared folder can be changed by other users, so an elevated BetterIcon won't load WebP support from it.";
         public const string NoBuild = "BetterIcon's WebP support has no build for this PC's processor.";
         public const string Unconfigured = "BetterIcon's WebP support is not configured.";

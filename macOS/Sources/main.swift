@@ -52,9 +52,16 @@ func startBetterIcon() throws {
     // With every app known. An app goes by its own name, with or without the spaces. --list-apps prints the names of the
     // copies, which can differ.
     let only = try app.map { name -> String in
-        guard let craft = (Craft.names + Craft.custom.map(\.key)).first(where: { $0 == name || Craft.displayName($0) == name }) else {
+        let known = Craft.names + Craft.custom.map(\.key)
+        let named = known.contains(name) ? [name] : known.filter { Craft.displayName($0) == name }
+        guard let craft = named.first else {
             let own = Craft.displayName(Craft.canonical(name) ?? "PhotoCraft")
             throw Problem("Unrecognized app: \(name). Use the app’s own name, such as \(own), also for a copy with another name.")
+        }
+        // Two apps the user added can have one name.
+        guard named.count == 1 else {
+            let keys = named.map { $0 + " is " + (Craft.customTitle($0) ?? name) }.joined(separator: ", ")
+            throw Problem("Several of your apps are named \(name). Use a key for one of them: \(keys).")
         }
         return craft
     }
@@ -72,30 +79,59 @@ func startBetterIcon() throws {
         let lib = try PackLibrary(install.state.appendingPathComponent("Packs"))
         let published = try PublishedPacks(resources: resources, state: install.state)
         lib.formats = published.formats
-        let packs = lib.visible(try published.list())
+        // The same packs as in the window, which has the expanded ones only while the setting for icons beyond ArtCraft is on.
+        let builtins = try published.list(), packs = lib.visible(builtins, expanded: Craft.beyondOn)
+        let apart = Craft.beyondOn ? [] : lib.visible(builtins).filter(\.expanded)
+        let turnOn = "Turn on “Customize icons beyond ArtCraft?” in BetterIcon’s Settings to use"
         if listPacks {
             for pack in packs { print([pack.id, pack.title, String(pack.icons.count)].joined(separator: "\t")) }
+            // Beside the list, so that what reads it finds nothing else in it.
+            if !apart.isEmpty {
+                let note = "\(apart.count) expanded icon \(apart.count == 1 ? "pack is" : "packs are") not listed. \(turnOn) \(apart.count == 1 ? "it" : "them").\n"
+                FileHandle.standardError.write(Data(note.utf8))
+            }
             return
         }
-        let apps = install.catalog.discover(extraFolders: folders)
-        let matches = packs.filter { pack in
+        func named(_ pack: Pack) -> Bool {
             guard let packName else { return false }
             return pack.id == packName || pack.title == packName || pack.name == packName
                 || pack.previousIDs.contains { $0 == packName || ($0 as NSString).lastPathComponent == packName }
         }
+        let matches = packs.filter(named)
+        if matches.isEmpty, let pack = apart.first(where: named) { throw Problem("\(pack.name) is an expanded icon pack. \(turnOn) it.") }
         guard restore || matches.count == 1 else { throw Problem("Specify a pack ID from --list-packs.") }
         let pack = matches.first ?? .defaults
         if !restore && pack.status == "Download" { throw Problem("Select this pack in Manage Icons to download it first.") }
         let backend = AppIcons(install.state.appendingPathComponent("App Icons"))
         // A running BetterIcon may be putting an icon back after an update. The review shows the apps as it leaves them.
         try backend.waitUntilIdle(timeout: 30)
+        // A Restore also covers apps that BetterIcon does not know and that have its icon all the same.
+        func covered() -> [AppEntry] {
+            let places = install.catalog.places(extraFolders: folders), found = places.map { install.catalog.read($0) }, apps = AppCatalog.merge(found)
+            return apps + (restore || pack.isDefault ? backend.strays(in: places, beside: apps, bundles: found.flatMap(\.bundles)) : [])
+        }
+        var apps = covered()
+        // The records of renamed and moved apps go along with them.
+        let moved = try backend.follow(apps, wait: 10)
+        if !moved.isEmpty {
+            try updatePreferences(install.state) { $0.follow(moved) }
+            apps = covered()
+        }
         let plan = backend.review(
             apps: apps, pack: pack, scope: scope, restore: restore || pack.isDefault, only: only)
         for row in plan.rows { print(row.message + "\t" + row.app.url.path) }
         if yes {
-            let found = install.catalog.discover(extraFolders: fixture == nil ? p.folders : [])
-            let result = try backend.perform(plan, apps: found, pack: pack, wait: 10)
-            if !result.changed.isEmpty || !result.defaults.isEmpty {
+            // A Restore of all apps is noted before the first icon goes back, for a start after it was cut off.
+            let noted = plan.restore && only == nil, found = covered()
+            if noted { try updatePreferences(install.state) { $0.restoring = Set(plan.rows.map(\.app.scope)).map(\.rawValue).sorted() } }
+            let result: IconResult
+            do { result = try backend.perform(plan, apps: found, pack: pack, wait: 10) } catch {
+                if noted { _ = try? updatePreferences(install.state) { $0.restoring = nil } }
+                throw error
+            }
+            if result.changed.isEmpty && result.defaults.isEmpty {
+                if noted { try updatePreferences(install.state) { $0.restoring = nil } }
+            } else {
                 try updatePreferences(install.state) { value in
                     if plan.restore {
                         value.defaultPaths.formUnion(result.defaults)

@@ -44,13 +44,13 @@ static class AppearanceTests
     static bool Same(Color a, Color b) { return a.ToArgb() == b.ToArgb(); }
     static bool Near(Color a, Color b, int levels) { return Math.Abs(a.R - b.R) <= levels && Math.Abs(a.G - b.G) <= levels && Math.Abs(a.B - b.B) <= levels; }
     // True when a color lies on the straight line from one color toward another, within rounding.
-    static bool Along(Color from, Color to, Color color)
+    static bool Along(Color from, Color to, Color color, double within = 1.5)
     {
         int[] a = { from.R, from.G, from.B }, b = { to.R, to.G, to.B }, c = { color.R, color.G, color.B };
         int channel = Enumerable.Range(0, 3).OrderByDescending(i => Math.Abs(b[i] - a[i])).First();
         if (b[channel] == a[channel]) return Enumerable.Range(0, 3).All(i => c[i] == a[i]);
         double t = (c[channel] - a[channel]) / (double)(b[channel] - a[channel]);
-        return t >= 0 && t <= 1 && Enumerable.Range(0, 3).All(i => Math.Abs(c[i] - (a[i] + t * (b[i] - a[i]))) <= 1.5);
+        return t >= 0 && t <= 1 && Enumerable.Range(0, 3).All(i => Math.Abs(c[i] - (a[i] + t * (b[i] - a[i]))) <= within);
     }
     [StructLayout(LayoutKind.Sequential)] struct NativeRect { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll", EntryPoint = "SendMessageW")] static extern IntPtr SendRect(IntPtr window, int message, IntPtr wParam, ref NativeRect rect);
@@ -65,7 +65,6 @@ static class AppearanceTests
     [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr window, IntPtr device, uint flags);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window, int command);
-    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, int flags);
     // The scroll bar skin AppAppearance keeps for a control, or null.
     static ScrollSkin SkinOf(Control control)
     {
@@ -144,25 +143,101 @@ static class AppearanceTests
         }
         return null;
     }
-    // Problems with the slider's channel against the palette, or null.
+    // Problems with the slider's channel against the palette, or null. It is half as high again as Windows' own, around the
+    // same middle, with round ends: its edges are looked at where they are straight, and its corners show the background.
     static string ChannelProblems(TrackBar slider, AppearancePalette p)
     {
         NativeRect channel = new NativeRect(), thumb = new NativeRect();
         SendRect(slider.Handle, 0x041A, IntPtr.Zero, ref channel); SendRect(slider.Handle, 0x0419, IntPtr.Zero, ref thumb); // TBM_GETCHANNELRECT, TBM_GETTHUMBRECT
-        int middle = (channel.Top + channel.Bottom) / 2, early = channel.Left + 2, late = channel.Right - 3;
+        int native = channel.Bottom - channel.Top, top = channel.Top - Math.Max(1, native / 4), bottom = channel.Bottom - 1 + Math.Max(1, native / 4), height = bottom - top + 1;
+        int middle = (channel.Top + channel.Bottom) / 2, early = channel.Left + height, late = channel.Right - 1 - height;
         // The thumb can stand at either end; sample each side that it leaves free.
         bool before = thumb.Left > early + 1, after = thumb.Right < late - 1;
-        if (channel.Bottom - channel.Top < 3 || !(before || after)) return "the channel (" + channel.Left + "," + channel.Top + "," + channel.Right + "," + channel.Bottom + ") leaves no room to sample beside the thumb";
+        if (native < 3 || !(before || after)) return "the channel (" + channel.Left + "," + channel.Top + "," + channel.Right + "," + channel.Bottom + ") leaves no room to sample beside the thumb";
         using (Bitmap image = Render(slider)) {
+            // A round end only touches its first and last column, so those pixels hold some of the background.
             var expected = new[] {
-                new { Check = before, X = early, Y = middle, Color = p.ControlFace, Part = "face before the thumb" }, new { Check = after, X = late, Y = middle, Color = p.ControlFace, Part = "face after the thumb" },
-                new { Check = before, X = early, Y = channel.Top, Color = p.ChannelEdgeBefore, Part = "edge before the thumb" }, new { Check = before, X = early, Y = channel.Bottom - 1, Color = p.ChannelEdgeBefore, Part = "edge before the thumb" },
-                new { Check = before, X = channel.Left, Y = middle, Color = p.ChannelEdgeBefore, Part = "start" },
-                new { Check = after, X = late, Y = channel.Top, Color = p.ChannelEdge, Part = "edge after the thumb" }, new { Check = after, X = late, Y = channel.Bottom - 1, Color = p.ChannelEdge, Part = "edge after the thumb" },
-                new { Check = after, X = channel.Right - 1, Y = middle, Color = p.ChannelEdge, Part = "end" } };
-            foreach (var point in expected) if (point.Check && !Same(image.GetPixel(point.X, point.Y), point.Color)) return point.Part + " pixel " + point.X + "," + point.Y + " was " + image.GetPixel(point.X, point.Y) + ", expected " + point.Color;
+                new { Check = before, X = early, Y = middle, Color = p.ControlFace, Within = 0, Part = "face before the thumb" }, new { Check = after, X = late, Y = middle, Color = p.ControlFace, Within = 0, Part = "face after the thumb" },
+                new { Check = before, X = early, Y = top, Color = p.ChannelEdgeBefore, Within = 0, Part = "edge before the thumb" }, new { Check = before, X = early, Y = bottom, Color = p.ChannelEdgeBefore, Within = 0, Part = "edge before the thumb" },
+                new { Check = after, X = late, Y = top, Color = p.ChannelEdge, Within = 0, Part = "edge after the thumb" }, new { Check = after, X = late, Y = bottom, Color = p.ChannelEdge, Within = 0, Part = "edge after the thumb" },
+                new { Check = before, X = early, Y = top - 1, Color = slider.BackColor, Within = 0, Part = "above the channel" }, new { Check = after, X = late, Y = bottom + 1, Color = slider.BackColor, Within = 0, Part = "below the channel" },
+                new { Check = before, X = channel.Left, Y = middle, Color = p.ChannelEdgeBefore, Within = 40, Part = "start" }, new { Check = after, X = channel.Right - 1, Y = middle, Color = p.ChannelEdge, Within = 40, Part = "end" },
+                new { Check = before, X = channel.Left, Y = top, Color = slider.BackColor, Within = 12, Part = "corner" }, new { Check = before, X = channel.Left, Y = bottom, Color = slider.BackColor, Within = 12, Part = "corner" },
+                new { Check = after, X = channel.Right - 1, Y = top, Color = slider.BackColor, Within = 12, Part = "corner" }, new { Check = after, X = channel.Right - 1, Y = bottom, Color = slider.BackColor, Within = 12, Part = "corner" } };
+            foreach (var point in expected) if (point.Check && !Near(image.GetPixel(point.X, point.Y), point.Color, point.Within)) return point.Part + " pixel " + point.X + "," + point.Y + " was " + image.GetPixel(point.X, point.Y) + ", expected " + point.Color;
         }
         return null;
+    }
+    // Problems with the thumb's shape, or null: whole inside the slider, its color from one end to the other, and the
+    // background in its four corners.
+    static string ThumbProblems(TrackBar slider, Color color)
+    {
+        NativeRect thumb = new NativeRect(); SendRect(slider.Handle, 0x0419, IntPtr.Zero, ref thumb);
+        if (thumb.Left < 0 || thumb.Top < 0 || thumb.Right > slider.ClientSize.Width || thumb.Bottom > slider.ClientSize.Height) return "the slider cuts it off";
+        int x = (thumb.Left + thumb.Right) / 2, y = (thumb.Top + thumb.Bottom) / 2, right = thumb.Right - 1, bottom = thumb.Bottom - 1;
+        using (Bitmap image = Render(slider)) {
+            foreach (Point side in new[] { new Point(x, thumb.Top), new Point(x, bottom), new Point(thumb.Left, y), new Point(right, y) })
+                if (!Near(image.GetPixel(side.X, side.Y), color, 40)) return "side pixel " + side + " was " + image.GetPixel(side.X, side.Y) + ", expected " + color;
+            foreach (Point corner in new[] { new Point(thumb.Left, thumb.Top), new Point(right, thumb.Top), new Point(thumb.Left, bottom), new Point(right, bottom) })
+                if (!Near(image.GetPixel(corner.X, corner.Y), slider.BackColor, 12)) return "corner pixel " + corner + " was " + image.GetPixel(corner.X, corner.Y) + ", expected " + slider.BackColor;
+        }
+        return null;
+    }
+    // Problems with a progress bar's shape in one state, or null, from a picture of it. filled is how many pixels of its
+    // middle row the chunk covers.
+    static string BarProblems(ThemedProgressBar bar, AppearancePalette p, MethodInfo draw, int offset, out int filled)
+    {
+        int width = bar.Width, height = bar.Height, middle = height / 2;
+        using (Bitmap image = new Bitmap(width, height)) {
+            using (Graphics canvas = Graphics.FromImage(image)) { canvas.Clear(bar.BackColor); draw.Invoke(null, new object[] { bar, canvas, offset >= 0, offset }); }
+            filled = 0; int top = 0;
+            for (int x = 0; x < width; x++) {
+                if (Near(image.GetPixel(x, middle), p.Accent, 40)) filled++;
+                if (Same(image.GetPixel(x, 0), p.Accent)) top++;
+            }
+            foreach (Point corner in new[] { new Point(0, 0), new Point(width - 1, 0), new Point(0, height - 1), new Point(width - 1, height - 1) })
+                if (!Same(image.GetPixel(corner.X, corner.Y), bar.BackColor)) return "corner " + corner + " was " + image.GetPixel(corner.X, corner.Y);
+            // A round chunk is shorter along its edge than through its middle, wherever it stands.
+            if (filled >= height && top > filled - height / 2) return "the chunk covers " + top + " pixels of the edge and " + filled + " of the middle";
+            // Where the chunk has the track's own end, no gray shows between the two: every pixel is a blend of accent and background.
+            if (filled >= height)
+                foreach (int side in new[] { 0, 1 }) {
+                    if (!Near(image.GetPixel(side == 0 ? 0 : width - 1, middle), p.Accent, 40)) continue;
+                    for (int x = 0; x < middle; x++) for (int y = 0; y < height; y++)
+                        if (!Along(bar.BackColor, p.Accent, image.GetPixel(side == 0 ? x : width - 1 - x, y), 3)) return "pixel " + (side == 0 ? x : width - 1 - x) + "," + y + " was " + image.GetPixel(side == 0 ? x : width - 1 - x, y) + ", with gray at the chunk's end";
+                }
+        }
+        return null;
+    }
+    // Every progress bar has round ends, and so has the part of it that fills or moves, in all of the app's colors and at
+    // the heights the bars have from 100 to 200 percent. Drawn into pictures, without a window.
+    static void CheckRoundBars(Action<bool, string> check)
+    {
+        MethodInfo draw = typeof(AppAppearance).GetMethod("DrawProgress", BindingFlags.Static | BindingFlags.NonPublic);
+        string shape = null, fill = null, marquee = null;
+        foreach (string style in AppBranding.Styles) foreach (string mode in new[] { "Dark", "Light" }) foreach (int height in new[] { 12, 14, 15, 18, 24 })
+            using (ThemedProgressBar bar = new ThemedProgressBar { Width = 200, Height = height, Maximum = 1000 }) {
+                AppearancePalette p = AppAppearance.Resolve(mode, null, false, style); AppAppearance.Apply(bar, p);
+                string where = AppBranding.Title(style) + " " + mode + ", " + height + " px high"; int filled;
+                foreach (var state in new[] { new { Value = 0, Least = 0, Most = 0 }, new { Value = 1, Least = height - 1, Most = height }, new { Value = 10, Least = height - 1, Most = height }, new { Value = 500, Least = 99, Most = 100 }, new { Value = 1000, Least = 200, Most = 200 } }) {
+                    bar.Value = state.Value;
+                    string problem = BarProblems(bar, p, draw, -1, out filled);
+                    if (problem != null && shape == null) shape = where + " at " + state.Value + " of 1000: " + problem;
+                    if ((filled < state.Least || filled > state.Most) && fill == null) fill = where + " at " + state.Value + " of 1000: " + filled + " pixels filled";
+                }
+                bar.Style = ProgressBarStyle.Marquee; int last = 0;
+                for (int offset = 0; offset <= 250; offset += height == 14 ? 1 : 25) {
+                    string problem = BarProblems(bar, p, draw, offset, out filled);
+                    if (problem != null && marquee == null) marquee = where + " with the marquee at " + offset + ": " + problem;
+                    // It comes out of one end and goes into the other a pixel at a time, and is gone when it starts again.
+                    if (height == 14 && Math.Abs(filled - last) > 3 && marquee == null) marquee = where + " with the marquee at " + offset + ": " + last + " pixels, then " + filled;
+                    last = filled;
+                }
+                if (last != 0 && marquee == null) marquee = where + ": " + last + " pixels are left as the marquee starts again";
+            }
+        check(shape == null, "Progress bars and the part of them that is filled have round ends in all of the app's colors" + (shape == null ? "" : ": " + shape));
+        check(fill == null, "A progress bar fills with its value, and shows the smallest one as a whole dot" + (fill == null ? "" : ": " + fill));
+        check(marquee == null, "A bar's moving part has round ends inside the track all the way, and neither jumps nor is cut off" + (marquee == null ? "" : ": " + marquee));
     }
     static Color PaintedBackground(IconGridView grid)
     {
@@ -544,6 +619,16 @@ static class AppearanceTests
                     Color c = image.GetPixel(middle.X, middle.Y);
                     if (!contrast) check(Same(c, p.Accent) || Same(c, p.AccentHover), mode + " draws the slider's thumb in the theme's accent (" + c + ")");
                     else check(Same(c, native.GetPixel(middle.X, middle.Y)), "High contrast leaves the slider's thumb to Windows");
+                    if (!contrast) {
+                        string shape = null;
+                        foreach (int place in new[] { slider.Minimum, slider.Maximum, 50 }) { slider.Value = place; Application.DoEvents(); string found = ThumbProblems(slider, c); if (found != null && shape == null) shape = "at " + place + " " + found; }
+                        check(shape == null, mode + " draws the slider's thumb whole and with round ends, at either end and in the middle" + (shape == null ? "" : ": " + shape));
+                        // Windows asks for the parts again at every change. Smooth edges laid over the last ones would grow heavier each time.
+                        for (int i = 0; i < 20; i++) { slider.Value = i * 5; slider.Enabled = i % 2 == 0; slider.Refresh(); }
+                        slider.Enabled = true; slider.Value = 50; Application.DoEvents();
+                        using (Bitmap after = Render(slider))
+                            check(Enumerable.Range(0, image.Width).All(x => Enumerable.Range(0, image.Height).All(y => Same(image.GetPixel(x, y), after.GetPixel(x, y)))), mode + " draws the slider the same after it was moved and switched off and on as before");
+                    }
                 }
                 // The loading bar: the button's gray, with an accent chunk while it runs.
                 progress.MarqueeAnimationSpeed = 30;
@@ -559,7 +644,8 @@ static class AppearanceTests
                 bool running = progress.MarqueeRunning;
                 progress.MarqueeAnimationSpeed = 0; Application.DoEvents();
                 bool stopped;
-                using (Bitmap image = Render(progress)) stopped = !progress.MarqueeRunning && Enumerable.Range(0, progress.Width).All(x => Same(image.GetPixel(x, progress.Height / 2), p.ControlFace));
+                // Its round ends take half its height on either side.
+                using (Bitmap image = Render(progress)) stopped = !progress.MarqueeRunning && Enumerable.Range(progress.Height / 2, progress.Width - progress.Height).All(x => Same(image.GetPixel(x, progress.Height / 2), p.ControlFace));
                 check(running && chunk && track > 0 && stopped, mode + " gives the loading bar the button's gray and a moving accent chunk, which stops with the bar");
                 // Borders of text boxes, the details list and the table: the border color, a sunken border's inner line the background.
                 if (!contrast) {
@@ -799,6 +885,33 @@ static class AppearanceTests
             holder.Close();
         }
     }
+    // The words of a button that can't be pressed, in every look: the color that quiet words have there, Windows' own gray in its high
+    // contrast. The most frequent color of a button that isn't its face is that of the words.
+    static void CheckDisabledWords(LauncherForm owner, Action<bool, string> check)
+    {
+        List<string> wrong = new List<string>(), unbuffered = new List<string>(); int looks = 0, device = 0;
+        foreach (string style in AppBranding.Styles.Concat(new[] { "Windows" })) foreach (string mode in new[] { "Dark", "Light" }) {
+            AppearancePalette p = AppAppearance.Resolve(mode, null, style == "Windows", style); looks++;
+            using (Form holder = new Form { Text = "[TEST] Disabled buttons", ClientSize = new Size(560, 200), ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Location = new Point(owner.Left + 20, owner.Top + 20), Font = new Font("Segoe UI", 20F) })
+            using (Button plain = new Button { Text = "Check now", Bounds = new Rectangle(10, 10, 260, 60) }) using (Button main = new Button { Text = "Apply icons...", Tag = "PrimaryAction", Bounds = new Rectangle(280, 10, 260, 60) }) {
+                holder.Controls.AddRange(new Control[] { plain, main }); AppAppearance.Apply(holder, p); holder.Show(owner);
+                foreach (Button button in new[] { plain, main }) {
+                    button.Paint += delegate(object sender, PaintEventArgs e) { IntPtr hdc = e.Graphics.GetHdc(); try { device = GetObjectType(hdc); } finally { e.Graphics.ReleaseHdc(hdc); } };
+                    foreach (bool enabled in new[] { true, false }) {
+                        button.Enabled = enabled; device = 0; button.Refresh(); if (device != 10) unbuffered.Add(style + " " + mode + " " + device); // OBJ_MEMDC
+                        using (Bitmap image = Render(button)) {
+                            Color[] most = Enumerable.Range(4, image.Width - 8).SelectMany(x => Enumerable.Range(4, image.Height - 8).Select(y => image.GetPixel(x, y))).GroupBy(color => color.ToArgb()).OrderByDescending(same => same.Count()).Take(2).Select(same => same.First()).ToArray();
+                            Color ink = most.Last(), face = enabled && button == main ? p.Accent : p.Surface, words = enabled ? button == main ? p.AccentText : p.Text : p.HighContrast ? SystemColors.GrayText : p.Muted;
+                            if (!Same(most[0], face) || !Same(ink, words) || (!p.HighContrast && Contrast(most[0], ink) < 4.5)) wrong.Add(style + " " + mode + " " + button.Text + " " + (enabled ? "on" : "off") + ": " + ink + " on " + most[0]);
+                        }
+                    }
+                }
+                holder.Close();
+            }
+        }
+        check(looks == 22 && wrong.Count == 0, "The words of a button that can't be pressed are readable in every look, also on the main button, and one that can keeps its own colors (" + wrong.Count + " are not: " + String.Join("; ", wrong.Take(4)) + ")");
+        check(unbuffered.Count == 0, "They are drawn into the button's buffer and reach the screen with it, so that nothing flickers (" + String.Join(", ", unbuffered) + ")");
+    }
     // The app's own lists and slider use those colors, also while an operation disables them.
     static void CheckFormControls(LauncherForm form, Action<bool, string> check)
     {
@@ -938,9 +1051,13 @@ static class AppearanceTests
         Action<string> chooseIcon = text => iconChoices.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == text).PerformClick();
         NotifyIcon tray = (NotifyIcon)Field(form, "tray");
         TabControl pages = (TabControl)Field(form, "pages");
-        ContextMenuStrip[] menus = new[] { "trayMenu", "iconMenu", "importPackMenu", "managePackMenu", "appIconMenu" }.Select(name => (ContextMenuStrip)Field(form, name)).ToArray();
+        ContextMenuStrip packMenu = (ContextMenuStrip)Field(form, "packMenu");
+        ContextMenuStrip[] menus = new[] { "trayMenu", "iconMenu", "packMenu", "appIconMenu" }.Select(name => (ContextMenuStrip)Field(form, name)).ToArray();
+        string wornPack = pref.AppliedTheme;
         try {
             form.ShowManager(); pages.SelectedIndex = 1;
+            // The main button has the accent color while its list shows a pack that is not in use.
+            pref.AppliedTheme = "Craft-Icons-Zach/Another"; Invoke(form, "UpdatePackButtons"); Invoke(form, "BuildPackMenu", false);
             string[] expectedChoices = new[] { "Match app theme" }.Concat(AppBranding.Styles.SelectMany(style => new[] { AppBranding.Title(style) + " Dark", AppBranding.Title(style) + " Light" })).ToArray();
             check(iconChoices.Items.Cast<ToolStripItem>().Select(item => item.Text).SequenceEqual(expectedChoices) && iconChoices.Items.OfType<ToolStripMenuItem>().All(item => item.Image != null && item.DropDownItems.Count == 0), "The app-icon menu is one image-and-name list with all twenty variants and automatic pairing");
             check(!Descendants(form).OfType<ComboBox>().Any(control => control.AccessibleName == "App theme" || control.AccessibleName == "BetterIcon icon style" || control.AccessibleName == "BetterIcon icon variant"), "Appearance dropdowns are replaced by the two footer buttons");
@@ -961,7 +1078,8 @@ static class AppearanceTests
                 launcherGrid.BackColor == darkPalette.Surface && packGrid.ForeColor == darkPalette.Text &&
                 launcherGrid.OwnerDraw && !packGrid.OwnerDraw,
                 "Dark appearance reaches both grids with artwork highlighting confined to the launcher");
-            check(menus.All(menu => menu.BackColor == darkPalette.Surface && menu.Items.Cast<ToolStripItem>().All(item => item.ForeColor == darkPalette.Text)), "Dark appearance reaches tray, icon, import and pack action menus including rebuilt items");
+            ToolStripDropDown importMenu = packMenu.Items.OfType<ToolStripMenuItem>().Last().DropDown;
+            check(menus.Concat(new ToolStrip[] { importMenu }).All(menu => menu.Items.Count > 0 && menu.BackColor == darkPalette.Surface && menu.Items.Cast<ToolStripItem>().All(item => item.ForeColor == darkPalette.Text)), "Dark appearance reaches tray, icon, pack and import menus including rebuilt items");
             HashSet<string> signatures = new HashSet<string>();
             Button applyButton = (Button)Field(form, "apply");
             foreach (string style in AppBranding.Styles) foreach (string variant in new[] { "dark", "light" }) {
@@ -979,6 +1097,8 @@ static class AppearanceTests
                 }
             }
             check(signatures.Count == 20, "Every supplied color and variant produces distinct embedded artwork");
+            AppearancePalette worn = (AppearancePalette)Field(form, "appearancePalette"); pref.AppliedTheme = ((ThemeEntry)((ComboBox)Field(form, "themes")).SelectedItem).Id; Invoke(form, "UpdatePackButtons");
+            check(applyButton.BackColor.ToArgb() != worn.Accent.ToArgb() && applyButton.ForeColor == worn.Text, "The main button is a plain one while the pack its list shows is in use");
             using (Icon small = AppBranding.Load(pref.AppIconStyle, AppBranding.Variant(pref.AppIconVariant, AppAppearance.Resolve(pref.AppearanceMode).Dark), SystemInformation.SmallIconSize.Width))
                 check(tray.Icon.Size == small.Size && tray.Icon.Width <= 32, "The notification-area icon explicitly uses a small frame rather than the large window icon handle");
             chooseIcon("Sage Dark"); chooseIcon("Match app theme"); SelectMode(form, "Dark");
@@ -1005,7 +1125,7 @@ static class AppearanceTests
             check(shortcutLink.Enabled, "The launcher shortcut editor becomes available when the operation finishes");
 
             CheckChrome(form, check); CheckBusyThemes(form, check); CheckGridInput(form, check);
-            CheckControlChrome(form, check); CheckThemedParts(form, check); CheckSinglePaint(form, check); CheckFormControls(form, check);
+            CheckControlChrome(form, check); CheckThemedParts(form, check); CheckRoundBars(check); CheckSinglePaint(form, check); CheckDisabledWords(form, check); CheckFormControls(form, check);
             foreach (string mode in new[] { "Dark", "Light" }) {
                 SelectMode(form, mode);
                 AppearancePalette p = (AppearancePalette)Field(form, "appearancePalette");
@@ -1026,6 +1146,7 @@ static class AppearanceTests
         }
         finally {
             Invoke(form, "SetBusy", false, null);
+            pref.AppliedTheme = wornPack; Invoke(form, "UpdatePackButtons");
             iconChoices.Close(); pref.AppearanceMode = savedMode; pref.AppIconStyle = savedStyle; pref.AppIconVariant = savedVariant; Invoke(form, "ChangeAppearance");
             // Preserve the explicit automated-test identity after cycling branding.
             tray.Icon = SystemIcons.Information; tray.Text = "BetterIcon automated tests";

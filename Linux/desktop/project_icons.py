@@ -11,7 +11,7 @@ from xml.etree import ElementTree as ET
 from gi.repository import GdkPixbuf, Gio, GLib
 
 from catalog import (BLOCKED_TYPES, CRAFT, CUSTOM, DEFAULT_GROUP, DesktopIcons, asides, atomic, canonical, digest, locked,
-                     log, named_app, save_json, set_aside)
+                     log, owner, save_json, set_aside)
 from icon_themes import PNG, IconThemes, fit, refresh, svg, unwrap
 from packs import format_label, read_image, stored_image
 
@@ -33,10 +33,10 @@ HEX = re.compile(r"[0-9a-f]{64}")
 WEIGHT = "10"
 # Stands for a design whose artwork is gone (packs.Pack.lost).
 LOST = Path()
-CHANGED = "The file icon registration was changed outside BetterIcon. It was preserved."
+CHANGED = "The file icons were changed outside BetterIcon, so they stay as they are."
 NO_MIME = "The desktop needs shared-mime-info to apply file icons."
 NEWER = "These file icons were applied by a newer version of BetterIcon. Update BetterIcon to change them."
-REVIEWED = "The file types changed while you reviewed them. Review the changes again."
+REVIEWED = "Your file types changed while this window was open. No icons changed. Choose Apply file icons again."
 
 
 class NewerRecord(ValueError):
@@ -61,8 +61,9 @@ def opener(kind):
     app = Gio.AppInfo.get_default_for_type(kind, False)
     if app is None:
         return None
-    name = (app.get_id() or "").removesuffix(".desktop").rsplit(".", 1)[-1]
-    return named_app(app.get_display_name() or "") or canonical(name)
+    appid = app.get_id() or ""
+    return owner(appid, app.get_display_name() or "", app.get_commandline()) or canonical(
+        appid.removesuffix(".desktop").rsplit(".", 1)[-1])
 
 
 # The types of files a system runs, installs or follows by what they are, whatever they are called: an added app's art
@@ -165,6 +166,7 @@ class Result:
     desktop: bool = False                           # the user's desktop database was rebuilt, so apps have their types
     desktop_note: str = ""                          # why that database could not be brought up to date, or ''
     entries: object = None                          # catalog.Synced: what the check did to BetterIcon's desktop entries
+    apps: object = None                             # the apps there are after the check, as catalog.discover finds them
     added: list = field(default_factory=list)       # the format labels a check added for newly installed apps
     lost: list = field(default_factory=list)        # labels a check took the icon from: their ArtCraft app no longer
                                                     # opens them by default
@@ -190,6 +192,8 @@ class ProjectIcons:
         self.apps = root / "applications"
         # Where this run set a record aside that could not be read (see _save).
         self.spared = None
+        # What changed answered last, and the files it looked at as they were then.
+        self.looked = None
 
     def targets(self, documents, apps=None, table=None, unlisted=None, lost=None):
         """The MIME types a pack's artwork changes, and the designs it leaves alone.
@@ -343,7 +347,8 @@ class ProjectIcons:
                     continue
                 if not info or info.get_is_hidden():
                     continue
-                app = named_app(info.get_display_name() or "") or canonical(path.stem.rsplit(".", 1)[-1])
+                app = (owner(appid, info.get_display_name() or "", info.get_commandline()) or
+                       canonical(path.stem.rsplit(".", 1)[-1]))
                 if app:
                     found[appid] = (app, [t for t in (info.get_supported_types() or []) if t])
         return found
@@ -520,6 +525,31 @@ class ProjectIcons:
         except NewerRecord:
             return keys
         return sorted({self._label(row) for row in self._parse(current).values()})
+
+    def changed(self):
+        """Whether Restore has anything to put back (restorable). This is asked each time the page is drawn, so it is looked up
+        again only once one of the two files it rests on is another."""
+        def stamp(path):
+            try:
+                info = os.stat(path)
+                return info.st_ino, info.st_size, info.st_mtime_ns
+            except OSError:
+                return None
+        files = stamp(self.record), stamp(self.package)
+        if self.looked is None or self.looked[0] != files:
+            self.looked = files, bool(self.restorable())
+        return self.looked[1]
+
+    def holds(self, ready):
+        """Whether BetterIcon gave the file types of ready (targets) their designs already, and no others one."""
+        try:
+            record = self._load()
+        except NewerRecord:
+            return False
+        types = record.get("types", {})
+        # The name of an icon ends with the checksum of its artwork.
+        return "pending" not in record and types.keys() == ready.keys() and all(self._sources({tail}, [source]) for tail, source in {
+            (types[kind]["icon"][-16:], row["source"]) for kind, row in ready.items()})
 
     def review(self, documents, apps=None, unlisted=None):
         """The designs an apply would change. With no artwork, the designs a restore would put back."""

@@ -40,14 +40,14 @@ try {
     finally { [Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) | Out-Null }
     $original = @{}; foreach ($path in @(Get-ChildItem -LiteralPath $links -File)) { $original[$path.FullName] = (Get-FileHash -LiteralPath $path.FullName).Hash }
     $catalog = Run-Worker 'Catalog'
-    Assert ($catalog.Success -and $catalog.Catalog.Apps.Count -eq 2 -and $catalog.Catalog.Themes.Count -eq 68 -and @($catalog.Catalog.Themes | Where-Object Expanded).Count -eq 13) 'Tray catalog includes installed fixture apps and all current themes, 13 of them expanded'
+    Assert ($catalog.Success -and $catalog.Catalog.Apps.Count -eq 2 -and $catalog.Catalog.Themes.Count -eq 130 -and @($catalog.Catalog.Themes | Where-Object Expanded).Count -eq 13) 'Tray catalog includes installed fixture apps and all current themes, 13 of them expanded'
     Assert (-not (Test-Path -LiteralPath $state)) 'Catalog does not create an icon installation'
     $preview = Run-Worker 'Preview'
     Assert ($preview.Success -and $preview.Plan.Count -eq 2 -and -not (Test-Path -LiteralPath $state)) 'Tray preview is read-only and returns exact shortcut plans'
     $badPlan = @($preview.Plan | Select-Object *)
     $badPlan[0].OriginalHash = '0' * 64
     $stale = Run-Worker 'Apply' $badPlan
-    Assert (-not $stale.Success -and -not (Test-Path -LiteralPath $state)) 'JSON apply rejects a stale preview before creating state'
+    Assert (-not $stale.Success -and $stale.Error -ceq 'Your apps changed while this window was open. No icons changed. Choose Apply icons again.' -and -not (Test-Path -LiteralPath $state)) 'JSON apply rejects a stale preview before creating state, and says what to do'
     $preview = Run-Worker 'Preview'
     $apply = Run-Worker 'Apply' $preview.Plan
     Assert ($apply.Success -and @($apply.Results | Where-Object Status -eq 'Applied').Count -eq 2) 'Tray JSON apply installs the selected theme'
@@ -55,12 +55,16 @@ try {
     Assert ($catalog.Success -and @($catalog.Catalog.Apps | Where-Object { -not $_.RestoreAvailable -or $_.OriginalIconPath -ine (Join-Path $env:WINDIR 'System32\shell32.dll') -or $_.OriginalIconIndex -ne 2 }).Count -eq 0) 'Tray catalog supplies verified original icon resources and individual restore availability'
     $rejected = $false
     try { Restore-BetterIcon -StateDirectory $state -ExpectedStateHash ('0' * 64) -Confirm:$false | Out-Null }
-    catch { $rejected = $_.Exception.Message -eq 'The installation changed after preview. Review the restoration again.' }
+    catch { $rejected = $_.Exception.Message -ceq 'Your apps changed while this window was open. No icons changed.' }
     Assert $rejected 'Restore rechecks the confirmed manifest while holding the state lock'
     $restorePreview = Run-Worker 'RestorePreview'
     Assert ($restorePreview.Success -and $restorePreview.Results.Count -eq 2 -and $restorePreview.StateHash) 'Tray restoration provides a reviewable preview'
     $individualPreview = Run-Worker -Action RestorePreview -Application PhotoCraft
     Assert ($individualPreview.Success -and $individualPreview.Results.Count -eq 1 -and $individualPreview.Results[0].Shortcut -eq (Join-Path $links 'PhotoCraft.lnk')) 'Tray individual preview is restricted to the selected canonical app'
+    # Several apps at once, as when icons beyond ArtCraft are turned off. A list with an unknown app, or with none, is refused as a whole.
+    $severalPreview = Run-Worker -Action RestorePreview -Extra @{ Applications = @('PhotoCraft','SolidCraft') }; $onlySolid = Run-Worker -Action RestorePreview -Extra @{ Applications = @('SolidCraft') }
+    $strange = Run-Worker -Action RestorePreview -Extra @{ Applications = @('PhotoCraft','NotAnApp') }; $noApps = Run-Worker -Action RestorePreview -Extra @{ Applications = @() }
+    Assert ($severalPreview.Success -and $severalPreview.Results.Count -eq 2 -and $onlySolid.Success -and $onlySolid.Results.Count -eq 1 -and $onlySolid.Results[0].Shortcut -eq (Join-Path $links 'SolidCraft CAD.lnk') -and -not $strange.Success -and -not $noApps.Success) 'The tray can ask for several apps at once, and gets those and no others'
     $manifest = Join-Path $state 'manifest.json'
     $manifestBytes = [IO.File]::ReadAllBytes($manifest)
     [IO.File]::AppendAllText($manifest, ' ')
@@ -91,11 +95,12 @@ try {
     $unread = 'Cannot read the backup manifest (manifest.json)*'
     $sharedRow = @($sharedDamaged.Results | Where-Object Scope -eq 'AllUsers'); $ownRow = @($bothDamaged.Results | Where-Object Scope -eq 'CurrentUser')
     Assert ($sharedDamaged.Success -and $sharedDamaged.Results.Count -eq 3 -and @($sharedDamaged.Results | Where-Object { $_.Scope -eq 'CurrentUser' -and $_.Status -eq 'Preview' }).Count -eq 2 -and
-        $sharedRow.Count -eq 1 -and $sharedRow[0].Status -eq 'Unreadable' -and $sharedRow[0].Message -like $unread) 'With Everywhere, shared records that cannot be read leave the own ones to be restored and are named'
+        $sharedRow.Count -eq 1 -and $sharedRow[0].Status -eq 'Unreadable' -and $sharedRow[0].Message -like $unread) 'With both places previewed, shared records that cannot be read leave the own ones to be restored and are named'
     Assert ($bothDamaged.Success -and $bothDamaged.Results.Count -eq 2 -and $ownRow.Count -eq 1 -and $ownRow[0].Status -eq 'Unreadable' -and -not $badDamaged.Success -and
         -not $aloneDamaged.Success -and $aloneDamaged.Error -like $unread -and $planDamaged.Success -and $planDamaged.Plan.Count -eq 2 -and @($planDamaged.Plan | Where-Object { $_.Status -ne 'Unreadable' -or $_.Reason -notlike $unread }).Count -eq 0 -and $stayed) `
         'Records that cannot be read are named before an Apply or a Restore is confirmed, and stay as they are'
-    # With Everywhere, one location or both may have nothing to change or to restore.
+    # With both places previewed, one or both may have nothing to change or to restore. Of an Apply the reply says whether every
+    # app has the pack's icon already, by the records of its own place: the shared ones here name another folder's icons.
     $noLinks = Join-Path $root 'no links'; $null = [IO.Directory]::CreateDirectory($noLinks)
     $sharedCopy = Join-Path $root 'shared copy'; Copy-Item -LiteralPath $state -Destination $sharedCopy -Recurse
     [IO.File]::WriteAllText((Join-Path $sharedCopy 'manifest.json'), [IO.File]::ReadAllText($manifest).Replace('"CurrentUser"', '"AllUsers"'))
@@ -106,10 +111,10 @@ try {
         foreach ($action in 'Preview', 'RestorePreview') {
             $reply = Run-Worker -Action $action -Scope Both -Extra $side
             $rows = @($(if ($action -eq 'Preview') { $reply.Plan } else { $reply.Results }) | Where-Object { $_ } | ForEach-Object { $_.Scope })
-            if ($reply.Success) { "$($rows.Count) $($rows | Select-Object -Unique)".TrimEnd() } else { $reply.Error }
+            if ($reply.Success) { "$($rows.Count) $($rows | Select-Object -Unique)".TrimEnd() + $(if ($action -eq 'Preview' -and $reply.InPlace) { ' in place' }) } else { $reply.Error }
         }
     }) -join ', '
-    Assert ($found -ceq '2 CurrentUser, 2 CurrentUser, 2 AllUsers, 2 AllUsers, 0, 0') "Everywhere previews what there is where a location has nothing to change or to restore ($found)"
+    Assert ($found -ceq '2 CurrentUser in place, 2 CurrentUser, 2 AllUsers, 2 AllUsers, 0, 0') "A preview of both places lists what there is where one has nothing to change or to restore, and says when every app has the pack's icon already ($found)"
     $individualRestore = Run-Worker -Action Restore -Application PhotoCraft -StateHash $individualPreview.StateHash
     $remainingManifest = Get-Content -LiteralPath $manifest -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert ($individualRestore.Success -and $individualRestore.Results.Count -eq 1 -and $individualRestore.Results[0].Status -eq 'Restored' -and $remainingManifest.Entries.Count -eq 1 -and $remainingManifest.Entries[0].Path -eq $solidPath -and (Get-FileHash -LiteralPath $solidPath).Hash -ceq $solidHash) 'Tray restores only selected app and leaves other app managed and unchanged'
@@ -180,6 +185,28 @@ try {
     $noFurther = Run-Worker 'ReapplyPreview' -Extra @{ SkipApps = @('PaperInkCraft') }
     Assert ($furtherApps.Success -and -not $noFurther.Success -and $noFurther.Error -ceq 'Unknown ArtCraft app.' -and
         (Get-FileHash -LiteralPath $photoPath).Hash -ceq $linkHash -and (Get-FileHash -LiteralPath $manifest).Hash -ceq $manifestHash) 'A worker knows the further apps its request names, and no others'
+    # Each request also says what the added apps are: the key of a second one with the same letters, and the programs that tell
+    # the two apart. Without the programs a name's letters decide.
+    $notepads = @{ 'Notepad++' = (Join-Path $root 'apps\Notepad++\notepad++.exe'); 'Notepad' = (Join-Path $root 'apps\Notepad\notepad.exe') }
+    $shell = New-Object -ComObject WScript.Shell
+    try {
+        foreach ($name in $notepads.Keys) {
+            $null = [IO.Directory]::CreateDirectory((Split-Path $notepads[$name])); [IO.File]::Copy((Join-Path $env:WINDIR 'System32\where.exe'), $notepads[$name])
+            $link = $shell.CreateShortcut((Join-Path $links "$name.lnk")); $link.TargetPath = $notepads[$name]; $link.Save(); [Runtime.InteropServices.Marshal]::FinalReleaseComObject($link) | Out-Null
+        }
+    }
+    finally { [Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) | Out-Null }
+    $addedApps = @(@{ Key = 'notepad'; Name = 'Notepad++'; Programs = @(@{ Target = $notepads['Notepad++']; Arguments = '' }) }, @{ Key = 'notepadalso2'; Name = 'Notepad'; Programs = @(@{ Target = $notepads['Notepad']; Arguments = '' }) })
+    $notepadApps = { param($Reply) @($Reply.Catalog.Apps | Where-Object Name -like 'Notepad*' | ForEach-Object { $_.Name + ' ' + $_.Application } | Sort-Object) -join '|' }
+    $two = Run-Worker 'Catalog' -Extra @{ CustomApps = @('Notepad++','Notepad'); AddedApps = $addedApps; ReturnStrays = $true }
+    $one = Run-Worker 'Catalog' -Extra @{ CustomApps = @('Notepad++'); AddedApps = @($addedApps[0]) }
+    $names = Run-Worker 'Catalog' -Extra @{ CustomApps = @('Notepad++') }
+    $kept = Run-Worker 'ReapplyPreview' -Extra @{ CustomApps = @('Notepad++','Notepad'); AddedApps = $addedApps; SkipApps = @('notepadalso2') }
+    $unknown = Run-Worker 'ReapplyPreview' -Extra @{ CustomApps = @('Notepad++'); AddedApps = @($addedApps[0]); SkipApps = @('notepadalso2') }
+    Assert ((& $notepadApps $two) -ceq 'Notepad notepadalso2|Notepad++ notepad' -and (& $notepadApps $one) -ceq 'Notepad++ notepad' -and (& $notepadApps $names) -ceq 'Notepad notepad|Notepad++ notepad' -and
+        $null -ne $two.Strays -and @($two.Strays).Count -eq 0 -and $null -eq $one.Strays -and $kept.Success -and -not $unknown.Success -and $unknown.Error -ceq 'Unknown ArtCraft app.' -and
+        (Get-FileHash -LiteralPath $photoPath).Hash -ceq $linkHash -and (Get-FileHash -LiteralPath $manifest).Hash -ceq $manifestHash) "The bridge tells added apps apart by the programs its request names, and looks for wrongly themed shortcuts only when it is asked ($(& $notepadApps $two); $(& $notepadApps $one); $(& $notepadApps $names))"
+    foreach ($name in $notepads.Keys) { [IO.File]::Delete((Join-Path $links "$name.lnk")) }
     # A shortcut MailCraft's own install adds after the last Apply, while that install runs, as the installer's log records it.
     $mailExe = Join-Path $root 'apps\MailCraft\mailcraft.exe'
     $null = [IO.Directory]::CreateDirectory((Split-Path $mailExe)); [IO.File]::Copy((Join-Path $env:WINDIR 'System32\notepad.exe'), $mailExe)

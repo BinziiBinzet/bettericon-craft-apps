@@ -18,59 +18,317 @@ using Microsoft.Win32;
 
 namespace BetterIcon.Tray
 {
-    public sealed class ShortcutScopeDialog : Form
+    // What the window before an Apply or a Restore says, the status line after it, and the list behind that line's Show.
+    public static class ChangeTexts
     {
-        public string SelectedScope { get; private set; }
-        // own and shared: how many ArtCraft shortcuts BetterIcon lists in the user's own and in the shared Desktop and Start
-        // menu, or -1 where it has no list yet. ArtCraft's installers put theirs in the shared ones, so Everywhere, which
-        // covers both, is the choice Enter takes.
-        public ShortcutScopeDialog(bool restoring, string application, int own = -1, int shared = -1)
+        public const string ApplyTitle = "Apply icons", RestoreTitle = "Restore icons", ApplyFilesTitle = "Apply file icons", RestoreFilesTitle = "Restore file icons";
+        public const string ApplyHeading = "Apply {0}?", RestoreHeading = "Restore the original icons?", RestoreOneHeading = "Restore {0} icon?", RestoreFilesHeading = "Restore the original file icons?";
+        public const string GetOne = "{0} gets its icon. You can put the original one back at any time.", GetMany = "{0} of your apps get its icons. You can put the original ones back at any time.";
+        public const string BackOne = "{0} gets its own icon back.", BackMany = "{0} apps get their own icons back.";
+        // File types are counted here, and only the list names them.
+        public const string OneFile = "1 file type", GetFiles = "{0} file types get its icons. You can put the original ones back at any time.", BackFiles = "{0} file types get their own icons back.";
+        public const string Shared = "Also change the shortcuts all users share", SharedAsks = "Windows asks for permission.", SharedOnly = "Windows asks for permission, because all users share these shortcuts.";
+        // Where Windows gives permission without a question, nothing asks.
+        public const string SharedSilent = "All users share these shortcuts.";
+        public const string SharedTip = "The shortcuts on the Desktop and in the Start menu of everyone who uses this PC.";
+        public const string Show = "Show the {0} apps", ShowSome = "Show the apps", ShowOne = "Show details", ShowTip = "List the apps and what happens to each.", ListName = "The apps, and what happens to each";
+        public const string ShowFiles = "Show the {0} file types", ShowSomeFiles = "Show the file types", ShowFilesTip = "List the file types and what happens to each.", FilesName = "The file types, and what happens to each";
+        public const string Apply = "Apply", ApplyTip = "Change these icons now. BetterIcon keeps the original ones.", Restore = "Restore", RestoreTip = "Put the original icons back now.";
+        public const string Cancel = "Cancel", CancelTip = "Close without changing any icons.", Close = "Close", CloseTip = "Close this list.";
+        // A row of the list before a change, and of the one afterwards, which has only what was left.
+        public const string GetsIcon = "Gets the pack's icon", GetsOwn = "Gets its own icon back", OneStays = "{0}, but 1 shortcut stays", SomeStay = "{0}, but {1} shortcuts stay";
+        public const string Stays = "Stays: {0}", OneLeft = "1 shortcut stays: {0}", SomeLeft = "{1} shortcuts stay: {0}";
+        // Why something stays as it is.
+        public const string NoIcon = "the pack has no icon for it", SeveralIcons = "the pack has several images for it", Outside = "changed outside BetterIcon", Updating = "being updated right now";
+        public const string Unread = "its record can't be read", NotChosen = "all users share it", NoPermission = "Windows got no permission";
+        public const string OriginalLost = "its saved original is missing or damaged", OriginalOther = "its saved original starts another program";
+        public const string OtherApp = "another app opens it", NoApp = "no app opens it", SharesIcon = "it shares its icon with other file types", StrangeIcon = "its icon can't be read", LostImage = "its image in the pack is missing or damaged";
+        // What the tooltip of a file type says besides.
+        public const string AllFiles = "It gets the icon the pack has for all of {0} files.", OpenWithToo = "{0} icon in Open with menus may change too.";
+        public const string OwnShortcuts = "Your own shortcuts", SharedShortcuts = "The shared shortcuts";
+        public const string UnreadOwn = "BetterIcon can't read its record of your own shortcuts (manifest.json), so they stay as they are.";
+        public const string UnreadShared = "BetterIcon can't read its record of the shared shortcuts (manifest.json), so they stay as they are.";
+        public const string UnreadBoth = "BetterIcon can't read its records of your shortcuts (manifest.json), so they stay as they are.";
+        // The status line afterwards.
+        public const string AppliedOne = "{0} has {1} icon.", AppliedMany = "{0} apps have {1} icons.", RestoredOne = "{0} has its own icon back.", RestoredMany = "{0} apps have their own icons back.";
+        public const string AppliedFiles = "{0} file types have {1} icons.", RestoredFiles = "{0} file types have their own icons back.";
+        public const string Originals = "The original icons are in use.", OriginalFiles = "The original file icons are in use.", OwnAlready = "{0} has its own icon already.";
+        public const string Nothing = "No icons changed.", NoShortcuts = "BetterIcon found no shortcuts of your apps.", NoneHere = "This pack has no icon for your apps.";
+        public const string NoFiles = "No file icons changed.", NoneOpens = "Your apps open none of this pack's file types by default.";
+        public const string LeftOne = "1 app was left as it is.", LeftMany = "{0} apps were left as they are.", LeftShortcut = "1 shortcut was left as it is.", LeftShortcuts = "{0} shortcuts were left as they are.";
+        public const string LeftFile = "1 file type was left as it is.", LeftFiles = "{0} file types were left as they are.";
+        public const string Refused = "Without permission, the shared shortcuts stay as they are.", SharedFailed = "The shared shortcuts were not changed: {0}";
+        public const string Left = "Show", LeftTip = "Show lists what was left as it is, and why.", LeftTitle = "Left as they are";
+        // What an Apply or a Restore was to change is no longer as the window showed it. After the sentence that says so comes what to
+        // do. again: the button or the menu item that was chosen.
+        public static Exception Changed(Exception error, string again)
         {
-            Text = restoring ? "Restore icon locations" : "Apply icon locations";
-            Name = "ShortcutScopeDialog"; Font = new Font("Segoe UI", 10F);
-            StartPosition = FormStartPosition.CenterParent; FormBorderStyle = FormBorderStyle.FixedDialog;
-            MinimizeBox = MaximizeBox = false; ShowInTaskbar = false;
-            ClientSize = new Size(620, 340); MinimumSize = new Size(620, 340);
-            AutoSize = true; AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            string app = AppNames.Display(application);
-            string action = restoring ? "restore" : "apply";
-            bool counted = own >= 0 && shared >= 0;
-            TableLayoutPanel layout = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1, RowCount = 5, Padding = new Padding(20) };
-            for (int row = 0; row < 5; row++) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            Label question = new Label { Text = "Where would you like to " + action + (String.IsNullOrEmpty(app) ? " icons?" : " " + app + " icons?"), AutoSize = true, Dock = DockStyle.Top, Margin = new Padding(0, 0, 0, 16) };
-            layout.Controls.Add(question, 0, 0);
-            Button both = Choice("Everywhere", "Your own shortcuts and the shared ones", "Both", counted ? own + shared : -1);
-            both.Dock = DockStyle.Top; both.Margin = new Padding(0, 0, 0, 16); both.Tag = "PrimaryAction";
-            layout.Controls.Add(both, 0, 1);
-            TableLayoutPanel choices = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
-            choices.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50)); choices.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-            Button current = Choice("Current user", "Desktop, Start menu and taskbar pins", "CurrentUser", counted ? own : -1);
-            Button all = Choice("All users", "Shared Desktop and Start menu", "AllUsers", counted ? shared : -1);
-            current.Margin = new Padding(0, 0, 8, 0); all.Margin = new Padding(8, 0, 0, 0);
-            choices.Controls.Add(current, 0, 0); choices.Controls.Add(all, 1, 0); layout.Controls.Add(choices, 0, 2);
-            Label admin = new Label { Name = "AdministratorNotice", Text = "Changing shared shortcuts requires administrator privileges.", AutoSize = true, Dock = DockStyle.Top, Margin = new Padding(0, 14, 0, 16) };
-            layout.Controls.Add(admin, 0, 3);
-            FlowLayoutPanel buttons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, FlowDirection = FlowDirection.RightToLeft, Margin = Padding.Empty };
-            Button cancel = new Button { Text = "Cancel", Name = "CancelScope", DialogResult = DialogResult.Cancel, AutoSize = true, MinimumSize = new Size(100, 34), Margin = Padding.Empty };
-            buttons.Controls.Add(cancel); layout.Controls.Add(buttons, 0, 4); Controls.Add(layout);
-            ToolTip tips = new ToolTip(); Disposed += delegate { tips.Dispose(); };
-            tips.SetToolTip(both, "Your own shortcuts and the ones everyone on this PC shares. Windows asks for administrator access when a shared shortcut changes. You see the list next.");
-            tips.SetToolTip(current, "Only your own shortcuts: your Desktop, Start menu and taskbar pins. You see the list next.");
-            tips.SetToolTip(all, "The shortcuts everyone on this PC shares. Windows asks for administrator access. You see the list next.");
-            tips.SetToolTip(cancel, "Close without changing any icons.");
-            CancelButton = cancel; AcceptButton = both;
+            return error.Message.EndsWith(" changed while this window was open. No icons changed.", StringComparison.Ordinal) ? new IOException(error.Message + " Choose " + again.TrimEnd('.') + " again.", error) : error;
         }
-        // "No shortcuts found", "1 shortcut found" or "14 shortcuts found".
-        public static string Found(int count) { return (count == 0 ? "No shortcuts" : count == 1 ? "1 shortcut" : count + " shortcuts") + " found"; }
-        Button Choice(string title, string detail, string scope, int count)
+        // "PhotoCraft's", and "Squares'".
+        public static string Of(string name) { return name + (name.EndsWith("s", StringComparison.OrdinalIgnoreCase) ? "'" : "'s"); }
+    }
+
+    // One shortcut in an Apply or a Restore, and what becomes of it. Or one file type, which is an app of its own here, with what
+    // the tooltip says of it in the place of a path.
+    public sealed class ShortcutChange
+    {
+        // App tells its app from the others, and Name is what the lists call that app.
+        public string App, Name, Path;
+        // One that everyone on this PC shares.
+        public bool Shared;
+        // Why it stays as it is. Null for one that changes.
+        public string Stays;
+        // The pack has no icon for its app, or no app of BetterIcon's opens the file type: nobody waits for it to change.
+        public bool NoIcon;
+        public bool Left { get { return Stays != null && !NoIcon; } }
+        public static string[] Apps(IEnumerable<ShortcutChange> shortcuts) { return shortcuts.Select(one => one.App).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(); }
+    }
+
+    // An app in a list, and what is said of it.
+    public sealed class AppRow
+    {
+        public string Key, Name, What, Tip;
+        // These shortcuts by their apps: first the apps that change, then those that stay as they are, each part by name. what
+        // is said of those that change, or null for a list of what was left. shared: whether the shortcuts all users share
+        // change too.
+        public static AppRow[] Of(IEnumerable<ShortcutChange> shortcuts, string what, bool shared)
         {
-            Button button = new Button { Text = title + "\r\n" + detail + (count < 0 ? "" : "\r\n" + Found(count)), Name = scope + "Choice", AccessibleName = title,
-                AutoSize = true, Dock = DockStyle.Fill, MinimumSize = new Size(0, count < 0 ? 78 : 98), Padding = new Padding(10), DialogResult = DialogResult.OK };
-            if (scope == "AllUsers") button.AccessibleDescription = "Shared shortcuts for everyone on this computer. Requires administrator privileges.";
-            if (scope == "Both") button.AccessibleDescription = "Your own shortcuts and the shared shortcuts for everyone on this computer. Shared shortcuts require administrator privileges.";
-            button.Click += delegate { SelectedScope = scope; };
-            return button;
+            Func<ShortcutChange, string> reason = one => one.Stays ?? (one.Shared && !shared ? ChangeTexts.NotChosen : null);
+            return shortcuts.GroupBy(one => one.App, StringComparer.OrdinalIgnoreCase).Select(app => {
+                string[] stay = app.OrderBy(one => one.Stays == null).Select(reason).Where(text => text != null).ToArray();
+                bool all = stay.Length == app.Count();
+                return new { All = all, Row = new AppRow { Key = app.Key, Name = app.First().Name,
+                    What = stay.Length == 0 ? what : all ? String.Format(ChangeTexts.Stays, stay[0]) : what == null ? String.Format(stay.Length == 1 ? ChangeTexts.OneLeft : ChangeTexts.SomeLeft, stay[0], stay.Length)
+                        : String.Format(stay.Length == 1 ? ChangeTexts.OneStays : ChangeTexts.SomeStay, what, stay.Length),
+                    Tip = String.Join(Environment.NewLine, app.Select(one => String.Join(" \u00B7 ", new[] { one.Path, reason(one) }.Where(text => !String.IsNullOrEmpty(text))))) } };
+            }).OrderBy(app => app.All).ThenBy(app => app.Row.Name, StringComparer.CurrentCultureIgnoreCase).Select(app => app.Row).ToArray();
         }
+    }
+
+    // Apps, one to a row, each with what is said of it. The tooltip of a row has the paths behind it.
+    public sealed class AppRowList : ListView
+    {
+        readonly ToolTip tips = new ToolTip();
+        // What it holds. Its items can't be asked while Windows makes the list, which changes its size on the way.
+        AppRow[] rows = new AppRow[0];
+        public AppRowList()
+        {
+            View = View.Details; HeaderStyle = ColumnHeaderStyle.None; FullRowSelect = true; MultiSelect = false; HideSelection = false; BorderStyle = BorderStyle.FixedSingle;
+            Columns.Add("App"); Columns.Add("What happens");
+        }
+        public AppRow Chosen { get { return SelectedItems.Count == 0 ? null : (AppRow)SelectedItems[0].Tag; } }
+        public void Fill(IEnumerable<AppRow> wanted)
+        {
+            rows = wanted.ToArray();
+            BeginUpdate();
+            Items.Clear();
+            Items.AddRange(rows.Select(row => new ListViewItem(new[] { row.Name, row.What ?? "" }) { Tag = row, ToolTipText = row.Tip ?? "" }).ToArray());
+            EndUpdate();
+            FitColumns();
+        }
+        // The names take the room they need, up to half of it where something is said of them.
+        void FitColumns()
+        {
+            int room = ClientSize.Width, name = rows.Select(row => TextRenderer.MeasureText(row.Name, Font).Width).DefaultIfEmpty(0).Max() + 16;
+            name = rows.All(row => row.What == null) ? room : Math.Min(name, room / 2);
+            if (Columns[0].Width != name) Columns[0].Width = name;
+            if (Columns[1].Width != room - name) Columns[1].Width = room - name;
+        }
+        // The height for so many of its rows.
+        public int HeightOf(int rows) { return Math.Max(1, rows) * (Items.Count == 0 ? Font.Height + 4 : GetItemRect(0).Height) + Height - ClientSize.Height; }
+        protected override void OnClientSizeChanged(EventArgs e) { base.OnClientSizeChanged(e); FitColumns(); }
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            ListViewItem under = HitTest(e.Location).Item;
+            string tip = under == null ? "" : under.ToolTipText;
+            if (tips.GetToolTip(this) != tip) tips.SetToolTip(this, tip);
+        }
+        protected override void Dispose(bool disposing) { if (disposing) tips.Dispose(); base.Dispose(disposing); }
+    }
+
+    // A link in a dialog. Enter follows it, where it would press the dialog's button.
+    public sealed class DialogLink : LinkLabel { protected override bool IsInputKey(Keys keyData) { return keyData == Keys.Enter || base.IsInputKey(keyData); } }
+
+    // The one window before an Apply or a Restore, of app icons or of file icons: what changes, whether the shortcuts all users
+    // share change too, and the list of the apps or the file types for whoever wants to see it.
+    public sealed class IconChangeDialog : Form
+    {
+        readonly ShortcutChange[] shortcuts;
+        readonly bool restoring, files, both, onlyShared;
+        readonly TableLayoutPanel layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(20) };
+        readonly Label sentence = new Label();
+        readonly CheckBox shared = new CheckBox();
+        readonly LinkLabel show = new DialogLink();
+        readonly AppRowList list = new AppRowList();
+        readonly Button accept = new Button();
+        readonly ToolTip tips = new ToolTip();
+        bool listed;
+        // Whether the shortcuts all users share are to change.
+        public bool WithShared { get { return onlyShared || (both && shared.Checked); } }
+
+        // pack: the name of the pack to apply, or null for a Restore. app: the one app a Restore is for, or null. unread: that
+        // a record can't be read, or null, and why. asks: whether Windows asks before the shared shortcuts change. files: these are
+        // file types.
+        public IconChangeDialog(string pack, string app, ShortcutChange[] shortcuts, string unread, string why, bool asks, Font font, bool files = false)
+        {
+            this.shortcuts = shortcuts; this.files = files; restoring = pack == null;
+            onlyShared = shortcuts.Any(one => one.Stays == null && one.Shared); both = onlyShared && shortcuts.Any(one => one.Stays == null && !one.Shared);
+            onlyShared = onlyShared && !both;
+            Name = "IconChangeDialog"; Text = files ? restoring ? ChangeTexts.RestoreFilesTitle : ChangeTexts.ApplyFilesTitle : restoring ? ChangeTexts.RestoreTitle : ChangeTexts.ApplyTitle; Font = font;
+            StartPosition = FormStartPosition.CenterParent; FormBorderStyle = FormBorderStyle.FixedDialog; MinimizeBox = MaximizeBox = false; ShowInTaskbar = false;
+            // Text grows with the display's scaling, and the window with the text. A label's words begin a little inside it: what
+            // has a border stands flush with them.
+            int width = 28 * font.Height, inside = font.Height / 6;
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            Label heading = new Label { Text = !restoring ? String.Format(ChangeTexts.ApplyHeading, pack) : files ? ChangeTexts.RestoreFilesHeading : app == null ? ChangeTexts.RestoreHeading : String.Format(ChangeTexts.RestoreOneHeading, ChangeTexts.Of(app)),
+                Font = new Font(font.FontFamily, font.Size + 3F, FontStyle.Bold) };
+            Line(heading, "ChangeHeading", width, 8); Line(sentence, "ChangeSentence", width, 14);
+            if (unread != null) {
+                Label trouble = new Label { Text = unread, Tag = "ErrorText" };
+                Line(trouble, "ChangeUnread", width, 14); tips.SetToolTip(trouble, why);
+            }
+            if (both) {
+                shared.Name = "ChangeShared"; shared.Text = ChangeTexts.Shared; shared.Checked = true; shared.AutoSize = true; shared.UseMnemonic = false; shared.Margin = new Padding(inside, 0, 0, asks ? 2 : 14);
+                shared.AccessibleDescription = asks ? ChangeTexts.SharedAsks : ChangeTexts.SharedTip; tips.SetToolTip(shared, ChangeTexts.SharedTip);
+                shared.CheckedChanged += delegate { Describe(); };
+                layout.Controls.Add(shared);
+            }
+            if (onlyShared || (both && asks)) {
+                Label about = new Label { Text = both ? ChangeTexts.SharedAsks : asks ? ChangeTexts.SharedOnly : ChangeTexts.SharedSilent, Tag = "SecondaryText" };
+                Line(about, "ChangeAsks", width, 14);
+                // Under the words of the box, and a click on it is one on the box.
+                if (both) {
+                    using (Graphics screen = Graphics.FromHwnd(IntPtr.Zero)) about.Margin = new Padding(inside + CheckBoxRenderer.GetGlyphSize(screen, System.Windows.Forms.VisualStyles.CheckBoxState.UncheckedNormal).Width + 3, 0, 0, 14);
+                    about.Click += delegate { shared.Checked = !shared.Checked; shared.Focus(); };
+                }
+            }
+            list.Name = "ChangeApps"; list.AccessibleName = files ? ChangeTexts.FilesName : ChangeTexts.ListName; list.Dock = DockStyle.Fill; list.Margin = new Padding(inside, 0, 0, 14); list.Visible = false;
+            layout.Controls.Add(list);
+
+            TableLayoutPanel foot = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3, RowCount = 1, Margin = new Padding(0, 4, 0, 0) };
+            foot.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); foot.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize)); foot.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            show.Name = "ChangeShow"; show.AutoSize = true; show.UseMnemonic = false; show.LinkBehavior = LinkBehavior.AlwaysUnderline; show.Anchor = AnchorStyles.Left; show.Margin = Padding.Empty;
+            show.AccessibleDescription = files ? ChangeTexts.ShowFilesTip : ChangeTexts.ShowTip; tips.SetToolTip(show, show.AccessibleDescription);
+            show.LinkClicked += delegate { ShowApps(); };
+            Choice(accept, "ChangeAccept", restoring ? ChangeTexts.Restore : ChangeTexts.Apply, restoring ? ChangeTexts.RestoreTip : ChangeTexts.ApplyTip, DialogResult.OK, tips); accept.Tag = "PrimaryAction";
+            Button cancel = new Button(); Choice(cancel, "ChangeCancel", ChangeTexts.Cancel, ChangeTexts.CancelTip, DialogResult.Cancel, tips);
+            foot.Controls.Add(show, 0, 0); foot.Controls.Add(accept, 1, 0); foot.Controls.Add(cancel, 2, 0);
+            layout.Controls.Add(foot); Controls.Add(layout);
+            AcceptButton = accept; CancelButton = cancel;
+            ClientSize = new Size(width + layout.Padding.Horizontal, 200);
+            Describe();
+            ActiveControl = accept;
+        }
+        void Line(Label line, string name, int width, int gap)
+        {
+            line.Name = name; line.AutoSize = true; line.UseMnemonic = false; line.MaximumSize = new Size(width, 0); line.Margin = new Padding(0, 0, 0, gap);
+            layout.Controls.Add(line);
+        }
+        internal static void Choice(Button button, string name, string text, string tip, DialogResult result, ToolTip tips)
+        {
+            button.Name = name; button.Text = text; button.UseMnemonic = false; button.AutoSize = true; button.AutoSizeMode = AutoSizeMode.GrowAndShrink; button.DialogResult = result;
+            button.MinimumSize = new Size(100, 34); button.Padding = new Padding(10, 3, 10, 3); button.Margin = new Padding(8, 0, 0, 0); button.Anchor = AnchorStyles.Right;
+            button.AccessibleDescription = tip; tips.SetToolTip(button, tip);
+        }
+        // What changes now, in the sentence, on the link and in the list.
+        void Describe()
+        {
+            ShortcutChange[] going = shortcuts.Where(one => one.Stays == null && (WithShared || !one.Shared)).ToArray();
+            int apps = ShortcutChange.Apps(going).Length;
+            AppRow[] rows = AppRow.Of(shortcuts, restoring ? ChangeTexts.GetsOwn : ChangeTexts.GetsIcon, WithShared);
+            sentence.Text = apps == 1 ? String.Format(restoring ? ChangeTexts.BackOne : ChangeTexts.GetOne, files ? ChangeTexts.OneFile : going[0].Name)
+                : String.Format(files ? restoring ? ChangeTexts.BackFiles : ChangeTexts.GetFiles : restoring ? ChangeTexts.BackMany : ChangeTexts.GetMany, apps);
+            show.Text = rows.Length == 1 ? ChangeTexts.ShowOne : apps == 1 ? files ? ChangeTexts.ShowSomeFiles : ChangeTexts.ShowSome : String.Format(files ? ChangeTexts.ShowFiles : ChangeTexts.Show, apps);
+            // One app that changes altogether is all there is to say. The one file type has its name in the list alone.
+            bool more = files || rows.Length > 1 || going.Length < shortcuts.Length;
+            show.Visible = more && !listed; tips.SetToolTip(sentence, more ? "" : rows[0].Tip);
+            // What is heard as the window opens, where the button has the focus.
+            accept.AccessibleDescription = sentence.Text;
+            list.Fill(rows);
+            Fit();
+        }
+        void ShowApps()
+        {
+            listed = list.Visible = true; show.Visible = false;
+            Fit();
+            list.Focus();
+        }
+        // As high as what it says, and with the list as high as ten of its rows, or as many as the screen has room for.
+        void Fit()
+        {
+            Func<int> needed = () => layout.GetPreferredSize(new Size(ClientSize.Width, 0)).Height;
+            if (!listed) { ClientSize = new Size(ClientSize.Width, needed()); return; }
+            Rectangle room = Screen.FromControl(this).WorkingArea;
+            int frame = Height - ClientSize.Height;
+            list.Height = list.HeightOf(Math.Min(10, list.Items.Count));
+            int over = needed() + frame - room.Height;
+            if (over > 0) list.Height = Math.Max(list.HeightOf(2), list.Height - over);
+            ClientSize = new Size(ClientSize.Width, needed());
+            Top = Math.Max(room.Top, Math.Min(Top, room.Bottom - Height));
+        }
+        protected override void Dispose(bool disposing) { if (disposing) tips.Dispose(); base.Dispose(disposing); }
+    }
+
+    // A list of apps in a window of its own: what a change left as it is, and why. An action is for the row that is chosen.
+    public sealed class AppListDialog : Form
+    {
+        readonly AppRowList list = new AppRowList();
+        readonly Button act;
+        readonly ToolTip tips = new ToolTip();
+        // The app the action was chosen for, and its row. The window can open again without that app, at the same place.
+        public string Chosen { get; private set; }
+        int place;
+        public AppListDialog(string title, string note, string action, string actionTip, Font font)
+        {
+            Name = "AppListDialog"; Text = title; Font = font;
+            StartPosition = FormStartPosition.CenterParent; FormBorderStyle = FormBorderStyle.FixedDialog; MinimizeBox = MaximizeBox = false; ShowInTaskbar = false;
+            int width = 28 * font.Height, inside = font.Height / 6;
+            TableLayoutPanel layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(20) };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            layout.Controls.Add(new Label { Name = "AppListNote", Text = note, AutoSize = true, UseMnemonic = false, MaximumSize = new Size(width, 0), Margin = new Padding(0, 0, 0, 12) });
+            list.Name = "AppListRows"; list.AccessibleName = title; list.Dock = DockStyle.Fill; list.Margin = new Padding(inside, 0, 0, 14); layout.Controls.Add(list);
+            FlowLayoutPanel buttons = new FlowLayoutPanel { AutoSize = true, Anchor = AnchorStyles.Right, WrapContents = false, Margin = Padding.Empty };
+            Button close = new Button();
+            IconChangeDialog.Choice(close, "AppListClose", ChangeTexts.Close, ChangeTexts.CloseTip, DialogResult.Cancel, tips);
+            CancelButton = close;
+            if (action != null) {
+                act = new Button();
+                IconChangeDialog.Choice(act, "AppListAction", action, actionTip, DialogResult.None, tips);
+                act.Click += delegate { Act(); };
+                list.SelectedIndexChanged += delegate { act.Enabled = list.Chosen != null; };
+                list.DoubleClick += delegate { Act(); };
+                buttons.Controls.Add(act);
+            }
+            AcceptButton = act ?? close;
+            buttons.Controls.Add(close); layout.Controls.Add(buttons); Controls.Add(layout);
+            foreach (Control part in layout.Controls) layout.RowStyles.Add(part == list ? new RowStyle(SizeType.Percent, 100) : new RowStyle(SizeType.AutoSize));
+            ClientSize = new Size(width + layout.Padding.Horizontal, 200);
+        }
+        public void Fill(AppRow[] rows) { list.Fill(rows); }
+        void Act()
+        {
+            if (list.Chosen == null) return;
+            Chosen = list.Chosen.Key; place = list.SelectedIndices[0]; DialogResult = DialogResult.OK;
+        }
+        // As high as its rows, up to fourteen of them or as many as the screen has room for.
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            TableLayoutPanel layout = (TableLayoutPanel)Controls[0];
+            Rectangle room = Screen.FromControl(Owner ?? (Control)this).WorkingArea;
+            int around = layout.Padding.Vertical + layout.Controls.Cast<Control>().Sum(part => part.Margin.Vertical + (part == list ? 0 : part.GetPreferredSize(new Size(ClientSize.Width - layout.Padding.Horizontal, 0)).Height));
+            int height = around + list.HeightOf(Math.Max(act == null ? 1 : 4, Math.Min(14, list.Items.Count)));
+            ClientSize = new Size(ClientSize.Width, Math.Min(height, room.Height - (Height - ClientSize.Height)));
+            CenterToParent();
+            ActiveControl = list;
+            // A row can be chosen from now on.
+            if (act == null || list.Items.Count == 0) return;
+            ListViewItem row = list.Items[Math.Min(place, list.Items.Count - 1)];
+            row.Selected = row.Focused = true; row.EnsureVisible();
+        }
+        protected override void Dispose(bool disposing) { if (disposing) tips.Dispose(); base.Dispose(disposing); }
     }
 
     // The C# twin of the module's Get-AppName, for the shortcut names the tray watches. Like it and the shared helper, it
@@ -89,14 +347,15 @@ namespace BetterIcon.Tray
         public static string Match(string name)
         {
             if (String.IsNullOrEmpty(name)) return null;
-            // An app the user added is told by its whole name, whatever words it has.
-            string added = ArtCraftApps.MatchCustom(name);
+            // An app the user added is told by its whole name, whatever words it has. Which of two with the same letters a
+            // shortcut is, only its program says.
+            string added = ArtCraftApps.MatchAdded(name);
             if (added != null) return added;
             string folded = Fold(name);
             if (Excluded.IsMatch(folded)) return null;
             return ArtCraftApps.Match(folded);
         }
-        public static string Display(string application) { return ArtCraftApps.Display(application); }
+        public static string Display(string application) { return ArtCraftApps.Title(application); }
         // "A", "A and B", "A, B and C", or for four or more "A, B and N more".
         public static string Join(IList<string> names)
         {
@@ -286,19 +545,18 @@ namespace BetterIcon.Tray
         public const string NewShortcut = "{0} has a new shortcut. BetterIcon gave it your pack's icon.";
         public const string NewShortcutsOneApp = "{0} has new shortcuts. BetterIcon gave them your pack's icon.";
         public const string NewShortcuts = "{0} have new shortcuts. BetterIcon gave them your pack's icons.";
-        public const string SharedUpdated = "{0} was updated. Its shared shortcut needs administrator access to show your icon again.";
-        public const string SharedUpdatedOneApp = "{0} was updated. Its shared shortcuts need administrator access to show your icon again.";
-        public const string SharedUpdatedMany = "{0} were updated. Their shared shortcuts need administrator access to show your icons again.";
-        public const string SharedNew = "{0} has a new shared shortcut. It needs administrator access to show your icon.";
-        public const string SharedNewOneApp = "{0} has new shared shortcuts. They need administrator access to show your icon.";
-        public const string SharedNewMany = "{0} have new shared shortcuts. They need administrator access to show your icons.";
-        public const string SharedMixedOneApp = "{0}'s shared shortcuts need administrator access to show your icon.";
-        public const string SharedMixed = "Shared shortcuts of {0} need administrator access to show your icons.";
+        public const string SharedUpdated = "{0} was updated. Its shared shortcut needs permission to show your icon again.";
+        public const string SharedUpdatedOneApp = "{0} was updated. Its shared shortcuts need permission to show your icon again.";
+        public const string SharedUpdatedMany = "{0} were updated. Their shared shortcuts need permission to show your icons again.";
+        public const string SharedNew = "{0} has a new shared shortcut. It needs permission to show your icon.";
+        public const string SharedNewOneApp = "{0} has new shared shortcuts. They need permission to show your icon.";
+        public const string SharedNewMany = "{0} have new shared shortcuts. They need permission to show your icons.";
+        public const string SharedMixedOneApp = "{0}'s shared shortcuts need permission to show your icon.";
+        public const string SharedMixed = "Shared shortcuts of {0} need permission to show your icons.";
         public const string SharedDone = "Icon put back on 1 shared shortcut.";
         public const string SharedDoneMany = "Icons put back on {0} shared shortcuts.";
         public const string SharedDoneNew = "Your icon is now on 1 shared shortcut.";
         public const string SharedDoneNewMany = "Your icons are now on {0} shared shortcuts.";
-        public const string SharedCancelled = "Administrator request cancelled. The shared shortcuts keep the apps' own icons for now.";
         // The end of a pass a person started, when it wrote nothing: still being updated, or nothing to do.
         public const string SharedStillUpdating = "The shared shortcuts are still being updated. BetterIcon will offer them again in a minute.";
         public const string SharedNothing = "The shared shortcuts need no change.";
@@ -309,8 +567,8 @@ namespace BetterIcon.Tray
         public const string RateLimited = "{0}'s shortcut keeps changing back. BetterIcon stopped putting its icon back; choose Apply icons to try again.";
         public const string Reverted = "{0}'s shortcut shows its own icon again. BetterIcon now treats it as restored.";
         public const string ChangedOutside = "{0}'s shortcut was changed outside BetterIcon. BetterIcon left it as it is.";
-        public const string MovedShared = "{0}'s shortcut moved to the shared shortcuts after an update. Choose Apply icons, then All users, to theme it.";
-        public const string MovedPersonal = "{0}'s shortcut moved to your own shortcuts after an update. Choose Apply icons, then Current user, to theme it.";
+        public const string MovedShared = "{0}'s shortcut moved to the shared shortcuts after an update. Choose Apply icons to give it your pack's icon.";
+        public const string MovedPersonal = "{0}'s shortcut moved to your own shortcuts after an update. Choose Apply icons to give it your pack's icon.";
         public const string Stale = "{0}'s shortcut points to a program that is not installed now.";
         public const string StalePin = "Your taskbar pin for {0} points to an earlier install. Unpin it and pin {0} again from Start.";
         public const string IconMissing = "BetterIcon's saved icon for {0} is missing. Choose Apply icons to pick it again.";
@@ -327,7 +585,8 @@ namespace BetterIcon.Tray
         // One action for shared shortcuts an update replaced and for new ones, so it no longer says "Re-apply".
         // Three dots, as every other menu item and button of the app writes them.
         public const string SharedAction = "Apply your icons to shared shortcuts...";
-        public const string SharedActionTip = "Windows asks for administrator approval once for all of them.";
+        public const string SharedActionTip = "Windows asks for permission once for all of them.";
+        public const string SharedActionSilentTip = "Changes them at once. On this PC Windows gives permission without asking.";
         public const string NotNow = "Not now";
         public const string NotNowTip = "Hide this until those shortcuts change.";
         public const string Automatic = "Apply icons to shared shortcuts automatically";
@@ -345,9 +604,6 @@ namespace BetterIcon.Tray
     {
         [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetTokenInformation(IntPtr token, int informationClass, out int information, int length, out int returned);
         sealed class Notice { public int Rank; public string Text; public bool TooltipOnly; }
-        // The status line under the buttons when nothing else needs saying. Checks after app updates change
-        // shortcuts without a review, so it speaks only of what the buttons do.
-        const string ReviewedText = "Apply and Restore show each change first.";
         readonly FixtureConfig fixtureSettings;
         readonly string sourceDirectory;
         readonly List<FileSystemWatcher> shortcutWatchers = new List<FileSystemWatcher>();
@@ -378,23 +634,153 @@ namespace BetterIcon.Tray
         FlowLayoutPanel sharedActions;
         static Bitmap shieldImage;
 
-        string ChooseShortcutScope(bool restoring, string application = null)
+        // ---- One window for an Apply and a Restore ---------------------------------------------
+        // The app a shortcut is, as its tile in the Launcher tells it, and what the lists call it. A taskbar pin and a shortcut
+        // that starts the app at sign-in have no tile of their own: they are their app's.
+        KeyValuePair<string, string> AppWith(string shortcut, string application)
         {
-            iconMenu.Close();
-            bool wasEnabled = trayMenu.Enabled; trayMenu.Enabled = false;
-            try {
-                // The shortcuts Manage Icons lists, by where they are. Taskbar pins come on top of the user's own.
-                int own = -1, shared = -1;
-                if (catalog != null && catalog.Apps != null) {
-                    AppEntry[] listed = catalog.Apps.Where(entry => !entry.DeveloperBuild && !String.IsNullOrEmpty(entry.Shortcut) && (application == null || entry.Application == application)).ToArray();
-                    shared = listed.Count(entry => entry.Scope == "AllUsers"); own = listed.Length - shared;
+            string title = Path.GetFileNameWithoutExtension(shortcut);
+            AppEntry entry = catalog == null ? null : catalog.Apps.FirstOrDefault(app => String.Equals(app.Shortcut, shortcut, StringComparison.OrdinalIgnoreCase));
+            string key = entry != null ? entry.Application : application ?? AppNames.Match(title);
+            TileSource[] tiles = appTiles.Where(one => !one.Entry.DeveloperBuild && one.Entry.Application == key).Select(one => one.Source).ToArray();
+            TileSource tile = (entry == null ? null : tiles.FirstOrDefault(one => one.Opens(entry))) ?? tiles.FirstOrDefault(one => one.Names.Contains(title, StringComparer.OrdinalIgnoreCase)) ?? tiles.FirstOrDefault();
+            if (tile == null) return new KeyValuePair<string, string>(key ?? title, key == null ? title : AppNames.Display(key));
+            return new KeyValuePair<string, string>(tile.Key, tile.Shortcuts[0].Name + (tile.Place == null ? "" : " (" + tile.Place + ")"));
+        }
+        ShortcutChange ChangeOf(string shortcut, string application, string scope, string stays)
+        {
+            KeyValuePair<string, string> app = AppWith(shortcut, application);
+            return new ShortcutChange { App = app.Key, Name = app.Value, Path = shortcut, Shared = scope == "AllUsers", Stays = stays };
+        }
+        // The worker's plan for an Apply, in the words of the lists. A shared shortcut in the user's own half is in the other
+        // half as well.
+        ShortcutChange[] ChangesOf(PlanItem[] plan)
+        {
+            return plan.Where(row => row.Status != "Skipped").Select(row => {
+                ShortcutChange one = ChangeOf(row.Shortcut, row.Application, row.Scope, null);
+                one.NoIcon = row.Status == "Missing icon" && (row.Reason ?? "").StartsWith("No SVG, ICO, WebP or PNG found", StringComparison.Ordinal);
+                one.Stays = row.Status == "Ready" ? row.Change == "InFlux" ? ChangeTexts.Updating : ChangedOutside(row.Change) ? ChangeTexts.Outside : null
+                    : one.NoIcon ? ChangeTexts.NoIcon : row.Status == "Ambiguous icon" ? ChangeTexts.SeveralIcons : UnreadRecord(row.Reason) ? ChangeTexts.Unread : String.IsNullOrEmpty(row.Reason) ? row.Status : row.Reason;
+                return one;
+            }).ToArray();
+        }
+        // Whether a shortcut is there and starts a program. One that is left over from an app that is gone is none of the user's apps,
+        // as in the Launcher.
+        bool Stands(string shortcut)
+        {
+            return File.Exists(shortcut) && ((catalog != null && catalog.Apps.Any(app => String.Equals(app.Shortcut, shortcut, StringComparison.OrdinalIgnoreCase))) || ProgramShortcut.Read(shortcut).Works);
+        }
+        // Why a shortcut stays as it is, where the module says it in words of its own. Null for one that changes.
+        static string WhyStays(string message)
+        {
+            message = message ?? "";
+            return message.IndexOf("being updated", StringComparison.OrdinalIgnoreCase) >= 0 ? ChangeTexts.Updating
+                : message.StartsWith("Changed outside", StringComparison.Ordinal) || message.StartsWith("Shortcut changed", StringComparison.Ordinal) ? ChangeTexts.Outside
+                : message.StartsWith("Original backup", StringComparison.Ordinal) ? ChangeTexts.OriginalLost : message.StartsWith("The saved original", StringComparison.Ordinal) ? ChangeTexts.OriginalOther : null;
+        }
+        // The same for a Restore. A place whose record can't be read is one row without a shortcut.
+        ShortcutChange[] ChangesOf(ResultItem[] preview, string application)
+        {
+            return preview.Where(row => row.Status == "Unreadable" || Stands(row.Shortcut)).Select(row => {
+                if (row.Status == "Unreadable") {
+                    string place = row.Scope == "AllUsers" ? ChangeTexts.SharedShortcuts : ChangeTexts.OwnShortcuts;
+                    return new ShortcutChange { App = place, Name = place, Path = "", Shared = row.Scope == "AllUsers", Stays = ChangeTexts.Unread };
                 }
-                using (ShortcutScopeDialog dialog = new ShortcutScopeDialog(restoring, application, own, shared)) {
-                    dialog.Icon = Icon; ApplyDialogAppearance(dialog);
-                    return dialog.ShowDialog(this) == DialogResult.OK ? dialog.SelectedScope : null;
-                }
+                return ChangeOf(row.Shortcut, application, row.Scope, WhyStays(row.Message));
+            }).ToArray();
+        }
+        static bool UnreadRecord(string reason) { return reason != null && reason.StartsWith("Cannot read the backup manifest", StringComparison.Ordinal); }
+        // That a record can't be read, which keeps all the shortcuts of its place from being changed. Null when both can.
+        static string UnreadText(ShortcutChange[] changes)
+        {
+            bool own = changes.Any(one => one.Stays == ChangeTexts.Unread && !one.Shared), shared = changes.Any(one => one.Stays == ChangeTexts.Unread && one.Shared);
+            return own && shared ? ChangeTexts.UnreadBoth : own ? ChangeTexts.UnreadOwn : shared ? ChangeTexts.UnreadShared : null;
+        }
+        // Asks once before an Apply or a Restore. Null: the user would rather not. Otherwise whether the shortcuts all users
+        // share change too. pack: the pack to apply, or null for a Restore. files: these are file types.
+        bool? AskForChange(ThemeEntry pack, string app, ShortcutChange[] changes, IEnumerable<string> reasons, bool files = false)
+        {
+            using (IconChangeDialog dialog = new IconChangeDialog(pack == null ? null : pack.PackTitle, app, changes, files ? null : UnreadText(changes), reasons.FirstOrDefault(UnreadRecord), !WindowsElevatesWithoutAsking(false), Font, files)) {
+                ApplyDialogAppearance(dialog);
+                return dialog.ShowDialog(this) == DialogResult.OK ? dialog.WithShared : (bool?)null;
             }
-            finally { trayMenu.Enabled = wasEnabled; }
+        }
+        // What became of the shortcuts is what the worker answers. One that was to change may have stayed, and one that was to stay
+        // may have changed, as when another program held it only while the window was being prepared.
+        static void NoteResults(IEnumerable<ShortcutChange> changes, ResultItem[] results)
+        {
+            foreach (ResultItem row in results) foreach (ShortcutChange one in changes) {
+                if (!String.Equals(one.Path, row.Shortcut, StringComparison.OrdinalIgnoreCase)) continue;
+                if (row.Status == "Applied" || row.Status == "Unchanged" || row.Status == "Restored") one.Stays = null;
+                else if (row.Status == "Failed" && one.Stays == null) one.Stays = WhyStays(row.Message) ?? row.Message;
+            }
+        }
+        // The shared shortcuts did not change. Returns the sentence that says why: a no to Windows' question is an answer.
+        static string NoteShared(IEnumerable<ShortcutChange> changes, Exception error)
+        {
+            foreach (ShortcutChange one in changes) if (one.Shared && one.Stays == null) one.Stays = Declined(error) ? ChangeTexts.NoPermission : error.Message;
+            return Declined(error) ? ChangeTexts.Refused : String.Format(ChangeTexts.SharedFailed, error.Message);
+        }
+        // What the last change left as it is, and the line that says so. Show, at the end of that line, lists it.
+        AppRow[] leftApps;
+        string leftLine;
+        readonly LinkLabel showLeft = new LinkLabel();
+        // What became of a change to the icons. A result at the Launcher's foot is an earlier one from now on. A window that was left
+        // while the work ran stays open with the line until it was in front once more: nothing else tells.
+        void TellOutcome(string line) { OutcomeFollows(); status.Text = line; }
+        void OutcomeFollows() { ForgetResult(true); dismissTimer.Stop(); }
+        void TellChange(string line, IEnumerable<ShortcutChange> changes)
+        {
+            ShortcutChange[] all = changes.ToArray();
+            string[] left = ShortcutChange.Apps(all.Where(one => one.Left));
+            leftApps = left.Length == 0 ? null : AppRow.Of(all.Where(one => left.Contains(one.App, StringComparer.OrdinalIgnoreCase)), null, true);
+            leftLine = line; TellOutcome(line);
+            FitStatus();
+            // Nothing else tells it, and where the text is large the line can be below what the window shows. How far the page
+            // scrolls is worked out first: the line may just have taken a second row.
+            settingsScroll.PerformLayout(); settingsScroll.ScrollControlIntoView(status);
+        }
+        // The line after an Apply or a Restore: how many apps changed, and how many did not that were to. trouble: what became
+        // of the shared shortcuts, or of a record, where that says it already. none: what it says when no app changed. files: these
+        // are file types.
+        static string ChangeLine(ThemeEntry pack, ShortcutChange[] changes, string trouble, string none = ChangeTexts.Nothing, bool files = false)
+        {
+            ShortcutChange[] done = changes.Where(one => one.Stays == null).ToArray(), left = changes.Where(one => one.Left).ToArray();
+            string[] apps = ShortcutChange.Apps(done), stay = ShortcutChange.Apps(left).Except(apps, StringComparer.OrdinalIgnoreCase).ToArray();
+            string of = pack == null ? null : ChangeTexts.Of(pack.PackTitle), line = apps.Length == 0 ? none
+                : apps.Length == 1 ? String.Format(pack == null ? ChangeTexts.RestoredOne : ChangeTexts.AppliedOne, files ? ChangeTexts.OneFile : done[0].Name, of)
+                : String.Format(files ? pack == null ? ChangeTexts.RestoredFiles : ChangeTexts.AppliedFiles : pack == null ? ChangeTexts.RestoredMany : ChangeTexts.AppliedMany, apps.Length, of);
+            // An app of which only some shortcuts changed is among those that did: then the shortcuts are counted.
+            string rest = trouble ?? (files ? null : UnreadText(changes)) ?? (stay.Length == 1 ? files ? ChangeTexts.LeftFile : ChangeTexts.LeftOne
+                : stay.Length > 1 ? String.Format(files ? ChangeTexts.LeftFiles : ChangeTexts.LeftMany, stay.Length) : LeftShortcuts(left.Length));
+            return rest == null ? line : line + " " + rest;
+        }
+        static string LeftShortcuts(int count) { return count == 0 ? null : count == 1 ? ChangeTexts.LeftShortcut : String.Format(ChangeTexts.LeftShortcuts, count); }
+        // The status line says what the last change left, and has Show after its words.
+        bool ShowsLeft { get { return leftApps != null && status.Text == leftLine; } }
+        void BuildShowLeft()
+        {
+            showLeft.Name = "ShowLeft"; showLeft.Text = ChangeTexts.Left; showLeft.AutoSize = true; showLeft.LinkBehavior = LinkBehavior.AlwaysUnderline; showLeft.Visible = false;
+            showLeft.AccessibleDescription = ChangeTexts.LeftTip; appearanceTips.SetToolTip(showLeft, ChangeTexts.LeftTip);
+            showLeft.LinkClicked += delegate { if (!busy && ShowsLeft) ShowLeft(leftLine, leftApps); };
+            status.Controls.Add(showLeft);
+        }
+        // Right after the words, on the line they end on. Where they fill the status line it stands over their end.
+        void PlaceShowLeft()
+        {
+            showLeft.Visible = ShowsLeft;
+            if (!ShowsLeft || status.Width <= 0) return;
+            List<string> lines = WrappedLines(status.Text, status.Font, status.Width);
+            int line = Math.Min(lines.Count, 2) - 1, at = LineWidth(lines[line], status.Font);
+            if (at + showLeft.Width > status.Width) { at = line == 0 ? 0 : status.Width - showLeft.Width; line = 1; }
+            showLeft.Location = new Point(at, line * status.Font.Height);
+        }
+        void ShowLeft(string line, AppRow[] rows)
+        {
+            using (AppListDialog dialog = new AppListDialog(ChangeTexts.LeftTitle, line, null, null, Font)) {
+                dialog.Fill(rows); ApplyDialogAppearance(dialog);
+                dialog.ShowDialog(this);
+            }
         }
 
         // ---- Open at login -----------------------------------------------------------------
@@ -460,12 +846,12 @@ namespace BetterIcon.Tray
         }
 
         // ---- Checks after app updates --------------------------------------------------------
+        // Before the apps are first read: an added app that moved while BetterIcon was closed is found then, and its shortcuts
+        // are no longer left alone (SettleAddedApps). Fixture suites see no background work unless they ask for it.
+        void OpenReapplyStore() { if (fixtureSettings == null || fixtureSettings.AutomaticReconcile) reapplyStore = new ReapplyStore(Path.Combine(stateDirectory, "reapply-state.json")); }
         void StartUpdateWatch()
         {
-            if (reapplyTimer != null || IsDisposed || Disposing) return;
-            // Fixture suites see no background work unless they ask for it.
-            if (fixtureSettings != null && !fixtureSettings.AutomaticReconcile) return;
-            reapplyStore = new ReapplyStore(Path.Combine(Path.GetDirectoryName(preferencesPath), "reapply-state.json"));
+            if (reapplyTimer != null || reapplyStore == null || IsDisposed || Disposing) return;
             foreach (string root in WatchRoots()) AddWatcher(root);
             trayMenu.Closed += delegate { if (trayMenuStale && !IsDisposed && IsHandleCreated) { trayMenuStale = false; BeginInvoke(new Action(BuildTrayMenu)); } };
             reapplyTimer = new System.Windows.Forms.Timer { Interval = Math.Max(100, (int)BackgroundTime(1).TotalMilliseconds) };
@@ -505,10 +891,13 @@ namespace BetterIcon.Tray
         void OnShortcutRenamed(object sender, RenamedEventArgs e) { if (!ShortcutChanged(e.FullPath)) ShortcutChanged(e.OldFullPath); }
         bool ShortcutChanged(string path)
         {
-            // Only shortcuts named for ArtCraft apps matter. The watcher's "*.lnk" also lets through names such as
-            // "PhotoCraft.lnk~RF1a2b3c.TMP", which Windows makes for a moment while it replaces a file.
-            if (String.IsNullOrEmpty(path) || !String.Equals(Path.GetExtension(path), ".lnk", StringComparison.OrdinalIgnoreCase) ||
-                AppNames.Match(Path.GetFileNameWithoutExtension(path)) == null) return false;
+            // The watcher's "*.lnk" also lets through names such as "PhotoCraft.lnk~RF1a2b3c.TMP", which Windows makes for a moment
+            // while it replaces a file.
+            if (String.IsNullOrEmpty(path) || !String.Equals(Path.GetExtension(path), ".lnk", StringComparison.OrdinalIgnoreCase)) return false;
+            // What a pack says of apps that are not added counts a new shortcut of any name (OtherAppsText).
+            if (shortcutFiles != null && !shortcutFiles.Contains(path, StringComparer.OrdinalIgnoreCase)) shortcutFiles = shortcutFiles.Concat(new[] { path }).ToArray();
+            // For the checks only shortcuts named for ArtCraft apps matter.
+            if (AppNames.Match(Path.GetFileNameWithoutExtension(path)) == null) return false;
             // An app update can land while BetterIcon is busy or checking. It is kept, never dropped, and looked
             // at once BetterIcon is done (FlushShortcutEvents).
             if (busy || reconciling || sharedRunning) { eventPaths.Add(path); return true; }
@@ -619,10 +1008,16 @@ namespace BetterIcon.Tray
             // goes on the status line together, so no notice replaces another.
             var notices = new List<Notice>();
             try {
-                WorkerRequest request = new WorkerRequest { Action = "Reapply", Scope = "CurrentUser", Skip = SkipList(), SkipApps = KeptApps(), ThemeNew = ThemesNewShortcuts() };
+                // An added app that an update moved is known where it is now before its shortcuts are looked at.
+                await SettleAddedApps(true);
+                if (IsDisposed || Disposing) return;
+                AddedApp[] asked = AppsWithStrays();
+                WorkerRequest request = new WorkerRequest { Action = "Reapply", Scope = "CurrentUser", Skip = SkipList(), SkipApps = KeptApps(), ThemeNew = ThemesNewShortcuts(), ReturnStrays = asked.Length > 0 };
                 TraceFixture("Reapply started (skip " + request.Skip.Length + ")");
                 WorkerReply reply = await worker.Run(request, false);
                 if (IsDisposed || Disposing) return;
+                string returned = StraysText(TakeStrays(asked, reply));
+                if (returned != null) notices.Add(Note(0, returned));
                 notices.AddRange(HandleReapplyReply(reply));
                 TraceFixture("Reapply finished");
             }
@@ -636,6 +1031,8 @@ namespace BetterIcon.Tray
             if (IsDisposed || Disposing) return;
             notices.AddRange(await ReconcileFileIcons());
             if (IsDisposed || Disposing) return;
+            // The pass may have changed what there is to put back.
+            UpdatePackButtons();
             ShowNotices(notices);
         }
         // A user operation lets a running check finish instead of failing on the state lock.
@@ -713,7 +1110,8 @@ namespace BetterIcon.Tray
             return AppNames.Display(application ?? "");
         }
         static List<string> AppList(IEnumerable<ResultItem> rows) { return rows.Select(AppOf).Where(name => name.Length > 0).Distinct().ToList(); }
-        static Notice Note(int rank, string text) { return new Notice { Rank = rank, Text = text }; }
+        // The name in the text can end in an s: then only an apostrophe follows.
+        static Notice Note(int rank, string text, bool tooltipOnly = false) { return new Notice { Rank = rank, Text = Regex.Replace(text, "(?<=s)'s(?= )", "'", RegexOptions.IgnoreCase), TooltipOnly = tooltipOnly }; }
         bool IsDefaultShortcut(string shortcut) { return (preferences.DefaultShortcuts ?? new string[0]).Contains(shortcut ?? "", StringComparer.OrdinalIgnoreCase); }
         // Shortcuts that now show the app's own icon count as restored in the Launcher. Only shortcuts it does not
         // know yet are written down, so a shared one that waits for an administrator costs nothing at each check.
@@ -820,12 +1218,14 @@ namespace BetterIcon.Tray
                 List<string> names = AppList(reapplied);
                 notices.Add(Note(4, String.Format(names.Count == 1 ? ReapplyTexts.Updated : ReapplyTexts.UpdatedMany, AppNames.Join(names))));
                 foreach (ResultItem row in reapplied.Where(r => (r.Detail ?? "").StartsWith("Renamed from", StringComparison.Ordinal)))
-                    notices.Add(new Notice { Rank = 50, Text = String.Format(ReapplyTexts.Renamed, AppOf(row)), TooltipOnly = true });
+                    notices.Add(Note(50, String.Format(ReapplyTexts.Renamed, AppOf(row)), true));
             }
             ResultItem[] added = rows.Where(r => r.Status == "Applied" && r.Change == "New" && r.Scope != "AllUsers").ToArray();
             if (added.Length > 0) notices.Add(Note(5, NewShortcutText(added)));
-            // Shared shortcuts wait for an administrator, unless the user chose Not now for them.
-            pendingShared = rows.Where(r => r.Scope == "AllUsers" && (r.Status == "NeedsAdministrator" || r.Status == "Ready")).ToArray();
+            // Shared shortcuts wait for an administrator, unless the user chose Not now for them, or their own icon: the records of
+            // those that were gone when it was chosen still name the pack.
+            pendingShared = preferences.AppliedTheme == ThemeEntry.DefaultThemeId ? new ResultItem[0]
+                : rows.Where(r => r.Scope == "AllUsers" && (r.Status == "NeedsAdministrator" || r.Status == "Ready") && !IsDefaultShortcut(r.Shortcut)).ToArray();
             if (pendingShared.Length > 0 && !AutomaticSharedReapply(false)) notices.Add(Note(1, SharedWaitingText(pendingShared)));
             UpdateSharedActions();
             if (reapplyStore != null) reapplyStore.Save();
@@ -891,7 +1291,7 @@ namespace BetterIcon.Tray
         }
         string AppsSignature(IEnumerable<AppEntry> entries)
         {
-            return String.Join("\n", (entries ?? new AppEntry[0]).Select(a => String.Join("|", a.Shortcut, a.Target, a.IconPath, a.IconIndex, a.AppliedIconPath, a.Change))) +
+            return String.Join("\n", (entries ?? new AppEntry[0]).Select(a => String.Join("|", a.Application, a.Shortcut, a.Target, a.Arguments, a.IconPath, a.IconIndex, a.AppliedIconPath, a.Change))) +
                 "\n" + String.Join("|", preferences.DefaultShortcuts ?? new string[0]);
         }
         void RebuildTrayMenu()
@@ -938,13 +1338,14 @@ namespace BetterIcon.Tray
         }
         // On by default where Windows elevates without asking. Never anywhere else, so the background never prompts.
         bool AutomaticSharedReapply(bool fresh) { return !autoSharedOff && (preferences.AutoReapplyShared ?? true) && WindowsElevatesWithoutAsking(fresh); }
+        string SharedTip { get { return WindowsElevatesWithoutAsking(false) ? ReapplyTexts.SharedActionSilentTip : ReapplyTexts.SharedActionTip; } }
         Control BuildSharedActions()
         {
             sharedActions = new FlowLayoutPanel { Name = "SharedReapplyActions", AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true,
                 Dock = DockStyle.Top, Visible = false, Margin = new Padding(4, 4, 4, 0), Padding = Padding.Empty };
             LinkLabel action = new LinkLabel { Name = "SharedReapplyLink", Text = ReapplyTexts.SharedAction, AutoSize = true, UseMnemonic = false, LinkBehavior = LinkBehavior.HoverUnderline,
-                Margin = new Padding(0, 0, 18, 0), AccessibleName = "Apply your icons to shared shortcuts", AccessibleDescription = ReapplyTexts.SharedActionTip };
-            appearanceTips.SetToolTip(action, ReapplyTexts.SharedActionTip);
+                Margin = new Padding(0, 0, 18, 0), AccessibleName = "Apply your icons to shared shortcuts", AccessibleDescription = SharedTip };
+            appearanceTips.SetToolTip(action, SharedTip);
             action.LinkClicked += async delegate { await ReapplySharedIcons(false); };
             LinkLabel notNow = new LinkLabel { Name = "SharedReapplyNotNow", Text = ReapplyTexts.NotNow, AutoSize = true, UseMnemonic = false, LinkBehavior = LinkBehavior.HoverUnderline,
                 Margin = Padding.Empty, AccessibleName = ReapplyTexts.NotNow, AccessibleDescription = ReapplyTexts.NotNowTip };
@@ -958,7 +1359,7 @@ namespace BetterIcon.Tray
         {
             if (pendingShared.Length == 0 || AutomaticSharedReapply(false)) return false;
             if (shieldImage == null) shieldImage = SystemIcons.Shield.ToBitmap();
-            ToolStripMenuItem item = new ToolStripMenuItem(ReapplyTexts.SharedAction) { Name = "SharedReapplyItem", Enabled = !busy && !sharedRunning, Image = shieldImage, ToolTipText = ReapplyTexts.SharedActionTip };
+            ToolStripMenuItem item = new ToolStripMenuItem(ReapplyTexts.SharedAction) { Name = "SharedReapplyItem", Enabled = !busy && !sharedRunning, Image = shieldImage, ToolTipText = SharedTip };
             item.Click += async delegate { await ReapplySharedIcons(false); };
             trayMenu.Items.Add(item);
             return true;
@@ -1012,8 +1413,8 @@ namespace BetterIcon.Tray
             if (reapplyStore != null) reapplyStore.Save();
             UpdateSharedActions();
         }
-        // Apply icons or Restore app defaults for all users just changed the shared shortcuts: what waits for an
-        // administrator is looked at again, instead of offering a pass that would find nothing to do.
+        // An Apply or a Restore just changed the shared shortcuts: what waits for an administrator is looked at again, instead
+        // of offering a pass that would find nothing to do.
         void SharedScopeChanged()
         {
             pendingShared = new ResultItem[0];
@@ -1037,6 +1438,9 @@ namespace BetterIcon.Tray
                 ResultItem[] rows;
                 if (fixtureSettings != null) rows = FixtureElevation(automatic);
                 else {
+                    // An automatic pass follows a check, which has just done it.
+                    if (!automatic) await SettleAddedApps(true);
+                    if (IsDisposed || Disposing) return notices;
                     WorkerRequest request = new WorkerRequest { Action = "ReapplyShared", Scope = "AllUsers", Skip = SkipList(), SkipApps = KeptApps(), ThemeNew = ThemesNewShortcuts() };
                     WorkerReply reply = await worker.Run(request, !IsAdministrator());
                     if (IsDisposed || Disposing) return notices;
@@ -1047,7 +1451,6 @@ namespace BetterIcon.Tray
             }
             catch (Exception error) {
                 if (IsDisposed || Disposing) return notices;
-                Win32Exception native = error as Win32Exception;
                 if (automatic && LockedOut(error)) {
                     // Not a refusal: the option stays on and the pass comes again with the next check.
                     ScheduleReconcile(TimeSpan.FromSeconds(InFluxRetrySeconds[0]), false);
@@ -1057,13 +1460,13 @@ namespace BetterIcon.Tray
                     autoSharedOff = true;
                     notices.Add(Note(1, anyNew ? ReapplyTexts.AutomaticFailedNew : ReapplyTexts.AutomaticFailed));
                 }
-                else notices.Add(Note(1, native != null && native.NativeErrorCode == 1223 ? ReapplyTexts.SharedCancelled : String.Format(anyNew ? ReapplyTexts.SharedFailedNew : ReapplyTexts.SharedFailed, error.Message)));
+                else notices.Add(Note(1, Declined(error) ? ChangeTexts.Refused : String.Format(anyNew ? ReapplyTexts.SharedFailedNew : ReapplyTexts.SharedFailed, error.Message)));
                 UpdateSharedActions();
             }
             finally {
                 sharedRunning = false; ownWritesUntil = DateTime.UtcNow + BackgroundTime(10);
                 if (!IsDisposed && !Disposing) {
-                    if (!automatic) { ShowNotices(notices); notices = new List<Notice>(); SetBusy(false, null); }
+                    if (!automatic) { OutcomeFollows(); ShowNotices(notices); notices = new List<Notice>(); SetBusy(false, null); }
                     else FlushShortcutEvents();
                 }
             }

@@ -149,8 +149,10 @@ struct PublishedPacks {
         environment["BETTERICON_WEBP_READABLE"] = readsWebP ? "1" : "0"
         // The helper also gives icons to the further apps ArtCraft Launcher's catalog names.
         environment["BETTERICON_APPS"] = Craft.furtherNames.joined(separator: "\n")
-        // And to the apps the user added beyond ArtCraft's, each under the key of its name.
-        environment["BETTERICON_CUSTOM_APPS"] = Craft.custom.map(\.name).joined(separator: "\n")
+        // And to the apps the user added beyond ArtCraft's. They go by their keys, each of which is the key of itself as a name
+        // too: macOS takes the letters of a name apart on the way to another program, an é into an e and its accent, and packs
+        // have them whole.
+        environment["BETTERICON_CUSTOM_APPS"] = Craft.custom.map(\.key).joined(separator: "\n")
         // The update check counts expanded packs only while the lists show them.
         environment["BETTERICON_EXPANDED"] = Craft.beyondOn ? "1" : "0"
         process.environment = environment
@@ -193,6 +195,13 @@ struct PublishedPacks {
             return try Self.packs(from: run(["list"]))
         }
         return packs
+    }
+    /// The list as it is on GitHub now. Where only the pictures of the pack lists could not be looked up, it is new all the same.
+    func refreshed() throws -> [Pack] {
+        do { return try list("refresh") } catch let error as Problem where error.localizedDescription.hasPrefix("Pack list refreshed.") {
+            NSLog("BetterIcon: %@", error.localizedDescription)
+            return try list()
+        }
     }
     /// The packs in the helper's list. The helper names each item's files best first: WebP, PNG, SVG, ICO. An item takes
     /// the first one that can be used, so a damaged or animated WebP gives way to its PNG. An item with no usable file
@@ -237,7 +246,8 @@ struct PublishedPacks {
             }
             pack.beyondIcons = here(item.BeyondIcons)
             pack.beyondFiles = here(item.BeyondFileIcons)
-            pack.beyondApps = Set((item.BeyondIcons ?? [:]).keys).union((item.BeyondFileIcons ?? [:]).keys)
+            pack.beyondIconApps = Set((item.BeyondIcons ?? [:]).keys)
+            pack.beyondFileApps = Set((item.BeyondFileIcons ?? [:]).keys)
             pack.expanded = item.Expanded == true
             return pack
         }
@@ -294,11 +304,13 @@ struct PublishedPacks {
                     if pack.documents.isEmpty && pack.appFiles.isEmpty { throw error }
                 }
             }
-            files = fileTiles(pack).map(\.art)
+            // Art for apps that are not added here shows what a pack with nothing else holds.
+            let tiles = fileTiles(pack).map(\.art)
+            files = !tiles.isEmpty ? tiles : pack.beyondFiles.keys.sorted().compactMap { pack.beyondFiles[$0] }
         } else if pack.hasPreview {
             return try published([])
         } else {
-            let art = !pack.icons.isEmpty ? pack.icons : !pack.documents.isEmpty ? pack.documents : pack.appFiles
+            let art = [pack.icons, pack.beyondIcons, pack.documents, pack.appFiles].first { !$0.isEmpty } ?? [:]
             let keys = art.keys.sorted { ($0 == Pack.lead ? "" : $0) < ($1 == Pack.lead ? "" : $1) }
             files = keys.compactMap { art[$0] }
         }
@@ -346,12 +358,13 @@ struct PublishedPacks {
         return stored
     }
     /// The file type pack's count for Manage Icons when the pack also draws file types outside the list, such as
-    /// "27 file types, plus other PhotoCraft files", or nil when it draws none.
+    /// "27 file types, plus other PhotoCraft files", or when all it has is art for the files of apps that are not added here,
+    /// which Apply file icons offers to add. Nil for any other pack.
     func fileSummary(_ pack: Pack) -> String? {
         let apps = pack.unlisted.keys.map(Craft.displayName).sorted { $0.caseInsensitiveCompare($1) == .orderedAscending }
-        guard !apps.isEmpty else { return nil }
+        let count = fileArt(pack).count, beyond = pack.beyondFileApps.count
+        guard !apps.isEmpty else { return count > 0 || beyond == 0 ? nil : "Files of \(beyond) other \(beyond == 1 ? "app" : "apps")" }
         let others = apps.count > 2 ? "other files of \(apps.count) apps" : "other " + apps.joined(separator: " and ") + " files"
-        let count = fileArt(pack).count
         if count == 0 { return others.prefix(1).uppercased() + others.dropFirst() }
         return "\(count) file \(count == 1 ? "type" : "types"), plus " + others
     }

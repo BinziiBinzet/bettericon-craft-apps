@@ -12,14 +12,14 @@ struct FolderIconResult {
     var changed = 0
     /// Files that already show this artwork.
     var current = 0
-    /// Files with an icon or resource data of their own, which are left alone.
-    var kept = 0
+    /// Files that BetterIcon's icon came off.
     var restored = 0
-    var errors = [String]()
+    /// Files that stay as they are, each with the reason: one with an icon or resource data of its own is left alone.
+    var left = [(name: String, why: Stays)]()
+    /// How many files have the pack's icon.
+    var have: Int { changed + current }
     static func + (a: FolderIconResult, b: FolderIconResult) -> FolderIconResult {
-        FolderIconResult(
-            changed: a.changed + b.changed, current: a.current + b.current, kept: a.kept + b.kept,
-            restored: a.restored + b.restored, errors: a.errors + b.errors)
+        FolderIconResult(changed: a.changed + b.changed, current: a.current + b.current, restored: a.restored + b.restored, left: a.left + b.left)
     }
 }
 
@@ -93,6 +93,12 @@ final class FolderIcons {
         return false
     }
 
+    /// Whether a file carries BetterIcon's mark. One read, of an extended attribute.
+    static func isMarked(_ file: URL) -> Bool { getxattr(file.path, marker, nil, 0, 0, XATTR_NOFOLLOW) >= 0 }
+    /// Whether this is a file, not a folder, that is there without the mark.
+    static func isPlain(_ file: URL) -> Bool {
+        (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true && !isMarked(file)
+    }
     /// Whether a file carries BetterIcon's mark of art for a type outside the list. One read, of an extended attribute.
     func carriesUnlisted(_ file: URL) -> Bool { getxattr(file.path, Self.unlistedMarker, nil, 0, 0, XATTR_NOFOLLOW) >= 0 }
 
@@ -147,42 +153,17 @@ final class FolderIcons {
 
     /// Whether the pack has lost its artwork for this file: `lost` has the file's type, or "*" and the app that opens it by
     /// default, for a file of a type outside the list. Such a file stays as it is until the artwork is back.
-    private func isLost(_ file: URL, _ lost: Set<String>, _ openers: FileOpeners) -> Bool {
+    func isLost(_ file: URL, _ lost: Set<String>, _ openers: FileOpeners) -> Bool {
         guard !lost.isEmpty else { return false }
         if let design = designs["." + file.pathExtension.lowercased()] { return lost.contains(design) }
         guard isUnlistedType(file), let craft = openers.craft(for: file) else { return false }
         return lost.contains(sharedFileArt + craft)
     }
 
-    /// What a pass over a folder would do now, for the confirmation: how many files it gives the pack's icons, those that
-    /// show them already included, and how many lose the icon BetterIcon gave them as files of other types.
-    func preview(
-        _ folder: URL, art: [String: URL], unlisted: [String: URL], lost: Set<String> = [], openers: FileOpeners,
-        skipping: Set<String> = []
-    ) -> (covered: Int, removed: Int) {
-        var covered = 0, removed = 0
-        walk(folder, skipping: skipping, { inScope($0, art: art, unlisted: unlisted) }) { file in
-            if artwork(for: file, in: art) != nil {
-                covered += 1
-                return true
-            }
-            if !unlisted.isEmpty, isUnlistedType(file) {
-                guard self.unlisted(file) else { return true }
-                if let craft = openers.craft(for: file), unlisted[craft] != nil {
-                    covered += 1
-                    return true
-                }
-            }
-            if (try? ownsUnlistedIcon(file)) == true, !isLost(file, lost, openers) { removed += 1 }
-            return true
-        }
-        return (covered, removed)
-    }
-
     /// Files below a folder that carry BetterIcon's marker, whatever their type.
     func marked(in folder: URL) -> [URL] {
         var found = [URL]()
-        walk(folder, { getxattr($0.path, Self.marker, nil, 0, 0, XATTR_NOFOLLOW) >= 0 }) { file in
+        walk(folder, Self.isMarked) { file in
             found.append(file)
             return true
         }
@@ -193,11 +174,12 @@ final class FolderIcons {
     /// the pack's art for the ArtCraft app that opens it by default (`unlisted`, by app), and loses BetterIcon's icon once
     /// its opener gets no art; such removals count as restored. A file whose artwork the pack has lost (`lost`, see
     /// PublishedPacks.lostFileArt) stays as it is. One `openers` serves the whole pass. The folders in
-    /// `skipping` (watched folders inside this one, which keep their own pack) are left out. `gate`, asked before each
-    /// file, lets a pass for a watched folder give way to the user's own Apply or Restore and stop once its job is over.
+    /// `skipping` (watched folders inside this one, which keep their own pack) are left out. With `dry` it only looks, and
+    /// says what it would do. `gate`, asked before each file, lets a pass for a watched folder give way to the user's own
+    /// Apply or Restore and stop once its job is over.
     func apply(
         _ folder: URL, art: [String: URL], unlisted: [String: URL] = [:], lost: Set<String> = [],
-        openers: FileOpeners = FileOpeners(), skipping: Set<String> = [], gate: ((URL) -> Gate)? = nil
+        openers: FileOpeners = FileOpeners(), skipping: Set<String> = [], dry: Bool = false, gate: ((URL) -> Gate)? = nil
     ) -> FolderIconResult {
         var result = FolderIconResult()
         walk(folder, skipping: skipping, { inScope($0, art: art, unlisted: unlisted) }) { file in
@@ -208,14 +190,14 @@ final class FolderIcons {
                 case .go: break
                 }
                 do {
-                    switch try pass(file, art: art, unlisted: unlisted, lost: lost, openers: openers) {
+                    switch try pass(file, art: art, unlisted: unlisted, lost: lost, openers: openers, dry: dry) {
                     case .changed?: result.changed += 1
                     case .current?: result.current += 1
-                    case .kept?: result.kept += 1
+                    case .kept?: result.left.append((file.lastPathComponent, (try? customFlag(file)) == true ? .ownIcon : .otherData))
                     case .removed?: result.restored += 1
                     case nil: break
                     }
-                } catch { result.errors.append(file.lastPathComponent + " — " + error.localizedDescription) }
+                } catch { result.left.append((file.lastPathComponent, .of(error))) }
                 return true
             }
         }
@@ -223,10 +205,10 @@ final class FolderIcons {
     }
 
     /// Take BetterIcon's icons off the files in a folder again. Files it never changed are left alone, and so is an icon
-    /// the user put over the one BetterIcon gave a file of a type outside the list.
-    func restore(_ folder: URL) -> FolderIconResult {
+    /// the user put over the one BetterIcon gave a file of a type outside the list. With `dry` it only looks.
+    func restore(_ folder: URL, dry: Bool = false) -> FolderIconResult {
         var result = FolderIconResult()
-        walk(folder, { getxattr($0.path, Self.marker, nil, 0, 0, XATTR_NOFOLLOW) >= 0 }) { file in
+        walk(folder, Self.isMarked) { file in
             exclusively {
                 do {
                     // The mark of art for other types tells the user's icon from BetterIcon's only on a file of such a type.
@@ -236,20 +218,20 @@ final class FolderIcons {
                         print = try attribute(Self.unlistedMarker, file).map { String(decoding: $0, as: UTF8.self) }
                     }
                     if let print, try hasIcon(file), print != iconPrint(file) {
-                        try forget(file)
-                        result.kept += 1
+                        if !dry { try forget(file) }
+                        result.left.append((file.lastPathComponent, .ownIcon))
                         return true
                     }
-                    try keepingDate(file) {
-                        guard setFinderIcon(nil, file.path) else {
-                            throw Problem("macOS declined to remove the icon.")
+                    if !dry {
+                        try keepingDate(file) {
+                            guard setFinderIcon(nil, file.path) else { throw Self.refused }
+                            try dropEmptyFork(file)
+                            try putAttribute(Self.marker, nil, file)
+                            if carriesUnlisted(file) { try putAttribute(Self.unlistedMarker, nil, file) }
                         }
-                        try dropEmptyFork(file)
-                        try putAttribute(Self.marker, nil, file)
-                        if carriesUnlisted(file) { try putAttribute(Self.unlistedMarker, nil, file) }
                     }
                     result.restored += 1
-                } catch { result.errors.append(file.lastPathComponent + " — " + error.localizedDescription) }
+                } catch { result.left.append((file.lastPathComponent, .of(error))) }
                 return true
             }
         }
@@ -262,36 +244,38 @@ final class FolderIcons {
     /// One file of a pass: Apply, the watcher or the catch-up at start. A listed format takes its design, as always. A
     /// file of another type takes the pack's art for the ArtCraft app that opens it by default. Once that no longer holds
     /// (its opener changed, or the pack has no such art now), BetterIcon takes its icon off again, while it is still
-    /// BetterIcon's. A pack that has only lost the art still has it, so the icon stays. Nil when there is nothing to do.
+    /// BetterIcon's. A pack that has only lost the art still has it, so the icon stays. Nil when there is nothing to do. With
+    /// `dry` this says what would be done, and does nothing.
     func pass(
-        _ file: URL, art: [String: URL], unlisted: [String: URL], lost: Set<String> = [], openers: FileOpeners
+        _ file: URL, art: [String: URL], unlisted: [String: URL], lost: Set<String> = [], openers: FileOpeners, dry: Bool = false
     ) throws -> Outcome? {
-        if let design = artwork(for: file, in: art) { return try stamp(file, with: design) }
+        if let design = artwork(for: file, in: art) { return try stamp(file, with: design, dry: dry) }
         guard !isLost(file, lost, openers) else { return nil }
         // A listed format the pack has no design for, and a file without an extension, never take art for other types:
         // such an icon from BetterIcon, given before a rename or before the type joined the list, comes off.
-        guard isUnlistedType(file) else { return try release(file) ? .removed : nil }
+        guard isUnlistedType(file) else { return try release(file, dry: dry) ? .removed : nil }
         // Without such art the opener does not matter: only an icon BetterIcon set for it may have to go.
-        guard !unlisted.isEmpty else { return try release(file) ? .removed : nil }
+        guard !unlisted.isEmpty else { return try release(file, dry: dry) ? .removed : nil }
         guard self.unlisted(file) else { return nil }
-        if let craft = openers.craft(for: file), let design = unlisted[craft] { return try stampUnlisted(file, with: design) }
-        return try release(file) ? .removed : nil
+        if let craft = openers.craft(for: file), let design = unlisted[craft] { return try stampUnlisted(file, with: design, dry: dry) }
+        return try release(file, dry: dry) ? .removed : nil
     }
 
     /// Give a file of a type outside the list its opener's art. As for a listed format, a file with an icon or resource
     /// data of its own and no marker is left alone. An icon put over BetterIcon's since is the user's: BetterIcon forgets
     /// the file and leaves it alone from then on.
-    func stampUnlisted(_ file: URL, with art: URL) throws -> Outcome {
+    func stampUnlisted(_ file: URL, with art: URL, dry: Bool = false) throws -> Outcome {
         let checksum = try self.checksum(art)
         let mark = try attribute(Self.marker, file).map { String(decoding: $0, as: UTF8.self) }
         let print = try attribute(Self.unlistedMarker, file).map { String(decoding: $0, as: UTF8.self) }
         let iconHere = try hasIcon(file)
         if mark == nil, iconHere { return .kept }
         if mark != nil, let print, iconHere, print != iconPrint(file) {
-            try forget(file)
+            if !dry { try forget(file) }
             return .kept
         }
         if mark == checksum, print != nil, try customFlag(file), hasFork(file) { return .current }
+        if dry { return .changed }
         let image = try self.image(art)
         try keepingDate(file) {
             try setIcon(image, file)
@@ -309,15 +293,15 @@ final class FolderIcons {
     }
 
     /// Take BetterIcon's icon off a file of a type outside the list when it is still the icon BetterIcon set there. An
-    /// icon the user put over it stays, and BetterIcon forgets the file. True when BetterIcon's icon came off.
-    func release(_ file: URL) throws -> Bool {
+    /// icon the user put over it stays, and BetterIcon forgets the file. True when BetterIcon's icon came off, or with `dry`
+    /// would.
+    func release(_ file: URL, dry: Bool = false) throws -> Bool {
         guard carriesUnlisted(file) else { return false }
         let ours = try ownsUnlistedIcon(file)
+        if dry { return ours }
         try keepingDate(file) {
             if ours {
-                guard setFinderIcon(nil, file.path) else {
-                    throw Problem("macOS declined to remove the icon.")
-                }
+                guard setFinderIcon(nil, file.path) else { throw Self.refused }
                 try dropEmptyFork(file)
             }
             try putAttribute(Self.marker, nil, file)
@@ -360,7 +344,7 @@ final class FolderIcons {
     /// Give one file the artwork. A file with its own icon or resource data, and no marker, is left alone. A file BetterIcon
     /// gave art for other types before it was renamed to a listed format loses that mark, so a Restore later reads the
     /// design of its format as BetterIcon's; an icon the user put over that art before the rename stays theirs.
-    func stamp(_ file: URL, with art: URL) throws -> Outcome {
+    func stamp(_ file: URL, with art: URL, dry: Bool = false) throws -> Outcome {
         let checksum = try self.checksum(art)
         let mark = try attribute(Self.marker, file).map { String(decoding: $0, as: UTF8.self) }
         let hasIcon = try customFlag(file)
@@ -368,13 +352,14 @@ final class FolderIcons {
         if mark == nil, hasIcon || hasFork { return .kept }
         let stale = carriesUnlisted(file)
         if mark == checksum, hasIcon, hasFork {
-            if stale { try keepingDate(file) { try putAttribute(Self.unlistedMarker, nil, file) } }
+            if stale, !dry { try keepingDate(file) { try putAttribute(Self.unlistedMarker, nil, file) } }
             return .current
         }
         if stale, hasIcon || hasFork, try !ownsUnlistedIcon(file) {
-            try forget(file)
+            if !dry { try forget(file) }
             return .kept
         }
+        if dry { return .changed }
         let image = try self.image(art)
         try keepingDate(file) {
             try setIcon(image, file)
@@ -392,9 +377,11 @@ final class FolderIcons {
             if let fork = try? attribute(resourceFork, file), iconOnlyResourceFork(fork), iconFamily(inFork: fork) == nil {
                 try? putAttribute(resourceFork, nil, file)
             }
-            throw Problem("macOS declined the icon change. Check that the file can be changed.")
+            throw Self.refused
         }
     }
+    /// What macOS says no to a file for is most often that it is locked, or that this account may not change it.
+    private static let refused = Problem("macOS didn’t allow it.")
 
     /// Changing an icon is not an edit of the document. Its modification date stays as it was.
     private func keepingDate(_ file: URL, _ change: () throws -> Void) throws {

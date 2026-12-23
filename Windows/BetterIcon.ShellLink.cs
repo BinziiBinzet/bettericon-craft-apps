@@ -7,6 +7,7 @@ using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using System.Text;
+using System.Text.RegularExpressions;
 using Microsoft.Win32.SafeHandles;
 
 namespace BetterIcon.Windows
@@ -226,6 +227,60 @@ namespace BetterIcon.Windows
             // SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSH. Never kill Explorer.
             SHChangeNotify(0x2000, 0x2005, path, IntPtr.Zero);
         }
+    }
+
+    // Which program a shortcut starts, as text to compare: the program's file, however the shortcut spells it. The options a
+    // shortcut passes on don't count, since one that starts an app at sign-in often has some of its own. They do where they
+    // say what runs: with a host such as Python, and with a browser's web apps. The tray and the module both ask, to tell
+    // apart apps whose names have the same letters. Taskbar pins keep their own rule, by the exact arguments.
+    public static class ProgramIdentity
+    {
+        // Programs that run what their options name.
+        static readonly HashSet<string> Hosts = new HashSet<string>(new[] { "explorer", "cmd", "powershell", "pwsh", "wscript", "cscript", "mshta", "rundll32", "conhost", "wt", "msiexec",
+            "python", "pythonw", "py", "pyw", "java", "javaw", "node", "dotnet", "update", "chrome_proxy", "msedge_proxy", "mmc", "control" }, StringComparer.OrdinalIgnoreCase);
+        // Brave writes where its shortcut is into the shortcut.
+        static readonly Regex Source = new Regex(@"(^|\s)--source-shortcut-location=\S+", RegexOptions.CultureInvariant);
+        // Discord and others start through an updater beside them, or name themselves as it does.
+        static readonly Regex Started = new Regex(@"(?:^|\s)--processStart(?:AndWait)?[\s=]+(?:""([^""\\/]+\.exe)""|([^""\s\\/]+\.exe))", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+        static readonly Regex WebApp = new Regex(@"(^|\s)--app(-id)?=", RegexOptions.CultureInvariant);
+
+        public static bool IsHost(string program) { return Hosts.Contains(Path.GetFileNameWithoutExtension((program ?? "").Trim('"'))); }
+        // The options that change how the program starts.
+        public static string Options(string arguments) { return Source.Replace(arguments ?? "", "").Trim(); }
+        // The program file as the shortcut spells it. A Windows Installer link has the state of its component in front.
+        public static string Target(LinkInfo link)
+        {
+            string target = link.LaunchTarget ?? "";
+            return !String.IsNullOrEmpty(link.InstallerIdentity) && target.StartsWith("3:", StringComparison.Ordinal) ? target.Substring(2) : target;
+        }
+        public static string Of(LinkInfo link) { return Of(Target(link), link.Arguments); }
+        // Null for what is no path of a file.
+        public static string Of(string target, string arguments)
+        {
+            string full;
+            try
+            {
+                full = Environment.ExpandEnvironmentVariables((target ?? "").Trim().Trim('"'));
+                if (!Path.IsPathRooted(full)) return null;
+                full = Path.GetFullPath(full);
+            }
+            catch (ArgumentException) { return null; }
+            catch (NotSupportedException) { return null; }
+            catch (PathTooLongException) { return null; }
+            string options = Options(arguments), named = Named(full, options);
+            if (named != null) return named.ToUpperInvariant() + "\0";
+            return full.ToUpperInvariant() + "\0" + (IsHost(full) || WebApp.IsMatch(options) ? options : "");
+        }
+        // The program that the options of an updater name, or its own that say the same. Null where they name none.
+        public static string Named(string file, string options)
+        {
+            Match started = Started.Match(options);
+            if (!started.Success) return null;
+            string named = started.Groups[1].Success ? started.Groups[1].Value : started.Groups[2].Value, name = Path.GetFileName(file);
+            return name.Equals("Update.exe", StringComparison.OrdinalIgnoreCase) || name.Equals(named, StringComparison.OrdinalIgnoreCase) ? Path.Combine(Path.GetDirectoryName(file) ?? "", named) : null;
+        }
+        // The program's file, in capitals.
+        public static string FileOf(string identity) { return identity.Substring(0, identity.IndexOf('\0')); }
     }
 
     // Whether Windows can draw the image file of an icon pack in full, as far as its first and last bytes tell without

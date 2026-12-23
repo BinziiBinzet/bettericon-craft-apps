@@ -306,7 +306,7 @@ function Assert-Installed([string]$TestVersion) {
     $catalog = Get-Content -LiteralPath $response -Raw | ConvertFrom-Json
     Assert-Check ($catalog.Success -and $catalog.Catalog.Version -eq $version -and @($catalog.Catalog.Apps).Count -eq 1 -and $catalog.Catalog.Apps[0].Shortcut -eq (Join-Path $links 'PhotoCraft.lnk')) 'Installed bridge discovers only the disposable application shortcut'
     $icons = @($catalog.Catalog.Themes | ForEach-Object { $_.Icons })
-    Assert-Check ($icons.Count -eq 0 -and @($catalog.Catalog.Themes | Where-Object NeedsDownload).Count -eq 68 -and @($catalog.Catalog.Themes | Where-Object { $_.Expanded -and @($_.BeyondIcons.PSObject.Properties).Count -eq 90 }).Count -eq 13 -and -not (Test-Path -LiteralPath (Join-Path $state 'downloads')) -and
+    Assert-Check ($icons.Count -eq 0 -and @($catalog.Catalog.Themes | Where-Object NeedsDownload).Count -eq 130 -and @($catalog.Catalog.Themes | Where-Object { $_.Expanded -and @($_.BeyondIcons.PSObject.Properties).Count -eq 90 }).Count -eq 13 -and -not (Test-Path -LiteralPath (Join-Path $state 'downloads')) -and
         @(Get-ChildItem -LiteralPath $versionRoot -Directory | Where-Object Name -match '^(Craft|Expanded)-Icons-').Count -eq 0) 'The installed catalog lists all packs, 13 of them expanded, carries none of their artwork and fetches nothing'
 }
 function Start-InstalledLink([string]$TestVersion) {
@@ -516,7 +516,7 @@ try {
         $size = if ($Bytes -lt 1MB) { [string][Math]::Max(1, [Math]::Floor(($Bytes + 512) / 1024)) + ' KB' } else { ($Bytes / 1048576.0).ToString('0.0', [Globalization.CultureInfo]::InvariantCulture) + ' MB' }
         $Label + ' (' + $Count + $(if ($Count -eq 1) { ' pack, ' } else { ' packs, ' }) + $size + ')'
     }
-    Assert-Check ((Test-SetupLog 'downloads-windows-decodes' ('Optional downloads: choice shown: ' + (& $choiceText 'All app icon packs' $offers.AppCount $offers.AppBytes))) -and
+    Assert-Check ((Test-SetupLog 'downloads-windows-decodes' ('Optional downloads: choice shown: ' + (& $choiceText 'Standard app icon packs' $offers.AppCount $offers.AppBytes))) -and
         (Test-SetupLog 'downloads-windows-decodes' ('Optional downloads: choice shown: ' + (& $choiceText 'All file type icon packs' $offers.FileCount $offers.FileBytes)))) 'Setup''s page shows each pack choice as BetterIcon words it, with its count and size'
     Assert-Check ((Invoke-WebPProbe $firstVersion @{ BETTERICON_WEBP_DECODER = 'libwebp' }) -eq 1) 'The bundled tray program reports through its exit code that WebP support is needed when the seam hides Windows'' decoder'
     $pinLines = [IO.File]::ReadAllLines((Join-Path $payload 'Windows\LibWebP.ini'))

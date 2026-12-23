@@ -163,7 +163,8 @@ func init() {
 }
 
 // customApps are the apps the user added beyond ArtCraft's, each by its key with the name it was added under. The host
-// names them in BETTERICON_CUSTOM_APPS, one name per line, while its setting for icons beyond ArtCraft is on.
+// names them in BETTERICON_CUSTOM_APPS, one name per line, while its setting for icons beyond ArtCraft is on. The Mac gives
+// their keys: a key is the key of itself as a name too, and macOS changes no letter of it on the way.
 var customApps = map[string]string{}
 var customNames string
 var customKeyForm = regexp.MustCompile("^[a-z][a-z0-9]{0,39}$")
@@ -174,8 +175,9 @@ var beyondFiles = regexp.MustCompile("(?i)^(.+)[ _.-]files$")
 
 // customKey is the key of an app beyond ArtCraft's, by its name: the name's ASCII letters and digits in lower case, with
 // "app" in front of a digit, since a key starts with a letter (7-Zip is app7zip). Lower case, so that Blender and a
-// pack's blender.png name one app. "" for a name that can be no app's: an empty one, one longer than 64 UTF-16 units,
-// with a space at either end or a control character, or whose letters and digits are no key (none, or more than 40).
+// pack's blender.png name one app. A name without any goes by its other characters (codeKey). "" for a name that can be
+// no app's: an empty one, one longer than 64 UTF-16 units, with a space at either end or a control character, or with
+// more than 40 letters and digits, or none and no other character past ASCII either.
 // Windows has the same rule (ArtCraftApps.CustomKey, Get-CustomApplicationKey).
 func customKey(name string) string {
 	if name == "" || len(utf16.Encode([]rune(name))) > 64 || strings.TrimSpace(name) != name {
@@ -193,7 +195,9 @@ func customKey(name string) string {
 		}
 	}
 	text := key.String()
-	if text != "" && text[0] >= '0' && text[0] <= '9' {
+	if text == "" {
+		text = codeKey(name)
+	} else if text[0] >= '0' && text[0] <= '9' {
 		text = "app" + text
 	}
 	if !customKeyForm.MatchString(text) {
@@ -201,6 +205,25 @@ func customKey(name string) string {
 	}
 	return text
 }
+
+// codeKey spells a name without ASCII letters and digits by its other characters: u and four hex digits for each of its
+// first eight UTF-16 units past ASCII, in lower case. A name of U+5FAE and U+4FE1 is u5faeu4fe1. The hosts compose a name
+// first (NFC). Go's library can't, so a name is read as its file has it. A dotted capital I becomes the two characters
+// Unicode's own lower case gives it.
+func codeKey(name string) string {
+	var key strings.Builder
+	count := 0
+	for _, unit := range utf16.Encode([]rune(strings.ToLower(strings.ReplaceAll(name, "\u0130", "i\u0307")))) {
+		if unit >= 0x80 && count < 8 {
+			fmt.Fprintf(&key, "u%04x", unit)
+			count++
+		}
+	}
+	return key.String()
+}
+
+// codeFile matches the file of an app that is named by codeKey: the folder, the key, and the ending with or without "-files".
+var codeFile = regexp.MustCompile("^(.*/)((?:u[0-9a-f]{4}){1,8})((?:-files)?[.][a-z]+)$")
 
 // artcraftKey reports whether a key, in lower case, is that of one of ArtCraft's apps.
 func artcraftKey(key string) bool {
@@ -285,6 +308,17 @@ func craftName(stem string) string {
 	}
 	return best
 }
+
+// filesName is the key of the ArtCraft app whose art for all of its files a FileTypes stem names, such as
+// PhotoCraft-files, or "".
+func filesName(stem string) string {
+	for _, app := range apps {
+		if app.files.MatchString(stem) {
+			return app.Key
+		}
+	}
+	return ""
+}
 func (l *library) identify(source string) (pack, asset, bool) {
 	parts := strings.Split(source, "/")
 	if len(parts) < 2 || len(parts) > 4 {
@@ -316,7 +350,8 @@ func (l *library) identify(source string) (pack, asset, bool) {
 	appFiles := false
 	// A pack's Beyond folder holds its art for apps beyond ArtCraft's, each image named for its app: Beyond/Blender.png.
 	// The key is that of the app's name whether or not the user has added the app, so what a published path is never
-	// changes with the apps that are added. The pack's own folder is for ArtCraft's apps alone.
+	// changes with the apps that are added. The pack's own folder is for ArtCraft's apps alone. An image named for one of
+	// them in the Beyond folder is used for nothing (list), but the catalog stays readable when ArtCraft adds an app.
 	beyond := parts[len(parts)-2] == "Beyond"
 	if beyond {
 		depth--
@@ -330,19 +365,22 @@ func (l *library) identify(source string) (pack, asset, bool) {
 				break
 			}
 		}
-		// In FileTypes, an extension names one format. Any other name that starts with an
-		// app, such as PhotoCraft-PSD, is that app's icon for every file type it opens.
+		// In FileTypes, an extension names one format. Art for all of an app's files has the app's whole name, then
+		// "files", as in PhotoCraft-files.png and Blender-files.png. What stands before "files" says whose it is, so
+		// "PhotoCraft with Roodini-files" is not PhotoCraft's.
 		if key == "" {
-			key = craftName(stem)
 			appFiles = true
-		}
-		// Art for all the files of an app beyond ArtCraft's, under the app's name and "files": FileTypes/Blender-files.png.
-		if key == "" {
 			if named := beyondFiles.FindStringSubmatch(stem); named != nil {
-				if k := customKey(named[1]); k != "" && !artcraftKey(k) {
+				key = filesName(stem)
+				if k := customKey(named[1]); key == "" && k != "" && !artcraftKey(k) {
 					key, beyond = k, true
 				}
 			}
+		}
+		// Any other name that starts with an ArtCraft app, such as PhotoCraft-PSD, is that app's icon for every listed
+		// file type it opens.
+		if key == "" {
+			key = craftName(stem)
 		}
 	} else {
 		key = craftName(stem)
@@ -417,6 +455,14 @@ func (l *library) readSnapshot(b []byte) (snapshot, error) {
 			return s, errors.New("Invalid catalog checksums")
 		}
 		p, a, ok := l.identify(fields[2])
+		// Windows writes the list that comes with the app. It composes a name before it spells it by its characters, and it
+		// knows fewer capital letters. Its key counts then: one such name must not cost the whole list.
+		if a.Beyond && a.File != fields[1] {
+			listed, own := codeFile.FindStringSubmatch(fields[1]), codeFile.FindStringSubmatch(a.File)
+			if listed != nil && own != nil && listed[1] == own[1] && listed[3] == own[3] {
+				a.File, a.Key = fields[1], listed[2]
+			}
+		}
 		k := strings.ToLower(fields[1])
 		if !ok || a.File != fields[1] || seen[k] {
 			return s, fmt.Errorf("Invalid or duplicate artwork: %s", fields[1])
@@ -743,14 +789,21 @@ func (l *library) list() []view {
 		v.PreviousIDs = l.previousIDs(id)
 		_, v.HasPreview = l.previews[id]
 		_, v.HasFilePreview = l.previews[id+fileSet]
-		// A pack is listed for apps when it draws app icons and for files when it draws file artwork.
+		// A pack is listed for apps when it has app icons and for files when it has file artwork, whether or not the user
+		// has added the apps they are for.
 		documents := strings.HasPrefix(id, documentPacks)
 		for _, a := range p.Assets {
+			// For an ArtCraft app the Beyond folder is no place.
+			if a.Beyond && artcraftKey(a.Key) {
+				continue
+			}
+			if a.Document || documents {
+				v.CanFiles = true
+			} else {
+				v.CanApps = true
+			}
 			// Art for an app the user has not added draws nothing yet: the pack only names the app.
 			if !a.added() {
-				if artcraftKey(a.Key) {
-					continue
-				}
 				if v.BeyondIcons == nil {
 					v.BeyondIcons, v.BeyondFileIcons = map[string]string{}, map[string]string{}
 				}
@@ -759,12 +812,6 @@ func (l *library) list() []view {
 				} else {
 					v.BeyondIcons[a.Key] = ""
 				}
-				continue
-			}
-			if a.Document || documents {
-				v.CanFiles = true
-			} else {
-				v.CanApps = true
 			}
 		}
 		local := l.localArtwork(p, v.PreviousIDs, saved)

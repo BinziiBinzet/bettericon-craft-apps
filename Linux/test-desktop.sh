@@ -51,7 +51,8 @@ fi
 cat > "$fixture/wm.xml" <<'XML'
 <openbox_config xmlns="http://openbox.org/3.4/rc"><focus><focusNew>yes</focusNew></focus></openbox_config>
 XML
-openbox --config-file "$fixture/wm.xml" > "$fixture/wm.log" 2>&1 &
+# Without its themes, which lie beside it where it was only unpacked, openbox ends at once.
+XDG_DATA_DIRS="$(dirname "$(dirname "$(command -v openbox)")")/share:$XDG_DATA_DIRS" openbox --config-file "$fixture/wm.xml" > "$fixture/wm.log" 2>&1 &
 wm=$!
 trayer --edge top --align right --widthtype request --height 26 > "$fixture/panel.log" 2>&1 &
 panel=$!
@@ -61,7 +62,8 @@ trap 'kill "$panel" "$wm" 2>/dev/null || true' EXIT
 first_marker=no
 if [[ -e "$XDG_DATA_HOME/bettericon-desktop/upgraded" ]]; then first_marker=yes; fi
 desktop-file-validate "$XDG_DATA_HOME/applications/com.omegadarling.BetterIcon.desktop"
-desktop-file-validate "$XDG_CONFIG_HOME/autostart/com.omegadarling.BetterIcon.desktop"
+autostart="$XDG_CONFIG_HOME/autostart/com.omegadarling.BetterIcon.desktop"
+desktop-file-validate "$autostart"
 bin="$HOME/.local/bin/bettericon"
 root="$XDG_DATA_HOME/bettericon-desktop"
 [[ "$("$bin" --version)" == "$(cat "$(dirname "$0")/desktop/VERSION")" ]]
@@ -112,6 +114,9 @@ wait "$pid"
 echo 'PASS the Exit BetterIcon tray option closes the installed application'
 mkdir -p "$root/versions/0.0.0-earlier/Packs"
 touch "$root/versions/0.0.0-earlier/Packs/artwork.png"
+# Opening at login is turned off in the desktop's own settings, in the entry of an earlier version.
+turned_off=$'Hidden=true\nX-GNOME-Autostart-enabled=false'
+{ sed 's/ --tray/ --earlier/' "$root/login.desktop"; echo "$turned_off"; } > "$autostart"
 "$package/install.sh" --no-start
 [[ ! -e "$root/versions/0.0.0-earlier" && "$(find "$root/versions" -mindepth 1 -maxdepth 1 | wc -l)" == 1 && -d "$(readlink -f "$root/current")/desktop" ]]
 echo 'PASS installing removes the folders of earlier versions and keeps the current one'
@@ -133,6 +138,9 @@ verdict() {
         [[ "${BETTERICON_TEST_PROBE:-}" == 1 ]] || exit 1
     fi
 }
+[[ "$(cat "$autostart")" == "$(cat "$root/login.desktop")"$'\n'"$turned_off" ]] && good=0 || good=1
+verdict $good "an update keeps opening at login turned off, in an entry with the new version's command" "$(cat "$autostart")"
+rm "$autostart"
 newest=$(readlink -f "$root/current")
 stand_in="$root/versions/0.0.0-stand-in"
 mkdir -p "$stand_in/desktop" "$fixture/elsewhere/desktop"
@@ -198,6 +206,8 @@ install_beside "$bin" --tray
 wait "$writer"
 [[ $code == 0 && $alive == no && $now == "$newest" && $(cat "$fixture/waited") == yes ]] && good=0 || good=1
 verdict $good "the installer ends no BetterIcon that is writing icons: it waits until that is done" "$outcome, still there as the writing ended: $(cat "$fixture/waited")"
+[[ ! -e $autostart ]] && good=0 || good=1
+verdict $good "an update doesn't bring back an entry for opening at login that was deleted" "$(ls -l "$autostart" 2>&1)"
 ln -sfn "$newest" "$root/current"
 install_beside "$root/venv/bin/python" "$fixture/elsewhere/desktop/bettericon.py"
 [[ $code == 1 && $alive == yes && $said == *"End process $other and try again."* ]] && good=0 || good=1
@@ -221,8 +231,15 @@ if [[ $GSETTINGS_BACKEND == keyfile ]]; then
 else
     echo "GNOME's shortcut settings are not on this computer, so taking the shortcut back is not checked."
 fi
-[[ ! -e "$bin" && ! -e "$root" && ! -e "$XDG_CONFIG_HOME/autostart/com.omegadarling.BetterIcon.desktop" ]]
+[[ ! -e "$bin" && ! -e "$root" && ! -e "$autostart" ]]
 [[ -f "$XDG_CONFIG_HOME/bettericon/preferences.json" && -d "$XDG_DATA_HOME/bettericon/personal" ]]
 echo 'PASS installed application quits, reinstalls and uninstalls while preserving preferences and personal artwork'
 grep -q 'App icons left applied keep the pack.s icons but no longer follow app updates' <<< "$uninstalled"
 echo 'PASS the uninstall message says that app icons left applied no longer follow app updates'
+mkdir "$root"
+touch "$root/installed-by-bettericon"
+"$package/install.sh" --no-start
+[[ ! -e "$root/upgraded" ]] && cmp -s "$autostart" "$root/login.desktop" && good=0 || good=1
+verdict $good "after an installation that stopped before there was a version to run, the next one is a first installation: BetterIcon opens at login" \
+    "$(ls "$root" "$(dirname "$autostart")" 2>&1)"
+"$package/uninstall.sh" > /dev/null

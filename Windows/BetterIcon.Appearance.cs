@@ -23,6 +23,13 @@ namespace BetterIcon.Tray
             if (DrawMode != DrawMode.Normal) size.Height = Math.Max(size.Height, Math.Max(Height, ItemHeight + 8));
             return size;
         }
+        // The name of an item, and what a list says of it beside its name, in the open list and in the closed one.
+        internal virtual string ItemName(object item) { return item.ToString(); }
+        internal virtual string ItemState(object item, bool open) { return ""; }
+        // Between the two where they stand in one line.
+        internal const string StateGap = "  \u00B7  ";
+        // Whether the closed list has a dot at its corner.
+        internal virtual bool Marked { get { return false; } }
         [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left, Top, Right, Bottom; }
         [StructLayout(LayoutKind.Sequential)] struct PaintInfo
         {
@@ -736,6 +743,8 @@ namespace BetterIcon.Tray
                     box.MouseDown += delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left) { state.Pressed = true; box.Invalidate(); } };
                     box.MouseUp += delegate { state.Pressed = false; box.Invalidate(); };
                 }
+                Button press = control as Button;
+                if (press != null) press.Paint += delegate(object sender, PaintEventArgs e) { DrawDisabledWords((Button)sender, e.Graphics); };
                 ListView list = control as ListView;
                 if (list != null && !(list is IconGridView)) {
                     // Windows draws a details list's grid lines light whatever the theme, so the list draws its rows,
@@ -822,6 +831,7 @@ namespace BetterIcon.Tray
                 button.FlatAppearance.MouseDownBackColor = primary ? palette.AccentPressed : palette.Pressed;
             }
             if (control is ComboBox || control is TextBoxBase || control is NumericUpDown) control.BackColor = palette.Input;
+            IconSizeTextBox number = control as IconSizeTextBox; if (number != null) number.ShowField();
             CheckBox check = control as CheckBox; if (check != null) check.UseVisualStyleBackColor = false;
             // A themed details list draws its own grid lines; high contrast gets Windows' back.
             ListView rows = control as ListView;
@@ -905,7 +915,9 @@ namespace BetterIcon.Tray
             bool own = deviceContext == IntPtr.Zero;
             IntPtr device = own ? GetDC(window) : deviceContext;
             if (device == IntPtr.Zero) return;
-            try { using (Graphics canvas = Graphics.FromHdc(device)) using (Pen border = new Pen(hook.Palette.Border)) canvas.DrawRectangle(border, 0, 0, box.Width - 1, box.Height - 1); }
+            // A number that reads as text for now shows no border.
+            IconSizeTextBox number = box as IconSizeTextBox;
+            try { using (Graphics canvas = Graphics.FromHdc(device)) using (Pen border = new Pen(number != null && number.ReadsAsText ? box.BackColor : hook.Palette.Border)) canvas.DrawRectangle(border, 0, 0, box.Width - 1, box.Height - 1); }
             finally { if (own) ReleaseDC(window, device); }
         }
         // A details list whose rows BetterIcon draws: themed, not high contrast.
@@ -1062,23 +1074,50 @@ namespace BetterIcon.Tray
             if (deviceContext == IntPtr.Zero || thumb.Width < 2 || thumb.Height < 2 || !hooks.TryGetValue(slider, out hook) || hook.Palette == null || hook.Palette.HighContrast) return false;
             AppearancePalette p = hook.Palette;
             Color color = !slider.Enabled ? Mix(p.Accent, p.Surface, 0.55) : pressed ? p.AccentPressed : hot ? p.AccentHover : p.Accent;
-            using (Graphics canvas = Graphics.FromHdc(deviceContext)) using (Brush brush = new SolidBrush(color)) canvas.FillRectangle(brush, thumb);
+            using (Graphics canvas = Graphics.FromHdc(deviceContext)) FillPill(canvas, color, thumb);
             return true;
         }
-        // A progress bar: the button's gray track and an accent chunk, moving while a marquee runs.
+        // A shape with round ends, whichever way it is longer.
+        static void FillPill(Graphics canvas, Color color, Rectangle area)
+        {
+            if (area.Width <= 0 || area.Height <= 0) return;
+            canvas.SmoothingMode = SmoothingMode.AntiAlias; canvas.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            using (Brush brush = new SolidBrush(color)) using (GraphicsPath shape = ScrollSkin.Rounded(area, Math.Min(area.Width, area.Height) / 2f)) canvas.FillPath(brush, shape);
+        }
+        // A progress bar: the button's gray track and an accent chunk, moving while a marquee runs. Both have round ends.
         internal static void DrawProgress(ProgressBar bar, Graphics canvas, bool running, int offset)
         {
             Hook hook; AppearancePalette p = hooks.TryGetValue(bar, out hook) ? hook.Palette : null;
-            Rectangle area = bar.ClientRectangle, chunk;
-            using (Brush track = new SolidBrush(p == null ? SystemColors.Control : p.ControlFace)) canvas.FillRectangle(track, area);
-            if (bar.Style == ProgressBarStyle.Marquee) {
-                if (!running) return;
-                int length = Math.Max(8, area.Width / 4);
-                chunk = new Rectangle(area.Left + offset - length, area.Top, length, area.Height);
+            Rectangle area = bar.ClientRectangle, chunk = ProgressChunk(bar, running, offset);
+            GraphicsState saved = canvas.Save();
+            try {
+                // Where the chunk has the track's own end, only the chunk is drawn: two smooth edges on one line would let
+                // the gray show through as a rim.
+                int end = area.Height / 2;
+                if (chunk.Height == area.Height && chunk.Left == area.Left) canvas.SetClip(new Rectangle(area.Left, area.Top, end, area.Height), CombineMode.Exclude);
+                if (chunk.Height == area.Height && chunk.Right == area.Right) canvas.SetClip(new Rectangle(area.Right - end, area.Top, end, area.Height), CombineMode.Exclude);
+                FillPill(canvas, p == null ? SystemColors.Control : p.ControlFace, area);
             }
-            else chunk = new Rectangle(area.Left, area.Top, (int)((long)area.Width * Math.Max(0, bar.Value - bar.Minimum) / Math.Max(1, bar.Maximum - bar.Minimum)), area.Height);
-            chunk.Intersect(area);
-            if (chunk.Width > 0) using (Brush fill = new SolidBrush(p == null ? SystemColors.Highlight : p.Accent)) canvas.FillRectangle(fill, chunk);
+            finally { canvas.Restore(saved); }
+            saved = canvas.Save();
+            try { FillPill(canvas, p == null ? SystemColors.Highlight : p.Accent, chunk); }
+            finally { canvas.Restore(saved); }
+        }
+        // The filled or moving part, at least as wide as the bar is high, so its round ends are whole. A marquee's comes out of
+        // one end of the track as a dot that grows, and goes into the other the same way: cut off there, it would have a corner.
+        static Rectangle ProgressChunk(ProgressBar bar, bool running, int offset)
+        {
+            Rectangle area = bar.ClientRectangle;
+            if (bar.Style != ProgressBarStyle.Marquee) {
+                if (bar.Value <= bar.Minimum) return Rectangle.Empty;
+                long done = (long)area.Width * (bar.Value - bar.Minimum) / Math.Max(1, bar.Maximum - bar.Minimum);
+                return new Rectangle(area.Left, area.Top, (int)Math.Min(area.Width, Math.Max(area.Height, done)), area.Height);
+            }
+            if (!running) return Rectangle.Empty;
+            int length = Math.Max(area.Height, area.Width / 4);
+            Rectangle chunk = Rectangle.Intersect(new Rectangle(area.Left + offset - length, area.Top, length, area.Height), area);
+            if (chunk.Width < chunk.Height) chunk = new Rectangle(chunk.Left, area.Top + (area.Height - chunk.Width) / 2, chunk.Width, chunk.Width);
+            return chunk;
         }
         internal static void DrawComboBorder(AppearanceComboBox combo, IntPtr deviceContext)
         {
@@ -1092,6 +1131,13 @@ namespace BetterIcon.Tray
                 // High contrast keeps the system's colors.
                 if (!p.HighContrast && combo.FlatStyle == FlatStyle.Flat && combo.DropDownStyle != ComboBoxStyle.Simple && combo.RightToLeft != RightToLeft.Yes)
                     DrawComboButton(canvas, combo, p);
+                if (combo.Marked) {
+                    float scale = combo.ClientSize.Height / 32f, across = Math.Max(5f, 7f * scale), inset = Math.Max(2f, 2.5f * scale);
+                    RectangleF dot = new RectangleF(combo.ClientSize.Width - inset - across, inset, across, across);
+                    canvas.SmoothingMode = SmoothingMode.AntiAlias;
+                    using (Brush fill = new SolidBrush(p.Accent)) canvas.FillEllipse(fill, dot);
+                    using (Pen edge = new Pen(p.Text)) canvas.DrawEllipse(edge, dot);
+                }
             }
         }
         // WinForms draws a flat list's dropdown button light gray whatever the theme (its FlatComboAdapter), and two
@@ -1120,7 +1166,8 @@ namespace BetterIcon.Tray
             using (Brush arrow = new SolidBrush(combo.Enabled ? p.ControlGlyph : Mix(p.ControlGlyph, p.ControlFace, 0.5)))
                 canvas.FillPolygon(arrow, new[] { new Point(middle.X - offset, middle.Y - 1), new Point(middle.X + offset + 1, middle.Y - 1), new Point(middle.X, middle.Y + offset) });
         }
-        // Draws the slider's channel: its face, then a one-pixel edge in one color before the thumb and another after it.
+        // Draws the slider's channel with round ends: a one-pixel edge in one color before the thumb and another after it, and
+        // its face inside. It is half as high again as Windows' channel, around the same middle, so the round ends show.
         // False leaves the channel to Windows.
         internal static bool DrawSliderChannel(TrackBar slider, IntPtr deviceContext, Rectangle channel, int split)
         {
@@ -1129,44 +1176,56 @@ namespace BetterIcon.Tray
                 || hook.Palette == null || hook.Palette.HighContrast) return false;
             AppearancePalette p = hook.Palette;
             bool across = slider.Orientation == Orientation.Horizontal;
+            int more = Math.Max(1, (across ? channel.Height : channel.Width) / 4);
+            channel.Inflate(across ? 0 : more, across ? more : 0);
             int middle = across ? Math.Max(channel.Left, Math.Min(channel.Right, split)) : Math.Max(channel.Top, Math.Min(channel.Bottom, split));
             Rectangle before = across ? Rectangle.FromLTRB(channel.Left, channel.Top, middle, channel.Bottom) : Rectangle.FromLTRB(channel.Left, channel.Top, channel.Right, middle);
             Rectangle after = across ? Rectangle.FromLTRB(middle, channel.Top, channel.Right, channel.Bottom) : Rectangle.FromLTRB(channel.Left, middle, channel.Right, channel.Bottom);
-            using (Graphics canvas = Graphics.FromHdc(deviceContext))
-            using (Brush face = new SolidBrush(p.ControlFace), first = new SolidBrush(p.ChannelEdgeBefore), last = new SolidBrush(p.ChannelEdge)) {
-                canvas.FillRectangle(face, channel);
-                ChannelEdges(canvas, first, before, across, true, false);
-                ChannelEdges(canvas, last, after, across, false, true);
+            using (Graphics canvas = Graphics.FromHdc(deviceContext)) {
+                canvas.SetClip(before); FillPill(canvas, p.ChannelEdgeBefore, channel);
+                canvas.SetClip(after); FillPill(canvas, p.ChannelEdge, channel);
+                canvas.ResetClip(); FillPill(canvas, p.ControlFace, Rectangle.Inflate(channel, -1, -1));
             }
             return true;
         }
-        // The two long sides of one part of the channel, and the channel's end where the part has one.
-        static void ChannelEdges(Graphics canvas, Brush brush, Rectangle part, bool across, bool start, bool end)
+        // Windows Forms writes the words of a button that can't be pressed in a darker shade of the button, which on a dark one nobody
+        // can read. They are written over it, in the same picture, in the color of a palette's quiet words. The accent color is for
+        // what can be pressed.
+        static void DrawDisabledWords(Button button, Graphics canvas)
         {
-            if (part.Width <= 0 || part.Height <= 0) return;
-            if (across) {
-                canvas.FillRectangle(brush, part.Left, part.Top, part.Width, 1); canvas.FillRectangle(brush, part.Left, part.Bottom - 1, part.Width, 1);
-                if (start) canvas.FillRectangle(brush, part.Left, part.Top, 1, part.Height);
-                if (end) canvas.FillRectangle(brush, part.Right - 1, part.Top, 1, part.Height);
-            } else {
-                canvas.FillRectangle(brush, part.Left, part.Top, 1, part.Height); canvas.FillRectangle(brush, part.Right - 1, part.Top, 1, part.Height);
-                if (start) canvas.FillRectangle(brush, part.Left, part.Top, part.Width, 1);
-                if (end) canvas.FillRectangle(brush, part.Left, part.Bottom - 1, part.Width, 1);
-            }
+            Hook hook;
+            if (button.Enabled || button.Text.Length == 0 || !hooks.TryGetValue(button, out hook) || hook.Palette == null) return;
+            AppearancePalette p = hook.Palette; int border = button.FlatAppearance.BorderSize;
+            Rectangle inside = Rectangle.Inflate(button.ClientRectangle, -border, -border);
+            using (Brush face = new SolidBrush(p.Surface)) canvas.FillRectangle(face, inside);
+            const TextFormatFlags centered = TextFormatFlags.HorizontalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix;
+            int height = TextRenderer.MeasureText(canvas, button.Text, button.Font, inside.Size, centered).Height;
+            TextRenderer.DrawText(canvas, button.Text, button.Font, new Rectangle(inside.Left, inside.Top + (inside.Height - height) / 2, inside.Width, height), p.HighContrast ? SystemColors.GrayText : p.Muted, centered);
         }
         static void DrawCombo(ComboBox combo, DrawItemEventArgs e)
         {
             Hook hook; if (!hooks.TryGetValue(combo, out hook) || hook.Palette == null || e.Bounds.Width < 1) return;
             AppearancePalette p = hook.Palette; bool selected = (e.State & DrawItemState.Selected) != 0;
             using (Brush brush = new SolidBrush(selected ? p.Selection : p.Input)) e.Graphics.FillRectangle(brush, e.Bounds);
-            string text = e.Index >= 0 && e.Index < combo.Items.Count ? combo.Items[e.Index].ToString() : combo.Text;
+            object item = e.Index >= 0 && e.Index < combo.Items.Count ? combo.Items[e.Index] : null;
+            AppearanceComboBox list = combo as AppearanceComboBox; bool open = (e.State & DrawItemState.ComboBoxEdit) == 0;
+            string text = item == null ? combo.Text : list == null ? item.ToString() : list.ItemName(item), said = item == null || list == null ? "" : list.ItemState(item, open);
             Rectangle textBounds = Rectangle.Inflate(e.Bounds, -5, 0);
-            if (combo.Name == "AppIconStyle" && e.Index >= 0 && e.Index < AppBranding.Styles.Length) {
-                using (Bitmap icon = AppBranding.Preview(AppBranding.Styles[e.Index], combo.Tag as string ?? (p.Dark ? "dark" : "light"), 22))
-                    e.Graphics.DrawImage(icon, e.Bounds.Left + 3, e.Bounds.Top + (e.Bounds.Height - 22) / 2);
-                textBounds.X += 26; textBounds.Width -= 26;
+            // A long name ends in an ellipsis. What is said of the item stays whole: at the right of its row in the open list, and
+            // after the name in the closed one, unless that is so narrow for its text that the name would have less than half of it.
+            const TextFormatFlags whole = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix, line = whole | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
+            Color color = combo.Enabled ? selected ? p.SelectionText : p.Text : p.Muted;
+            if (said.Length > 0) {
+                if (!open) said = AppearanceComboBox.StateGap + said;
+                if (!open && TextRenderer.MeasureText(e.Graphics, text + said, combo.Font, Size.Empty, whole).Width <= textBounds.Width) text += said;
+                else {
+                    int width = TextRenderer.MeasureText(e.Graphics, said, combo.Font, Size.Empty, whole | TextFormatFlags.NoPadding).Width;
+                    if (!open) width = Math.Min(width, textBounds.Width / 2);
+                    TextRenderer.DrawText(e.Graphics, said, combo.Font, new Rectangle(textBounds.Right - width, textBounds.Top, width, textBounds.Height), open && !selected ? p.Muted : color, line | TextFormatFlags.NoPadding);
+                    textBounds.Width -= width;
+                }
             }
-            TextRenderer.DrawText(e.Graphics, text, combo.Font, textBounds, combo.Enabled ? selected ? p.SelectionText : p.Text : p.Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            TextRenderer.DrawText(e.Graphics, text, combo.Font, textBounds, color, line);
             if ((e.State & DrawItemState.Focus) != 0) e.DrawFocusRectangle();
         }
         sealed class MenuColors : ProfessionalColorTable
@@ -1189,6 +1248,13 @@ namespace BetterIcon.Tray
             readonly AppearancePalette p; public MenuRenderer(AppearancePalette palette) : base(new MenuColors(palette)) { p = palette; RoundedEdges = false; }
             protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e) { e.ArrowColor = p.Text; base.OnRenderArrow(e); }
             protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e) { e.TextColor = e.Item.Enabled ? p.Text : p.Muted; base.OnRenderItemText(e); }
+            // In a menu without a column for pictures, Windows Forms draws a line up to the right edge and not to the left one.
+            protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
+            {
+                ToolStripDropDownMenu menu = e.ToolStrip as ToolStripDropDownMenu;
+                if (e.Vertical || menu == null || menu.ShowImageMargin || menu.ShowCheckMargin) { base.OnRenderSeparator(e); return; }
+                using (Pen line = new Pen(p.Border)) e.Graphics.DrawLine(line, 8, e.Item.Height / 2, e.Item.Width - 9, e.Item.Height / 2);
+            }
         }
         public static void ApplyMenu(ToolStrip menu, AppearancePalette palette)
         {
@@ -1198,19 +1264,19 @@ namespace BetterIcon.Tray
                 ToolStripDropDownItem sub = item as ToolStripDropDownItem; if (sub != null && sub.HasDropDownItems) ApplyMenu(sub.DropDown, palette);
             }
         }
-        public static bool Message(Form owner, string title, string message, AppearancePalette palette, bool cancel)
+        public static void Message(Form owner, string title, string message, AppearancePalette palette)
         {
             using (Form dialog = new Form { Text = title, Font = owner.Font, StartPosition = FormStartPosition.CenterParent, ClientSize = new Size(480, 190), MinimumSize = new Size(400, 200), MinimizeBox = false, MaximizeBox = false, Icon = owner.Icon }) {
                 TableLayoutPanel layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(20), ColumnCount = 1, RowCount = 2 };
                 layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-                Label note = new Label { Text = message, Dock = DockStyle.Fill };
+                Label note = new Label { Text = message, Dock = DockStyle.Fill, UseMnemonic = false };
                 layout.Controls.Add(note, 0, 0);
                 FlowLayoutPanel buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, AutoSize = true };
-                Button ok = new Button { Text = cancel ? "Continue" : "OK", DialogResult = DialogResult.OK, AutoSize = true, MinimumSize = new Size(100, 32), Tag = "PrimaryAction" };
-                if (cancel) { Button no = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true, MinimumSize = new Size(100, 32) }; buttons.Controls.Add(no); dialog.CancelButton = no; }
-                buttons.Controls.Add(ok); layout.Controls.Add(buttons, 0, 1); dialog.Controls.Add(layout); dialog.AcceptButton = ok;
+                Button ok = new Button { Text = "OK", DialogResult = DialogResult.OK, AutoSize = true, MinimumSize = new Size(100, 32), Tag = "PrimaryAction" };
+                // Escape closes it too: a message asks nothing.
+                buttons.Controls.Add(ok); layout.Controls.Add(buttons, 0, 1); dialog.Controls.Add(layout); dialog.AcceptButton = dialog.CancelButton = ok;
                 Apply(dialog, palette); FitText(owner, dialog, layout, note, buttons);
-                return dialog.ShowDialog(owner) == DialogResult.OK;
+                dialog.ShowDialog(owner);
             }
         }
         // A longer text gets the height its lines take, as far as the display has it.
@@ -1231,7 +1297,7 @@ namespace BetterIcon.Tray
             using (ToolTip tooltips = new ToolTip()) {
                 TableLayoutPanel layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(20), ColumnCount = 1, RowCount = 2 };
                 layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-                Label note = new Label { Text = message, Dock = DockStyle.Fill };
+                Label note = new Label { Text = message, Dock = DockStyle.Fill, UseMnemonic = false };
                 layout.Controls.Add(note, 0, 0);
                 FlowLayoutPanel buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, AutoSize = true };
                 Button no = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true, MinimumSize = new Size(100, 32) };
@@ -1297,7 +1363,7 @@ namespace BetterIcon.Tray
                 button.FlatStyle = FlatStyle.Flat; button.FlatAppearance.BorderSize = 0;
                 button.ImageAlign = ContentAlignment.MiddleCenter;
             }
-            appIconButton.Name = "AppIconButton"; appIconButton.AccessibleName = "Choose Better Icon app icon";
+            appIconButton.Name = "AppIconButton"; appIconButton.AccessibleName = "BetterIcon app icon";
             appearanceModeButton.Name = "AppearanceModeButton";
             appIconMenu.Name = "AppIconMenu"; appIconMenu.Font = Font;
             appIconMenu.ShowCheckMargin = false; appIconMenu.ShowImageMargin = true;
@@ -1372,7 +1438,7 @@ namespace BetterIcon.Tray
         {
             if (busy) return;
             ApplyAppearance();
-            try { WritePreferences(); status.Text = "Appearance saved."; }
+            try { WritePreferences(); }
             catch (IOException) { status.Text = "Appearance changed for this session, but could not be saved."; }
             catch (UnauthorizedAccessException) { status.Text = "Appearance changed for this session, but could not be saved."; }
         }
@@ -1400,13 +1466,13 @@ namespace BetterIcon.Tray
             }
             AppAppearance.Apply(this, appearancePalette);
             apps.SetDevTagColors(appearancePalette.Accent, appearancePalette.AccentText);
-            foreach (ContextMenuStrip menu in new[] { trayMenu, iconMenu, importPackMenu, managePackMenu, manageFilePackMenu, removeAppMenu, launcherMenu }) AppAppearance.ApplyMenu(menu, appearancePalette);
+            foreach (ContextMenuStrip menu in new[] { trayMenu, iconMenu, packMenu, launcherMenu }) AppAppearance.ApplyMenu(menu, appearancePalette);
             appIconMenu.BackColor = appearancePalette.Surface; appIconMenu.ForeColor = appearancePalette.Text;
             appIconMenu.Renderer = new AppIconMenuRenderer(appearancePalette);
             foreach (ToolStripItem item in appIconMenu.Items) item.ForeColor = appearancePalette.Text;
             foreach (Form dialog in OwnedForms) AppAppearance.Apply(dialog, appearancePalette);
             string next = preferences.AppearanceMode == "Dark" ? "Light" : preferences.AppearanceMode == "Light" ? "System" : "Dark";
-            appearanceModeButton.AccessibleName = "App theme: " + preferences.AppearanceMode;
+            appearanceModeButton.AccessibleName = "Appearance: " + preferences.AppearanceMode;
             appearanceModeButton.AccessibleDescription = "Click to switch to " + next + ". Cycles Dark, Light and System.";
             appearanceTips.SetToolTip(appearanceModeButton, preferences.AppearanceMode + " appearance. Click to switch to " + next + ".");
             Image oldGlyph = appearanceModeButton.Image;

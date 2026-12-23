@@ -146,7 +146,7 @@ namespace BetterIcon.Tray
             try {
                 WorkerReply reply = new WorkerClient(source, fixture).Run(new WorkerRequest { Action = "SetupStatus", Scope = "CurrentUser" }, false).GetAwaiter().GetResult();
                 SetupStatus status = reply.SetupStatus ?? new SetupStatus();
-                foreach (var list in new[] { new { Name = "AppPacks", Label = "All app icon packs", Packs = status.AppPacks, Bytes = status.AppBytes, Unknown = status.AppUnknown },
+                foreach (var list in new[] { new { Name = "AppPacks", Label = "Standard app icon packs", Packs = status.AppPacks, Bytes = status.AppBytes, Unknown = status.AppUnknown },
                     new { Name = "FilePacks", Label = "All file type icon packs", Packs = status.FilePacks, Bytes = status.FileBytes, Unknown = status.FileUnknown } }) {
                     int count = list.Packs == null ? 0 : list.Packs.Length;
                     text.AppendLine("[" + list.Name + "]");
@@ -166,8 +166,9 @@ namespace BetterIcon.Tray
             File.WriteAllText(output, text.ToString(), Encoding.ASCII);
             return result;
         }
-        // A pack choice on Setup's page, such as "All app icon packs (27 packs, 317.0 MB)". One pack is a pack, and when the
-        // size of some packs is not known, the size shown is a lower bound, or says it is unknown.
+        // A pack choice on Setup's page, such as "Standard app icon packs (27 packs, 317.0 MB)": the expanded ones are none of
+        // them. One pack is a pack, and when the size of some packs is not known, the size shown is a lower bound, or says it is
+        // unknown.
         internal static string PackChoice(string label, int count, long bytes, int unknown)
         {
             string packs = count.ToString(CultureInfo.InvariantCulture) + (count == 1 ? " pack" : " packs");
@@ -183,7 +184,7 @@ namespace BetterIcon.Tray
         LinkLabel webpInstall, setupRetry, setupStop, setupDismiss;
         // The packs whose WebP offer the user put off with Not now, for as long as they stay chosen in this session.
         readonly HashSet<string> webpOfferDismissed = new HashSet<string>(StringComparer.Ordinal);
-        // Artwork the user chose (an import, Choose icon... or a pack being edited) failed because this PC can't read
+        // Artwork the user chose (an import, one app's icon or a pack being edited) failed because this PC can't read
         // WebP. The offer stays until WebP support is installed or the user says Not now.
         bool webpOfferForArtwork;
         // Whether each offer is open, whether or not the window shows it now: the tray menu follows these, so it offers
@@ -219,9 +220,11 @@ namespace BetterIcon.Tray
             string names = String.Join(", ", items.Take(3).Select(item => item.Item));
             return items.Length > 3 ? names + " and " + (items.Length - 3).ToString(CultureInfo.InvariantCulture) + " more" : names;
         }
-        string PackLoadedText(ThemeEntry theme, bool files)
+        // Why a pack changes nothing here, or not all it could: its art is for apps that are not added, or items are left out.
+        string NothingHereText(ThemeEntry theme, bool files)
         {
-            return theme + " loaded. " + (LeftOutText(theme, files) ?? (files ? "Choose Apply file icons to change Windows file types." : "Choose Apply icons to change Windows shortcuts."));
+            string other = OtherAppsText(theme, files, "This pack has"), leftOut = LeftOutText(theme, files);
+            return other == null || leftOut == null ? other ?? leftOut : other + " " + leftOut;
         }
         // For a pack whose update could not be fetched, or null for any other. What it leaves out is said as well.
         static string NotUpdatedText(string failure, ThemeEntry theme, bool files)
@@ -240,7 +243,6 @@ namespace BetterIcon.Tray
                 yield return theme;
             }
         }
-        ThemeEntry WebPOfferPack() { return webpInstalling ? null : WebPOfferPacks().FirstOrDefault(); }
         // Not now lasts while the packs it put off stay chosen: choosing another pack that leaves WebP out offers again.
         void KeepWebPDismissals()
         {
@@ -469,6 +471,8 @@ namespace BetterIcon.Tray
                             current.Icons = reply.DownloadedIcons; current.IconCount = current.Icons.Length;
                             current.FileIcons = reply.DownloadedFileIcons; current.AppFileIcons = reply.DownloadedAppFileIcons ?? new Dictionary<string, string>();
                             current.UnlistedFileIconApps = reply.DownloadedUnlistedFileIconApps ?? new string[0];
+                            current.BeyondIcons = reply.DownloadedBeyondIcons ?? new Dictionary<string, string>();
+                            current.BeyondFileIcons = reply.DownloadedBeyondFileIcons ?? new Dictionary<string, string>();
                             current.LeftOut = reply.DownloadedLeftOut ?? new LeftOutItem[0];
                             current.NeedsDownload = false; current.UpdateAvailable = false; current.Downloaded = true;
                             catalogEpoch++; KeepCatalogSoon();

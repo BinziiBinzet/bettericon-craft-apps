@@ -123,10 +123,11 @@ try {
         }
     } (Join-Path $output 'optin-packs-state') $optinArt
     # For Test-Packs.cs: app packs downloaded to a state of its own, and the published files in a folder a test fetches from.
-    # Worn is here as it is published, Later with an icon of an earlier revision, and New was never downloaded.
+    # Worn is here as it is published, Later with an icon of an earlier revision, and New was never downloaded. New also has art
+    # for apps beyond ArtCraft's.
     $published = [ordered]@{}; $downloaded = [ordered]@{}
     $random = [Random]::new(7)
-    foreach ($file in 'Worn/ArtCraftLauncher.png', 'Worn/FilmCraft.png', 'Worn/PhotoCraft.png', 'Worn/FileTypes/pcraft.png', 'Worn/FileTypes/psd.png', 'Later/FilmCraft.png', 'Later/PhotoCraft.png', 'Later/earlier', 'New/PhotoCraft.png') {
+    foreach ($file in 'Worn/ArtCraftLauncher.png', 'Worn/FilmCraft.png', 'Worn/PhotoCraft.png', 'Worn/FileTypes/pcraft.png', 'Worn/FileTypes/psd.png', 'Later/FilmCraft.png', 'Later/PhotoCraft.png', 'Later/earlier', 'New/PhotoCraft.png', 'New/Beyond/Blender.png', 'New/FileTypes/Krita-files.png') {
         # Noise, so that half a file is far from the whole picture.
         $bitmap = [Drawing.Bitmap]::new(48, 48); $stream = [IO.MemoryStream]::new()
         try {

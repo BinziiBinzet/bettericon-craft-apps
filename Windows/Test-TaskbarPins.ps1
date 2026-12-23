@@ -92,4 +92,31 @@ $restored = @(Restore-BetterIcon -StateDirectory $state -Confirm:$false)
 Check ($restored.Count -eq 1 -and $restored[0].Status -eq 'Restored' -and (Hash $sharedPin) -eq $sharedPinHash) 'Restore all returns the remaining pin to its original bytes'
 $conflicting = Make-Link $user 'FilmCraft test' $photo '--workspace A'
 Check (@(Get-BetterIconPlan @options | Where-Object Shortcut -eq $pinned).Count -eq 0) 'Conflicting reference identities prevent pin edits'
+# Apps the user added are told apart by their programs: a pin of Notepad is none of Notepad++, whose name has the same letters.
+$plusExe = Join-Path $root 'Plus\notepad++.exe'; $plainExe = Join-Path $root 'Plain\notepad.exe'
+foreach ($exe in @($plusExe,$plainExe)) { $null = [IO.Directory]::CreateDirectory((Split-Path $exe)); [IO.File]::Copy((Join-Path $env:WINDIR 'System32\where.exe'), $exe) }
+$null = [IO.Directory]::CreateDirectory((Join-Path $packs 'Second\Beyond'))
+foreach ($key in @('notepad','notepadalso2')) { [IO.File]::Copy((Join-Path $packs 'Second\PhotoCraft.ico'), (Join-Path $packs "Second\Beyond\$key.ico")) }
+$null = Make-Link $user 'Notepad++' $plusExe; $null = Make-Link $user 'Notepad' $plainExe
+$null = Make-Link $pins 'My editor' $plusExe; $plainPin = Make-Link $pins 'Notepad' $plainExe; $plainPinHash = Hash $plainPin
+$plusApp = [pscustomobject]@{ Key = 'notepad'; Name = 'Notepad++'; Programs = @([pscustomobject]@{ Target = $plusExe; Arguments = '' }) }
+$plainApp = [pscustomobject]@{ Key = 'notepadalso2'; Name = 'Notepad'; Programs = @([pscustomobject]@{ Target = $plainExe; Arguments = '' }) }
+function Get-Editors([object[]]$Added) {
+    & $module { param($Apps) Use-BetterIconApplications '' '' $Apps } $Added
+    @(Get-BetterIconPlan @options | Where-Object Application -like 'notepad*' | ForEach-Object { (Split-Path -Leaf (Split-Path -Parent $_.Shortcut)) + ' ' + (Split-Path -Leaf $_.Shortcut) + ' ' + $_.Application + ' ' + $_.Status } | Sort-Object) -join '|'
+}
+$one = Get-Editors @($plusApp)
+Check ($one -ceq 'pins My editor.lnk notepad Ready|user Notepad++.lnk notepad Ready') "The pins of an added app are those that start its program ($one)"
+$null = @(Install-BetterIconTheme @options -StateDirectory $state -Application notepad -Confirm:$false)
+Check ((Hash $plainPin) -eq $plainPinHash) 'A pin of another program whose name has the same letters keeps its icon'
+$both = Get-Editors @($plusApp, $plainApp); $second = Get-Editors @($plainApp)
+Check ($both -ceq 'pins My editor.lnk notepad Ready|pins Notepad.lnk notepadalso2 Ready|user Notepad.lnk notepadalso2 Ready|user Notepad++.lnk notepad Ready' -and
+    $second -ceq 'pins Notepad.lnk notepadalso2 Ready|user Notepad.lnk notepadalso2 Ready') "A second app with the same letters has its own pins, also when it is the only one ($both; $second)"
+# As 1.41 left them, by the letters alone: all four had Notepad++'s icon. Its own pin has another name and keeps it.
+$null = @(Restore-BetterIcon -StateDirectory $state -Confirm:$false)
+& $module { Use-BetterIconApplications '' 'Notepad++' }
+$byLetters = @(Install-BetterIconTheme @options -StateDirectory $state -Application notepad -Confirm:$false | Where-Object Status -eq 'Applied').Count
+& $module { param($Apps) Use-BetterIconApplications '' '' $Apps } @($plusApp)
+$returned = @(& $module { param($State) Restore-StrayShortcuts $State } $state | ForEach-Object { (Split-Path -Leaf (Split-Path -Parent $_.Shortcut)) + ' ' + (Split-Path -Leaf $_.Shortcut) + ' ' + $_.Status } | Sort-Object) -join '|'
+Check ($byLetters -eq 4 -and $returned -ceq 'pins Notepad.lnk Restored|user Notepad.lnk Restored' -and (Hash $plainPin) -eq $plainPinHash) "The pin of another program gets its own icon back with its shortcut, and a renamed pin of the added app keeps the app's ($byLetters; $returned)"
 Write-Host "Taskbar fixture: $root"

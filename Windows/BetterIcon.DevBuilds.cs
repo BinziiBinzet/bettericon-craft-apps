@@ -97,7 +97,7 @@ namespace BetterIcon.Tray
         }
         // Where a file really is: the path its volume gives for it, without the long-path prefix, or null. It is another
         // path than the one asked for when a folder on the way is a link.
-        static string FinalPath(string path)
+        internal static string FinalPath(string path)
         {
             // No access to the file's contents is asked for: its name is all that is read.
             using (SafeFileHandle file = CreateFile(path, 0, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, FileMode.Open, 0, IntPtr.Zero)) {

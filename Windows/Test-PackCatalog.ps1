@@ -725,6 +725,26 @@ try {
     } finally { $env:BETTERICON_PACK_SOURCE = $priorSource }
     Check ($stopped -and $leftBehind -eq 0 -and $here.Downloaded -and $here.Expanded -and $hereFiles -ceq '.complete,Beyond/app7zipfilemanager.png,Beyond/blender.png,PhotoCraft.png' -and $here.Path -like '*\Expanded-Icons-OmegaDarling\Ink Expanded') `
         'An expanded pack downloads with its icons for other apps, and a download that fails leaves nothing of it behind'
+    # The worker's answer to a download has the files of that art too, for a copy of the pack that is made at once. Where this PC
+    # can't read WebP, they are the PNG files, which are all it downloads.
+    $env:BETTERICON_DOWNLOAD_STATE = Join-Path $root 'expanded plain'
+    $plainItems = @((Item ($ex + 'Plain Expanded/PhotoCraft.png') 'plain'), (Item ($ex + 'Plain Expanded/Beyond/Blender.png') 'plain blender'), (ItemBytes ($ex + 'Plain Expanded/Beyond/Blender.webp') $webpRed),
+        (Item ($ex + 'Plain Expanded/FileTypes/Krita-files.png') 'plain krita'), (ItemBytes ($ex + 'Plain Expanded/FileTypes/Krita-files.webp') $webpRed))
+    [IO.File]::WriteAllLines((Join-Path $win 'OnDemand.tsv'), [string[]](@($seed) + @(& $module { param($items) ConvertTo-PackCatalogRows $items } $plainItems)))
+    $plainSource = Join-Path $root 'expanded source plain'
+    Offer $plainSource $plainItems[0].path 'plain'; Offer $plainSource $plainItems[1].path 'plain blender'; Offer $plainSource $plainItems[3].path 'plain krita'
+    $priorDecoder = $env:BETTERICON_WEBP_DECODER; $request = Join-Path $root 'plain-request.json'; $response = Join-Path $root 'plain-response.json'
+    [IO.File]::WriteAllText($request, (@{ Action = 'DownloadPack'; Scope = 'CurrentUser'; Theme = 'Craft-Icons-Zach/Plain Expanded'; ShortcutDirectory = @(); StateDirectory = $env:BETTERICON_DOWNLOAD_STATE } | ConvertTo-Json))
+    try {
+        $env:BETTERICON_WEBP_DECODER = 'none'; $env:BETTERICON_PACK_SOURCE = $plainSource
+        & (Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe') -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $win 'BetterIcon.TrayWorker.ps1') -RequestPath $request -ResponsePath $response | Out-Null
+    } finally { $env:BETTERICON_WEBP_DECODER = $priorDecoder; $env:BETTERICON_PACK_SOURCE = $priorSource }
+    $answer = Get-Content -LiteralPath $response -Raw | ConvertFrom-Json
+    $answered = @(foreach ($table in 'DownloadedBeyondIcons', 'DownloadedBeyondFileIcons') {
+        if (!$answer.Success -or !$answer.PSObject.Properties[$table]) { $table + ' missing ' + $answer.Error; continue }
+        foreach ($icon in $answer.$table.PSObject.Properties) { $icon.Name + ' ' + (Split-Path -Leaf $icon.Value) + ' ' + $(if ([IO.File]::Exists($icon.Value)) { [IO.File]::ReadAllText($icon.Value) } else { 'not here' }) }
+    }) -join ', '
+    Check ($answered -ceq 'blender blender.png plain blender, krita krita-files.png plain krita') "The worker's answer to a download names the files of its art for apps that are not added, the PNG files where only those were fetched ($answered)"
 
     # Setup's optional downloads: only packs that are not on this computer, with the sizes the package measured.
     $env:BETTERICON_DOWNLOAD_STATE = Join-Path $root 'setup'
@@ -849,6 +869,14 @@ try {
     $folderPacks = @(Get-BetterIconTheme -Repository $repository)
     $folderKomplett = $folderPacks | Where-Object Id -eq 'Craft-Icons-Komplett/Optin'; $folderOwn = $folderPacks | Where-Object Id -eq 'Craft-Icons-Optin/Folder'
     Check ((@($folderKomplett.UnlistedFileIconApps) -join ',') -ceq 'FilmCraft' -and (@($folderOwn.UnlistedFileIconApps) -join ',') -ceq 'PhotoCraft' -and $folderOwn.AppFileIcons.ContainsKey('WordCraft')) 'A pack folder opts in the same way from its own file names, and a Komplett app icon keeps its app out'
+
+    # Whose file art it is goes by the whole name before "files", so an app beyond ArtCraft's keeps its art when its name starts
+    # with an ArtCraft app's or ends in Files, and one without Latin letters has a key as well.
+    $chinese = [string][char]0x5FAE + [char]0x4FE1
+    $otherApps = @(& $module { param($names) foreach ($name in $names) { $asset = Read-CatalogAsset ('Craft-Icons-Optin/Others/' + $name); if ($asset) { $asset.File + '=' + $asset.App } else { 'none' } } } @('FileTypes/PhotoCraft-files.png',
+        'FileTypes/PhotoCraft with Roodini-files.png', 'FileTypes/PhotoCraft Files-files.png', 'FileTypes/Blender Files.png', 'FileTypes/PhotoCraft with Roodini.png', 'FileTypes/Blender.png', ('FileTypes/' + $chinese + '-files.png'), ('Beyond/' + $chinese + '.png'))) -join ' '
+    Check ($otherApps -ceq ('FileTypes/PhotoCraft-files.png=PhotoCraft FileTypes/photocraftwithroodini-files.png=photocraftwithroodini FileTypes/photocraftfiles-files.png=photocraftfiles FileTypes/blender-files.png=blender ' +
+        'FileTypes/PhotoCraft-files.png=PhotoCraft none FileTypes/u5faeu4fe1-files.png=u5faeu4fe1 Beyond/u5faeu4fe1.png=u5faeu4fe1')) "Published art for all the files of an app is that app's by its whole name, also when the name holds an ArtCraft app's or no Latin letter ($otherApps)"
 
     # After "Refresh available icon packs": files with the same contents, so the same blobs and signatures, under new published
     # names, as when an author renames format-labelled art to <App>-files, or back. The refreshed list decides the opt-in, as it

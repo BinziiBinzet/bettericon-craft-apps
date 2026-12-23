@@ -18,8 +18,9 @@ from xml.etree import ElementTree
 from gi.repository import GdkPixbuf, GLib
 
 import webp
-from catalog import (APP_NAMES, CRAFT, CUSTOM, DEFAULT_ID, EXTRA_APPS, LEAD, atomic, beyond_key, canonical, custom_key, digest,
-                     further_formats, list_entries, load_json, log, reason, save_json, short_path, spare, spelling)
+from catalog import (APP_NAMES, CRAFT, CUSTOM, DEFAULT_ID, EXCLUDED, EXTRA_APPS, LEAD, atomic, beyond_key, canonical,
+                     custom_key, digest, further_formats, list_entries, load_json, log, reason, save_json, short_path,
+                     spare, spelling, told_names)
 from icon_themes import PNG
 
 FORMATS = (".png", ".svg", ".ico", ".icns", ".jpg", ".jpeg", ".webp")
@@ -48,6 +49,8 @@ MISSING = "Missing or damaged"
 LOADERS = {".png": "png", ".svg": "svg"}
 # Full decodes of pack files but WebP, which webp.verify keeps: by (path, size, mtime in ns), None or the cause.
 _decoded = {}
+# How large pictures are (side), by the same.
+_sides = {}
 
 
 def nothing_lost():
@@ -88,6 +91,7 @@ class Pack:
     # Art for apps beyond ArtCraft's that are not added on this computer, by each app's key (catalog.custom_key): the app's
     # icon, and its art for the files it opens. {key: the image, or None for one that is not on this computer or can't be
     # used}. It stays with the pack, and is the app's art once the app is added: it is then among icons and unlisted.
+    # others gives the ones that can be used now.
     beyond: dict = field(default_factory=dict)
     beyond_files: dict = field(default_factory=dict)
     # A published pack for people who customize icons beyond ArtCraft's. The lists show it only while that setting is on.
@@ -105,6 +109,11 @@ class Pack:
         return self.name == "Root" and not self.personal
 
     @property
+    def short(self):
+        """The name without the author's. A pack that has none of its own goes by the author."""
+        return self.author if self.rooted else self.name
+
+    @property
     def gone(self):
         """The lost items of a personal pack as its editor and Packs.save name them: {item: checksum}, in display order."""
         items = {**self.lost["icons"], **self.lost["documents"],
@@ -119,17 +128,23 @@ class Pack:
                                                      *(SHARED + app for app in self.lost["app_files"]))}
         return {items[name]: cause for causes in self.left_out.values() for name, cause in causes.items() if name in items}
 
+    def others(self, files=False):
+        """{key: image} of the art for apps that are not added here, as far as it can be used now: their icons, or with files
+        the art for the files they open."""
+        return {key: art for key, art in (self.beyond_files if files else self.beyond).items() if art}
+
     def model(self):
-        title = self.author if self.rooted else self.name
+        title = self.short
         if self.author and not self.rooted:
             title += " / " + self.author
-        files = self.documents or self.app_files or self.unlisted
-        return dict(id=self.id, title=title + (" (personal)" if self.personal else ""),
+        files = self.documents or self.app_files or self.unlisted or self.others(True)
+        return dict(id=self.id, title=title + (" (personal)" if self.personal else ""), author=self.author,
                     personal=self.personal, default=self.id == DEFAULT_ID, status=self.status, canApps=self.can_apps,
                     canFiles=self.can_files,
-                    hasPreview=bool(self.has_preview or self.icons or files),
-                    # The apps beyond ArtCraft's that the pack has art for and that are not added here: the page counts them.
-                    beyond=len(set(self.beyond) | set(self.beyond_files)),
+                    hasPreview=bool(self.has_preview or self.icons or self.others() or files),
+                    # How many apps that are not added here the pack has an icon for: the page counts them. A published pack
+                    # names them before it is downloaded.
+                    beyond=len(self.others() if self.personal else self.beyond),
                     # The file type list shows a pack's file artwork. A pack of file artwork alone has one published strip.
                     hasFilePreview=bool(self.has_file_preview or (self.has_preview and not self.can_apps) or files))
 
@@ -202,6 +217,76 @@ def all_files(stem, craft):
     spelled = spelling(craft, "[ _-]*")
     folded = stem.translate({0x17F: "s", 0x212A: "k"})
     return re.fullmatch(spelled + "[ _.-]files", folded, re.IGNORECASE | re.ASCII) is not None
+
+
+def words(stem):
+    """A file name without its extension and without what can stand between its words, to tell one image in several formats from
+    two images."""
+    return re.sub("[ _.-]", "", stem.lower())
+
+
+def art_folder(path):
+    """The FileTypes or Beyond folder an image of a pack is in, as it is written there, or ''. The inner one counts."""
+    return next((part for part in reversed(path.parts[:-1]) if part.casefold() in ("filetypes", "beyond")), "")
+
+
+def artwork_owner(path, formats):
+    """Whose artwork an image of a pack is, by its path in the pack: (the item, whether it is art for all of the app's files).
+    The item is an ArtCraft app, the key of another app, a file type listed in formats, or SHARED and an app for the art
+    of the files that app opens; None for an image that is not used. Only the path and ArtCraft's own apps tell, never the
+    apps that are added here, so a pack means the same on every computer. The other platforms and the catalog helper have
+    the same rule (Shared/packstore/testdata/artwork-names.json)."""
+    stem, folder = path.stem, art_folder(path).casefold()
+    # An image whose name has a word such as setup or help is not the app's icon.
+    own = None if EXCLUDED.search(stem) else canonical(stem)
+    if folder == "filetypes":
+        # An extension names one format.
+        key = "." + stem.lstrip(".").lower()
+        if key in formats:
+            return key, False
+        # PhotoCraft-files is the art for all of PhotoCraft's files. What stands before "files" is an app's whole name, so
+        # "PhotoCraft with Roodini-files" is not PhotoCraft's.
+        app = next((craft for craft in list(CRAFT) if craft not in CUSTOM and all_files(stem, craft)), None) or beyond_files(stem)
+        if app:
+            return SHARED + app, True
+        # Any other name that starts with an ArtCraft app, such as PhotoCraft-PSD, is that app's icon for its listed formats.
+        return SHARED + own if own else None, False
+    if folder == "beyond":
+        # A pack's Beyond folder holds its art for apps beyond ArtCraft's, each image named for its app, as
+        # Beyond/Blender.png. The pack's own folder is for ArtCraft's apps alone.
+        key = custom_key(stem)
+        return key if key and beyond_key(key) else None, False
+    return own, False
+
+
+def unused_text(images, formats):
+    """'Not used: Blender.png, Holiday.png and 2 more. Icons for other apps go in a folder named Beyond.' for the images of an
+    imported pack that it has no use for ([path in the pack]), with what the first one needs, or ''."""
+    rows = []
+    for path in images:
+        folder, key = art_folder(path), custom_key(path.stem)
+        # Whose it would be. Outside FileTypes such an image gave way to another one of that app's.
+        owner = artwork_owner(path, formats)[0]
+        if key is None or owner and folder.casefold() == "beyond":
+            hint = ""
+        elif folder.casefold() == "filetypes":
+            hint = "Artwork for an app’s files is named like PhotoCraft-files.png."
+        elif folder:
+            hint = "Icons for ArtCraft apps go in the pack’s own folder."
+        elif "." + path.stem.lower() in formats or artwork_owner(Path("FileTypes", path.name), formats)[1]:
+            hint = "Artwork for file types goes in a folder named FileTypes."
+        elif owner or beyond_key(key) and not canonical(path.stem):
+            hint = "Icons for other apps go in a folder named Beyond."
+        else:
+            hint = "Icons for ArtCraft apps are named like PhotoCraft.png."
+        rows.append((folder != "", writable(folder + "/" + path.name if folder else path.name), hint))
+    if not rows:
+        return ""
+    # Those beside the folders first: that is where an icon for another app is put by mistake.
+    rows.sort(key=lambda row: (row[0], row[1].casefold(), row[1]))
+    names = [name for _, name, _ in rows]
+    shown = ", ".join(names[:2]) + f" and {len(names) - 2} more" if len(names) > 2 else " and ".join(names)
+    return f"Not used: {shown}. {rows[0][2]}".rstrip()
 
 
 def pack_sizes(path, readable=True):
@@ -293,6 +378,25 @@ def scaled(path, size=None):
         image = image.scale_simple(max(1, round(width * factor)), max(1, round(height * factor)),
                                    GdkPixbuf.InterpType.HYPER)
     return image
+
+
+def side(path):
+    """The longer side of a picture in pixels, as its file says: a drawing is as large as artwork can be. 0 for one that can't be read."""
+    path = Path(path)
+    if path.suffix.lower() == ".svg":
+        return webp.MAX_SIDE
+    try:
+        state = _state(path)
+        if state not in _sides:
+            if path.suffix.lower() == ".webp":
+                with path.open("rb") as stream:
+                    size = webp.header(stream.read(30), state[1])[1:]
+            else:
+                size = GdkPixbuf.Pixbuf.get_file_info(str(path))[1:]
+            _sides[state] = max(0, *size)
+        return _sides[state]
+    except OSError:
+        return 0
 
 
 def draws(data):
@@ -433,11 +537,11 @@ class Packs:
         # The helper also gives icons to the further apps ArtCraft Launcher's catalog names, and to the apps the user
         # added beyond ArtCraft's: their art is then among each pack's own.
         env = dict(os.environ, BETTERICON_WEBP_READABLE="1" if readable else "0", BETTERICON_APPS="\n".join(EXTRA_APPS),
-                   BETTERICON_CUSTOM_APPS="\n".join(CUSTOM.values()), BETTERICON_EXPANDED="1" if self.expanded else "0")
+                   BETTERICON_CUSTOM_APPS=told_names(), BETTERICON_EXPANDED="1" if self.expanded else "0")
         proc = subprocess.run([self.helper, self.resources, self.cache, action, *args],
                               capture_output=True, text=True, encoding="utf8", env=env)
         if proc.returncode:
-            raise ValueError(proc.stderr.strip() or "Could not read the icon pack catalog.")
+            raise ValueError(proc.stderr.strip() or "Could not read the list of icon packs.")
         return json.loads(proc.stdout)
 
     def _webp_fails(self, rows, key):
@@ -659,6 +763,7 @@ class Packs:
 
     def preview(self, pack, file_list=False):
         """The hover strip for a pack: its app icons, or in the file type list its file artwork."""
+        # Art for apps that are not added here stands in where the pack has nothing else.
         if file_list:
             # A pack of file artwork alone has one published strip. A mixed pack has one for its FileTypes folder.
             # The file type list shows strips only, so the first asks for its strip by name.
@@ -669,11 +774,11 @@ class Packs:
                     # A strip that cannot be fetched gives way to the pack's own artwork when it is here.
                     if not (pack.documents or pack.app_files):
                         raise
-            files = [tile["path"] for tile in self.file_tiles(pack)]
+            files = [tile["path"] for tile in self.file_tiles(pack)] or list(pack.others(True).values())
         elif pack.has_preview:
             return self.run("preview", pack.id)
         else:
-            art = pack.icons or pack.documents or pack.app_files
+            art = pack.icons or pack.others() or pack.documents or pack.app_files or pack.others(True)
             files = [art[k] for k in sorted(art, key=lambda k: (k != LEAD, k))]
         # One that can't be read leaves its place to the next.
         files = list(islice(filter(self.usable, files), 3))
@@ -701,12 +806,14 @@ class Packs:
     def file_summary(self, pack):
         """The file type pack's count line in Manage Icons when it also draws file types outside the list, worded as on
         the Mac: "27 file types, plus other PhotoCraft files", "Other LightCraft files" for such art alone, as for an
-        app without listed formats, or None when it draws none."""
+        app without listed formats, or None when it draws none. A pack with art only for the files of apps that are not
+        added here has "Files of 2 other apps": Apply file icons, which this line turns on, offers to add them."""
         apps = sorted((app_name(app) for app in pack.unlisted), key=str.casefold)
-        if not apps:
-            return None
-        others = f"other files of {len(apps)} apps" if len(apps) > 2 else "other " + " and ".join(apps) + " files"
         count = len(self.file_art(pack))
+        if not apps:
+            found = 0 if count else len(pack.others(True))
+            return f"Files of {found} other app{'' if found == 1 else 's'}" if found else None
+        others = f"other files of {len(apps)} apps" if len(apps) > 2 else "other " + " and ".join(apps) + " files"
         if not count:
             return others[:1].upper() + others[1:]
         return f"{count} file {'type' if count == 1 else 'types'}, plus {others}"
@@ -774,20 +881,25 @@ class Packs:
             return found
 
         def kept(items):
-            """The record's art for apps beyond ArtCraft's that are not added here: {key: image}, of the images that are
-            there. The record keeps it under the app's key, as it keeps an added app's, and an export carries it."""
+            """The record's art for apps beyond ArtCraft's that are not added here: {key: image, or None for one that is
+            gone or damaged}. The record keeps it under the app's key, as it keeps an added app's, and an export carries
+            it."""
             found = {}
             for key, sha in (items.items() if isinstance(items, dict) else ()):
-                if key not in CRAFT and beyond_key(key) and isinstance(sha, str) and HASH.fullmatch(sha) and \
-                        self.intact(self.images / (sha + ".png"), verify):
-                    found[key] = self.images / (sha + ".png")
+                if key not in CRAFT and beyond_key(key) and isinstance(sha, str) and HASH.fullmatch(sha):
+                    image = self.images / (sha + ".png")
+                    found[key] = image if self.intact(image, verify) else None
             return found
+        beyond, beyond_docs = kept(every), kept(stored)
+        # The pack can be chosen for apps when it has an icon for any app, and for files when it has art for any files,
+        # whether or not those apps are added here.
         return Pack("Personal/" + path.stem, meta["Name"], meta["Author"], images("Icons", apps, "apps", app_name, "icons"), True,
-                    images("FileIcons", docs, "files", str, "documents"), can_apps=bool(apps), can_files=bool(docs or others),
+                    images("FileIcons", docs, "files", str, "documents"), can_apps=bool(apps or beyond),
+                    can_files=bool(docs or others or beyond_docs),
                     unlisted=images("AppFileIcons", others, "files", lambda app: app_name(app) + " files", "unlisted"),
                     left_out=self._ordered(left), lost=lost,
                     names={k: v for k, v in names.items() if isinstance(v, str)} if isinstance(names, dict) else {},
-                    beyond=kept(every), beyond_files=kept(stored))
+                    beyond=beyond, beyond_files=beyond_docs)
 
     def record(self, pack):
         """Where a personal pack is stored."""
@@ -847,11 +959,12 @@ class Packs:
         name, author = writable(name.strip()), writable(author.strip())
         if not name or max(len(name), len(author)) > 64 or any(ord(c) < 32 for c in name + author):
             raise ValueError("Enter a pack name and use up to 64 characters per field.")
-        if not files and not unlisted:
-            raise ValueError("Choose at least one icon for the pack.")
         if editing and (editing not in self.all or not self.all[editing].personal):
             raise ValueError("Choose a personal pack to edit.")
         own = self.all[editing] if editing else Pack("", "", "")
+        # The editor has no rows for the art of apps that are not added here. It stays in the pack, and is enough for one.
+        if not (files or unlisted or own.beyond or own.beyond_files):
+            raise ValueError("Choose at least one icon for the pack.")
         unlisted = own.unlisted if unlisted is None else unlisted
         names = own.names if names is None else names
         images, image_map, unlisted_map = {}, {}, {}
@@ -944,6 +1057,14 @@ class Packs:
             self._mark(unused | self._drawn_by(before))
         self.reload()
 
+    def twins(self, pack):
+        """The other personal packs with a pack's name, author and artwork, as after it was imported before."""
+        def content(one):
+            record = self._record(self.record(one))
+            return [record.get(name) or None for name in ("Name", "Author", "icons", "unlistedFiles")]
+        same = content(pack)
+        return [one for one in self.all.values() if one.personal and one.id != pack.id and content(one) == same]
+
     def _mark(self, images):
         """Note the images BetterIcon took out of use itself, by an edit or a removal of a pack: all that clean may delete.
         Any other image nothing names can be the artwork of a pack whose record was damaged and moved away, and nobody can
@@ -1028,7 +1149,11 @@ class Packs:
             cleared = []
         return (found.get("Name") or "").strip(), found.get("Author") or "", set(cleared)
 
-    def import_from(self, source, reload=True):
+    def import_from(self, source, reload=True, unused=None):
+        """Store an unpacked pack or a ZIP of one as a personal pack and return its key. unused is a list that is given the
+        paths of the images it has no use for: those that are nobody's by their names (artwork_owner), those that gave way to
+        another image of their item, and those that draw nothing."""
+        unused = [] if unused is None else unused
         try:
             opened = zipfile.ZipFile(source) if source.is_file() else _Folder(source)
         except (zipfile.BadZipFile, NotImplementedError, UnicodeDecodeError) as exc:
@@ -1037,7 +1162,7 @@ class Packs:
             items = archive.infolist()
             if len(items) > 512 or sum(x.file_size for x in items) > 160 * 1024 * 1024:
                 raise ValueError("Pack exceeds the size limit.")
-            candidates, metadata = {}, None
+            candidates, whole, metadata = {}, {}, None
             for item in items:
                 path = Path(item.filename)
                 if path.is_absolute() or ".." in path.parts or "\\" in item.filename:
@@ -1050,41 +1175,35 @@ class Packs:
                     metadata = self._description(archive, item)
                     continue
                 ext = path.suffix.lower()
-                craft = canonical(path.stem)
-                folders = [p.casefold() for p in path.parts[:-1]]
-                if "filetypes" in folders:
-                    # In FileTypes, an extension names one format. A name that starts with an app,
-                    # such as PhotoCraft-PSD, is that app's icon for every file type it opens.
-                    key = "." + path.stem.lstrip(".").lower()
-                    craft = key if key in self.formats else craft and SHARED + craft
-                    # Blender-files is the art for all the files of Blender, an app beyond ArtCraft's.
-                    if not craft and beyond_files(path.stem):
-                        craft = SHARED + beyond_files(path.stem)
-                elif "beyond" in folders:
-                    # A pack's Beyond folder holds its art for apps beyond ArtCraft's, each image named for its app, as
-                    # Beyond/Blender.png: it goes by the app's key whether or not the app is added here. The pack's own
-                    # folder is for ArtCraft's apps alone.
-                    key = custom_key(path.stem)
-                    craft = key if key and beyond_key(key) else None
-                if ext not in FORMATS or not craft:
+                if ext not in FORMATS:
                     continue
-                found = candidates.setdefault(craft, {})
-                if ext in found:
-                    raise ValueError(f"Multiple {ext} icons for {app_name(craft.lstrip(SHARED))}.")
-                found[ext] = item
-            files, shared, unlisted, names = {}, {}, {}, {}
+                craft, every = artwork_owner(path, self.formats)
+                if not craft:
+                    unused.append(path)
+                    continue
+                candidates.setdefault(craft, {}).setdefault(ext, []).append((path, item))
+                # Art named <App>-files also draws the file types outside the list that the app opens by default. Of format
+                # twins, every file must be named so, as the catalog helper rules.
+                whole[craft] = whole.get(craft, True) and every
+            files, shared, unlisted, names, used = {}, {}, {}, {}, {}
             for craft, found in candidates.items():
+                # Where a format has one file with the item's own name, only the formats with that name count: beside PhotoCraft.png,
+                # "PhotoCraft with Roodini.svg" was not meant for PhotoCraft, also when PhotoCraft.png is damaged.
+                own = words(craft[1:] + "-files" if craft.startswith(SHARED) else craft)
+                named = {ext: [words(path.stem) for path, _ in art].count(own) for ext, art in found.items()}
                 # Each item keeps the first of its files that converts, WebP first. WebP is stored as PNG.
                 data, cause = None, None
-                for ext in sorted(found, key=ORDER.index):
-                    item = found[ext]
+                for ext in sorted((ext for ext in found if named[ext] or 1 not in named.values()), key=ORDER.index):
+                    if len(found[ext]) > 1:
+                        raise ValueError(f"Multiple {ext} icons for {app_name(craft.lstrip(SHARED))}.")
+                    path, item = found[ext][0]
                     if item.file_size > LIMIT:
                         # Named as too large in any format: a valid WebP over 16 MB is not damaged.
                         cause = cause or "An icon exceeds 16 MB."
                         continue
                     try:
                         data = image_bytes(zip_member(archive, item), ext)
-                        names[craft] = Path(item.filename).name
+                        names[craft], used[craft] = path.name, (own, words(path.stem))
                         break
                     except ValueError as exc:
                         cause = cause or str(exc)
@@ -1093,22 +1212,26 @@ class Packs:
                 if craft.startswith(SHARED):
                     app = craft[1:]
                     shared[app] = data
-                    # Art named <App>-files also draws the file types outside the list that the app opens by default.
-                    # Of format twins, every file must be named so, as the catalog helper rules. The art for the files
-                    # of an app beyond ArtCraft's is always named so.
-                    if beyond_key(app) or all(all_files(Path(item.filename).stem, app) for item in found.values()):
+                    if whole[craft]:
                         unlisted[app] = data
                 else:
                     files[craft] = data
             name, author, cleared = metadata or ("", "", set())
             # A personal pack stores one image per format, so each can later be replaced on its own. A format that was
             # cleared in the pack the ZIP was made from stays without artwork.
+            idle = {SHARED + app for app in shared if app not in unlisted}
             for key, fmt in self.formats.items():
                 app = fmt["Application"]
                 if not fmt.get("Fallback") and key not in files and key not in cleared and app in shared:
                     files[key], names[key] = shared[app], names[SHARED + app]
+                    idle.discard(SHARED + app)
+            # The art for an app's files is idle where the app has no file type in the list, or each has an image of its own.
+            unused += [path for craft, found in candidates.items() for art in found.values() for path, _ in art
+                       if craft in idle or words(path.stem) not in used[craft]]
             if not files and not unlisted:
-                raise ValueError("No artwork in it is named for an ArtCraft app or a file type, as PhotoCraft.png is.")
+                raise ValueError(" ".join(filter(None, (
+                    "No artwork in it is named for an ArtCraft app or a file type, as PhotoCraft.png is.",
+                    unused_text(unused, self.formats)))))
             return self.save(name or source.stem, author, files, unlisted=unlisted, reload=reload, names=names)
 
     def cleared(self, pack):
@@ -1118,7 +1241,8 @@ class Packs:
                 and key not in pack.documents and key not in pack.left_out["files"]]
 
     def export(self, pack, path):
-        """Write a personal pack as a ZIP and return it as it was written, without an image that is missing or damaged."""
+        """Write a personal pack as a ZIP and return it as it was written, without an image that is missing or damaged. Such
+        art for an app that is not added here is None in beyond and beyond_files."""
         pack = self.checked(pack)
         data = io.BytesIO()
         with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -1129,12 +1253,12 @@ class Packs:
             archive.writestr("bettericon-pack.json", json.dumps(meta))
             # An app beyond ArtCraft's has its icon in the Beyond folder, under its key, whether it is added here or
             # not: versions that know no such apps skip that folder.
-            for craft, asset in sorted({**pack.icons, **{key: art for key, art in pack.beyond.items() if art}}.items()):
+            for craft, asset in sorted({**pack.icons, **pack.others()}.items()):
                 archive.write(asset, ("Beyond/" if beyond_key(craft) else "") + craft + asset.suffix.lower())
             for key, asset in sorted(pack.documents.items()):
                 archive.write(asset, "FileTypes/" + key.lstrip(".") + asset.suffix.lower())
             # Under the name that opts an import in again, here and in BetterIcon for Windows and the Mac.
-            for app, asset in sorted({**pack.unlisted, **{key: art for key, art in pack.beyond_files.items() if art}}.items()):
+            for app, asset in sorted({**pack.unlisted, **pack.others(True)}.items()):
                 archive.write(asset, "FileTypes/" + app + "-files" + asset.suffix.lower())
         atomic(path, data.getvalue(), 0o644)
         return pack

@@ -44,9 +44,10 @@ $script:CatalogFolders = [Collections.Generic.Dictionary[string,bool]]::new([Str
 
 function Get-CustomApplicationKey([string]$Name) {
     # The key of an app the user added, beyond ArtCraft's: its name's ASCII letters and digits, in lower case, so that
-    # Blender's shortcut and a pack's blender.png name one app. Nothing for a name that can be no app's: an empty one, one
-    # longer than 64 characters, with a space at either end or a control character, or whose letters and digits are no
-    # key. The tray has the same rule (ArtCraftApps.CustomKey).
+    # Blender's shortcut and a pack's blender.png name one app, or, for a name without any, its other characters
+    # (Get-NameSpelling). Nothing for a name that can be no app's: an empty one, one longer than 64 characters, with a
+    # space at either end or a control character, or whose characters are no key. The tray has the same rule
+    # (ArtCraftApps.CustomKey), and so has the pack helper (customKey).
     if (!$Name -or $Name.Length -gt 64) { return }
     $key = $null
     if (!$script:CustomKeys.TryGetValue($Name, [ref]$key)) {
@@ -63,10 +64,17 @@ function Get-NameSpelling([string]$Name) {
     # What an added app's key is made of: the name's ASCII letters and digits, with "App" in front of a digit, since a key
     # starts with a letter (7-Zip is App7Zip).
     $letters = $Name -creplace '[^A-Za-z0-9]', ''
-    if ($letters -cmatch '^[0-9]') { 'App' + $letters } else { $letters }
+    if ($letters -cmatch '^[0-9]') { return 'App' + $letters }
+    if ($letters) { return $letters }
+    # A name without any goes by its other characters, composed and in lower case: u and four hex digits for each of the
+    # first eight UTF-16 units past ASCII, so that a name of U+5FAE and U+4FE1 is u5faeu4fe1. A dotted capital I becomes the
+    # two characters Unicode's own lower case gives it. Half of a surrogate pair is no text to compose, and names no app.
+    try { $text = $Name.Normalize([Text.NormalizationForm]::FormC).Replace([string][char]0x0130, 'i' + [char]0x0307).ToLowerInvariant() } catch { return '' }
+    $codes = @(foreach ($c in $text.ToCharArray()) { if ([int]$c -ge 0x80) { 'u' + ([int]$c).ToString('x4') } })
+    -join @($codes | Select-Object -First 8)
 }
 
-function Use-BetterIconApplications([string]$Further, [string]$Custom) {
+function Use-BetterIconApplications([string]$Further, [string]$Custom, [object[]]$Added) {
     # The built-in apps, then each further name. A name of the wrong form (up to four words of ASCII letters and digits,
     # the first starting with a letter), one without "Craft", one with an excluded word and one that is already an app,
     # ignoring case and spaces, is left out, as is any name past the 64th. The tray and the pack helper check the same.
@@ -87,11 +95,25 @@ function Use-BetterIconApplications([string]$Further, [string]$Custom) {
     # an ArtCraft app or an earlier name has, and any past the 64th is left out. Such an app has no spelling pattern: a
     # shortcut, a pin's program or a pack's image is its own when its letters and digits are the key, in any case
     # (Get-AppName), so "PhotoCraft with Roodini" is that app and never PhotoCraft.
+    # The tray also knows what each of them is (WorkerRequest.AddedApps): its key, which for a second app with the same
+    # letters is not those letters alone, and its programs. A shortcut is told by these then (Get-ShortcutApplication).
     $script:CustomApplications = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase)
-    foreach ($name in @(([string]$Custom).Replace([string][char]13, '').Split([char]10))) {
-        $key = Get-CustomApplicationKey $name
-        if ($script:CustomApplications.Count -ge 64 -or !$key -or !$seen.Add($key)) { continue }
+    $script:AddedByLetters = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+    $script:AddedByKey = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
+    $known = $null -ne $Added
+    foreach ($app in @(if ($known) { $Added } else { ([string]$Custom).Replace([string][char]13, '').Split([char]10) })) {
+        if ($null -eq $app) { continue }
+        $name = if (!$known) { $app } elseif ($app.PSObject.Properties['Name'] -and $app.Name -is [string]) { $app.Name } else { '' }
+        $letters = Get-CustomApplicationKey $name
+        $key = if ($known -and $app.PSObject.Properties['Key'] -and $app.Key -is [string] -and $app.Key -cmatch '^[a-z][a-z0-9]{0,39}\z') { $app.Key } else { $letters }
+        if ($script:CustomApplications.Count -ge 64 -or !$letters -or !$seen.Add($key)) { continue }
         $script:CustomApplications[$key] = $key; $script:ApplicationNames[$key] = $name
+        if (!$known) { continue }
+        # Programs: null while they are not known. Their identities are worked out when a shortcut first asks for them.
+        $record = [pscustomobject]@{ Key = $key; Name = $name; Letters = $letters; Programs = $null; Identities = $null }
+        if ($app.PSObject.Properties['Programs'] -and $null -ne $app.Programs) { $record.Programs = @($app.Programs | Where-Object { $null -ne $_ }) }
+        if (!$script:AddedByLetters.ContainsKey($letters)) { $script:AddedByLetters[$letters] = [Collections.Generic.List[object]]::new() }
+        $script:AddedByLetters[$letters].Add($record); $script:AddedByKey[$key] = $record
     }
     $script:Applications = [string[]]@($script:ApplicationNames.Keys)
     # Each app's name as artists and shortcuts write it, folded: its words with any spaces, underscores or hyphens between
@@ -273,6 +295,80 @@ function Get-AppName([string]$Name, [switch]$Icon, [switch]$Own) {
     }
 }
 
+function Test-AddedIdentity($Record, [string]$Program) {
+    # Whether a program (ProgramIdentity) is one of those the user added the app by.
+    if ($null -eq $Record.Identities) {
+        $Record.Identities = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($known in @($Record.Programs)) {
+            $id = if ($known.PSObject.Properties['Target']) { [BetterIcon.Windows.ProgramIdentity]::Of([string]$known.Target, [string]$(if ($known.PSObject.Properties['Arguments']) { $known.Arguments })) }
+            if ($id) { $null = $Record.Identities.Add($id) }
+        }
+    }
+    [bool]($Program -and $Record.Identities.Contains($Program))
+}
+
+function Get-AddedByName([string]$Name) {
+    # What is known of the added apps whose names have the letters of this one.
+    $found = $null; $letters = if ($script:AddedByLetters.Count) { Get-CustomApplicationKey $Name }
+    if ($letters -and $script:AddedByLetters.TryGetValue($letters, [ref]$found)) { $found }
+}
+
+function Test-AppShortcutName([string]$Name) {
+    # Whether a shortcut or a program of this name can be an app's.
+    [bool]((Get-AppName $Name) -or @(Get-AddedByName $Name).Count)
+}
+
+function Get-ShortcutApplication([string]$Name, $Info) {
+    # The app a shortcut of this name is, or nothing. Info: what ShellLink reads in it. An app the user added is told by the
+    # program it starts as well, because Notepad and Notepad++ have the same letters. While the app's programs are not known,
+    # or the shortcut can't be read (null), the exact name decides. Any other shortcut is ArtCraft's by its name, or nobody's.
+    # Added apps known by their names alone (BETTERICON_CUSTOM_APPS) go by the letters.
+    if (!$script:AddedByKey.Count) { return (Get-AppName $Name) }
+    $known = @(Get-AddedByName $Name)
+    if ($known.Count) {
+        $program = if ($null -ne $Info) { [BetterIcon.Windows.ProgramIdentity]::Of($Info) } else { '' }
+        foreach ($app in $known) { if ($null -ne $app.Programs -and (Test-AddedIdentity $app $program)) { return $app.Key } }
+        foreach ($app in $known) { if (($null -eq $app.Programs -or $null -eq $Info) -and [string]::Equals($app.Name, $Name, [StringComparison]::OrdinalIgnoreCase)) { return $app.Key } }
+    }
+    Get-AppName $Name -Own
+}
+
+function Get-FileApplication([string]$Path) {
+    # The app a shortcut file is, or nothing. Only one that can be an added app's is read for it.
+    $name = [IO.Path]::GetFileNameWithoutExtension($Path)
+    if (!@(Get-AddedByName $name).Count) { return (Get-ShortcutApplication $name) }
+    $info = $null
+    try { if ([IO.File]::Exists($Path)) { $info = [BetterIcon.Windows.ShellLink]::Read($Path) } }
+    catch { Write-Verbose "Cannot read ${Path}: $($_.Exception.Message)" }
+    Get-ShortcutApplication $name $info
+}
+
+function Test-AppNamed([string]$Name, [string]$Application) {
+    # Whether a name, of a shortcut or of a program's file, is an app's. An added app's key is not always what is asked for:
+    # a second app with the same letters has a key of its own.
+    $record = $null
+    if ($Application -and $script:AddedByKey.TryGetValue($Application, [ref]$record)) { return $record.Letters -ceq (Get-CustomApplicationKey $Name) }
+    $app = Get-AppName $Name
+    [bool]($app -and $app -ieq $Application)
+}
+
+function Test-AppProgram([string]$Application, [string]$Exe, [string]$Arguments) {
+    # Whether a program is an app's: one the user added it by, or one with the app's name.
+    $record = $null
+    if ($Application -and $script:AddedByKey.TryGetValue($Application, [ref]$record) -and $null -ne $record.Programs) { return (Test-AddedIdentity $record ([BetterIcon.Windows.ProgramIdentity]::Of($Exe, $Arguments))) }
+    Test-AppNamed ([IO.Path]::GetFileNameWithoutExtension($Exe)) $Application
+}
+
+function Test-StrayShortcut([string]$Application, $Link) {
+    # A shortcut whose record names an added app and that opens something else: 1.39 to 1.41 went by the letters of the names
+    # alone. A pin can have any name, so its own says nothing. A program that is gone may have been the app's, before an
+    # update that moved it. Link: what Read-LinkFacts gives.
+    $record = $null
+    if (!$Application -or $null -eq $Link -or !$script:AddedByKey.TryGetValue($Application, [ref]$record) -or $null -eq $record.Programs) { return $false }
+    if (($Link.Advertised -and !(Test-LaunchResolved $Link)) -or ($Link.Exe -and !(Test-Path -LiteralPath $Link.Exe))) { return $false }
+    !(Test-AppProgram $Application $Link.Exe $Link.Arguments)
+}
+
 function Get-AppSpelling([string]$Application) {
     # The pattern of an app's name as artists and shortcuts write it, folded (Use-BetterIconApplications).
     $canonical = Get-CanonicalApplication $Application
@@ -294,11 +390,14 @@ function Get-LaunchExecutable($Info) {
     $target
 }
 
+# Whether the program a shortcut starts is there. A shortcut that is left over from an app that is gone is none of the user's apps.
+function Test-LaunchExecutable($Info) { $target = Get-LaunchExecutable $Info; [bool]$target -and (Test-Path -LiteralPath $target -PathType Leaf) }
+
 function Get-CraftLaunchKey($Info) {
     $target = Get-LaunchExecutable $Info
     # A renamed pin can identify an app. Generic hosts, documents and shell IDs cannot.
     if ($target -notmatch '^[a-z]:[\\/]' -or [IO.Path]::GetExtension($target) -ine '.exe') { return }
-    if (-not (Get-AppName ([IO.Path]::GetFileNameWithoutExtension($target)))) { return }
+    if (-not (Test-AppShortcutName ([IO.Path]::GetFileNameWithoutExtension($target)))) { return }
     [IO.Path]::GetFullPath($target).ToUpperInvariant() + [char]0 + $Info.Arguments
 }
 
@@ -311,15 +410,16 @@ function Get-TaskbarCandidates([string]$Directory) {
     $apps = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
     foreach ($root in (@(Get-ShortcutRoots 'CurrentUser') + @(Get-ShortcutRoots 'AllUsers'))) {
         foreach ($file in @(Get-RegularFiles $root '.lnk')) {
-            $app = Get-AppName $file.BaseName
-            if (-not $app) { continue }
+            if (-not (Test-AppShortcutName $file.BaseName)) { continue }
             try {
                 $info = [BetterIcon.Windows.ShellLink]::Read($file.FullName)
+                $app = Get-ShortcutApplication $file.BaseName $info
+                if (-not $app) { continue }
                 $key = Get-CraftLaunchKey $info
                 if (-not $key) { continue }
                 $target = Get-LaunchExecutable $info
                 if (-not (Test-Path -LiteralPath $target -PathType Leaf)) { continue }
-                if ((Get-AppName ([IO.Path]::GetFileNameWithoutExtension($target))) -ine $app -or
+                if (-not (Test-AppNamed ([IO.Path]::GetFileNameWithoutExtension($target)) $app) -or
                     ($apps.ContainsKey($key) -and $apps[$key] -ine $app)) { $apps[$key] = ''; continue }
                 $apps[$key] = $app
             }
@@ -358,8 +458,10 @@ function Get-ProjectFileArtwork([string]$ThemeRoot) {
             $table = $null; $key = $null
             if ($id -in $script:ProjectExtensions) { $table = $formats; $key = $id }
             else {
-                $app = Get-AppName $asset.BaseName -Icon
-                if ($app) {
+                # Art for the files of an app beyond ArtCraft's counts once the user has added the app.
+                $owner = Get-FileArtOwner $asset.BaseName
+                if ($owner -and (!$owner.Beyond -or $script:CustomApplications.ContainsKey($owner.App))) {
+                    $app = $owner.App
                     $table = $applications; $key = $app
                     $named[$app] = (Test-UnlistedFileArtName $asset.BaseName $app) -and (!$named.ContainsKey($app) -or $named[$app])
                 }
@@ -821,15 +923,16 @@ function Get-BetterIconApplication {
     if ($StateDirectory) { $managedRoots += Get-FullPath $StateDirectory }
     foreach ($root in $roots) {
         foreach ($file in @(Get-RegularFiles (Get-FullPath $root) '.lnk' | Sort-Object FullName)) {
-            $app = Get-AppName $file.BaseName
-            if (-not $app -or $seen.ContainsKey($file.FullName)) { continue }
+            if (-not (Test-AppShortcutName $file.BaseName) -or $seen.ContainsKey($file.FullName)) { continue }
             $seen[$file.FullName] = $true
             try {
                 $info = [BetterIcon.Windows.ShellLink]::Read($file.FullName)
+                $app = Get-ShortcutApplication $file.BaseName $info
+                if (-not $app) { continue }
                 # Never launch the MSI icon-resource target. The original .lnk is
                 # the launch contract, including custom launch arguments.
                 $target = Get-LaunchExecutable $info
-                if (-not $target -or -not (Test-Path -LiteralPath $target -PathType Leaf)) { continue }
+                if (-not (Test-LaunchExecutable $info)) { continue }
                 $scope = if (Test-CommonShortcut $file.FullName) { 'AllUsers' } else { 'CurrentUser' }
                 if (-not $states.ContainsKey($scope)) {
                     $states[$scope] = Get-CatalogState $scope $StateDirectory
@@ -916,7 +1019,7 @@ function Get-BetterIconPlan {
         foreach ($file in @(Get-RegularFiles $root '.lnk' | Sort-Object FullName)) {
             if ($file.DirectoryName -ieq $pinDirectory -or $seen.ContainsKey($file.FullName)) { continue }
             $seen[$file.FullName] = $true
-            $app = Get-AppName $file.BaseName
+            $app = Get-FileApplication $file.FullName
             if (-not $app -or ($Application -and $app -cne $Application)) { continue }
             [pscustomobject]@{ File = $file; Application = $app; PinHash = '' }
         }
@@ -927,7 +1030,7 @@ function Get-BetterIconPlan {
     }
     foreach ($candidate in $candidates) {
         $file = $candidate.File; $app = $candidate.Application; $path = $file.FullName
-        $status = 'Ready'; $icon = ''; $reason = ''; $digest = ''; $change = ''
+        $status = 'Ready'; $icon = ''; $reason = ''; $digest = ''; $change = ''; $info = $null; $worn = ''
         if ($Scope -eq 'CurrentUser' -and (Test-CommonShortcut $path)) { $status = 'Skipped'; $reason = 'Use -Scope AllUsers for shared shortcuts.' }
         elseif (-not $icons.ContainsKey($app)) { $status = 'Missing icon'; $reason = if ($problems.ContainsKey($app)) { [string]$problems[$app] } else { "No SVG, ICO, WebP or PNG found for $(Get-AppDisplayName $app)." } }
         elseif (@($icons[$app]).Count -ne 1) { $status = 'Ambiguous icon'; $reason = "Multiple artwork files match $(Get-AppDisplayName $app)." }
@@ -938,8 +1041,10 @@ function Get-BetterIconPlan {
                 Assert-RegularPath $path
                 if ($file.Attributes -band [IO.FileAttributes]::ReadOnly) { throw 'The shortcut is read-only.' }
                 $digest = Get-FileDigest $path
-                if ($candidate.PinHash -and $digest -cne $candidate.PinHash) { throw 'Taskbar shortcut changed during discovery.' }
-                $null = [BetterIcon.Windows.ShellLink]::Read($path)
+                if ($candidate.PinHash -and $digest -cne $candidate.PinHash) { throw 'Taskbar shortcut changed while it was read.' }
+                $info = [BetterIcon.Windows.ShellLink]::Read($path)
+                # The digest is of the file as it is now, and so must be the app it was taken for.
+                if (-not $candidate.PinHash -and (Get-ShortcutApplication $file.BaseName $info) -cne $app) { throw 'Shortcut changed while it was read.' }
                 if ($candidate.PinHash) { $reason = 'Existing taskbar pin' }
                 $record = $records[(Get-PathId $path)]
                 if ($record -and -not (Test-OwnedHash $record $digest)) {
@@ -955,15 +1060,38 @@ function Get-BetterIconPlan {
                         }
                     }
                 }
+                # The icon it shows, where that is the one its record says it got from this pack (Test-PlanInPlace).
+                elseif ($record -and $record.Theme -ceq $selected.Id -and $info.IconIndex -eq 0 -and $info.IconPath -ieq (Join-Path (Join-Path $recordDirectory 'icons') $record.IconFile)) { $worn = $info.IconPath }
             }
             catch { $status = 'Unreadable'; $reason = $_.Exception.Message }
             if ($unreadable -and $status -eq 'Ready') { $status = 'Unreadable'; $reason = $unreadable }
             # Said before anything is confirmed, as of an app the pack has no artwork for.
             if ($damage[$app] -and $status -eq 'Ready') { $status = 'Missing icon'; $reason = $damage[$app] }
         }
+        # The plan is about the same apps as Get-BetterIconApplication's list.
+        if (-not $info) { try { $info = [BetterIcon.Windows.ShellLink]::Read($path) } catch { Write-Verbose "Cannot read ${path}: $($_.Exception.Message)" } }
+        if ($info -and -not (Test-LaunchExecutable $info)) { continue }
         [pscustomobject]@{ Application = $app; Shortcut = $path; Icon = $icon; Theme = $selected.Id;
-            Status = $status; Reason = $reason; OriginalHash = $digest; Change = $change }
+            Status = $status; Reason = $reason; OriginalHash = $digest; Change = $change; Worn = $worn }
     }
+}
+
+function Test-PlanInPlace([object[]]$Plan) {
+    # Whether an Apply of a preview of both scopes would change nothing: each shortcut that is to have the pack's icon shows one
+    # it got from that pack, and the pack's artwork still makes that icon, which an update of the pack may have changed. Artwork
+    # is converted to tell, so only once all of them show the pack.
+    $rows = @($Plan | Where-Object { $_.Status -eq 'Ready' -and $_.Change -in '','Updated','Reverted' })
+    if (-not $rows.Count -or @($rows | Where-Object { -not $_.Worn }).Count) { return $false }
+    foreach ($same in @($rows | Group-Object { $_.Worn + '|' + $_.Icon })) {
+        $row = $same.Group[0]; $sha = [Security.Cryptography.SHA256]::Create()
+        try {
+            $digest = Invoke-InWebpScope $row.Scope { [BitConverter]::ToString($sha.ComputeHash((Get-BetterIconBytes $row.Icon))).Replace('-','').ToLowerInvariant() }
+            if ((Get-FileDigest $row.Worn) -cne $digest) { return $false }
+        }
+        catch { Write-Verbose "Cannot compare $($row.Worn): $($_.Exception.Message)"; return $false }
+        finally { $sha.Dispose() }
+    }
+    $true
 }
 
 function Read-State([string]$Directory, [string]$Scope) {
@@ -1281,8 +1409,7 @@ function Get-ShortcutChange($Facts, [switch]$Manual) {
     if ($owned) { return 'Owned' }
     $link = $Facts.Link; $backup = $Facts.Backup
     if (-not (Test-LaunchResolved $link)) { return 'Stale' }
-    $exeApp = Get-AppName ([IO.Path]::GetFileNameWithoutExtension($link.Exe))
-    $sameApp = ($exeApp -and $exeApp -ieq $Facts.Application) -or ($null -ne $backup -and $backup.Exe -ieq $link.Exe -and $backup.Arguments -ceq $link.Arguments)
+    $sameApp = (Test-AppProgram $Facts.Application $link.Exe $link.Arguments) -or ($null -ne $backup -and $backup.Exe -ieq $link.Exe -and $backup.Arguments -ceq $link.Arguments)
     if (-not $sameApp) { return 'Replaced' }
     if ($link.IconPath -and (Test-UnderRoot $link.IconPath $Facts.IconRoots)) { return 'Edited' }
     if (-not $link.IconPath -or (Test-InstallerIconPath $link.IconPath)) { return 'Updated' }
@@ -1312,8 +1439,9 @@ function Test-SharedEntryPath($Entry, [string]$Directory, [switch]$Reapply) {
         if ([IO.Path]::GetExtension($path) -ine '.lnk') { return $false }
         if (-not (Test-UnderRoot $path @(Get-ShortcutRoots 'AllUsers'))) { return $false }
         if (Test-UnderRoot $path @(Get-ExcludedShortcutRoots)) { return $false }
-        $app = Get-AppName ([IO.Path]::GetFileNameWithoutExtension($path))
-        if (-not $app -or $app -ine (Get-EntryApplication $Entry)) { return $false }
+        # By its name, and one that has the letters of an added app and is ArtCraft's by its program.
+        $app = Get-EntryApplication $Entry
+        if (-not $app -or -not ((Test-AppNamed ([IO.Path]::GetFileNameWithoutExtension($path)) $app) -or (Get-FileApplication $path) -ieq $app)) { return $false }
         if ($Reapply -and -not (Test-RecordedIcon $Entry $Directory)) { return $false }
         return $true
     }
@@ -1541,7 +1669,7 @@ function Install-BetterIconTheme {
     if ($PSBoundParameters.ContainsKey('ExpectedPlan')) {
         $expected = @($ExpectedPlan | Select-Object Shortcut,Icon,Theme,Status,OriginalHash) | ConvertTo-Json -Compress
         $actual = @($plan | Select-Object Shortcut,Icon,Theme,Status,OriginalHash) | ConvertTo-Json -Compress
-        if ($actual -cne $expected) { throw 'Shortcut selection or contents changed since preview. Run the installer again to review the new plan.' }
+        if ($actual -cne $expected) { throw 'Your apps changed while this window was open. No icons changed. Choose Apply icons again.' }
     }
     $directory = if ($StateDirectory) { Get-FullPath $StateDirectory } else { Get-BetterIconStateDirectory $Scope }
     $ready = @($plan | Where-Object Status -eq 'Ready')
@@ -1564,7 +1692,7 @@ function Install-BetterIconTheme {
             try {
                 Assert-RegularPath $item.Shortcut; Assert-RegularPath $item.Icon
                 $currentHash = Get-FileDigest $item.Shortcut
-                if ($currentHash -cne $item.OriginalHash) { throw 'Shortcut changed after discovery; run preview again.' }
+                if ($currentHash -cne $item.OriginalHash) { throw 'Shortcut changed while the icons were applied. Left as it is.' }
                 $entry = @($state.Entries | Where-Object Id -ceq (Get-PathId $item.Shortcut)) | Select-Object -First 1
                 $rebase = ''
                 if ($entry -and -not (Test-OwnedHash $entry $currentHash)) {
@@ -1725,8 +1853,7 @@ function Find-MovedShortcut($Entry, [string]$Scope, [string]$Application, $Backu
         if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
         try {
             $link = Read-LinkFacts $candidate
-            $exeApp = Get-AppName ([IO.Path]::GetFileNameWithoutExtension($link.Exe))
-            if (($exeApp -and $exeApp -ieq $Application) -or ($null -ne $Backup -and $Backup.Exe -ieq $link.Exe -and $Backup.Arguments -ceq $link.Arguments)) { return $candidate }
+            if ((Test-AppProgram $Application $link.Exe $link.Arguments) -or ($null -ne $Backup -and $Backup.Exe -ieq $link.Exe -and $Backup.Arguments -ceq $link.Arguments)) { return $candidate }
         }
         catch { Write-Verbose "Cannot read $candidate`: $($_.Exception.Message)" }
     }
@@ -1832,8 +1959,10 @@ function Test-ReleasedRecord($State, $Facts, $Legacy) {
     # record is let go instead of themed again: Restore app defaults chose the original icons for this scope, or
     # this app was restored on its own, perhaps while this shortcut was missing. A record an earlier version of
     # BetterIcon had already seen changed when it last wrote the records, refused by its Apply or left by its
-    # Restore, is let go too: it waits for the next Apply instead of getting an older pack back.
+    # Restore, is let go too: it waits for the next Apply instead of getting an older pack back. So is the shortcut of
+    # another program that had an added app's icon by mistake: it never gets that again.
     if (Test-OriginalIconsChosen $State) { return $true }
+    if (Test-StrayShortcut ([string]$Facts.Application) $Facts.Link) { return $true }
     if ((Get-KeptApplications $State) -contains [string]$Facts.Application) { return $true }
     return [bool]($null -ne $Legacy -and -not $Facts.Owned -and $Facts.Written -le $Legacy)
 }
@@ -2046,9 +2175,11 @@ function Invoke-BetterIconReapply {
                     }
                     if ($change -eq 'Updated' -and (Test-ReleasedRecord $state $facts $legacy)) { Get-ReapplyRow $item $Scope 'InFlux' $text.InFlux; continue }
                     if ($change -eq 'Reverted') {
-                        # A person put the app's own icon back: that counts as restoring this app one at a time.
+                        # A person put the app's own icon back: that counts as restoring this app one at a time. Not so on
+                        # the shortcut of another program, which says nothing about the app whose icon it had.
+                        $stray = Test-StrayShortcut ([string]$facts.Application) $facts.Link
                         $state.Entries = @($state.Entries | Where-Object Id -cne $entry.Id)
-                        $null = Set-KeepOriginal $state @([string](Get-EntryApplication $entry)) @()
+                        if (-not $stray) { $null = Set-KeepOriginal $state @([string](Get-EntryApplication $entry)) @() }
                         Write-State $state $directory
                         Get-ReapplyRow $item $Scope 'Restored' $text.Restored
                         continue
@@ -2107,27 +2238,56 @@ function Invoke-BetterIconReapply {
 
 function Get-EntryApplication($Entry) {
     # A shortcut of an app the user added is that app's, whatever its record said before the app was added: "PhotoCraft
-    # with Roodini" was PhotoCraft's until then.
+    # with Roodini" was PhotoCraft's until then. One of another program that has an added app's icon is found by its record.
     $name = [IO.Path]::GetFileNameWithoutExtension($Entry.Path)
     if ($script:CustomApplications.Count) {
-        $added = Get-AppName $name
+        $added = Get-FileApplication $Entry.Path
         if ($added -and $script:CustomApplications.ContainsKey($added)) { return $added }
     }
     if ($Entry.PSObject.Properties['Application']) { return $Entry.Application }
     Get-AppName $name
 }
 
+function Restore-StrayShortcuts([string]$StateDirectory) {
+    # The user's own shortcuts that 1.39 to 1.41 gave an added app's icon although they are another program get their own
+    # back, without a review. The tray asks once, when it first knows the app's programs. Each row names the app.
+    $directory = if ($StateDirectory) { Get-FullPath $StateDirectory } else { Get-BetterIconStateDirectory }
+    $apps = @{}
+    foreach ($entry in @((Read-State $directory 'CurrentUser').Entries)) { if ($entry.PSObject.Properties['Application']) { $apps[[string]$entry.Path] = [string]$entry.Application } }
+    foreach ($row in @(Restore-BetterIcon -StateDirectory $StateDirectory -Stray -Confirm:$false)) { $row | Add-Member -NotePropertyName Application -NotePropertyValue ([string]$apps[$row.Shortcut]) -PassThru }
+    # What a shortcut opens can't be told while another program holds the file or while its drive isn't there. It counts as
+    # failed then, and the tray asks again.
+    foreach ($path in @($apps.Keys)) {
+        if (-not $script:AddedByKey.ContainsKey($apps[$path]) -or -not [IO.File]::Exists($path)) { continue }
+        try {
+            $link = Read-LinkFacts $path; $drive = if ($link.Exe) { [IO.Path]::GetPathRoot($link.Exe) }
+            if (-not $drive -or [IO.Directory]::Exists($drive) -or (Test-AppProgram $apps[$path] $link.Exe $link.Arguments)) { continue }
+        }
+        catch { Write-Verbose "Cannot read $path`: $($_.Exception.Message)" }
+        New-Result $path 'Failed' 'This shortcut cannot be looked at now.' | Add-Member -NotePropertyName Application -NotePropertyValue $apps[$path] -PassThru
+    }
+}
+
+function Test-EntrySelected($Entry, [string[]]$Application, [bool]$Stray) {
+    # Whether a Restore covers a record: every one, those of these apps, or the strays (Test-StrayShortcut).
+    if (-not $Stray) { return [bool](-not $Application -or (Get-EntryApplication $Entry) -in $Application) }
+    if (-not $Entry.PSObject.Properties['Application'] -or -not $script:AddedByKey.ContainsKey([string]$Entry.Application)) { return $false }
+    try { return (Test-StrayShortcut ([string]$Entry.Application) (Read-LinkFacts $Entry.Path)) } catch { return $false }
+}
+
 function Restore-BetterIcon {
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium')]
     param([ValidateSet('CurrentUser','AllUsers')][string]$Scope = 'CurrentUser', [string]$StateDirectory, [string]$ExpectedStateHash,
-        [ValidateNotNullOrEmpty()][ValidateScript({ [bool](Get-CanonicalApplication $_) })][string]$Application)
+        [ValidateNotNullOrEmpty()][ValidateScript({ [bool](Get-CanonicalApplication $_) })][string[]]$Application,
+        # Only the shortcuts of other programs that have an added app's icon (Restore-StrayShortcuts).
+        [Parameter(DontShow)][switch]$Stray)
     Initialize-BetterIcon
     # The parameter accepts any case. Records keep each app's own spelling.
-    if ($Application) { $Application = Get-CanonicalApplication $Application }
+    if ($Application) { $Application = @($Application | ForEach-Object { Get-CanonicalApplication $_ }) }
     $directory = if ($StateDirectory) { Get-FullPath $StateDirectory } else { Get-BetterIconStateDirectory $Scope }
     Assert-RegularPath $directory
     $preview = Read-State $directory $Scope
-    $selected = @($preview.Entries | Where-Object { -not $Application -or (Get-EntryApplication $_) -ieq $Application })
+    $selected = @($preview.Entries | Where-Object { Test-EntrySelected $_ $Application ([bool]$Stray) })
     if (-not $selected.Count) { return }
     $iconRoots = @(Get-IconRoots $directory)
     if (-not $PSCmdlet.ShouldProcess("$($selected.Count) $Scope shortcut(s)", 'Restore original icons and shortcuts')) {
@@ -2150,12 +2310,12 @@ function Restore-BetterIcon {
         if ($ExpectedStateHash) {
             $manifestPath = Join-Path $directory 'manifest.json'
             $actualHash = if (Test-Path -LiteralPath $manifestPath) { Get-FileDigest $manifestPath } else { 'missing' }
-            if ($actualHash -ine $ExpectedStateHash) { throw 'The installation changed after preview. Review the restoration again.' }
+            if ($actualHash -ine $ExpectedStateHash) { throw 'Your apps changed while this window was open. No icons changed.' }
         }
         $state = Read-State $directory $Scope
         $restoredAny = $false; $leftMissing = $false
         foreach ($entry in @($state.Entries)) {
-            if ($Application -and (Get-EntryApplication $entry) -ine $Application) { continue }
+            if (-not (Test-EntrySelected $entry $Application ([bool]$Stray))) { continue }
             $temporary = $null
             try {
                 Assert-RegularPath $entry.Path
@@ -2197,13 +2357,15 @@ function Restore-BetterIcon {
             catch { New-Result $entry.Path 'Failed' $_.Exception.Message }
             finally { if ($temporary -and (Test-Path -LiteralPath $temporary)) { [IO.File]::Delete($temporary) } }
         }
-        if (-not $Application) {
+        # Strays say nothing about the app whose icon they had, nor about the pack.
+        if ($Stray) { }
+        elseif (-not $Application) {
             # Restoring every app chooses the original icons: shortcuts installed later keep theirs too.
             Set-EntryField $state 'LastApply' ([pscustomobject]@{ Theme = ''; Utc = [DateTime]::UtcNow.ToString('o') })
             Write-State $state $directory
         }
         elseif (($restoredAny -or $leftMissing) -and (Set-KeepOriginal $state @($Application) @())) {
-            # One app restored on its own keeps its own icon on shortcuts that appear for it later, and on a
+            # An app restored on its own keeps its own icon on shortcuts that appear for it later, and on a
             # shortcut of it that was missing now, should an update bring it back.
             Write-State $state $directory
         }

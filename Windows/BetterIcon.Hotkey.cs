@@ -56,18 +56,18 @@ namespace BetterIcon.Tray
             error = requested.Validate();
             if (error != null) return false;
             if (!requested.Enabled) {
-                if (activeId != 0 && !UnregisterHotKey(Handle, activeId)) { error = "Windows could not release the current hotkey. Try again."; return false; }
+                if (activeId != 0 && !UnregisterHotKey(Handle, activeId)) { error = "Windows could not release the current shortcut. Try again."; return false; }
                 activeId = 0; Current = requested.Copy(); return true;
             }
             if (activeId != 0 && Current.Key == requested.Key && Current.Modifiers() == requested.Modifiers()) { Current = requested.Copy(); return true; }
             int nextId = activeId == 1 ? 2 : 1;
             if (!RegisterHotKey(Handle, nextId, requested.Modifiers() | 0x4000U, (uint)requested.Key)) {
                 int code = Marshal.GetLastWin32Error();
-                error = code == 1409 ? "That hotkey is already in use by another app. Choose another combination." : "Windows could not register that hotkey (error " + code + "). Choose another combination.";
+                error = code == 1409 ? "That shortcut is already in use. Choose another combination." : "Windows could not register that shortcut (error " + code + "). Choose another combination.";
                 return false;
             }
             if (activeId != 0 && !UnregisterHotKey(Handle, activeId)) {
-                UnregisterHotKey(Handle, nextId); error = "Windows could not replace the current hotkey. Try again."; return false;
+                UnregisterHotKey(Handle, nextId); error = "Windows could not replace the current shortcut. Try again."; return false;
             }
             activeId = nextId; Current = requested.Copy(); return true;
         }
@@ -96,33 +96,32 @@ namespace BetterIcon.Tray
         }
         public HotkeySettingsDialog(HotkeySettings current, bool registered, Func<HotkeySettings, string> save)
         {
-            Text = "BetterIcon settings"; Font = new Font("Segoe UI", 10F);
-            StartPosition = FormStartPosition.CenterParent; ClientSize = new Size(560, 290);
+            Text = LauncherForm.SettingsTexts.Hotkey; Font = new Font("Segoe UI", 10F);
+            StartPosition = FormStartPosition.CenterParent; ClientSize = new Size(560, 240);
             FormBorderStyle = FormBorderStyle.FixedDialog; MinimizeBox = MaximizeBox = false; ShowInTaskbar = false;
-            TableLayoutPanel layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(18), ColumnCount = 1, RowCount = 6 };
-            foreach (int height in new[] { 36, 38, 38, 52, 44, 46 }) layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
-            CheckBox enabled = new CheckBox { Text = "Enable system-wide hotkey", Checked = current.Enabled, AutoSize = true };
+            TableLayoutPanel layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(18), ColumnCount = 1, RowCount = 5 };
+            foreach (int height in new[] { 36, 38, 38, 44, 46 }) layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+            CheckBox enabled = new CheckBox { Text = "Open the Launcher with a shortcut", Checked = current.Enabled, AutoSize = true };
             CheckBox control = new CheckBox { Text = "Ctrl", Checked = current.Control, AutoSize = true };
             CheckBox alt = new CheckBox { Text = "Alt", Checked = current.Alt, AutoSize = true };
             CheckBox shift = new CheckBox { Text = "Shift", Checked = current.Shift, AutoSize = true };
             FlowLayoutPanel modifiers = new FlowLayoutPanel { Dock = DockStyle.Fill }; modifiers.Controls.AddRange(new Control[] { control, alt, shift });
-            ComboBox key = new AppearanceComboBox { Width = 100, DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "Hotkey key" };
+            ComboBox key = new AppearanceComboBox { Width = 100, DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "Key" };
             key.Items.AddRange(HotkeySettings.AllowedKeys().Select(k => new KeyChoice { Value = (int)k }).ToArray());
             key.SelectedItem = key.Items.Cast<KeyChoice>().FirstOrDefault(k => k.Value == current.Key) ?? key.Items[0];
             Label combination = new Label { AutoSize = true, Margin = new Padding(15, 5, 0, 0) };
             FlowLayoutPanel keyRow = new FlowLayoutPanel { Dock = DockStyle.Fill };
             keyRow.Controls.Add(new Label { Text = "Key", AutoSize = true, Margin = new Padding(0, 5, 12, 0) }); keyRow.Controls.Add(key); keyRow.Controls.Add(combination);
-            Label description = new Label { Text = "Opens the popup centered on your mouse cursor and keeps it on screen. Use Ctrl or Alt, optionally with Shift.", Dock = DockStyle.Fill };
-            Label error = new Label { ForeColor = Color.Firebrick, Tag = "ErrorText", Dock = DockStyle.Fill, Text = current.Enabled && !registered ? "The saved hotkey is unavailable. Choose another combination or disable it." : "" };
+            Label error = new Label { ForeColor = Color.Firebrick, Tag = "ErrorText", Dock = DockStyle.Fill, Text = current.Enabled && !registered ? "Your shortcut is not available. Choose another combination or turn it off." : "" };
             Func<HotkeySettings> selection = delegate { return new HotkeySettings { Enabled = enabled.Checked, Control = control.Checked, Alt = alt.Checked, Shift = shift.Checked, Key = ((KeyChoice)key.SelectedItem).Value }; };
-            Action update = delegate { control.Enabled = alt.Enabled = shift.Enabled = key.Enabled = enabled.Checked; combination.Text = enabled.Checked ? selection().ToString() : "Disabled"; };
+            Action update = delegate { control.Enabled = alt.Enabled = shift.Enabled = key.Enabled = enabled.Checked; combination.Text = enabled.Checked ? selection().ToString() : LauncherForm.SettingsTexts.HotkeyOff; };
             enabled.CheckedChanged += delegate { update(); }; control.CheckedChanged += delegate { update(); }; alt.CheckedChanged += delegate { update(); }; shift.CheckedChanged += delegate { update(); }; key.SelectedIndexChanged += delegate { update(); };
             FlowLayoutPanel buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft };
             Button cancel = new Button { Text = "Cancel", Width = 95, Height = 32, DialogResult = DialogResult.Cancel };
             Button accept = new Button { Text = "Save", Width = 95, Height = 32, Tag = "PrimaryAction" };
             accept.Click += delegate { string failure = save(selection()); if (failure == null) { DialogResult = DialogResult.OK; Close(); } else error.Text = failure; };
             buttons.Controls.Add(cancel); buttons.Controls.Add(accept);
-            layout.Controls.Add(enabled, 0, 0); layout.Controls.Add(modifiers, 0, 1); layout.Controls.Add(keyRow, 0, 2); layout.Controls.Add(description, 0, 3); layout.Controls.Add(error, 0, 4); layout.Controls.Add(buttons, 0, 5);
+            layout.Controls.Add(enabled, 0, 0); layout.Controls.Add(modifiers, 0, 1); layout.Controls.Add(keyRow, 0, 2); layout.Controls.Add(error, 0, 3); layout.Controls.Add(buttons, 0, 4);
             ToolTip tips = new ToolTip(); Disposed += delegate { tips.Dispose(); };
             tips.SetToolTip(enabled, "Let the keyboard shortcut open the Launcher from any app.");
             foreach (CheckBox modifier in new[] { control, alt, shift }) tips.SetToolTip(modifier, "Hold this key down with the key below.");
@@ -130,6 +129,12 @@ namespace BetterIcon.Tray
             tips.SetToolTip(cancel, "Close without changing the shortcut.");
             tips.SetToolTip(accept, "Use this keyboard shortcut.");
             Controls.Add(layout); AcceptButton = accept; CancelButton = cancel; update();
+            // With larger text the list of keys is taller than its row.
+            Action fit = delegate {
+                int more = Math.Max(0, key.Height + key.Margin.Vertical + keyRow.Margin.Vertical - (int)layout.RowStyles[2].Height);
+                if (more > 0) { layout.RowStyles[2].Height += more; Height += more; }
+            };
+            key.SizeChanged += delegate { fit(); }; fit();
         }
     }
 }
