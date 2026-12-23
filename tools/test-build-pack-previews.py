@@ -174,6 +174,50 @@ class PackPreviewTests(unittest.TestCase):
             pixels = preview.convert("RGBA").getcolors(preview.width * preview.height)
         self.assertEqual({pixel for _, pixel in pixels if pixel[3] == 255}, set(colours))
 
+    def test_app_grids_fill_from_the_left_in_roster_order(self):
+        # The column and row projections of opaque squares reveal every grid line,
+        # including stray columns from a centred or staggered final row.
+        def centres(projection):
+            edges = [i for i, (a, b) in enumerate(zip([0] + projection, projection + [0])) if a != b]
+            return [(a + b) // 2 for a, b in zip(edges[::2], edges[1::2])]
+
+        colours = [(8 * i, 50 + 5 * i, 210 - 3 * i, 255) for i in range(25)]
+        tiles = [Image.new("RGBA", (16, 16), colour) for colour in colours]
+        for count in range(1, 26):
+            for large in (False, True):
+                with self.subTest(count=count, large=large):
+                    sheet = self.tool.app_sheet(tiles.__getitem__, range(count), PACK, large=large)
+                    xs, ys = map(centres, sheet.getchannel("A").getprojection())
+                    if large:
+                        self.assertLessEqual(len(xs) * len(ys) - count, 2 if count == 22 else 1)
+                    cells = [sheet.getpixel((x, y)) for y in ys for x in xs]
+                    self.assertEqual(cells[:count], colours[:count])
+                    self.assertTrue(all(pixel[3] == 0 for pixel in cells[count:]))
+
+    def test_24_apps_use_four_full_rows_on_the_square_only(self):
+        colours = [(8 * i, 50 + 5 * i, 210 - 3 * i, 255) for i in range(24)]
+        for i, colour in enumerate(colours):
+            self.add(f"{PACK}/App{i:02}.png", solid(colour, "PNG"))
+        self.build()
+        compact, = self.index()
+        large_dir = self.previews / "LargeApps"
+        large = self.tool.read_index(large_dir / "catalog.tsv")[PACK]
+        self.assertEqual(large[4], compact[2])
+        self.assertNotEqual(large[1], f"Artist-Solid-large-2-{compact[2][:12]}.webp")
+        # Read the centre of every cell to check count, order and the ends of the last row.
+        for path, size, columns, rows in (
+            (large_dir / large[1], (240, 240), 6, 4),
+            (self.previews / compact[1], (204, 64), 8, 3),
+        ):
+            with Image.open(path) as preview:
+                self.assertEqual(preview.size, size)
+                pixels = preview.convert("RGBA")
+                centres = [
+                    (int((x + .5) * preview.width / columns), int((y + .5) * preview.height / rows))
+                    for y in range(rows) for x in range(columns)
+                ]
+                self.assertEqual([pixels.getpixel(point) for point in centres], colours)
+
     def test_expanded_pack_shows_apps_beyond_artcraft(self):
         self.assertEqual(len(set(self.tool.EXPANDED_SAMPLE)), 25)
         colours = [(9 * index, 60 + 7 * index, 220 - 8 * index, 255) for index in range(25)]
@@ -235,6 +279,15 @@ class PackPreviewTests(unittest.TestCase):
             self.add(f"{PACK}/App{index:02}.png", solid(pale, "PNG"))
         self.build()
         self.assertEqual(self.opaque_colours(PACK), {pale, (57, 68, 84, 255)})
+
+    def test_black_line_art_keeps_a_light_backing_in_both_sizes(self):
+        for index in range(15):
+            self.add(f"{PACK}/App{index:02}.png", solid((0, 0, 0, 255), "PNG"))
+        self.build()
+        for folder in (self.previews, self.previews / "LargeApps"):
+            row = self.tool.read_index(folder / "catalog.tsv")[PACK]
+            with Image.open(folder / row[1]) as preview:
+                self.assertEqual(preview.convert("RGBA").getpixel((10, 1)), (226, 234, 242, 255))
 
     def test_animated_webp_falls_back_to_png(self):
         # The PNG is green, a colour neither frame of A15 has, so the tile shows that the PNG was drawn.

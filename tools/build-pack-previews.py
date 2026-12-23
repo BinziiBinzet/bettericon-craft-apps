@@ -39,12 +39,20 @@ OUTPUT = ROOT / "PackPreviews"
 CELL = 64
 GAP = 6
 APP_PREVIEW_LIMIT = 25  # Five rows of five on the square sheet.
-APP_SHEET_VERSION = 1
-APP_GRID_COLUMN_GAP = 4
-APP_GRID_ROW_GAP = 2
-LARGE_SHEET_VERSION = 2
+APP_SHEET_VERSION = 2
+LARGE_SHEET_VERSION = 3
 LARGE_APP_SIZE = (240, 240)
 LARGE_APP_MAX_BYTES = 256 * 1024
+# First fitting (rows, columns) in order of capacity. Prefer full rows, keeping the
+# wide fallback legible even at 25 icons. Up to three compact icons use strip().
+SQUARE_GRIDS = (
+    (1, 1), (1, 2), (1, 3), (2, 2), (2, 3), (2, 4), (3, 3), (2, 5),
+    (3, 4), (2, 7), (3, 5), (4, 4), (3, 6), (4, 5), (3, 7), (4, 6), (5, 5),
+)
+COMPACT_GRIDS = (
+    (1, 4), (2, 3), (2, 4), (2, 5), (2, 6), (2, 7), (3, 5),
+    (2, 8), (3, 6), (2, 10), (3, 7), (3, 8), (3, 9),
+)
 FILE_ONLY_AUTHOR = "Komplett"
 # A folder of the published repository holds one author's packs. Those in an expanded folder are listed only while icons
 # beyond ArtCraft are on, under IDs like any pack's.
@@ -166,52 +174,52 @@ def strip(load, names):
 
 
 def app_sheet(load, names, pack, large=False):
-    """Place each app once at the largest common tile size that fits."""
+    """Centre the grid once. A short final row starts in the same column as every other row."""
     if not large and len(names) <= 3:
         return strip(load, names)
+    if len(names) > APP_PREVIEW_LIMIT:
+        raise ValueError(f"Too many apps for a single preview: {pack}")
 
+    grids = SQUARE_GRIDS if large else COMPACT_GRIDS
+    rows, columns = next((r, c) for r, c in grids if r * c >= len(names))
     width, height = LARGE_APP_SIZE if large else (3 * (CELL + GAP) - GAP, CELL)
     margin = 4 if large else 0
-    column_gap = 6 if large else APP_GRID_COLUMN_GAP
-    row_gap = 6 if large else APP_GRID_ROW_GAP
-    layouts = []
-    for rows in range(1, len(names) + 1):
-        columns = (len(names) + rows - 1) // rows
-        tile_width = (width - 2 * margin - (columns - 1) * column_gap) // columns
-        tile_height = (height - 2 * margin - (rows - 1) * row_gap) // rows
-        layouts.append((min(tile_width, tile_height), rows))
-    size, rows = max(layouts, key=lambda layout: layout[0])
-    if size < 1:
-        raise ValueError(f"Too many apps for a single preview: {pack}")
+    if large:
+        column_gap = 4 if columns >= 6 else 6
+        row_gap = 6 if columns - rows < 2 else (16 if rows >= 3 else 24)
+    else:
+        column_gap, row_gap = (2 if columns == 10 else 4), 2
+    tile_width = (width - 2 * margin - (columns - 1) * column_gap) // columns
+    tile_height = (height - 2 * margin - (rows - 1) * row_gap) // rows
+    size = min(tile_width, tile_height)
     image = Image.new("RGBA", (width, height))
-    per_row, extra = divmod(len(names), rows)
-    y = (height - rows * size - (rows - 1) * row_gap) // 2
-    start = 0
-    for row in range(rows):
-        count = per_row + (row < extra)
-        x = (width - count * size - (count - 1) * column_gap) // 2
-        for key in names[start:start + count]:
-            rgba = load(key)
-            bounds = rgba.getbbox()
-            if not bounds:
-                raise ValueError(f"Empty artwork for {key} in {pack}")
-            tile = ImageOps.contain(rgba.crop(bounds), (size, size), Image.Resampling.LANCZOS)
-            image.alpha_composite(tile, (x + (size - tile.width) // 2, y + (size - tile.height) // 2))
-            x += size + column_gap
-        y += size + row_gap
-        start += count
+    left = (width - columns * size - (columns - 1) * column_gap) // 2
+    top = (height - rows * size - (rows - 1) * row_gap) // 2
+    for index, key in enumerate(names):
+        row, column = divmod(index, columns)
+        rgba = load(key)
+        bounds = rgba.getbbox()
+        if not bounds:
+            raise ValueError(f"Empty artwork for {key} in {pack}")
+        tile = ImageOps.contain(rgba.crop(bounds), (size, size), Image.Resampling.LANCZOS)
+        x = left + column * (size + column_gap) + (size - tile.width) // 2
+        y = top + row * (size + row_gap) + (size - tile.height) // 2
+        image.alpha_composite(tile, (x, y))
     return image
 
 
 def app_backing(image):
-    """Give pale sets contrast on light picker surfaces."""
+    """Keep pale artwork and black line art legible on light and dark picker surfaces."""
     colours = image.getcolors(image.width * image.height)
     visible = [(count, rgba[:3]) for count, rgba in colours if rgba[3] >= 128]
     pale = sum(count for count, rgb in visible if min(rgb) >= 190)
-    if not visible or pale < .9 * sum(count for count, _ in visible):
+    dark = sum(count for count, rgb in visible if max(rgb) <= 32)
+    threshold = .9 * sum(count for count, _ in visible)
+    if not visible or max(pale, dark) < threshold:
         return image
     panel = Image.new("RGBA", image.size)
-    ImageDraw.Draw(panel).rounded_rectangle((0, 0, image.width - 1, image.height - 1), radius=5, fill="#394454")
+    colour = "#394454" if pale >= threshold else "#e2eaf2"
+    ImageDraw.Draw(panel).rounded_rectangle((0, 0, image.width - 1, image.height - 1), radius=5, fill=colour)
     panel.alpha_composite(image)
     return panel
 
@@ -293,7 +301,9 @@ def main(redraw=()):
         frame_names = ",".join(names[:3])
         if full:
             roster = hashlib.sha256(",".join(names).encode()).hexdigest()[:10]
-            label = f"{label}-full-{APP_SHEET_VERSION}-{roster}"
+            # Retain the published cache keys for grids that already had full, aligned rows.
+            revision = 1 if len(names) in (1, 2, 3, 4, 6, 8, 10, 12, 14, 16, 18, 21, 24) else APP_SHEET_VERSION
+            label = f"{label}-full-{revision}-{roster}"
         row = published.get(key)
         if (row and row[4] == frame_names and (not full or row[1] == preview_name(label))
                 and not any(key.startswith(prefix) for prefix in redraw)):
@@ -304,7 +314,8 @@ def main(redraw=()):
 
     def large_entry(compact, load, names, label, pack):
         key, _, compact_hash, _, _ = compact
-        label = f"{label}-large-{LARGE_SHEET_VERSION}-{compact_hash[:12]}"
+        revision = 2 if len(names) in (1, 2, 4, 6, 9, 12, 16, 20, 25) else LARGE_SHEET_VERSION
+        label = f"{label}-large-{revision}-{compact_hash[:12]}"
         row = published_large.get(key)
         if (row and row[1] == preview_name(label) and row[4] == compact_hash
                 and not any(key.startswith(prefix) for prefix in redraw)):
