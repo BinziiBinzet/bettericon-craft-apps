@@ -189,12 +189,26 @@ class PackPreviewTests(unittest.TestCase):
                     sheet = self.tool.app_sheet(tiles.__getitem__, range(count), PACK, large=large)
                     xs, ys = map(centres, sheet.getchannel("A").getprojection())
                     if large:
-                        self.assertLessEqual(len(xs) * len(ys) - count, 2 if count == 22 else 1)
+                        # Compare the rendered icon size with every possible column count.
+                        def capacity(columns):
+                            rows = (count + columns - 1) // columns
+                            return min((240 - 3) // axis - 3 for axis in (rows, columns))
+
+                        best = max(capacity(c) for c in range(1, count + 1))
+                        self.assertEqual(sheet.getchannel("A").getprojection()[0].count(1), best * len(xs))
+                        self.assertEqual(len(ys), (count + len(xs) - 1) // len(xs))
                     cells = [sheet.getpixel((x, y)) for y in ys for x in xs]
                     self.assertEqual(cells[:count], colours[:count])
                     self.assertTrue(all(pixel[3] == 0 for pixel in cells[count:]))
 
-    def test_24_apps_use_four_full_rows_on_the_square_only(self):
+    def test_thirteen_apps_use_four_columns_and_a_left_aligned_final_icon(self):
+        tile = Image.new("RGBA", (32, 32), GREEN)
+        sheet = self.tool.app_sheet(lambda _: tile, range(13), PACK, large=True)
+        self.assertEqual(sheet.getbbox(), (3, 3, 236, 236))
+        self.assertEqual(sheet.getpixel((30, 210)), GREEN)
+        self.assertEqual(sheet.getpixel((90, 210))[3], 0)
+
+    def test_24_apps_use_five_columns_in_the_square_and_eight_in_the_strip(self):
         colours = [(8 * i, 50 + 5 * i, 210 - 3 * i, 255) for i in range(24)]
         for i, colour in enumerate(colours):
             self.add(f"{PACK}/App{i:02}.png", solid(colour, "PNG"))
@@ -203,10 +217,10 @@ class PackPreviewTests(unittest.TestCase):
         large_dir = self.previews / "LargeApps"
         large = self.tool.read_index(large_dir / "catalog.tsv")[PACK]
         self.assertEqual(large[4], compact[2])
-        self.assertNotEqual(large[1], f"Artist-Solid-large-2-{compact[2][:12]}.webp")
+        self.assertEqual(large[1], f"Artist-Solid-large-4-{compact[2][:12]}.webp")
         # Read the centre of every cell to check count, order and the ends of the last row.
         for path, size, columns, rows in (
-            (large_dir / large[1], (240, 240), 6, 4),
+            (large_dir / large[1], (240, 240), 5, 5),
             (self.previews / compact[1], (204, 64), 8, 3),
         ):
             with Image.open(path) as preview:
@@ -216,7 +230,9 @@ class PackPreviewTests(unittest.TestCase):
                     (int((x + .5) * preview.width / columns), int((y + .5) * preview.height / rows))
                     for y in range(rows) for x in range(columns)
                 ]
-                self.assertEqual([pixels.getpixel(point) for point in centres], colours)
+                self.assertEqual([pixels.getpixel(point) for point in centres[:24]], colours)
+                if columns == 5:
+                    self.assertEqual(pixels.getpixel(centres[-1])[3], 0)
 
     def test_expanded_pack_shows_apps_beyond_artcraft(self):
         self.assertEqual(len(set(self.tool.EXPANDED_SAMPLE)), 25)

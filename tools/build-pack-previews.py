@@ -29,6 +29,7 @@ import sys
 from collections import defaultdict
 from functools import cache
 from io import BytesIO
+from math import isqrt
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageOps, features
@@ -40,15 +41,11 @@ CELL = 64
 GAP = 6
 APP_PREVIEW_LIMIT = 25  # Five rows of five on the square sheet.
 APP_SHEET_VERSION = 2
-LARGE_SHEET_VERSION = 3
+LARGE_SHEET_VERSION = 4
 LARGE_APP_SIZE = (240, 240)
+LARGE_APP_GAP = 3
 LARGE_APP_MAX_BYTES = 256 * 1024
-# First fitting (rows, columns) in order of capacity. Prefer full rows, keeping the
-# wide fallback legible even at 25 icons. Up to three compact icons use strip().
-SQUARE_GRIDS = (
-    (1, 1), (1, 2), (1, 3), (2, 2), (2, 3), (2, 4), (3, 3), (2, 5),
-    (3, 4), (2, 7), (3, 5), (4, 4), (3, 6), (4, 5), (3, 7), (4, 6), (5, 5),
-)
+# The wide fallback uses the first fitting (rows, columns). Up to three icons use strip().
 COMPACT_GRIDS = (
     (1, 4), (2, 3), (2, 4), (2, 5), (2, 6), (2, 7), (3, 5),
     (2, 8), (3, 6), (2, 10), (3, 7), (3, 8), (3, 9),
@@ -180,18 +177,23 @@ def app_sheet(load, names, pack, large=False):
     if len(names) > APP_PREVIEW_LIMIT:
         raise ValueError(f"Too many apps for a single preview: {pack}")
 
-    grids = SQUARE_GRIDS if large else COMPACT_GRIDS
-    rows, columns = next((r, c) for r, c in grids if r * c >= len(names))
-    width, height = LARGE_APP_SIZE if large else (3 * (CELL + GAP) - GAP, CELL)
-    margin = 4 if large else 0
     if large:
-        column_gap = 4 if columns >= 6 else 6
-        row_gap = 6 if columns - rows < 2 else (16 if rows >= 3 else 24)
+        width, height = LARGE_APP_SIZE
+        # The longer axis limits the tile size in a square. Its smallest possible
+        # cell count is ceil(sqrt(n)). Use that many columns, then only the rows needed.
+        columns = isqrt(len(names) - 1) + 1
+        rows = (len(names) + columns - 1) // columns
+        column_gap = LARGE_APP_GAP
+        size = (width - (columns + 1) * column_gap) // columns
+        # Divide spare height between the rows and the two outer margins.
+        row_gap = (height - rows * size) // (rows + 1)
     else:
+        width, height = 3 * (CELL + GAP) - GAP, CELL
+        rows, columns = next((r, c) for r, c in COMPACT_GRIDS if r * c >= len(names))
         column_gap, row_gap = (2 if columns == 10 else 4), 2
-    tile_width = (width - 2 * margin - (columns - 1) * column_gap) // columns
-    tile_height = (height - 2 * margin - (rows - 1) * row_gap) // rows
-    size = min(tile_width, tile_height)
+        tile_width = (width - (columns - 1) * column_gap) // columns
+        tile_height = (height - (rows - 1) * row_gap) // rows
+        size = min(tile_width, tile_height)
     image = Image.new("RGBA", (width, height))
     left = (width - columns * size - (columns - 1) * column_gap) // 2
     top = (height - rows * size - (rows - 1) * row_gap) // 2
@@ -314,8 +316,7 @@ def main(redraw=()):
 
     def large_entry(compact, load, names, label, pack):
         key, _, compact_hash, _, _ = compact
-        revision = 2 if len(names) in (1, 2, 4, 6, 9, 12, 16, 20, 25) else LARGE_SHEET_VERSION
-        label = f"{label}-large-{revision}-{compact_hash[:12]}"
+        label = f"{label}-large-{LARGE_SHEET_VERSION}-{compact_hash[:12]}"
         row = published_large.get(key)
         if (row and row[1] == preview_name(label) and row[4] == compact_hash
                 and not any(key.startswith(prefix) for prefix in redraw)):
