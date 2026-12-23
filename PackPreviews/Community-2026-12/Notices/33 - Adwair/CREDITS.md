@@ -1,0 +1,30 @@
+# kusaida — Adwair
+
+kusaida, Adwair. Credits also include WhiteSur by vinceliuice, Hatter by Mibea, MoreWaita by somepaulo and Adwaita by GNOME.
+
+Adwair includes work from WhiteSur, Hatter, MoreWaita and GNOME Adwaita. See the included upstream notices.
+
+[Original project](https://github.com/kusaida/Adwair/tree/aeff395cf74374deb3fe3852f622eeceac359d67) · [Artwork terms](https://github.com/kusaida/Adwair/blob/aeff395cf74374deb3fe3852f622eeceac359d67/README.md) · [License file](https://github.com/kusaida/Adwair/blob/aeff395cf74374deb3fe3852f622eeceac359d67/LICENSE) · [GPL-3.0-only](https://spdx.org/licenses/GPL-3.0-only.html)
+
+2026-12-23. BetterIcon export. Vector artwork was rasterized where applicable. Created PNG and lossless WebP files with credits. No design changes or endorsement implied. Names and marks belong to their owners.
+
+This pack is independently produced for use with the listed apps. The artwork retains the terms above, separate from the BetterIcon software license. The same credits and terms apply to its preview.
+
+All conversions are distributed under GPL version 3. The complete license and any additional notices are here. The editable artwork is in Corresponding source. These files come without warranty.
+
+| App | Source artwork | Upstream credit |
+| --- | --- | --- |
+| CADCraft | [Original](https://github.com/kusaida/Adwair/blob/aeff395cf74374deb3fe3852f622eeceac359d67/src/apps/scalable/ai.storyteller.cadcraft.svg) | [Copyright (c) 2026 ArtCraft Team and the CADCraft contributors](https://github.com/storytold/cadcraft/blob/2229ba5ee382ab6272a5201cf7606b2ec89dd27a/ATTRIBUTION.md) · [MIT](https://github.com/storytold/cadcraft/blob/2229ba5ee382ab6272a5201cf7606b2ec89dd27a/LICENSE-MIT) |
+| DeckCraft | [Original](https://github.com/kusaida/Adwair/blob/aeff395cf74374deb3fe3852f622eeceac359d67/src/apps/scalable/ai.storyteller.deckcraft.svg) | [Copyright (c) 2026 ArtCraft Team and the DeckCraft contributors](https://github.com/storytold/deckcraft/blob/e26adcac8c633d4c84476c1c86a93edc62b5c6d6/ATTRIBUTION.md) · [MIT](https://github.com/storytold/deckcraft/blob/e26adcac8c633d4c84476c1c86a93edc62b5c6d6/LICENSE-MIT) |
+| DesignCraft | [Original](https://github.com/kusaida/Adwair/blob/aeff395cf74374deb3fe3852f622eeceac359d67/src/apps/scalable/ai.storyteller.designcraft.svg) | [Copyright (c) 2026 ArtCraft Team and the DesignCraft contributors](https://github.com/storytold/designcraft/blob/1ec9deea5bbeeb04470474ba3b4c3481cbc1a227/assets/app-icon/LICENSE.txt) · [MIT](https://github.com/storytold/designcraft/blob/1ec9deea5bbeeb04470474ba3b4c3481cbc1a227/LICENSE-MIT) |
+| EffectCraft | [Original](https://github.com/kusaida/Adwair/blob/aeff395cf74374deb3fe3852f622eeceac359d67/src/apps/scalable/ai.storyteller.effectcraft.svg) | [Copyright (c) 2026 ArtCraft Team and the EffectCraft contributors](https://github.com/storytold/effectcraft/blob/7eb175e42568f992d554cd653ff44abd2029309a/assets/app-icon/LICENSE.txt) · [MIT](https://github.com/storytold/effectcraft/blob/7eb175e42568f992d554cd653ff44abd2029309a/LICENSE-MIT) |
+| FilmCraft | [Original](https://github.com/kusaida/Adwair/blob/aeff395cf74374deb3fe3852f622eeceac359d67/src/apps/scalable/ai.storyteller.filmcraft.svg) | [Copyright (c) 2026 ArtCraft Team and the FilmCraft contributors · Brandon Thomas](https://github.com/storytold/filmcraft/blob/323d3456cd12bc3e4134421c413b636dd5064d9b/assets/app-icon/LICENSE.txt) · [MIT](https://github.com/storytold/filmcraft/blob/323d3456cd12bc3e4134421c413b636dd5064d9b/LICENSE-MIT) |
+| GridCraft | [Original](https://github.com/kusaida/Adwair/blob/aeff395cf74374deb3fe3852f622eeceac359d67/src/apps/scalable/ai.storyteller.gridcraft.svg) | [Copyright (c) 2026 ArtCraft Team and the GridCraft contributors](https://github.com/storytold/gridcraft/blob/c69c968a3e53e4b52e2030fbda79f2b47fd29e51/assets/app-icon/LICENSE.txt) · [MIT](https://github.com/storytold/gridcraft/blob/c69c968a3e53e4b52e2030fbda79f2b47fd29e51/LICENSE-MIT) |
+| LightCraft | [Original](https://github.com/kusaida/Adwair/blob/aeff395cf74374deb3fe3852f622eeceac359d67/src/apps/scalable/ai.storyteller.lightcraft.svg) | [Copyright (c) 2026 ArtCraft Team and the LightCraft contributors](https://github.com/storytold/lightcraft/blob/8d5350ce9f0f3ab3754b371255d08bff02e5d590/assets/app-icon/LICENSE.txt) · [MIT](https://github.com/storytold/lightcraft/blob/8d5350ce9f0f3ab3754b371255d08bff02e5d590/LICENSE-MIT) |
+| PdfCraft | [Original](https://github.com/kusaida/Adwair/blob/aeff395cf74374deb3fe3852f622eeceac359d67/src/apps/scalable/ai.storyteller.pdfcraft.svg) | [Copyright (c) 2026 ArtCraft Team and the PdfCraft contributors](https://github.com/storytold/pdfcraft/blob/edc23bddb63278209e5fb21221f5fc3ceaa9e024/assets/app-icon/LICENSE.txt) · [MIT](https://github.com/storytold/pdfcraft/blob/edc23bddb63278209e5fb21221f5fc3ceaa9e024/LICENSE-MIT) |
+| PhotoCraft | [Original](https://github.com/kusaida/Adwair/blob/aeff395cf74374deb3fe3852f622eeceac359d67/src/apps/scalable/ai.storyteller.photocraft.svg) | [Copyright (c) 2026 ArtCraft Team and the PhotoCraft contributors](https://github.com/storytold/photocraft/blob/27daf5bb780c61197d7b8896650b0762cba1c742/assets/app-icon/LICENSE.txt) · [MIT](https://github.com/storytold/photocraft/blob/27daf5bb780c61197d7b8896650b0762cba1c742/LICENSE-MIT) |
+| VectorCraft | [Original](https://github.com/kusaida/Adwair/blob/aeff395cf74374deb3fe3852f622eeceac359d67/src/apps/scalable/ai.storyteller.vectorcraft.svg) | [Copyright (c) 2026 ArtCraft Team and the VectorCraft contributors](https://github.com/storytold/vectorcraft/blob/a2a3d4c59d833a6936a9f4698fffbc7e6c546997/assets/app-icon/LICENSE.txt) · [MIT](https://github.com/storytold/vectorcraft/blob/a2a3d4c59d833a6936a9f4698fffbc7e6c546997/LICENSE-MIT) |
+
+[Original theme acknowledgments](https://github.com/kusaida/Adwair/tree/aeff395cf74374deb3fe3852f622eeceac359d67/README.md) include WhiteSur by vinceliuice, Hatter by Mibea, MoreWaita by somepaulo, and Adwaita by the GNOME Project.
+
+See the accompanying NOTICES.txt.
