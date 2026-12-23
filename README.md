@@ -116,6 +116,10 @@ Existing `Craft-Icons-Zach` theme IDs remain compatible.
 
 Thirteen of OmegaDarling’s styles also come as an expanded pack: Cardboard, DomiSkew, Edgework, Foldmark, HyGel, Ink, Irridiant, KnivesAndFeathers, NegativeSpace, Pop, Skewd, Skewd on Circles and Skewd on Squares. Each has the style’s 24 ArtCraft icons and 90 more for other apps, such as Blender, Discord, Firefox and Notion. BetterIcon lists them in the app icon pack picker while **Customize icons beyond ArtCraft?** is on in **Settings**, and gives icons only to the apps you add there. Each one downloads when you choose it: 3 to 21 MB, or up to 134 MB on a computer that can’t read WebP. [Browse the artwork](Expanded-Icons-OmegaDarling/).
 
+#### Community collections
+
+In **Manage Icons**, choose **Refresh available icon packs** to see the latest packs. Hover over a pack to preview its icons. The 62 new packs include 25 Icon Lab combinations and 23 Themify palettes. Each new pack covers at least six apps.
+
 | Creator | Collection |
 | --- | --- |
 | 𝕸𝖆𝖎𝖓𝖘 | [Five styles](Craft-Icons-Mains/) |
@@ -130,6 +134,20 @@ Thirteen of OmegaDarling’s styles also come as an expanded pack: Cardboard, Do
 | Mike22 | [CraftApps AIO November](Craft-Icons-Mike22/) |
 | Pøziel | [Outline and Solid, eight app packs](Craft-Icons-P%C3%B8ziel/) |
 | Komplett | [Five file type icon packs](Craft-Icons-Komplett/) |
+| Aliasfoxkde | [WebOS](Craft-Icons-Aliasfoxkde/) |
+| Antoine Baudrimont | [Monochrome Icons](Craft-Icons-Antoine%20Baudrimont/) |
+| Gatlin Nicholson | [GlassGloss](Craft-Icons-Gatlin%20Nicholson/) |
+| kgagne | [limDE](Craft-Icons-kgagne/) |
+| kusaida | [Adwair](Craft-Icons-kusaida/) |
+| P3DROVFX | [ii icon pack](Craft-Icons-P3DROVFX/) |
+| SylEleuth | [Gruvbox Plus Dark](Craft-Icons-SylEleuth/) |
+| Syvixor | [Skills Icons](Craft-Icons-Syvixor/) |
+| tijptjik | [Rose Punk](Craft-Icons-tijptjik/) |
+| tomtwentysix | [Craft Adwaita](Craft-Icons-tomtwentysix/) |
+| Mibea | [2 Hatter styles](Craft-Icons-Mibea/) |
+| moduldesign | [2 Pixel Icons themes](Craft-Icons-moduldesign/) |
+| MilesRomney | [23 Themify palettes](Craft-Icons-MilesRomney/) |
+| Dead-Pianist | [25 Icon Lab styles and palettes](Craft-Icons-Dead-Pianist/) |
 
 The circleb Origami Animals set is available as an import ZIP. VimiummuimiV’s Modern Flat combines the eight earlier variants into one 13-icon pack.
 
@@ -137,4 +155,6 @@ Code fixes and improvements are welcome through pull requests.
 
 ## License
 
-MIT © BinziiBinzet. See [LICENSE](LICENSE) for details.
+The software is licensed under MIT © BinziiBinzet. See [LICENSE](LICENSE) for details.
+
+Community artwork retains its own licenses. The new pack folders and import ZIPs include creator credits, source links, and license notices. The six GPLv3 packs include their editable sources in Sources.zip inside each import ZIP.
