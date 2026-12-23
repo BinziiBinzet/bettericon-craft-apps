@@ -175,7 +175,8 @@ class PackPreviewTests(unittest.TestCase):
         self.assertEqual({pixel for _, pixel in pixels if pixel[3] == 255}, set(colours))
 
     def test_expanded_pack_shows_apps_beyond_artcraft(self):
-        colours = [(9 * index, 60 + 7 * index, 220 - 8 * index, 255) for index in range(len(self.tool.EXPANDED_SAMPLE))]
+        self.assertEqual(len(set(self.tool.EXPANDED_SAMPLE)), 25)
+        colours = [(9 * index, 60 + 7 * index, 220 - 8 * index, 255) for index in range(25)]
         expanded = "Expanded-Icons-Artist/Solid Expanded"
         self.add(f"{PACK}/PhotoCraft.png", solid(RED, "PNG"))
         # Such art in a regular pack is left out of its sheet.
@@ -196,6 +197,37 @@ class PackPreviewTests(unittest.TestCase):
         with (self.previews / "LargeApps/catalog.tsv").open(encoding="utf-8", newline="") as stream:
             large = {row[0]: row for row in csv.reader(stream, delimiter="\t")}
         self.assertEqual(large[PACK + " Expanded"][4], rows[PACK + " Expanded"][2])
+        with Image.open(self.previews / "LargeApps" / large[PACK + " Expanded"][1]) as preview:
+            self.assertEqual(preview.size, (240, 240))
+            pixels = preview.convert("RGBA")
+            # Sample the centre of each fifth of the image, including the entire last row.
+            self.assertEqual([pixels.getpixel((x, y)) for y in range(24, 240, 48) for x in range(24, 240, 48)], colours)
+
+    def test_expanded_preview_fills_missing_sample_from_the_pack(self):
+        expanded = "Expanded-Icons-Artist/Solid Expanded"
+        self.add(f"{expanded}/PhotoCraft.png", solid(RED, "PNG"))
+        for app in self.tool.EXPANDED_SAMPLE[:-1]:
+            self.add(f"{expanded}/Beyond/{app}.png", A16)
+        self.build()
+        old = self.index()[0]
+        self.assertEqual(self.opaque_colours(PACK + " Expanded"), {BLUE})
+        self.add(f"{expanded}/Beyond/anotherapp.png", solid(GREEN, "PNG"))
+        self.build()
+        new = self.index()[0]
+        self.assertEqual(old[4], new[4])
+        self.assertNotEqual(old[1], new[1])
+        self.assertEqual(self.opaque_colours(PACK + " Expanded"), {BLUE, GREEN})
+        large = self.tool.read_index(self.previews / "LargeApps/catalog.tsv")[new[0]]
+        self.assertEqual(large[4], new[2])
+
+    def test_app_preview_limit_keeps_the_featured_icon(self):
+        for index in range(25):
+            self.add(f"{PACK}/App{index:02}.png", A16 if index < 24 else solid(RED, "PNG"))
+        self.add(f"{PACK}/Zed.png", solid(GREEN, "PNG"))
+        (self.previews / "featured-apps.tsv").write_text("Artist\tSolid\tZed\n", encoding="utf-8")
+        self.build()
+        self.assertEqual(self.index()[0][4], "App00,App01,Zed")
+        self.assertEqual(self.opaque_colours(PACK), {BLUE, GREEN})
 
     def test_pale_app_sets_have_a_dark_preview_backing(self):
         pale = (221, 226, 239, 255)

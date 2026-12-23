@@ -1,10 +1,10 @@
 """Build the hover artwork from the checked-in ArtCraft icon inventory.
 
-A published app pack gets a contact sheet of all its apps in compact and large sizes. The compact
+A published app pack gets a contact sheet of up to 25 apps in compact and large sizes. The compact
 image fits the original picker frame. Artwork in a pack's FileTypes folder gets its own sample strip,
 listed as <pack>/FileTypes. Komplett's legacy file packs keep their original file preview keys.
-An expanded pack's sheets show 24 well-known apps beyond ArtCraft's (EXPANDED_SAMPLE), since its
-style's own pack shows ArtCraft's.
+An expanded pack shows apps beyond ArtCraft's, since its style's own pack shows ArtCraft's.
+Prefer EXPANDED_SAMPLE and fill any gaps with other apps from the same Beyond folder.
 
 An icon may come in several formats. Its tile shows the first usable one in the order WebP,
 PNG, SVG, ICO, as the Mac and Linux apps do for published packs. Windows prefers SVG, then ICO,
@@ -12,7 +12,7 @@ then WebP and PNG. A WebP that is animated, damaged, too large or not a WebP ima
 to the next format, with a warning.
 
 Published previews are reused when their artwork roster is the same. App preview filenames
-include the full roster and layout revision. Adding another format of an icon, such as a
+include the displayed roster and layout revision. Adding another format of an icon, such as a
 WebP beside its PNG, keeps the preview. Name a pack or the start of one to redraw its previews
 after its existing artwork changes.
 
@@ -38,6 +38,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "PackPreviews"
 CELL = 64
 GAP = 6
+APP_PREVIEW_LIMIT = 25  # Five rows of five on the square sheet.
 APP_SHEET_VERSION = 1
 APP_GRID_COLUMN_GAP = 4
 APP_GRID_ROW_GAP = 2
@@ -53,6 +54,7 @@ EXPANDED_SAMPLE = (
     "blender", "discord", "firefox", "googlechrome", "adobephotoshop", "notion", "obsstudio", "whatsapp",
     "chatgpt", "claude", "dropbox", "microsoftedge", "adobepremierepro", "zoom", "plex", "brave",
     "fileexplorer", "settings", "epicgameslauncher", "googlegemini", "outlook", "windowsterminal", "calculator", "everything",
+    "bettericon",
 )
 # The formats of one icon, best first.
 ORDER = (".webp", ".png", ".svg", ".ico")
@@ -237,7 +239,7 @@ def main(redraw=()):
         sys.exit("Pillow lacks WebP support.")
     # Each tile lists its files as (path, SHA-256), one for each format.
     packs, files = defaultdict(lambda: defaultdict(list)), defaultdict(lambda: defaultdict(list))
-    # An expanded pack's apps beyond ArtCraft's, those of the sample.
+    # Keep all the options until we know which preferred apps the pack includes.
     samples = defaultdict(lambda: defaultdict(list))
     featured = {}
     features_path = OUTPUT / "featured-apps.tsv"
@@ -266,7 +268,7 @@ def main(redraw=()):
             theme = folders[0] if folders else "Root"
             if "Beyond" in canonical.parts:
                 # Art for apps beyond ArtCraft's, which only an expanded pack's sheets show.
-                if expanded and canonical.stem in EXPANDED_SAMPLE:
+                if expanded:
                     add(samples[author, theme][canonical.stem], ROOT / source, digest, f"Duplicate {canonical.stem} in {author}/{theme}")
                 continue
             if "FileTypes" in canonical.parts:
@@ -322,7 +324,10 @@ def main(redraw=()):
             apps = sorted(icons, key=lambda app: (app != "ArtCraftLauncher", app.casefold()))
             sample = samples.get((author, theme))
             if sample:
-                icons, apps = sample, sorted(sample, key=EXPANDED_SAMPLE.index)
+                icons = sample
+                apps = [name for name in EXPANDED_SAMPLE if name in sample]
+                if len(apps) < APP_PREVIEW_LIMIT:
+                    apps.extend(sorted(sample.keys() - set(apps)))
             app = featured.get((author, theme))
             if app:
                 if app not in icons:
@@ -335,8 +340,8 @@ def main(redraw=()):
                 apps.insert(2, app)
             # These legacy packs contain only file art even though their icons are at the pack root.
             full = author != FILE_ONLY_AUTHOR
-            if not full:
-                apps = apps[:3]
+            # Choose the featured app before applying the limit so it stays in the third slot.
+            apps = apps[:APP_PREVIEW_LIMIT] if full else apps[:3]
             pack = f"{author}/{theme}"
             load = load_artwork(icons, pack)
             compact = entry(f"Craft-Icons-{group}/{theme}", load, apps, label, pack, full=full)
