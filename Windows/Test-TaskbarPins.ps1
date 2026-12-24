@@ -119,4 +119,5 @@ $byLetters = @(Install-BetterIconTheme @options -StateDirectory $state -Applicat
 & $module { param($Apps) Use-BetterIconApplications '' '' $Apps } @($plusApp)
 $returned = @(& $module { param($State) Restore-StrayShortcuts $State } $state | ForEach-Object { (Split-Path -Leaf (Split-Path -Parent $_.Shortcut)) + ' ' + (Split-Path -Leaf $_.Shortcut) + ' ' + $_.Status } | Sort-Object) -join '|'
 Check ($byLetters -eq 4 -and $returned -ceq 'pins Notepad.lnk Restored|user Notepad.lnk Restored' -and (Hash $plainPin) -eq $plainPinHash) "The pin of another program gets its own icon back with its shortcut, and a renamed pin of the added app keeps the app's ($byLetters; $returned)"
-Write-Host "Taskbar fixture: $root"
+# All passed, so there is nothing left to look at. A failed check ends the run before this line, and its folder stays.
+[IO.Directory]::Delete($root, $true)
