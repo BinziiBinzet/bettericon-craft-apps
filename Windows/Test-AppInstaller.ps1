@@ -485,7 +485,8 @@ try {
     Assert-Check ((Get-LoginValue $loginRunKey) -ieq (Get-ExpectedLogin $firstVersion) -and $firstPreferences.OpenAtLogin -eq $true) 'The installed app adds its login entry once at its first start, hidden in the tray'
     Assert-SingleInstance
     Invoke-LocalProcess $runtime @('--source-folder', (Quote-Argument (Join-Path $payload 'Windows')), '--config', (Quote-Argument $config), '--stop-and-wait') 'Fixture graceful shutdown' 30
-    Assert-Check (@(Get-TestProcesses).Count -eq 0) 'Waitable shutdown releases the installed fixture process'
+    # Its mutex is free some 20 ms before the process is gone, and longer on a busy PC.
+    Assert-Check (Wait-Until { @(Get-TestProcesses).Count -eq 0 } 5) 'Waitable shutdown releases the installed fixture process'
     $retainedPaths += $preferencesPath
     $expectedState = @{}; foreach ($path in $retainedPaths) { $expectedState[$path] = Get-Digest $path }
     Start-InstalledLink $firstVersion
