@@ -103,8 +103,10 @@ static class InstallerLifecycleTests
         using (EventWaitHandle ordinaryStop = new EventWaitHandle(false, EventResetMode.AutoReset))
         using (EventWaitHandle stop = new EventWaitHandle(false, EventResetMode.AutoReset))
         using (LauncherForm form = new LauncherForm(source, fixture, true, show, ordinaryStop, stop)) {
-            form.ShowInTaskbar = false; form.Location = new Point(-32000, -32000); form.Show();
+            form.ShowInTaskbar = false; form.Location = new Point(-32000, -32000); form.Start(); form.Show();
             FieldInfo busy = typeof(LauncherForm).GetField("busy", flags);
+            // Each start reads the apps first.
+            Stopwatch reading = Stopwatch.StartNew(); do Pump(200); while ((bool)busy.GetValue(form) && reading.ElapsedMilliseconds < 30000);
             FieldInfo exiting = typeof(LauncherForm).GetField("exiting", flags);
             bool unexpectedDialog = false;
             using (System.Windows.Forms.Timer closeUnexpected = new System.Windows.Forms.Timer { Interval = 50 }) {
