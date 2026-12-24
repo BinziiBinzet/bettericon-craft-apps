@@ -264,7 +264,7 @@ namespace BetterIcon.Tray
             EnsureAppSettings();
             // The window takes the size of Manage Icons, whose page lies under this one. A hidden window opens at that
             // size at once, and Back then shows the Launcher, as Open BetterIcon does.
-            TabPage from = Visible ? pages.SelectedTab : launcherPage;
+            TabPage from = Visible ? pages.SelectedTab : launcherPage; underSettings = true;
             // The tabs give the window its size and go. Nobody would see them painted at it.
             bool held = Visible && pages.IsHandleCreated && pages.Visible && !pagesHeld;
             if (held) { pagesHeld = true; SendTabMessage(pages.Handle, 0x000B, IntPtr.Zero, IntPtr.Zero); } // WM_SETREDRAW
@@ -290,10 +290,11 @@ namespace BetterIcon.Tray
         {
             if (!AppSettingsOpen) return;
             TabPage tab = appSettingsReturn;
-            appSettingsReturn = null;
+            appSettingsReturn = null; underSettings = false;
             pages.Visible = true; appSettingsView.Visible = false;
             if (!back) return;
             if (tab != null) pages.SelectedTab = tab;
+            ReadyPage(pages.SelectedTab);
             if (pages.SelectedTab == launcherPage) apps.Focus(); else themes.Focus();
             TraceFixture("Settings closed");
         }

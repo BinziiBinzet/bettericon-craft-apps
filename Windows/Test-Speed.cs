@@ -145,6 +145,17 @@ static class SpeedTests
             return false;
         });
         Change(fixture, saved => { saved.Theme = Pop; saved.ManageWindowSize = Size.Empty; });
+        // Settings lies over Manage Icons, and takes its size alone. Whichever way leads there next finds the icons.
+        AppUpdateTests.Session(source, fixture, true, form => {
+            IconGridView pack = Grid(form, "packPreview"), files = Grid(form, "filePreview"); TabControl pages = (TabControl)Field(form, "pages"); Control settings = (Control)Field(form, "appSettingsView");
+            Func<int> drawn = () => pack.Items.Count + files.Items.Count; List<int> counts = new List<int>();
+            Call(form, "ShowAppSettings"); bool open = form.Visible && settings.Visible; counts.Add(drawn());
+            Call(form, "CloseAppSettings", true); bool back = !settings.Visible && pages.SelectedTab == Field(form, "launcherPage"); counts.Add(drawn());
+            Call(form, "ShowAppSettings"); open &= settings.Visible; counts.Add(drawn());
+            Call(form, "ShowSettings"); bool manage = !settings.Visible && pages.SelectedTab == Field(form, "settingsPage"); counts.Add(drawn());
+            check(open && back && manage && counts.SequenceEqual(new[] { 0, 0, 0, 38 }), "Settings opened at once after a start draws none of the icons beneath it, and they are there as Manage Icons opens (" + String.Join(", ", counts) + "; " + String.Join(", ", open, back, manage) + ")");
+            return Task.FromResult(false);
+        });
     }
 
     // A click on an app. The native list, which says so half a second later, is not waited for and opens nothing more.

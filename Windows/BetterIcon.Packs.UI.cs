@@ -526,9 +526,12 @@ namespace BetterIcon.Tray
                 TellSizeTrouble("Could not display that size. Try a smaller size."); return false;
             }
         }
-        // Before a tab opens: its grids are drawn if they waited, and have the icon size.
+        // Before a tab opens: its grids are drawn if they waited, and have the icon size. Settings hides the tab beneath it, whose icons
+        // wait until it closes.
+        bool underSettings;
         void ReadyPage(TabPage page)
         {
+            if (underSettings) return;
             if (page == settingsPage) DrawWaiting();
             int size = page == launcherPage ? apps.IconSize : packPreview.IconSize == preferences.IconSize ? filePreview.IconSize : packPreview.IconSize;
             if (size != preferences.IconSize) ResizeIcons(page, size, false);

@@ -1650,7 +1650,7 @@ namespace BetterIcon.Tray
             if (DialogOpen) { ActivateDialog(); return; }
             if (!Visible) ShowManager();
             CloseAppSettings(false);
-            pages.SelectedTab = settingsPage;
+            ReadyPage(settingsPage); pages.SelectedTab = settingsPage;
         }
         void ChangeHotkey()
         {
