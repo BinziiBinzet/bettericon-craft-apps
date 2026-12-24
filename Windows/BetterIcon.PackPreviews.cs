@@ -171,6 +171,7 @@ namespace BetterIcon.Tray
                 kept[hash] = copy;
             }
         }
+        public void LetGo() { lock (keptGate) { foreach (Bitmap strip in kept.Values) strip.Dispose(); kept.Clear(); } }
         int warmed;
         // The first decode in a process takes a fraction of a second while .NET prepares the decoder. Doing it once when a
         // pack list or the tray menu opens keeps that out of the first hover. Its strip is not kept.
@@ -182,8 +183,7 @@ namespace BetterIcon.Tray
                     Entry entry = catalog.Value.Values.FirstOrDefault(item => !item.Online);
                     byte[] bytes = entry == null ? null : Verified(Path.Combine(directory, entry.RelativePath), entry);
                     if (bytes == null) return;
-                    SvgArtwork.RegisterEmbeddedAssemblies();
-                    using (DecodeWebP(bytes, entry.Size)) { }
+                    using (DecodeStrip(bytes, entry.Size)) { }
                 }
                 catch (Exception error) { Trace.WriteLine("BetterIcon preview warm-up: " + error.Message); }
             });
@@ -232,15 +232,20 @@ namespace BetterIcon.Tray
                     token.ThrowIfCancellationRequested();
                     bytes = Verified(part, entry);
                     if (bytes == null) throw new InvalidDataException("Incomplete hover preview.");
-                    try {
-                        if (File.Exists(cached)) File.Replace(part, cached, null);
-                        else File.Move(part, cached);
-                    } catch (IOException) { if (Verified(cached, entry) == null) throw; }
+                    try { BetterIcon.Windows.FileFacts.Put(part, cached); }
+                    catch (IOException) { if (Verified(cached, entry) == null) throw; }
                 } finally { if (File.Exists(part)) File.Delete(part); }
             }
             token.ThrowIfCancellationRequested();
-            SvgArtwork.RegisterEmbeddedAssemblies();
-            return DecodeWebP(bytes, entry.Size);
+            return DecodeStrip(bytes, entry.Size);
+        }
+        // By Windows where it can: ImageSharp takes 14 MB from its first use on.
+        static Bitmap DecodeStrip(byte[] bytes, Size size)
+        {
+            if (!WebpArtwork.SystemDecoderAvailable) { SvgArtwork.RegisterEmbeddedAssemblies(); return DecodeWebP(bytes, size); }
+            Bitmap strip = WebpArtwork.Decode(bytes);
+            if (strip.Size == size) return strip;
+            strip.Dispose(); throw new InvalidDataException("Unexpected preview dimensions.");
         }
         static void Download(Uri uri, string destination, int length, CancellationToken token)
         {
@@ -305,7 +310,11 @@ namespace BetterIcon.Tray
                 .OrderBy(icon => !AppOrder.Leads(icon.Application))
                 .ThenBy(icon => icon.Application, StringComparer.OrdinalIgnoreCase)
                 .Select(icon => String.IsNullOrEmpty(icon.PreviewPath) ? icon.Path : icon.PreviewPath).ToArray();
+            // A pack for apps that are not added here shows what it has for them.
+            Func<Dictionary<string, string>, string[]> others = art => (art ?? new Dictionary<string, string>()).OrderBy(item => item.Key, StringComparer.Ordinal).Select(item => item.Value).Where(path => !String.IsNullOrEmpty(path)).ToArray();
+            if (paths.Length == 0 && !fileList) paths = others(theme.BeyondIcons);
             if (paths.Length == 0) paths = ProjectFormat.Artwork(theme).Tiles().Select(tile => tile.Path).ToArray();
+            if (paths.Length == 0) paths = others(theme.BeyondFileIcons);
             // The first three that can be drawn.
             var icons = new List<Bitmap>();
             try {
@@ -324,7 +333,8 @@ namespace BetterIcon.Tray
     }
 
     // Pack artwork in WebP is decoded by WebpArtwork (BetterIcon.WebP.cs), never by ImageSharp. The hover strips above
-    // keep ImageSharp: they are BetterIcon's own files, checked by their SHA-256.
+    // keep ImageSharp: they are BetterIcon's own files, checked by their SHA-256. It also writes the PNG files of a pack
+    // that is past its size limit (PackLibrary.Smaller), once Windows has read them.
 
     sealed class PackHoverPreview : IDisposable
     {
@@ -355,7 +365,7 @@ namespace BetterIcon.Tray
             CancelRequest(); current = theme;
             // A strip decoded before takes the last one's place at once, in the same window, without a blink.
             Bitmap ready = browsing && popup != null && popup.IsShowing ? store.Decoded(theme, fileList) : null;
-            if (ready != null) { popup.Display(ready, row, owner, theme.DisplayName); return; }
+            if (ready != null) { popup.Display(ready, row, owner, theme); return; }
             // The last row's artwork never stands beside this one.
             if (popup != null) popup.ClearImage();
             request = new CancellationTokenSource();
@@ -376,7 +386,7 @@ namespace BetterIcon.Tray
                 if (image == null || token.IsCancellationRequested || request != pending || owner.IsDisposed || owner.Disposing) return;
                 if (popup == null) popup = new PreviewWindow();
                 store.Keep(theme, fileList, image);
-                popup.Display(image, row, owner, theme.DisplayName); image = null; browsing = true;
+                popup.Display(image, row, owner, theme); image = null; browsing = true;
             } catch (OperationCanceledException) {
             } catch (Exception error) {
                 // Hover failure leaves the menu usable. A later rollover can retry.
@@ -405,8 +415,11 @@ namespace BetterIcon.Tray
             [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
             [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int command);
             public bool IsShowing { get { return IsHandleCreated && IsWindowVisible(Handle); } }
+            // Who made the pack stands under its artwork. A long name goes on in the next line.
+            const TextFormatFlags CreditLines = TextFormatFlags.HorizontalCenter | TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPrefix;
             Bitmap art;
-            Rectangle content;
+            string credit = "";
+            Rectangle content, named;
             public PreviewWindow()
             {
                 FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false;
@@ -423,18 +436,26 @@ namespace BetterIcon.Tray
                 base.WndProc(ref m);
             }
             // A window already showing takes the new artwork where it is, without hiding first.
-            public void Display(Bitmap image, Rectangle anchor, Control owner, string title)
+            public void Display(Bitmap image, Rectangle anchor, Control owner, ThemeEntry theme)
             {
-                Bitmap old = art; art = image; AccessibleName = title + " preview";
+                Bitmap old = art; art = image; AccessibleName = theme.DisplayName + " preview";
                 if (old != null) old.Dispose();
+                credit = String.IsNullOrWhiteSpace(theme.ListAuthor) ? "" : "Created by " + theme.ListAuthor; AccessibleDescription = credit;
                 BackColor = SystemInformation.HighContrast ? SystemColors.Window : owner.BackColor;
+                AppearancePalette palette = AppAppearance.PaletteOf(owner);
+                ForeColor = SystemInformation.HighContrast ? SystemColors.WindowText : palette == null ? owner.ForeColor : palette.Muted; Font = owner.Font;
                 float scale;
                 using (var g = owner.CreateGraphics()) scale = g.DpiX / 96f;
                 int pad = Math.Max(4, (int)Math.Round(6 * scale));
                 Rectangle work = Screen.FromRectangle(anchor).WorkingArea;
-                scale = Math.Min(scale, Math.Min((work.Width - 2f * pad) / art.Width, (work.Height - 2f * pad) / art.Height));
-                content = new Rectangle(pad, pad, (int)Math.Round(art.Width * scale), (int)Math.Round(art.Height * scale));
-                ClientSize = new Size(content.Right + pad, content.Bottom + pad);
+                // A strip of one or two icons is narrower than most names: the window is as wide as for three then.
+                int width = Math.Min(work.Width - 2 * pad, (int)Math.Round(Math.Max(art.Width, credit.Length > 0 ? 204 : 0) * scale)), gap = credit.Length > 0 ? pad / 2 : 0,
+                    lines = credit.Length > 0 ? TextRenderer.MeasureText(credit, Font, new Size(width, Int32.MaxValue), CreditLines).Height : 0;
+                scale = Math.Min(scale, Math.Min((float)width / art.Width, (work.Height - 2f * pad - gap - lines) / art.Height));
+                Size size = new Size((int)Math.Round(art.Width * scale), (int)Math.Round(art.Height * scale));
+                content = new Rectangle(new Point(pad + (width - size.Width) / 2, pad), size);
+                named = new Rectangle(pad, content.Bottom + gap, width, lines);
+                ClientSize = new Size(width + 2 * pad, named.Bottom + pad);
                 // Form.Show enters WinForms activation handling and dismisses an open
                 // native combo. Show this input-transparent HWND without activating it.
                 Place(anchor); Invalidate(); Update();
@@ -461,6 +482,7 @@ namespace BetterIcon.Tray
                 if (art == null) return;
                 e.Graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
                 e.Graphics.DrawImage(art, content);
+                if (credit.Length > 0) TextRenderer.DrawText(e.Graphics, credit, Font, named, ForeColor, CreditLines);
                 ControlPaint.DrawBorder(e.Graphics, ClientRectangle, SystemInformation.HighContrast ? SystemColors.WindowText : SystemColors.ControlDark, ButtonBorderStyle.Solid);
             }
             public void ClearImage() { if (IsShowing) ShowWindow(Handle, 0); if (art != null) { art.Dispose(); art = null; } }

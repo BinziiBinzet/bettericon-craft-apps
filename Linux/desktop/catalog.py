@@ -12,8 +12,9 @@ import sys
 import tempfile
 import time
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from gi.repository import Gio, GLib
@@ -73,12 +74,39 @@ EXTRA_APPS = []
 # names (BETTERICON_CUSTOM_APPS).
 CUSTOM = {}
 MORE_CUSTOM = 64
+
+
+@dataclass(frozen=True)
+class Added:
+    """An app the user added beyond ArtCraft's, as the settings remember it beside its name (addedApps). Its key names its
+    artwork. Which menu entries are the app's is told by their desktop ids and the commands they run (added_app), never
+    by the key: Notepad and Notepad++ have the same letters. Without ids the app is open: an earlier version saved it by
+    its name alone, and no entry of that name was seen since (settled). ask: the app was told by its name alone, by that
+    version or once its own entries were gone (followed), so where several programs are it, the user has yet to say which are
+    meant. others: what the programs of that name run that the user did not choose. They stay out also once the app's own
+    entries are gone."""
+    key: str
+    name: str
+    ids: tuple = ()
+    commands: tuple = ()
+    ask: bool = False
+    others: tuple = ()
+
+
+# How many commands, and how many desktop ids, are remembered for an added app: the latest, as updates change them.
+MORE_COMMANDS = 8
 # BetterIcon's own menu entry, as its installer names it.
 OWN_ENTRY = "com.omegadarling.BetterIcon.desktop"
 # The form of an added app's key (custom_key).
 CUSTOM_KEY = re.compile(r"[a-z][a-z0-9]{0,39}")
-# ArtCraft's apps by name as use_apps last set them, and the names use_custom was last given: CRAFT holds both (_join).
-_OWN, _ADDED = [], []
+# ArtCraft's apps by name as use_apps last set them, and the names and the records use_custom was last given: CRAFT holds
+# both kinds of apps (_join).
+_OWN, _ADDED, _RECORDS = [], [], []
+# The added apps with what tells them, {key: Added}. It is made anew and put here at once (_join): checks on the worker
+# thread read it at any time.
+_APPS = {}
+# The folders that shown_entries last looked in besides the applications folders (there).
+_LOOKED = ()
 # Each app's identifiers in the lists, by ArtCraft Launcher's ID of the app: BetterIcon's own entry first, then the
 # published one (use_known_apps). Developer builds are told by them (flatpak_ids).
 APP_IDS = {}
@@ -90,9 +118,11 @@ MINIMUM = {"launcher": (300, 240), "manage": (790, 570)}
 # The pack a build that carried every pack opened with. A saved choice of it may never have been made by the user.
 OPENING_PACK = "Craft-Icons-Zach/Cardboard"
 # beyondArtCraft: whether BetterIcon also changes the icons of apps beyond ArtCraft's, off until the user turns it on.
-# customApps: the names of the apps the user added for that, which stay saved while it is off.
+# customApps: the names of the apps the user added for that, which stay saved while it is off. Earlier versions read them.
+# addedApps: what tells each of those apps from others (Added). What can't be read of it is found again by the names.
 DEFAULTS = dict(selected=OPENING_PACK, size=48, names=True, theme="System", color="sage",
-                variant="auto", hotkey=DEFAULT_KEY, sizes={}, folders=[], hidden=[], beyondArtCraft=False, customApps=[])
+                variant="auto", hotkey=DEFAULT_KEY, sizes={}, folders=[], hidden=[], beyondArtCraft=False, customApps=[],
+                addedApps=[])
 
 
 def digest(data):
@@ -188,6 +218,10 @@ def spare(path):
 class Unreadable(ValueError):
     """Saved data that can't be read and that BetterIcon can't do without. The text tells the user what it holds and
     which file it is."""
+
+
+class EntryChanged(ValueError):
+    """A desktop entry is no longer the one that a review of it found, so it stays as it is."""
 
 
 def _names(value):
@@ -333,9 +367,11 @@ def defaults(kinds, home=None):
 def custom_key(name):
     """The key of an app beyond ArtCraft's, by its name: the name's ASCII letters and digits in lower case, with "app" in
     front of a digit, since a key starts with a letter (7-Zip is app7zip). Lower case, so that Blender and a pack's
-    blender.png name one app. None for a name that can be no app's: an empty one, one longer than 64 UTF-16 units, one
-    with a space at either end or a control character, and one whose letters and digits are no key (none, or more than
-    40). The catalog helper and the Windows app have the same rule (customKey, ArtCraftApps.CustomKey)."""
+    blender.png name one app. A name that has none, such as 微信, gives a key by its other characters in lower case: u and
+    the four hex digits of each UTF-16 unit, for the first eight (u5faeu4fe1). None for a name that can be no app's: an
+    empty one, one longer than 64 UTF-16 units, one with a space at either end or a control character, one with more than
+    40 letters and digits, and one with neither those nor any other character that counts. The catalog helper and the
+    Windows app have the same rule (customKey, ArtCraftApps.CustomKey)."""
     if not isinstance(name, str) or not name or len(name.encode("utf-16-le", "surrogatepass")) > 128 or name.strip() != name:
         return None
     key = ""
@@ -346,6 +382,12 @@ def custom_key(name):
             key += letter.lower()
         elif "a" <= letter <= "z" or "0" <= letter <= "9":
             key += letter
+    if not key:
+        # The name in one form, however it was composed, and each letter by itself: Python writes the last sigma of a word
+        # in another way than the others. Shared/packstore/testdata/app-keys.json has examples for every platform.
+        small = "".join(letter.lower() for letter in unicodedata.normalize("NFC", name))
+        units = small.encode("utf-16-be", "surrogatepass").hex()
+        key = "".join("u" + units[at:at + 4] for at in range(0, len(units), 4) if units[at:at + 4] >= "0080")[:40]
     if "0" <= key[:1] <= "9":
         key = "app" + key
     return key if CUSTOM_KEY.fullmatch(key) else None
@@ -358,31 +400,220 @@ def beyond_key(key):
             key not in {name.replace(" ", "").lower() for name in _OWN})
 
 
+def _numbered(letters, number):
+    """The key of another added app whose name gives the same letters: they and also2, also3…, 40 characters at most."""
+    tail = f"also{number}"
+    return letters[:40 - len(tail)] + tail
+
+
+def free_key(letters, taken):
+    """The key of a newly added app: the letters of its name (custom_key) or, while another app has those, a key of its
+    own. Packs have no artwork for such a key, as what they name by the letters is the other app's."""
+    key, number = letters, 2
+    while key in taken:
+        key, number = _numbered(letters, number), number + 1
+    return key
+
+
+def key_fits(key, name):
+    """Whether a key is one that an app of this name can have been given (free_key)."""
+    letters, number = custom_key(name), re.fullmatch(r".*also([2-9]|[1-9][0-9])", key)
+    return letters is not None and (key == letters or number is not None and key == _numbered(letters, int(number[1])))
+
+
+def same_name(name, other):
+    """Whether two names a menu shows are the same, capital letters aside."""
+    return name.casefold() == other.casefold()
+
+
+# What Flatpak puts into a menu entry's command around the files to open, which it then passes on to the app.
+FORWARDING = ("--file-forwarding", "@@", "@@u")
+# Where the commands of snaps are, each a link to the one snap program.
+SNAP_COMMAND = re.compile(r"/(?:snap|var/lib/snapd/snap)/bin/")
+
+
+def command_of(line):
+    """What a menu entry's command line starts: (the program, each of its options), or None when that can't be told. Two
+    lines that start the same thing give the same, however they are written. Field codes such as %F, which stand for the
+    files to open, don't count, nor what Flatpak puts around them, and the program has its full path. A program that is a
+    link keeps its own name: the command of every snap is a link to the same program."""
+    try:
+        ok, words = GLib.shell_parse_argv(line or "")
+    except (GLib.Error, TypeError, UnicodeError):
+        return None
+    words = [word.replace("%%", "%") for word in words or () if not FIELD_CODE.fullmatch(word)]
+    if not ok or not words:
+        return None
+    program = words[0] if "/" in words[0] else shutil.which(words[0]) or words[0]
+    if "/" in program:
+        program = os.path.join(os.path.realpath(os.path.dirname(program)), os.path.basename(program))
+    flatpak = os.path.basename(program) == "flatpak"
+    return program, *(word for word in words[1:] if not (flatpak and word in FORWARDING))
+
+
+def started(command):
+    """(the program a command starts, its options), past env and what that sets for it, as in the entries of some snaps."""
+    words, at = command or ("",), 0
+    if os.path.basename(words[0]) == "env":
+        at = next((index for index, word in enumerate(words) if index and not word.startswith("-") and "=" not in word), 0)
+    return words[at], words[at + 1:]
+
+
+def packaging(command):
+    """How the program a command starts is packaged, where the command tells: Flatpak, snap or AppImage, else ''."""
+    program, options = started(command)
+    name = os.path.basename(program)
+    if name == "flatpak" and "run" in options:
+        return "Flatpak"
+    if SNAP_COMMAND.match(program) or name == "snap" and "run" in options:
+        return "snap"
+    return "AppImage" if name.lower().endswith(".appimage") else ""
+
+
+def _place(command, file):
+    """What a command starts, in words: a Flatpak's app, any other's program and options, or, without a command, the menu
+    entry's file."""
+    program, options = started(command)
+    if packaging(command) == "Flatpak":
+        app = next((word for word in options[options.index("run") + 1:] if not word.startswith("-")), None)
+        if app:
+            return app
+    return " ".join([short_path(program), *options]) if program else short_path(file)
+
+
+def described(command, file):
+    """Where a program is and how it is packaged, for a list that shows more than one of a name."""
+    return ", ".join(filter(None, (packaging(command), _place(command, file))))
+
+
+def told_apart(programs):
+    """[(packaging, place)] for programs of one name, each given by its command and its menu entry's file. The packaging
+    goes into the name, as in Discord (Flatpak). The place tells those that have the same packaging, or none, from each
+    other: the program's folder, else its path, else all that is started, else the entry's file, the first of these that
+    differs for each. It is '' for one that has no other like it."""
+    ways = (lambda command, file: short_path(os.path.dirname(started(command)[0]) or file),
+            lambda command, file: short_path(started(command)[0] or file), _place, lambda command, file: short_path(file))
+    kinds, found = [packaging(command) for command, _ in programs], []
+    for kind, program in zip(kinds, programs):
+        alike = [other for one, other in zip(kinds, programs) if one == kind]
+        way = next((way for way in ways if len({way(*other) for other in alike}) == len(alike)), ways[-1])
+        found.append((kind, way(*program) if len(alike) > 1 else ""))
+    return found
+
+
+def _savable(text):
+    """Whether a text can be saved: a path can hold bytes that are no UTF-8."""
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def saved_records(apps):
+    """Added apps as the settings hold them (addedApps)."""
+    def lines(commands):
+        return [list(command) for command in commands if all(map(_savable, command))]
+    return [dict(key=app.key, name=app.name, ids=[appid for appid in app.ids if _savable(appid)],
+                 commands=lines(app.commands), **({"ask": True} if app.ask else {}),
+                 **({"others": lines(app.others)} if app.others else {})) for app in apps]
+
+
+def added_records(saved):
+    """The added apps in what the settings hold under addedApps. What is no record there is left out: the app of that name
+    is then found again by the name (settled)."""
+    def lines(commands):
+        return isinstance(commands, list) and all(command and _names(command) for command in commands)
+    return [Added(one["key"], one["name"], tuple(one["ids"]), tuple(map(tuple, one["commands"])), one.get("ask") is True,
+                  tuple(map(tuple, one.get("others", []))))
+            for one in (saved if isinstance(saved, list) else ())
+            if isinstance(one, dict) and isinstance(one.get("name"), str) and isinstance(one.get("key"), str) and
+            CUSTOM_KEY.fullmatch(one["key"]) and _names(one.get("ids")) and
+            lines(one.get("commands")) and lines(one.get("others", []))]
+
+
+def _assigned(names, records):
+    """[(name, its app)] for the names of the added apps as the settings hold them, in their order. An app has the key its
+    record has, and a new one the first that is free. None stands for a name that is no app's: one that has no key, one whose
+    letters are an ArtCraft app's, one that repeats the name of an open app, and any past the 64th."""
+    own, left, pairs = {name.replace(" ", "").lower() for name in _OWN}, list(records), []
+    for name in names:
+        record = next((one for one in left if one.name == name), None)
+        if record is not None:
+            left.remove(record)
+        pairs.append((name, record))
+    reserved, apps, found = {record.key for _, record in pairs if record is not None}, {}, []
+    for name, app in pairs:
+        letters = custom_key(name)
+        if letters is None or letters in own or len(apps) >= MORE_CUSTOM:
+            app = None
+        elif app is not None and (app.key in own or app.key in apps):
+            app = replace(app, key=free_key(letters, own | reserved | set(apps)))
+        elif app is None and not any(not other.ids and same_name(other.name, name) for other in apps.values()):
+            app = Added(free_key(letters, own | reserved | set(apps)), name)
+        if app is not None:
+            apps[app.key] = app
+        found.append((name, app))
+    return found
+
+
 def _join():
-    """Sets CRAFT and APP_NAMES from ArtCraft's apps and the names of the added ones, and CUSTOM with them: an added
-    name that can be no app's, one whose key an ArtCraft app or an earlier name has, and any past the 64th is left out.
-    All three change in place, since every module that imported them holds them."""
+    """Sets CRAFT and APP_NAMES from ArtCraft's apps and the added ones, and CUSTOM with these. All three change in place,
+    since every module that imported them holds them, and only where something changed, since checks on the worker thread
+    read them. Added apps of one name are told apart in APP_NAMES."""
+    global _APPS
     own = {name.replace(" ", ""): name for name in _OWN}
-    taken, added = {key.lower() for key in own}, {}
-    for name in _ADDED:
-        key = custom_key(name)
-        if key and key not in taken and len(added) < MORE_CUSTOM:
-            taken.add(key)
-            added[key] = name
-    CUSTOM.clear()
-    CUSTOM.update(added)
+    apps = {app.key: app for _, app in _assigned(_ADDED, _RECORDS) if app is not None}
+    titles = {}
+    for app in apps.values():
+        alike = [other for other in apps.values() if same_name(other.name, app.name)]
+        kind, place = told_apart([((*other.commands, None)[0], (*other.ids, "")[0]) for other in alike])[alike.index(app)]
+        titles[app.key] = app.name + (f" ({', '.join(filter(None, (kind, place)))})" if len(alike) > 1 and (kind or place) else "")
+    added = {key: app.name for key, app in apps.items()}
+    if list(CUSTOM.items()) != list(added.items()):
+        CUSTOM.clear()
+        CUSTOM.update(added)
     CRAFT[:] = [*own, *added]
-    APP_NAMES.clear()
-    APP_NAMES.update({**own, **added})
+    if APP_NAMES != {**own, **titles}:
+        APP_NAMES.clear()
+        APP_NAMES.update({**own, **titles})
+    _APPS = apps
 
 
-def use_custom(names=()):
-    """Sets the apps the user added beyond ArtCraft's, by the names they were added under: none while icons beyond
-    ArtCraft are off. Returns whether they changed."""
-    before = list(CUSTOM.items())
+def use_custom(names=(), records=()):
+    """Sets the apps the user added beyond ArtCraft's, by the names they were added under and what is remembered of them
+    (Added): none while icons beyond ArtCraft are off. Returns whether the apps changed, or the names they are shown by:
+    the pack list has both."""
+    before = list(CUSTOM.items()), dict(APP_NAMES)
     _ADDED[:] = [name for name in names if isinstance(name, str)]
+    _RECORDS[:] = records
     _join()
-    return list(CUSTOM.items()) != before
+    return (list(CUSTOM.items()), dict(APP_NAMES)) != before
+
+
+def added_apps():
+    """The added apps in use, {key: Added}."""
+    return _APPS
+
+
+def without_app(key):
+    """(the names, the apps) that stay when an added app leaves: that app alone goes, also where another has its name."""
+    pairs = _assigned(_ADDED, _RECORDS)
+    gone = next((app for _, app in pairs if app is not None and app.key == key), None)
+
+    def stays(name, app):
+        # A name that only repeats the app's goes with it.
+        return app is not gone if app is not None else gone is None or not same_name(name, gone.name)
+    pairs = [pair for pair in pairs if stays(*pair)]
+    return [name for name, _ in pairs], [app for _, app in pairs if app is not None]
+
+
+def told_names():
+    """The names of the added apps the catalog helper is told, one per line. It finds each app's key by the name, so one
+    whose key is another is left out: the artwork its letters name in a pack is another app's. The helper takes a name as it
+    is composed."""
+    return "\n".join(name if re.search("[A-Za-z0-9]", name) else unicodedata.normalize("NFC", name)
+                     for key, name in CUSTOM.items() if custom_key(name) == key)
 
 
 def use_apps(extra=()):
@@ -490,8 +721,8 @@ def spelling(craft, between=r"[\s_-]*"):
 
 def canonical(name):
     """The key of the ArtCraft app a name names, or None. When two apps' names match, as a name of one word would within
-    a longer one, the longer name wins. An app the user added is never found this way: it goes by its whole name
-    (named_app), and the artwork in a pack's own folder is for ArtCraft's apps alone."""
+    a longer one, the longer name wins. An app the user added is never found this way: it goes by what tells it
+    (added_app), and the artwork in a pack's own folder is for ArtCraft's apps alone."""
     best = None
     for craft in list(CRAFT):
         if craft in CUSTOM:
@@ -501,12 +732,67 @@ def canonical(name):
     return best
 
 
-def named_app(name):
-    """The key of the app a menu entry's name names, or None: an app the user added when the entry has that app's whole
-    name, by its letters and digits, and else the ArtCraft app the name starts with. So "PhotoCraft with Roodini", once
-    it is added, is an app of its own and no longer PhotoCraft."""
-    key = custom_key(name)
-    return key if key in CUSTOM else canonical(name)
+def shared_id(root):
+    """What the desktop ids of the entries in an added folder outside the home folder start with, before the file's name.
+    Such a folder has none of its own, and BetterIcon's copies in the applications folder need them."""
+    return "bettericon-" + digest(os.fsencode(root))[:12] + "-"
+
+
+def entry_info(appid):
+    """What GIO reads of the menu entry of a desktop id, or None once the entry is gone, or the program it starts."""
+    if os.path.isabs(appid):
+        paths = [Path(appid)]
+    else:
+        folders = [Path(root) / "applications" for root in (GLib.get_user_data_dir(), *GLib.get_system_data_dirs())]
+        paths = [folder / appid for folder in folders]
+        paths += [Path(root) / appid.removeprefix(shared_id(root)) for root in _LOOKED if appid.startswith(shared_id(root))]
+        if "-" in appid and not any(path.is_file() for path in paths):
+            # A - in an id can stand for a subfolder.
+            paths = [path for folder in folders if folder.is_dir() for path in folder.rglob("*.desktop")
+                     if "-".join(path.relative_to(folder).parts) == appid]
+    for path in paths:
+        try:
+            info = Gio.DesktopAppInfo.new_from_filename(str(path)) if path.is_file() else None
+        except (TypeError, GLib.Error):
+            # As in shown_entries: its program is gone.
+            continue
+        if info:
+            return info
+    return None
+
+
+def there(appid):
+    """Whether the menu entry of a desktop id is still there, with the program it starts."""
+    return entry_info(appid) is not None
+
+
+def added_app(appid, name, line, apps=None):
+    """The key of the added app a menu entry belongs to, or None, by the entry's desktop id, the name a menu shows for it and
+    its command line. It is the app that has the id. Else it is one of exactly that name, capital letters aside: one that
+    runs the same command, as a copy on the Desktop does, also when an update has just rewritten both; one that is open
+    (Added); or one none of whose entries is there any more, as after an update that gave the entry another id, unless the
+    user did not choose this program."""
+    apps = _APPS if apps is None else apps
+    for app in apps.values():
+        if appid in app.ids:
+            return app.key
+    alike = [app for app in apps.values() if same_name(app.name, name or "")]
+    command = command_of(line) if alike else None
+
+    def runs_now(app):
+        return [command_of(info.get_commandline()) for info in map(entry_info, app.ids) if info is not None]
+    for fits in (lambda app: command is not None and (command in app.commands or command in runs_now(app)), lambda app: not app.ids,
+                 lambda app: command not in app.others and not any(map(there, app.ids))):
+        for app in alike:
+            if fits(app):
+                return app.key
+    return None
+
+
+def owner(appid, name, line):
+    """The key of the app a menu entry belongs to, or None: the added app it is of, and else the ArtCraft app its name starts
+    with. So "PhotoCraft with Roodini", once it is added, is an app of its own and no longer PhotoCraft."""
+    return added_app(appid, name, line) or canonical(name)
 
 
 # ArtCraft Launcher keeps its signed catalog of ArtCraft's apps in its cache folder, as JSON that holds the catalog's
@@ -594,10 +880,12 @@ class Entry:
     target: Path
     info: object
     # Found in an applications folder of the data folders, where installs put entries, rather than on the Desktop or in
-    # a folder added in the tray menu.
+    # a folder added in Settings.
     standard: bool = True
     # The entry of a developer build: a nightly package, which names its entry ai.storyteller.<app>.nightly.desktop.
     dev: bool = False
+    # What it starts (command_of).
+    command: object = None
 
 
 class Catalog:
@@ -665,7 +953,7 @@ class Catalog:
 
 def extra_folders(folders=()):
     """The folders discover looks in besides the applications folders, each once: the Desktop folder and the folders
-    added in the tray menu."""
+    added in Settings."""
     desktop = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DESKTOP)
     extra = ([desktop] if desktop else []) + [folder for folder in folders if isinstance(folder, str)]
     return [root for root in dict.fromkeys(extra) if root]
@@ -675,10 +963,11 @@ def shown_entries(apps_dir, folders=()):
     """(desktop id, file, info, whether in an applications folder, whether the user's own) of every desktop entry that a
     menu shows: those of the user's applications folder, of the system data folders, of the Desktop folder and of the
     folders added in Settings, the first of each id."""
-    seen = set()
+    global _LOOKED
+    seen, _LOOKED = set(), tuple(extra_folders(folders))
     roots = [(apps_dir, True)]
     roots += [(Path(root) / "applications", True) for root in GLib.get_system_data_dirs()]
-    roots += [(Path(root), False) for root in extra_folders(folders)]
+    roots += [(Path(root), False) for root in _LOOKED]
     for root, standard in roots:
         if not root.is_dir():
             continue
@@ -691,7 +980,7 @@ def shown_entries(apps_dir, folders=()):
                 appid = str(path)
             else:
                 # Non-XDG shared folders need a unique desktop ID for the per-user override.
-                appid = "bettericon-" + digest(os.fsencode(root))[:12] + "-" + path.name
+                appid = shared_id(root) + path.name
             if appid in seen:
                 continue
             seen.add(appid)
@@ -713,32 +1002,137 @@ def discover(apps_dir, folders=()):
     Settings. It uses no Gtk and no state of the app, so a check on the worker thread can look for itself."""
     entries = {}
     for appid, path, info, standard, personal in shown_entries(apps_dir, folders):
-        name = info.get_display_name()
-        craft = named_app(name) or canonical(path.stem.rsplit(".", 1)[-1])
+        name, line = info.get_display_name(), info.get_commandline()
+        craft = owner(appid, name, line) or canonical(path.stem.rsplit(".", 1)[-1])
         if not craft:
             continue
         target = path if personal else apps_dir / appid
-        entries[appid] = Entry(appid, name, craft, path, target, info, standard, dev=nightly_entry(path.name))
+        entries[appid] = Entry(appid, name, craft, path, target, info, standard, dev=nightly_entry(path.name),
+                               command=command_of(line))
     # ArtCraft Launcher leads the grid. The other apps follow by name.
     return dict(sorted(entries.items(), key=lambda pair: (pair[1].craft != LEAD, pair[1].name.casefold())))
 
 
+@dataclass
+class Program:
+    """A program a menu offers under a name: what an added app is. It stands for every menu entry of that name that runs the
+    same command, such as an entry and its copy on the Desktop."""
+    name: str
+    command: object
+    info: object
+    file: Path
+    # The desktop ids of the entries that tell the program. A copy on the Desktop is known by its name and its command: its
+    # id is a path, where another launcher can be put.
+    ids: list
+    # The added app the entries belong to, by its key, or None.
+    added: object = None
+    # Where the program is, when others have the same name, and what those run.
+    where: str = ""
+    others: tuple = ()
+
+
+def programs(rows):
+    """[Program] of menu entries, by name. rows: (desktop id, name, command, info, file, whether in an applications folder,
+    the added app it belongs to) of each entry."""
+    found, ids = {}, {}
+    for appid, name, command, info, file, standard, added in rows:
+        # An entry whose command can't be told stands for itself.
+        key = name.casefold(), command or appid
+        one = found.setdefault(key, Program(name, command, info, file, []))
+        one.added = one.added or added
+        ids.setdefault(key, {})[appid] = standard
+    for key, one in found.items():
+        one.ids = [appid for appid, standard in ids[key].items() if standard] or list(ids[key])
+        beside = [other for name, other in found.items() if name[0] == key[0] and other is not one]
+        if beside:
+            one.where = described(one.command, one.file)
+            one.others = tuple(other.command for other in beside if other.command)
+    return sorted(found.values(), key=lambda one: (one.name.casefold(), one.name, one.where))
+
+
+def _shown(apps_dir, folders):
+    """What programs takes, of every menu entry."""
+    rows = []
+    for appid, path, info, standard, _ in shown_entries(apps_dir, folders):
+        name, line = info.get_display_name() or "", info.get_commandline()
+        rows.append((appid, name, command_of(line), info, path, standard, added_app(appid, name, line)))
+    return rows
+
+
+def _offered(apps_dir, folders):
+    """The programs a menu shows (programs). BetterIcon itself, uninstallers, Setup and Help are left out, as among
+    ArtCraft's own."""
+    return programs([row for row in _shown(apps_dir, folders)
+                     if row[1] and not EXCLUDED.search(row[1]) and row[4].name != OWN_ENTRY])
+
+
 def other_apps(apps_dir, folders=()):
-    """{name: its menu entry's info} of the apps that can be added, by name: one for each name a menu shows that could be
-    an added app's and is no app of BetterIcon's yet. An entry named for an ArtCraft app with more words, such as
-    "PhotoCraft with Roodini", is among them: added, it is an app of its own. Uninstallers, Setup and Help are left
-    out, as among ArtCraft's own."""
-    taken = {key.lower() for key in list(CRAFT)}
-    found = {}
-    for _, path, info, _, _ in shown_entries(apps_dir, folders):
-        name = info.get_display_name() or ""
-        key = custom_key(name)
-        # BetterIcon's own entry is no app to add.
-        if not key or key in taken or EXCLUDED.search(name) or path.name == OWN_ENTRY:
-            continue
-        taken.add(key)
-        found[name] = info
-    return dict(sorted(found.items(), key=lambda pair: (pair[0].casefold(), pair[0])))
+    """The programs that can be added as apps, by name: those a menu shows under a name that could be an added app's and that
+    are none of BetterIcon's yet. An entry named for an ArtCraft app with more words, such as "PhotoCraft with Roodini", is
+    among them: added, it is an app of its own."""
+    own = {name.replace(" ", "").lower() for name in _OWN}
+    return [one for one in _offered(apps_dir, folders)
+            if one.added is None and custom_key(one.name) is not None and custom_key(one.name) not in own]
+
+
+def _latest(now, before):
+    """What is remembered of an added app: what is there now, and of what was before as much as there is room for."""
+    return tuple(dict.fromkeys((*now, *before)))[:max(MORE_COMMANDS, len(now))]
+
+
+def respelled(app, rows):
+    """The programs of an app that an earlier version saved by its name alone, when its menu entry spells that name otherwise
+    since, as Logi Options for Logi Options+: those with its letters, which are what that version knew it by. [] unless
+    they all start one thing, and that is no other app's."""
+    taken = {command for other in _APPS.values() for command in other.commands}
+    found = programs([row for row in rows if row[-1] is None and row[2] not in taken and custom_key(row[1]) == custom_key(app.name)
+                      and not EXCLUDED.search(row[1])])
+    return found if len(found) == 1 or found and found[0].command and len({one.command for one in found}) == 1 else []
+
+
+def settled(apps_dir, folders=()):
+    """The added apps as the settings should remember them now, by the menu entries that are there, or None when they do
+    already. While an app has its entries, it is known by the command they run since an update too, as a copy made later is,
+    and the other programs of its name are remembered as ones that the user did not choose: none of them takes its place
+    once it is gone. An app that an earlier version saved by its name alone, and one whose entries are others since an
+    update, is given the programs that go by its name now (added_app, followed). One: it is that one. Several: it keeps them,
+    and the user is asked which are meant before the next icon is chosen on its tile. None: what has its letters may be it
+    (respelled), and else it stays as it is."""
+    rows, apps = _shown(apps_dir, folders) if _APPS else [], []
+    for key, app in _APPS.items():
+        mine = [row for row in rows if row[-1] == key]
+        if any(map(there, app.ids)):
+            now = {command: None for appid, _, command, *_ in mine if appid in app.ids and command}
+            others = {command: None for _, name, command, *_, added in rows if added != key and command and same_name(name, app.name)}
+            if not set(now) <= set(app.commands) or not set(others) <= set(app.others):
+                app = replace(app, commands=_latest(now, app.commands), others=_latest(others, app.others))
+        elif mine:
+            app = followed(app, programs(mine))
+        elif not app.ids and (found := respelled(app, rows)):
+            app = with_programs(app, found)
+            rows = [row for row in rows if row[2] not in app.commands]
+        apps.append(app)
+    return apps if apps != list(_APPS.values()) else None
+
+
+def entry_rows(entries):
+    """What programs takes, of entries that discover found."""
+    return [(entry.id, entry.name, entry.command, entry.info, entry.file, entry.standard, entry.craft) for entry in entries]
+
+
+def with_programs(app, found, ask=False):
+    """An added app that is these programs, and none of the others of their name."""
+    commands = tuple(dict.fromkeys(one.command for one in found if one.command))
+    others = dict.fromkeys((*app.others, *(command for one in found for command in one.others)))
+    return replace(app, ids=tuple(appid for one in found for appid in one.ids), commands=commands, ask=ask,
+                   others=tuple(command for command in others if command not in commands))
+
+
+def followed(app, found):
+    """An added app that is these programs now, since none of its own is there any more. What it was stays known behind them: it can
+    come back, as with a drive that was away. The user is asked then which are meant, as where several take its place."""
+    new = with_programs(app, found, len(found) > 1 or bool(app.ids))
+    return replace(new, ids=_latest(new.ids, app.ids), commands=_latest(new.commands, app.commands))
 
 
 # An app added by its program file, when no menu entry runs that program, gets a menu entry that BetterIcon writes in the
@@ -785,36 +1179,34 @@ def entry_program(info):
 
 
 def program_entries(apps_dir, program, folders=()):
-    """[(name, file)] of the menu entries BetterIcon sees that run this program file and nothing else, by name. An
-    uninstaller's, Setup's or Help's is left out, and so is BetterIcon's own."""
-    wanted, found = os.path.realpath(program), {}
-    for _, path, info, _, _ in shown_entries(apps_dir, folders):
-        name = info.get_display_name() or ""
-        if name and name not in found and not EXCLUDED.search(name) and path.name != OWN_ENTRY and entry_program(info) == wanted:
-            found[name] = path
-    return sorted(found.items(), key=lambda pair: (pair[0].casefold(), pair[0]))
+    """The programs a menu shows whose entries run this program file and nothing else, by name, those among them that are
+    apps of BetterIcon's already."""
+    wanted, command = os.path.realpath(program), command_of(exec_line(program))
+    # The command of every snap is a link to the same program, which tells nothing.
+    return [one for one in _offered(apps_dir, folders)
+            if one.command == command or packaging(command) != "snap" and entry_program(one.info) == wanted]
 
 
 def made_entry(apps_dir, key):
     """The menu entry BetterIcon wrote for the added app of this key, or None: the file of its name that has
-    BetterIcon's key, for an app of that key."""
+    BetterIcon's key, for an app that can have that key."""
     path = Path(apps_dir) / ADDED_ENTRY.format(key)
     try:
         info = GLib.KeyFile()
         info.load_from_file(str(path), GLib.KeyFileFlags.NONE)
-        mine = info.get_boolean("Desktop Entry", ADDED_MARK) and custom_key(info.get_string("Desktop Entry", "Name")) == key
+        mine = info.get_boolean("Desktop Entry", ADDED_MARK) and key_fits(key, info.get_string("Desktop Entry", "Name"))
     except (GLib.Error, OSError):
         return None
     return path if mine else None
 
 
-def write_entry(apps_dir, name, program):
-    """Write the menu entry of an app added by its program file, and return it. Its icon is the generic one of a program
-    until the user chooses another. Raises FileExistsError when a file of its name is there that BetterIcon did not
-    write, OSError when it can't be written, and ValueError when the menu can't use it: then nothing is left behind."""
-    key = custom_key(name)
+def write_entry(apps_dir, name, program, key):
+    """Write the menu entry of an app added by its program file, for the key the app is given, and return the program the
+    menu then offers (Program). Its icon is the generic one of a program until the user chooses another. Raises
+    FileExistsError when a file of its name is there that BetterIcon did not write or that is another app's, OSError when it
+    can't be written, and ValueError when the menu can't use it: then nothing is left behind."""
     path = Path(apps_dir) / ADDED_ENTRY.format(key)
-    if os.path.lexists(path) and made_entry(apps_dir, key) is None:
+    if os.path.lexists(path) and (made_entry(apps_dir, key) is None or added_app(path.name, None, None) not in (None, key)):
         raise FileExistsError(path)
     group, entry = "Desktop Entry", GLib.KeyFile()
     entry.set_string(group, "Type", "Application")
@@ -832,26 +1224,18 @@ def write_entry(apps_dir, name, program):
     if not info or entry_program(info) != os.path.realpath(program):
         path.unlink(missing_ok=True)
         raise ValueError(path)
-    return path
+    return Program(name, command_of(info.get_commandline()), info, path, [path.name])
 
 
 def launch_entries(entries):
-    """The entries the Launcher shows: one per app and launch. Entries with the same name that run the same command, such
-    as an app's menu entry and a copy of it on the Desktop, share one tile, and the applications folder's entry is the
-    tile. A differently named entry, or one that runs another command, keeps its own. Apply and Restore still work on
-    every entry. The order is kept."""
-    def command(entry):
-        try:
-            line = entry.info.get_commandline()
-        except Exception:
-            line = None
-        return line.strip() if isinstance(line, str) and line.strip() else None
-
+    """The entries the Launcher shows: one per app and launch. Entries with the same name that start the same thing
+    (command_of), such as an app's menu entry and a copy of it on the Desktop, share one tile, and the applications
+    folder's entry is the tile. A differently named entry, or one that runs another command, keeps its own. Apply and
+    Restore still work on every entry. The order is kept."""
     best = {}
     for index, entry in enumerate(entries):
-        line = command(entry)
         # An entry whose command is unknown keeps its own tile.
-        key = (entry.craft, entry.name.strip().casefold(), line) if line else ("", "", str(entry.file))
+        key = (entry.craft, entry.name.strip().casefold(), entry.command) if entry.command else ("", "", str(entry.file))
         held = best.get(key)
         if held is None or (entry.standard and not entries[held].standard):
             best[key] = index
@@ -1203,6 +1587,7 @@ class Synced:
     unthemed: list = field(default_factory=list)   # apps an update gave an entry BetterIcon cannot theme again itself
     themed: list = field(default_factory=list)     # newly installed apps that were given the applied pack's icons
     placed: list = field(default_factory=list)     # new entries on the Desktop or in added folders given those icons
+    returned: list = field(default_factory=list)   # (entry, app) of entries that had the icon of an added app they are not
     failed: list = field(default_factory=list)     # (app, why) for entries BetterIcon could not change; tried again
     rebuilt: bool = False                          # the user's desktop database was rebuilt
     note: str = ""                                 # entries that could not be changed and why that database could
@@ -1210,7 +1595,7 @@ class Synced:
 
     @property
     def changed(self):
-        return bool(self.updated or self.removed or self.unthemed or self.themed or self.placed)
+        return bool(self.updated or self.removed or self.unthemed or self.themed or self.placed or self.returned)
 
 
 def failed_note(failed):
@@ -1219,20 +1604,18 @@ def failed_note(failed):
         return ""
     names, why = list(dict.fromkeys(name for name, _ in failed)), "; ".join(dict.fromkeys(why for _, why in failed))
     joined = ", ".join(names[:-1]) + " and " + names[-1] if len(names) > 1 else names[0]
-    return (f"BetterIcon could not change the app {'entries' if len(names) > 1 else 'entry'} of {joined} ({why}). "
+    return (f"BetterIcon could not change the menu {'entries' if len(names) > 1 else 'entry'} of {joined} ({why}). "
             "It tries again at its next check.")
 
 
 class DesktopIcons:
-    # The inputs of the last look at the kept defaults for each applications folder, so a check that finds them
-    # unchanged asks GIO nothing.
-    evaluated = {}
-
     def __init__(self, data, apps=None):
         self.data = data
         self.file = data / "desktop-backups.json"
         # The default apps BetterIcon keeps in the user's applications/mimeapps.list, and whether it made that file.
         self.kept = data / "desktop-defaults.json"
+        # What those rested on when GIO was last asked for them (_inputs). While it is the same GIO isn't asked again.
+        self.asked = data / "desktop-defaults.asked"
         # The desktop ids of the ArtCraft apps installed at the last Apply icons or check, so a check can tell an app
         # installed since. Only checks and Apply write it, under the lock of the backups.
         self.known = data / "desktop-apps.json"
@@ -1242,10 +1625,10 @@ class DesktopIcons:
         self.apps = apps or Path(GLib.get_user_data_dir()) / "applications"
         # Why the user's desktop database could not be brought up to date at the last Apply or Restore, or ''.
         self.problem = ""
-        # PNG copies of WebP images made for the review being shown, by the WebP file's sha256, or the error that
-        # stopped one: the review and its second look under the lock convert each image once, and nothing is written
-        # to the folder of applied images until an entry names it. forget() drops them once the review is done.
-        self.prepared = {}
+        # PNG copies of WebP images for the review being shown, by the WebP file's sha256. They are made on threads while the
+        # user reads its question, each once, and nothing is written to the folder of applied images until Apply writes the
+        # entries that name them. forget() drops them once the review is done.
+        self.prepared, self.converting = {}, None
 
     def _records(self):
         """{entry: record}. Raises Unreadable when the file can't be read: without the original icons in it BetterIcon
@@ -1266,6 +1649,25 @@ class DesktopIcons:
             return self._records()
         except Unreadable:
             return {}
+
+    def changed(self, records):
+        """Whether Restore has an entry to put back, by the records (known_records): one that is there, and that nobody else has
+        changed since. The first one settles it, as this is asked each time the page is drawn. While the records can't be read
+        there may be one, and Restore says why it can't."""
+        if not records:
+            try:
+                return bool(self._records())
+            except Unreadable:
+                return True
+        for dest, record in records.items():
+            path = Path(dest)
+            try:
+                if not path.is_symlink() and path.is_file() and (
+                        record.get("restoring") or self._state(record, path.read_bytes()) != "changed"):
+                    return True
+            except OSError:
+                continue
+        return False
 
     def named(self, folders=()):
         """The texts of all that can name an image of an app icon: the records, the entries they were made from, and the
@@ -1339,7 +1741,7 @@ class DesktopIcons:
     def _source(self, dest, record, index):
         """(the entry BetterIcon's copy of a system entry follows, or None; whether its app is gone). That is the entry
         of the copy's desktop id that comes first in the system data folders, which the desktop shows once the copy
-        goes, or else the one recorded, as for a folder added in the tray menu. The app counts as gone only when no
+        goes, or else the one recorded, as for a folder added in Settings. The app counts as gone only when no
         data folder has an entry of that id and the recorded entry's folder is there without it. A folder that is not
         there right now, such as one on a drive that is not mounted, leaves the copy alone, as does a record of an
         earlier version that does not say which added folder the copy came from."""
@@ -1408,7 +1810,7 @@ class DesktopIcons:
                 record = {**{key: value for key, value in record.items() if key != "restoring"}, "craft": craft}
             try:
                 asset, blob = self._asset(icons[craft])
-            except (OSError, ValueError, GLib.Error):
+            except (OSError, ValueError):
                 # A WebP whose image data is damaged behind a valid header fails only here, as does an image that went
                 # missing since the pack was looked at. The others still apply.
                 items.append((path, "Skip unreadable artwork", None))
@@ -1479,39 +1881,50 @@ class DesktopIcons:
         return len(done)
 
     def _write(self, records, items, done):
-        """Write reviewed items, each recorded before its entry changes. done collects the entries written, also when
-        a later one stops the run."""
-        for path, action, task in items:
-            if task is None:
-                continue
-            before, output, record = task[:3]
-            now = path.read_bytes() if path.is_file() else None
-            if path.is_symlink() or (None if now is None else digest(now)) != before:
-                raise ValueError(f"{path.name} changed since review. Review the changes again.")
-            if action == "Apply":
-                asset, blob = task[3:]
-                if not asset.exists():
-                    if blob is None:
-                        # The PNG made from a WebP was there at review and is gone now.
-                        raise ValueError(f"{path.name} changed since review. Review the changes again.")
-                    atomic(asset, blob, 0o644)
-                record = {**record, "pending": digest(output), "icon": str(asset)}
-            else:
-                # Marked first, so a check after a run that stopped part way finishes the Restore instead of taking
-                # the entry for one an update rewrote.
-                record = {**record, "restoring": True}
-            records[str(path)] = record
-            save_json(self.file, records)
-            # Counted from here on, as the entry may change before the run stops.
-            done.append(path)
-            if output is None:
-                path.unlink(missing_ok=True)
-            elif output != now:
-                atomic(path, output, record["mode"])
-            if action == "Restore":
-                records.pop(str(path), None)
-            else:
-                record["applied"] = record.pop("pending")
+        """Write reviewed items: their images, then the records of all of them, then the entries, and at the end the records as
+        things stand. So no entry changes that was not recorded before, whatever stops the run. done collects the entries
+        written, also when a later one stops it."""
+        work = [(path, action, *task) for path, action, task in items if task is not None]
+        if not work:
+            return
+        images, earlier = dict(task[3:] for _, action, task in items if action == "Apply"), dict(records)
+
+        def store(asset):
+            if not asset.exists():
+                if images[asset] is None:
+                    # The PNG made from a WebP was there at review and is gone now.
+                    raise EntryChanged(f"{asset.name} has just changed")
+                atomic(asset, images[asset](), 0o644)
+        webp.side_by_side(store, images)
+        for path, action, _, output, record, *image in work:
+            # An entry to restore is marked, so a check after a run that stopped part way finishes the Restore instead of
+            # taking the entry for one an update rewrote.
+            records[str(path)] = {**record, "restoring": True} if action == "Restore" else {
+                **record, "pending": digest(output), "icon": str(image[0])}
+        save_json(self.file, records)
+        begun = len(done)
+        try:
+            for path, action, before, output, *_ in work:
+                now = path.read_bytes() if path.is_file() else None
+                if path.is_symlink() or (None if now is None else digest(now)) != before:
+                    raise EntryChanged(f"{path.name} has just changed")
+                # Counted from here on, as the entry may change before the run stops.
+                done.append(path)
+                record = records[str(path)]
+                if output is None:
+                    path.unlink(missing_ok=True)
+                elif output != now:
+                    atomic(path, output, record["mode"])
+                if action == "Restore":
+                    del records[str(path)]
+                else:
+                    record["applied"] = record.pop("pending")
+        finally:
+            for path, *_ in work[len(done) - begun:]:
+                # It was not reached.
+                del records[str(path)]
+                if str(path) in earlier:
+                    records[str(path)] = earlier[str(path)]
             save_json(self.file, records)
 
     def own(self, records):
@@ -1614,7 +2027,7 @@ class DesktopIcons:
         last check, the way Apply icons would, so Restore takes them back like the others. Nothing is themed with the
         original icons applied, while the pack's images are not on this computer, for an app the pack has no image
         for, for an entry the user restored on its own, or at the first look, which only notes the apps that are
-        there. A folder besides the applications folders gets a first look of its own: one added in the tray menu, or
+        there. A folder besides the applications folders gets a first look of its own: one added in Settings, or
         one on a drive mounted again, holds entries that were there before, so they are noted, and only Apply icons
         changes them. An entry that cannot be changed is left as it is and tried again at the next check. done
         collects the entries written."""
@@ -1661,52 +2074,39 @@ class DesktopIcons:
         return next((path for path in (Path(value), self.assets / Path(value).name) if path.is_file()), None)
 
     def _asset(self, image):
-        """(the path of BetterIcon's copy of a pack image, the bytes to write there, or None when it is there already).
-        The copy is named by the artwork's sha256 and keeps its format. A WebP becomes a PNG named by the WebP file's
-        own sha256, made only when that PNG is not there yet, so Icon= never names a WebP and the name stays the same
-        whatever PNG encoder made it. Each WebP is converted once while its PNG is kept in prepared. Raises ValueError
-        when a WebP cannot be decoded."""
+        """(the path of BetterIcon's copy of a pack image, what gives the bytes to write there, or None when it is there
+        already). The copy is named by the artwork's sha256 and keeps its format. A WebP becomes a PNG named by the WebP
+        file's own sha256, made only when that PNG is not there yet, so Icon= never names a WebP and the name stays the same
+        whatever PNG encoder made it: at the first look on a thread, and the second one waits for it (prepared). Raises
+        ValueError when a WebP cannot be decoded."""
         image = Path(image)
         blob = image.read_bytes()
         if image.suffix.lower() != ".webp":
-            return self.assets / (digest(blob) + image.suffix.lower()), blob
+            return self.assets / (digest(blob) + image.suffix.lower()), lambda: blob
         key = digest(blob)
         asset = self.assets / (key + ".png")
         if asset.is_file():
             return asset, None
-        made = self.prepared.get(key)
-        if made is None:
-            try:
-                made = webp.png(blob)
-            except (ValueError, GLib.Error) as exc:
-                made = ValueError(str(exc) or webp.DAMAGED)
-            self.prepared[key] = made
-        if isinstance(made, ValueError):
-            raise ValueError(str(made))
-        return asset, made
-
-    def prepare(self, icons):
-        """Convert an app icon pack's WebP images to PNG ahead of the Apply icons review, on the worker thread, so the
-        review and Apply on the main thread convert none. The PNGs stay in memory until forget(), and Apply writes
-        those its entries name, so a review that is cancelled leaves nothing behind. An image that cannot be decoded
-        is remembered with its cause, and the review skips it."""
-        for image in icons.values():
-            if Path(image).suffix.lower() != ".webp":
-                continue
-            try:
-                self._asset(image)
-            except (OSError, ValueError, GLib.Error) as exc:
-                log(f"BetterIcon: {Path(image).name} could not be prepared:", reason(exc))
+        cause = self.prepared[key].exception() if key in self.prepared else webp.verdict(image)
+        if cause:
+            raise ValueError(str(cause))
+        if key not in self.prepared:
+            # The window, which gets the question ready meanwhile, comes first.
+            self.converting = self.converting or ThreadPoolExecutor(webp.THREADS, initializer=os.nice, initargs=(10,))
+            self.prepared[key] = self.converting.submit(webp.convert, image, blob)
+        return asset, self.prepared[key].result
 
     def forget(self):
-        """Drop the PNG copies the last review made, once it is done."""
-        self.prepared = {}
+        """Drop the PNG copies made for the last review, and make no more, once it is done."""
+        if self.converting:
+            self.converting.shutdown(wait=False, cancel_futures=True)
+        self.prepared, self.converting = {}, None
 
     def _store(self, image):
         """The path of BetterIcon's copy of a pack image, named as review names it, made when it is not there yet."""
         asset, blob = self._asset(image)
         if not asset.is_file() and blob is not None:
-            atomic(asset, blob, 0o644)
+            atomic(asset, blob(), 0o644)
         return asset
 
     def _resync(self, records, synced, icons, done, original=False):
@@ -1716,9 +2116,9 @@ class DesktopIcons:
         image is not known any more, as with a record of an earlier version, the applied pack's image of that app
         stands in. While the original icons are applied (original), such an entry stays as the update or its user
         wrote it, as after Restore, and loses its record. A deleted entry loses its record, unless it may come back,
-        and someone else's edit is left alone. An entry that cannot be changed is named in synced.failed and keeps its
-        record, so the next check tries again, and the others go on. done collects the entries that changed, which
-        makes the desktop database due."""
+        and someone else's edit is left alone. An entry that has the icon of an added app it is not (_mistaken) gets its
+        own back. An entry that cannot be changed is named in synced.failed and keeps its record, so the next check tries
+        again, and the others go on. done collects the entries that changed, which makes the desktop database due."""
         index, dirty = {}, False
 
         def sources():
@@ -1761,6 +2161,18 @@ class DesktopIcons:
         if state == "gone":
             del records[dest]
             done.append(path)
+            return True
+        mistaken = self._mistaken(record, path)
+        if mistaken:
+            if state == "ours":
+                # Marked first, as for Restore, so a run that stops part way is finished by the next one.
+                records[dest] = dict(record, restoring=True)
+                save_json(self.file, records)
+                if self._finish(path, record, now):
+                    done.append(path)
+                synced.returned.append(mistaken)
+            # One an update rewrote shows its own icon already.
+            del records[dest]
             return True
         if state == "updated":
             if original:
@@ -1810,6 +2222,31 @@ class DesktopIcons:
             return True
         return False
 
+    def _mistaken(self, record, path):
+        """(the entry's name, the app's or '' where that is the same) when an entry has the icon of an added app that it is
+        not, else None. Earlier versions told added apps by the letters of their names alone, so Notepad had the icon
+        chosen for Notepad++ as well. And of several programs of one name the user can say which are the app
+        (BetterIcon.ask_which). While the app is open (Added) nobody can tell. An entry whose name has other letters is
+        not looked at: it is the app under its name in another language, or a copy somebody renamed."""
+        apps = added_apps()
+        app = apps.get(record.get("craft"))
+        if app is None or not app.ids:
+            return None
+        try:
+            info = Gio.DesktopAppInfo.new_from_filename(str(path))
+        except (TypeError, GLib.Error):
+            info = None
+        if not info:
+            return None
+        name, line = info.get_display_name() or "", info.get_commandline()
+        appid = "-".join(path.relative_to(self.apps).parts) if self.apps in path.parents else str(path)
+        if custom_key(name) != custom_key(app.name) or added_app(appid, name, line, apps) == app.key:
+            return None
+        if not same_name(name, app.name):
+            return name, app.name
+        kind = packaging(command_of(line))
+        return name + (f" ({kind})" if kind else ""), ""
+
     def _rewrite(self, records, path, output, record):
         """Write an entry as Apply does: recorded as pending first, so a run that stops part way leaves bytes the next
         run knows as BetterIcon's."""
@@ -1858,16 +2295,16 @@ class DesktopIcons:
                 return False, ("Apps whose icons BetterIcon changed may not open their files, because "
                                f"update-desktop-database failed: {detail}")
             rebuilt = True
-        return rebuilt, self._keep(records, own, force or rebuilt)
+        return rebuilt, self._keep(records, own)
 
-    def _keep(self, records, own, due):
+    def _keep(self, records, own):
         """Keep the system's own default app for each type BetterIcon's copies declare. GLib ranks the user's desktop
         database above the system ones, so a copy would otherwise become the default for every type it declares that no
         list names a default for, ahead of the app the system chose. GIO is asked twice in fresh processes, with the
         user's applications folder stood in for by one with BetterIcon's copies and by one without, each with a desktop
         database of its own and without the defaults BetterIcon keeps, while the user's config folders count on both
-        sides. A default is kept where the copies change it, and taken back where they no longer do. Unless due, this
-        is skipped while nothing it depends on changed. Returns why it could not be done, or ''."""
+        sides. A default is kept where the copies change it, and taken back where they no longer do. This is skipped while
+        nothing it depends on changed, as when the copies got other icons. Returns why it could not be done, or ''."""
         copies = [path for path in own if records.get(str(path), {}).get("original") is None]
         kinds = self._kinds(copies)
         try:
@@ -1884,16 +2321,19 @@ class DesktopIcons:
             if state["defaults"]:
                 self._pins({}, state["defaults"], state)
             return ""
-        if not due and DesktopIcons.evaluated.get(str(self.apps)) == self._inputs():
-            return ""
+        try:
+            if self.asked.read_text() == self._inputs(copies, state["defaults"]):
+                return ""
+        except (OSError, ValueError):
+            pass
         tool = shutil.which("update-desktop-database")
         if not tool:
             # Without the tool the choices cannot be worked out. A database that was due was already reported.
             return ""
         try:
             with tempfile.TemporaryDirectory(prefix="bettericon-defaults-") as folder:
-                real = self._choices(Path(folder) / "copies", set(), kinds, state["defaults"], tool)
-                system = self._choices(Path(folder) / "system", set(copies), kinds, state["defaults"], tool)
+                real, system = webp.side_by_side(lambda skip: self._choices(
+                    Path(folder) / ("system" if skip else "copies"), skip, kinds, state["defaults"], tool), (set(), set(copies)))
         except (OSError, GLib.Error, subprocess.SubprocessError):
             return ""
         if real is None or system is None:
@@ -1909,7 +2349,11 @@ class DesktopIcons:
         remove = {kind: app for kind, app in state["defaults"].items() if wanted.get(kind) != app}
         if add or remove:
             self._pins(add, remove, state)
-        DesktopIcons.evaluated[str(self.apps)] = self._inputs()
+        try:
+            atomic(self.asked, self._inputs(copies, state["defaults"]).encode())
+        except OSError:
+            # The next check asks GIO again.
+            pass
         return ""
 
     def _choices(self, home, skip, kinds, pinned, tool):
@@ -1964,10 +2408,11 @@ class DesktopIcons:
                 continue
         return held
 
-    def _inputs(self):
-        """A digest of what the default apps depend on: the files of the user's applications folder, the desktop
-        databases and lists of defaults of the system folders, and the mimeapps.list files of the config folders."""
-        found = []
+    def _inputs(self, copies, pinned):
+        """A digest of what the default apps depend on: which entries are BetterIcon's copies and the defaults it keeps, the
+        entries and lists of defaults of the user's applications folder, the desktop databases and lists of defaults of the
+        system folders, and the mimeapps.list files of the config folders. An entry counts without its icon."""
+        found = [VERSION, sorted(map(str, copies)), sorted(pinned.items())]
 
         def add(path):
             try:
@@ -1977,8 +2422,11 @@ class DesktopIcons:
                 found.append((str(path),))
         for top, folders, names in os.walk(self.apps):
             folders.sort()
-            for name in sorted(names):
-                add(Path(top) / name)
+            for path in (Path(top, name) for name in sorted(names) if name.endswith((".desktop", ".list"))):
+                try:
+                    found.append((str(path), re.sub(rb"(?m)^Icon\s*=.*$", b"", path.read_bytes())))
+                except OSError:
+                    found.append((str(path),))
         desktops = [d.lower() for d in os.environ.get("XDG_CURRENT_DESKTOP", "").split(":") if d]
         lists = ["mimeapps.list"] + [d + "-mimeapps.list" for d in desktops]
         for root in GLib.get_system_data_dirs():

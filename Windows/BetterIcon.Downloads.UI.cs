@@ -48,7 +48,7 @@ namespace BetterIcon.Tray
             string cause = Cause(pack, message);
             return cause.StartsWith("BetterIcon couldn't reach GitHub", StringComparison.Ordinal) ? null : "Couldn't repair it: " + cause;
         }
-        // The worker's sentence starts with what it could not download.
+        // The download's sentence starts with what it could not bring.
         static string Cause(ThemeEntry pack, string message)
         {
             string start = "Couldn't download " + pack.FullTitle + ": ";
@@ -89,7 +89,7 @@ namespace BetterIcon.Tray
             string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try {
                 File.WriteAllText(temporary, new JavaScriptSerializer().Serialize(this), new UTF8Encoding(false));
-                if (File.Exists(path)) File.Replace(temporary, path, null); else File.Move(temporary, path);
+                BetterIcon.Windows.FileFacts.Put(temporary, path);
             }
             finally { if (File.Exists(temporary)) File.Delete(temporary); }
         }
@@ -144,17 +144,15 @@ namespace BetterIcon.Tray
             text.AppendLine("Bytes=" + LibWebP.DownloadBytes(LibWebP.NeededArchitectures).ToString(CultureInfo.InvariantCulture));
             int result = 0;
             try {
-                WorkerReply reply = new WorkerClient(source, fixture).Run(new WorkerRequest { Action = "SetupStatus", Scope = "CurrentUser" }, false).GetAwaiter().GetResult();
-                SetupStatus status = reply.SetupStatus ?? new SetupStatus();
-                foreach (var list in new[] { new { Name = "AppPacks", Label = "All app icon packs", Packs = status.AppPacks, Bytes = status.AppBytes, Unknown = status.AppUnknown },
-                    new { Name = "FilePacks", Label = "All file type icon packs", Packs = status.FilePacks, Bytes = status.FileBytes, Unknown = status.FileUnknown } }) {
-                    int count = list.Packs == null ? 0 : list.Packs.Length;
-                    text.AppendLine("[" + list.Name + "]");
-                    text.AppendLine("Count=" + count.ToString(CultureInfo.InvariantCulture));
-                    text.AppendLine("Bytes=" + list.Bytes.ToString(CultureInfo.InvariantCulture));
-                    text.AppendLine("Unknown=" + list.Unknown.ToString(CultureInfo.InvariantCulture));
+                PackStore packs = new WorkerClient(source, fixture).Packs();
+                foreach (bool files in new[] { false, true }) {
+                    PackOffer offer = packs.Offer(files);
+                    text.AppendLine(files ? "[FilePacks]" : "[AppPacks]");
+                    text.AppendLine("Count=" + offer.Packs.Length.ToString(CultureInfo.InvariantCulture));
+                    text.AppendLine("Bytes=" + offer.Bytes.ToString(CultureInfo.InvariantCulture));
+                    text.AppendLine("Unknown=" + offer.Unknown.ToString(CultureInfo.InvariantCulture));
                     // The choice as Setup's page shows it.
-                    text.AppendLine("Text=" + PackChoice(list.Label, count, list.Bytes, list.Unknown));
+                    text.AppendLine("Text=" + PackChoice(files ? "All file type icon packs" : "Standard app icon packs", offer.Packs.Length, offer.Bytes, offer.Unknown));
                 }
             }
             catch (Exception error) {
@@ -166,8 +164,9 @@ namespace BetterIcon.Tray
             File.WriteAllText(output, text.ToString(), Encoding.ASCII);
             return result;
         }
-        // A pack choice on Setup's page, such as "All app icon packs (27 packs, 317.0 MB)". One pack is a pack, and when the
-        // size of some packs is not known, the size shown is a lower bound, or says it is unknown.
+        // A pack choice on Setup's page, such as "Standard app icon packs (27 packs, 317.0 MB)": the expanded ones are none of
+        // them. One pack is a pack, and when the size of some packs is not known, the size shown is a lower bound, or says it is
+        // unknown.
         internal static string PackChoice(string label, int count, long bytes, int unknown)
         {
             string packs = count.ToString(CultureInfo.InvariantCulture) + (count == 1 ? " pack" : " packs");
@@ -183,7 +182,7 @@ namespace BetterIcon.Tray
         LinkLabel webpInstall, setupRetry, setupStop, setupDismiss;
         // The packs whose WebP offer the user put off with Not now, for as long as they stay chosen in this session.
         readonly HashSet<string> webpOfferDismissed = new HashSet<string>(StringComparer.Ordinal);
-        // Artwork the user chose (an import, Choose icon... or a pack being edited) failed because this PC can't read
+        // Artwork the user chose (an import, one app's icon or a pack being edited) failed because this PC can't read
         // WebP. The offer stays until WebP support is installed or the user says Not now.
         bool webpOfferForArtwork;
         // Whether each offer is open, whether or not the window shows it now: the tray menu follows these, so it offers
@@ -219,9 +218,11 @@ namespace BetterIcon.Tray
             string names = String.Join(", ", items.Take(3).Select(item => item.Item));
             return items.Length > 3 ? names + " and " + (items.Length - 3).ToString(CultureInfo.InvariantCulture) + " more" : names;
         }
-        string PackLoadedText(ThemeEntry theme, bool files)
+        // Why a pack changes nothing here, or not all it could: its art is for apps that are not added, or items are left out.
+        string NothingHereText(ThemeEntry theme, bool files)
         {
-            return theme + " loaded. " + (LeftOutText(theme, files) ?? (files ? "Choose Apply file icons to change Windows file types." : "Choose Apply icons to change Windows shortcuts."));
+            string other = OtherAppsText(theme, files, "This pack has"), leftOut = LeftOutText(theme, files);
+            return other == null || leftOut == null ? other ?? leftOut : other + " " + leftOut;
         }
         // For a pack whose update could not be fetched, or null for any other. What it leaves out is said as well.
         static string NotUpdatedText(string failure, ThemeEntry theme, bool files)
@@ -240,7 +241,6 @@ namespace BetterIcon.Tray
                 yield return theme;
             }
         }
-        ThemeEntry WebPOfferPack() { return webpInstalling ? null : WebPOfferPacks().FirstOrDefault(); }
         // Not now lasts while the packs it put off stay chosen: choosing another pack that leaves WebP out offers again.
         void KeepWebPDismissals()
         {
@@ -288,7 +288,7 @@ namespace BetterIcon.Tray
             }
             // Set every time: Visible reads false while the window is hidden, and an offer that ended then must not come back.
             if (webpActions != null) webpActions.Visible = offer;
-            RebuildTrayMenu();
+            BuildTrayMenu();
         }
         LinkLabel OfferLink(string name, string text, string tip, LinkLabelLinkClickedEventHandler click)
         {
@@ -373,8 +373,10 @@ namespace BetterIcon.Tray
             SetupDownloadRequest request = stateDirectory == null ? null : SetupDownloadRequest.Read(stateDirectory);
             if (request == null || !request.Any) return;
             if (request.Attempts == 0) await ProcessSetupDownloads(false);
-            else ShowSetupOffer(request, null);
+            // Without a failure BetterIcon ended while it ran.
+            else ShowSetupOffer(request, busy || !String.IsNullOrEmpty(request.Failure) ? null : Stopped(request));
         }
+        string Stopped(SetupDownloadRequest request) { return String.Format(DownloadTexts.SetupStopped, SetupPackIds(request).Count + (request.WebP ? 1 : 0)); }
         void EnsureSetupActions()
         {
             if (setupActions != null || shortcutsSection == null) return;
@@ -384,7 +386,7 @@ namespace BetterIcon.Tray
                 SetupDownloadRequest request = SetupDownloadRequest.Read(stateDirectory) ?? new SetupDownloadRequest();
                 request.WebP = request.AppPacks = request.FilePacks = false;
                 try { request.Write(stateDirectory); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-                setupOffered = false; setupActions.Visible = false; RebuildTrayMenu();
+                setupOffered = false; setupActions.Visible = false; BuildTrayMenu();
             });
             setupActions = OfferRow("SetupDownloadActions", setupStop, setupRetry, setupDismiss);
         }
@@ -409,10 +411,10 @@ namespace BetterIcon.Tray
                 if (fixtureLog == null) tray.ShowBalloonTip(6000, "BetterIcon", request.Failure, ToolTipIcon.Warning);
                 else TraceFixture("Setup downloads balloon");
             }
-            RebuildTrayMenu();
+            BuildTrayMenu();
         }
         // Packs of the lists Setup named that are not on this computer yet, each once. Setup counts no expanded pack
-        // (SetupStatus): one downloads when it is chosen.
+        // (PackStore.Offer): one downloads when it is chosen.
         List<string> SetupPackIds(SetupDownloadRequest request)
         {
             var ids = new List<string>();
@@ -429,14 +431,14 @@ namespace BetterIcon.Tray
         {
             if (setupDownloading || stateDirectory == null || IsDisposed || Disposing) return;
             SetupDownloadRequest request = SetupDownloadRequest.Read(stateDirectory);
-            if (request == null || !request.Any) { setupOffered = false; if (setupActions != null) setupActions.Visible = false; RebuildTrayMenu(); return; }
+            if (request == null || !request.Any) { setupOffered = false; if (setupActions != null) setupActions.Visible = false; BuildTrayMenu(); return; }
             setupDownloading = true; setupOffered = false;
             setupCancel = new CancellationTokenSource();
             request.Attempts++; request.Failure = null; request.Announced = false;
             try { request.Write(stateDirectory); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             EnsureSetupActions();
             if (setupActions != null) { setupStop.Visible = true; setupRetry.Visible = setupDismiss.Visible = false; setupActions.Visible = true; }
-            RebuildTrayMenu();
+            BuildTrayMenu();
             int done = 0, failed = 0, total = 0; string failure = null; bool webp = false, stopped = false;
             try {
                 if (request.WebP) {
@@ -455,28 +457,27 @@ namespace BetterIcon.Tray
                 }
                 List<string> ids = SetupPackIds(request);
                 total = ids.Count;
-                foreach (string id in ids) {
+                for (int at = 0, tries = 0; at < total; at++) {
                     setupCancel.Token.ThrowIfCancellationRequested();
-                    ThemeEntry pack = CurrentPack(id);
+                    string id = ids[at], trouble = null; ThemeEntry pack = CurrentPack(id);
                     if (pack == null || !pack.NeedsDownload) { done++; continue; }
                     if (!busy) status.Text = String.Format(DownloadTexts.SetupPacks, done + failed + 1, total, pack.DisplayName);
                     try {
-                        await PackSweepEnded();
-                        WorkerReply reply = await worker.Run(new WorkerRequest { Action = "DownloadPack", Theme = id }, false);
+                        ThemeEntry fresh = await worker.Download(id, null);
                         if (IsDisposed || Disposing) return;
-                        ThemeEntry current = CurrentPack(id) ?? pack;
-                        if (reply.DownloadedIcons != null && reply.DownloadedFileIcons != null) {
-                            current.Icons = reply.DownloadedIcons; current.IconCount = current.Icons.Length;
-                            current.FileIcons = reply.DownloadedFileIcons; current.AppFileIcons = reply.DownloadedAppFileIcons ?? new Dictionary<string, string>();
-                            current.UnlistedFileIconApps = reply.DownloadedUnlistedFileIconApps ?? new string[0];
-                            current.LeftOut = reply.DownloadedLeftOut ?? new LeftOutItem[0];
-                            current.NeedsDownload = false; current.UpdateAvailable = false; current.Downloaded = true;
-                            catalogEpoch++; KeepCatalogSoon();
-                        }
-                        done++;
+                        (CurrentPack(id) ?? pack).Take(fresh);
+                        catalogEpoch++; KeepCatalogSoon();
+                        done++; tries = 0;
                         themes.RefreshLabels(); fileThemes.RefreshLabels();
                     }
-                    catch (Exception error) { failed++; if (failure == null) failure = error.Message; TraceFixture("Setup downloads: " + id + " failed: " + error.Message); }
+                    catch (Exception error) { trouble = error.Message; TraceFixture("Setup downloads: " + id + " failed: " + trouble); }
+                    if (trouble == null) continue;
+                    // Without a connection, and while GitHub refuses, all that are left would fail in a moment. A connection that was there
+                    // can come back, as after the PC slept: the same pack is tried again for a minute.
+                    bool away = trouble.Contains(GitHub.Unreachable);
+                    if (away && done > 0 && tries++ < 6) { at--; await Task.Delay(BackgroundTime(10), setupCancel.Token); if (IsDisposed || Disposing) return; continue; }
+                    failed++; failure = failure ?? trouble;
+                    if (away || trouble.Contains("HTTP 403") || trouble.Contains("HTTP 429")) { failed = total - done; break; }
                 }
                 if (failed == 0) request.AppPacks = request.FilePacks = false;
             }
@@ -484,8 +485,7 @@ namespace BetterIcon.Tray
             finally { setupDownloading = false; }
             if (IsDisposed || Disposing) return;
             string text;
-            int remaining = SetupPackIds(request).Count;
-            if (stopped) text = String.Format(DownloadTexts.SetupStopped, remaining + (request.WebP ? 1 : 0));
+            if (stopped) text = Stopped(request);
             else if (request.WebP && failed == 0) text = failure;
             else if (failed > 0) text = String.Format(DownloadTexts.SetupPacksFailed, failed, failure ?? "");
             else if (done > 0) text = (webp ? DownloadTexts.SetupWebPDone + " " : "") + (done == 1 ? DownloadTexts.SetupDoneOne : String.Format(DownloadTexts.SetupDone, done));
@@ -501,7 +501,7 @@ namespace BetterIcon.Tray
                 setupOffered = false;
                 if (setupActions != null) setupActions.Visible = false;
                 if (!busy) status.Text = text;
-                RebuildTrayMenu();
+                BuildTrayMenu();
             }
             UpdateWebPOffer();
             // Last: the packs are read again and the status line shows the result.

@@ -233,8 +233,11 @@ final class IconKeeper {
     /// While the user reviews an Apply or Restore no pass starts. Only touched on the queue.
     private var paused = false
     private let flags = NSLock()
-    /// Whether a pass is under way, and whether BetterIcon is quitting. Read from the main thread too.
-    private var running = false, stopping = false
+    /// Whether a pass is under way, when it last came to an app, and whether BetterIcon is quitting. Read from other
+    /// threads too.
+    private var running = false, moved = Date(), stopping = false
+    /// A review went on without the pass under way, which then ends at its next app. What it leaves waits for `resume`.
+    private var overtaken = false
     /// Identities of copies on which macOS refused the change. They wait for a restart or a manual Apply.
     private var refused = Set<String>()
     private var tries = [String: Int]()
@@ -265,6 +268,13 @@ final class IconKeeper {
         defer { flags.unlock() }
         return stopping
     }
+    /// A pass came to its next app. Whether it ends there.
+    private func ends() -> Bool {
+        flags.lock()
+        defer { flags.unlock() }
+        moved = Date()
+        return stopping || overtaken
+    }
 
     /// Check these apps, or every app when nil, after a short pause that gathers related requests. A fresh request
     /// comes from a new event on the apps, which starts their retries anew.
@@ -290,13 +300,28 @@ final class IconKeeper {
     }
 
     /// Hold new passes off, and wait for a pass under way to end, so a review shows the apps as that pass leaves
-    /// them. It blocks, so call it off the main thread.
-    func pause() { queue.sync { paused = true } }
+    /// them. A pass that comes to no further app for `limit` seconds, as when a disk does not answer, is not waited for,
+    /// and changes no further app once it goes on. It blocks, so call it off the main thread.
+    @discardableResult func pause(limit: TimeInterval = 10) -> Bool {
+        let held = DispatchWorkItem { self.paused = true }
+        queue.async(execute: held)
+        while held.wait(timeout: .now() + 0.1) == .timedOut {
+            flags.lock()
+            overtaken = running && Date().timeIntervalSince(moved) >= limit
+            let goes = overtaken
+            flags.unlock()
+            if goes { return false }
+        }
+        return true
+    }
 
     /// Let passes run again, starting with the requests that arrived meanwhile.
     func resume() {
         queue.async {
             self.paused = false
+            self.flags.lock()
+            self.overtaken = false
+            self.flags.unlock()
             if self.all || !self.named.isEmpty { self.arm(0.25) }
         }
     }
@@ -310,8 +335,14 @@ final class IconKeeper {
         return running
     }
 
-    /// Runs `done` on the main thread once no pass is under way.
-    func whenIdle(_ done: @escaping () -> Void) { queue.async { DispatchQueue.main.async(execute: done) } }
+    /// Runs `done` on the main thread once no pass is under way. It is given to the run loop, because the main queue stands
+    /// still while macOS waits for the answer to a quit that began on it, as after an update.
+    func whenIdle(_ done: @escaping () -> Void) {
+        queue.async {
+            CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue, done)
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+        }
+    }
 
     private func arm(_ delay: TimeInterval) {
         guard !armed else { return }
@@ -354,6 +385,7 @@ final class IconKeeper {
             return
         }
         running = true
+        moved = Date()
         flags.unlock()
         defer {
             flags.lock()
@@ -363,6 +395,7 @@ final class IconKeeper {
         var apps = everything ? context.apps : []
         var missing = [String]()
         for path in paths.sorted() where !apps.contains(where: { $0.url.path == path }) {
+            if ends() { break }
             let url = URL(fileURLWithPath: path)
             if let app = context.apps.first(where: { $0.url.path == path }) ?? catalog.app(at: url) {
                 apps.append(app)
@@ -378,7 +411,7 @@ final class IconKeeper {
             result = try icons.reconcile(
                 apps, appliedPack: context.appliedPack, defaultPaths: context.defaultPaths.union(keptOriginal),
                 appliedArt: context.appliedArt, refused: refused, adopt: context.adoption,
-                stop: { [unowned self] in self.quitting })
+                stop: { [unowned self] in self.ends() })
         } catch is LockBusy {
             putBack(everything, paths)
             arm(2)
@@ -387,6 +420,10 @@ final class IconKeeper {
             result = Reconciled()
             result.errors.append(error.localizedDescription)
         }
+        flags.lock()
+        let cut = overtaken
+        flags.unlock()
+        if cut { putBack(everything, paths) }
         result.waiting += missing
         keptOriginal.formUnion(result.optedOut + result.leftAlone)
         for identity in result.declined.values { refused.insert(identity) }
@@ -407,7 +444,7 @@ final class IconKeeper {
         guard
             !result.restored.isEmpty || !result.finished.isEmpty || !result.optedOut.isEmpty
                 || !result.yielded.isEmpty || !result.declined.isEmpty || !result.errors.isEmpty
-                || !result.adopted.isEmpty || !result.leftAlone.isEmpty || !result.resized.isEmpty
+                || !result.adopted.isEmpty || !result.leftAlone.isEmpty || !result.resized.isEmpty || !result.moved.isEmpty
         else { return }
         DispatchQueue.main.async { self.finished?(result) }
     }

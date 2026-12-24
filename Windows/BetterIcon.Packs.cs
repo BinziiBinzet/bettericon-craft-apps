@@ -6,11 +6,14 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using BetterIcon.Windows;
+using SixLabors.ImageSharp.Formats.Png;
 
 namespace BetterIcon.Tray
 {
@@ -58,9 +61,19 @@ namespace BetterIcon.Tray
         {
             var file = new Dictionary<string, object> { { "Schema", 1 } };
             foreach (string name in new[] { AppPacks, FilePacks, FurtherPacks })
-                file[name] = List(name).Concat(Unusable.ContainsKey(name) ? Unusable[name] : new List<object>()).ToArray();
+                file[name] = List(name).Select(Marked).Concat(Unusable.ContainsKey(name) ? Unusable[name] : new List<object>()).ToArray();
             file["HiddenBundled"] = HiddenBundled;
             return new JavaScriptSerializer().Serialize(file);
+        }
+        // Versions up to 1.41.0 can't use the record of a pack that has only apps' art for all of their files: 1.32.0 to
+        // 1.36.2 then read no pack at all. In the file, and only there, such a pack has an icon more, for no app and with no
+        // image. Those versions keep the pack and show nothing of it.
+        public const string FilesOnly = "filesOnly";
+        static StoredPack Marked(StoredPack pack)
+        {
+            if (new[] { pack.Icons, pack.FileIcons, pack.MoreIcons }.Any(icons => icons != null && icons.Count > 0)) return pack;
+            return new StoredPack { Id = pack.Id, Revision = pack.Revision, Name = pack.Name, Author = pack.Author, Removed = pack.Removed, Icons = pack.Icons, FileIcons = pack.FileIcons, UnlistedFileIcons = pack.UnlistedFileIcons,
+                MoreIcons = new Dictionary<string, string> { { FilesOnly, FilesOnly + ".png" } }, MoreUnlistedFileIcons = pack.MoreUnlistedFileIcons };
         }
     }
     // The files BetterIcon keeps for itself: the settings, the list of personal packs, and the records of changed file icons.
@@ -79,14 +92,15 @@ namespace BetterIcon.Tray
             }
         }
         // The new text is on the disk before it takes the old file's place, so after a power cut one of the two is there whole.
-        // kept: where the old file goes when it is not to be lost.
+        // kept: where a copy of the old file stays when it is not to be lost.
         public static void Write(string path, string text, string kept = null)
         {
             string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try {
                 byte[] bytes = new UTF8Encoding(false).GetBytes(text);
                 using (FileStream stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { stream.Write(bytes, 0, bytes.Length); stream.Flush(true); }
-                if (File.Exists(path)) File.Replace(temporary, path, kept); else File.Move(temporary, path);
+                if (kept != null && File.Exists(path)) File.Copy(path, kept);
+                BetterIcon.Windows.FileFacts.Put(temporary, path);
             }
             finally { if (File.Exists(temporary)) File.Delete(temporary); }
         }
@@ -223,7 +237,6 @@ namespace BetterIcon.Tray
         // The form a further app's name must have: up to four words of ASCII letters and digits, the first starting with
         // a letter, with "Craft" in it, as ArtCraft names its apps. The pack helper checks the same.
         static readonly Regex Form = new Regex(@"^[A-Za-z][A-Za-z0-9]*(?: [A-Za-z0-9]+){0,3}\z", RegexOptions.CultureInvariant);
-        static readonly Regex Excluded = new Regex(@"(^|[^0-9a-z])(uninstall|uninstaller|remove|setup|help|documentation)([^0-9a-z]|\z)", RegexOptions.CultureInvariant);
         // BetterIcon's own apps: the names in ArtCraftApps.json, which the build embeds, in its order. It is the one list
         // every platform's build carries, and the one a newer copy on main adds apps to (PublishedLists).
         static readonly string[] Builtin = LoadBuiltin();
@@ -239,94 +252,107 @@ namespace BetterIcon.Tray
         sealed class App
         {
             public string Key, Name;
-            // A name, folded as AppNames.Fold folds, of the app or of its art: the name's words with any spaces, underscores
-            // or hyphens between them, as in ArtCraft_Launcher, then nothing or a separator and more.
-            public Regex Art;
-            // The stem of FileTypes art that draws every file type the app opens, listed or not: the name, exactly one ASCII
-            // space, underscore, dot or hyphen, then "files". It is the shared helper's rule (craftApp.files in
-            // Shared/packstore/catalog.go). Never \s: in .NET it also takes Unicode spaces, which the helper refuses.
-            public Regex Files;
-            // An app the user added, beyond ArtCraft's: any program, told by its whole name. It has no patterns.
+            // An app the user added, beyond ArtCraft's: any program, told by its whole name.
             public bool Custom;
+            // For one of several added apps with one name: the name and the place of its program.
+            public string Title;
         }
         static readonly object gate = new object();
-        static App[] apps = Make(Builtin);
-        static string[] keys = apps.Select(app => app.Key).ToArray(), further = new string[0], custom = new string[0];
+        static App[] apps;
+        static string[] keys, further = new string[0];
+        // The apps the user added, as they were given and as they are in use. Neither changes once it is here: a worker is told
+        // of them on a thread of its own.
+        static AddedApp[] custom = new AddedApp[0], used;
+        static KnownApps known;
+        static ArtCraftApps() { Rebuild(); }
+        // What names and shortcuts are told by. The worker makes the same of the apps it is told of.
+        public static KnownApps Known { get { lock (gate) return known; } }
         // Apps beyond ArtCraft's, which the user adds in Settings: any program, by the name its shortcut has. The key of
-        // one is its name's ASCII letters and digits in lower case, which is also how a pack names its art. A shortcut, a
-        // pin's program or a pack's image is the app's when its own letters and digits are the key, in any case: the whole
-        // name, so "PhotoCraft with Roodini" is that app and never PhotoCraft, and "Blender 4" is not Blender. Lower case,
-        // so that Blender's shortcut and a pack's blender.png name one app, and no two keys differ by case alone.
+        // one is its name's ASCII letters and digits in lower case (KnownApps.Key), which is also how a pack names its art. A pack's
+        // image is the app's when its own letters and digits are the key, in any case: the whole name, so "PhotoCraft with Roodini"
+        // is that app and never PhotoCraft, and "Blender 4" is not Blender.
+        // The key never says whose a shortcut is: Notepad and Notepad++ have the same letters. A shortcut is the app's when it
+        // has the letters of its name and starts one of its programs (AddedApp.Programs, ProgramIdentity).
         public const int MoreCustom = 64;
         public const string CustomVariable = "BETTERICON_CUSTOM_APPS";
-        static readonly Regex KeyForm = new Regex(@"^[A-Za-z][A-Za-z0-9]{0,39}\z", RegexOptions.CultureInvariant);
-        public static string Letters(string name)
-        {
-            StringBuilder letters = new StringBuilder();
-            foreach (char c in name ?? "") if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) letters.Append(c);
-            return letters.ToString();
-        }
-        // What an added app's key is made of: the name's letters and digits, with "App" in front of a digit, since a key
-        // starts with a letter (7-Zip is App7Zip).
-        static string Spelled(string name)
-        {
-            string letters = Letters(name);
-            return letters.Length > 0 && letters[0] >= '0' && letters[0] <= '9' ? "App" + letters : letters;
-        }
-        // The key an added app of this name gets, or null for a name that can be no app's: one that is empty, longer than
-        // 64 characters, with a space at either end or a control character, or whose letters and digits are no key (none,
-        // or more than 40).
-        public static string CustomKey(string name)
-        {
-            if (String.IsNullOrEmpty(name) || name.Length > 64 || name != name.Trim() || name.Any(Char.IsControl)) return null;
-            string key = Spelled(name).ToLowerInvariant();
-            return KeyForm.IsMatch(key) ? key : null;
-        }
+        // The key an added app of this name gets, or null for a name that can be no app's.
+        public static string CustomKey(string name) { return KnownApps.Key(name); }
         // The added apps in use, by the names they were added under.
         public static string[] Custom { get { return Current().Where(app => app.Custom).Select(app => app.Name).ToArray(); } }
         public static bool IsCustom(string key) { return Current().Any(app => app.Custom && app.Key == key); }
-        // The key of the added app that a name names, or null.
-        public static string MatchCustom(string name)
+        // The added apps in use, with their keys and the programs each one is.
+        public static AddedApp[] Added { get { lock (gate) return used; } }
+        // Whether a name has the letters of an added app's name. They are not always the app's key: a second app with the same
+        // ones has a key of its own.
+        public static bool IsNamed(string name, string key)
         {
-            App[] current = Current();
-            if (!current.Any(app => app.Custom)) return null;
-            string letters = Spelled(name);
-            App found = current.FirstOrDefault(app => app.Custom && String.Equals(app.Key, letters, StringComparison.OrdinalIgnoreCase));
+            App app = Current().FirstOrDefault(a => a.Custom && a.Key == key);
+            return app != null && CustomKey(name) == CustomKey(app.Name);
+        }
+        // The key of the first added app that a shortcut of this name can be, or null. Its program says whether it is that app.
+        public static string MatchAdded(string name)
+        {
+            App[] added = Current().Where(app => app.Custom).ToArray();
+            string letters = added.Length == 0 ? null : CustomKey(name);
+            App found = letters == null ? null : added.FirstOrDefault(app => CustomKey(app.Name) == letters);
             return found == null ? null : found.Key;
         }
-        // Sets the apps the user added. A name that can be no app's, one whose key an ArtCraft app or an earlier name has,
-        // and any past the 64th is left out. Returns whether the names changed. The workers are told as of the further apps.
-        public static bool UseCustom(IEnumerable<string> names)
+        // The key of an app that is added now: the letters of its name, and for a second app with the same ones those and "also2",
+        // "also3" and so on. No published pack has an icon by such a key. Null for a name that can be no app's.
+        public static string FreeKey(string name, ICollection<string> taken)
         {
-            string[] chosen = (names ?? new string[0]).Where(name => name != null).ToArray();
+            string letters = CustomKey(name), key = letters;
+            for (int number = 2; key != null && taken.Contains(key); number++) {
+                string end = "also" + number.ToString(CultureInfo.InvariantCulture);
+                key = letters.Substring(0, Math.Min(letters.Length, 40 - end.Length)) + end;
+            }
+            return key;
+        }
+        // Sets the apps the user added by their names alone, for which a shortcut of exactly the name is the app's.
+        public static bool UseCustom(IEnumerable<string> names) { return UseAdded((names ?? new string[0]).Select(name => new AddedApp { Name = name })); }
+        // Sets the apps the user added. One whose name can be no app's, one whose key an ArtCraft app or an earlier one has, and
+        // any past the 64th is left out. Returns whether they changed. The workers are told as of the further apps.
+        public static bool UseAdded(IEnumerable<AddedApp> added)
+        {
+            AddedApp[] chosen = (added ?? new AddedApp[0]).Where(app => app != null && app.Name != null).Select(app => new AddedApp { Key = app.Key, Name = app.Name,
+                Programs = app.Programs == null ? null : app.Programs.Where(program => program != null).Select(program => new AddedProgram { Target = program.Target, Arguments = program.Arguments }).ToArray() }).ToArray();
             lock (gate) {
-                if (chosen.SequenceEqual(custom)) return false;
+                if (chosen.Select(Describe).SequenceEqual(custom.Select(Describe))) return false;
                 custom = chosen; Rebuild();
             }
             Environment.SetEnvironmentVariable(CustomVariable, String.Join("\n", Custom));
             return true;
         }
+        static string Describe(AddedApp app)
+        {
+            return app.Key + "\0" + app.Name + "\0" + (app.Programs == null ? "?" : String.Join("\0", app.Programs.Select(program => program.Target + "\0" + program.Arguments)));
+        }
         // With the gate held: ArtCraft's apps, then the added ones that none of them and no earlier one stands in for.
         static void Rebuild()
         {
-            App[] own = Make(Builtin.Concat(further));
+            App[] own = Builtin.Concat(further).Select(name => new App { Key = Key(name), Name = name }).ToArray();
+            KnownApps names = new KnownApps();
+            foreach (App app in own) names.AddOwn(app.Name);
             HashSet<string> seen = new HashSet<string>(own.Select(app => app.Key), StringComparer.OrdinalIgnoreCase);
             List<App> added = new List<App>();
-            foreach (string name in custom) {
-                string key = CustomKey(name);
-                if (added.Count < MoreCustom && key != null && seen.Add(key)) added.Add(new App { Key = key, Name = name, Custom = true });
+            List<AddedApp> records = new List<AddedApp>();
+            foreach (AddedApp app in custom) {
+                string key = CustomKey(app.Name);
+                if (key != null && KnownApps.IsKey(app.Key)) key = app.Key;
+                if (added.Count >= MoreCustom || key == null || !seen.Add(key)) continue;
+                added.Add(new App { Key = key, Name = app.Name, Custom = true });
+                names.AddCustom(key, app.Name, true, app.Programs == null ? null : app.Programs.Select(program => ProgramIdentity.Of(program.Target, program.Arguments)));
+                records.Add(new AddedApp { Key = key, Name = app.Name, Programs = app.Programs });
             }
-            apps = own.Concat(added).ToArray(); keys = apps.Select(app => app.Key).ToArray();
+            foreach (AddedApp[] same in records.GroupBy(app => app.Name, StringComparer.OrdinalIgnoreCase).Select(group => group.ToArray()).Where(group => group.Length > 1)) {
+                // Two scripts of one Python differ in the options alone. An app whose programs are not known has only its key.
+                AddedProgram[] first = same.Select(one => (one.Programs ?? new AddedProgram[0]).FirstOrDefault() ?? new AddedProgram { Target = "", Arguments = one.Key }).ToArray();
+                string[] places = LaunchEntries.Places(first.Select(program => program.Target).ToArray(), first.Select(program => String.IsNullOrEmpty(program.Arguments) ? program.Target : program.Arguments).ToArray());
+                for (int i = 0; i < same.Length; i++) added[records.IndexOf(same[i])].Title = same[i].Name + " (" + places[i] + ")";
+            }
+            apps = own.Concat(added).ToArray(); keys = apps.Select(app => app.Key).ToArray(); used = records.ToArray(); known = names;
         }
         static string Key(string name) { return name.Replace(" ", ""); }
-        static App[] Make(IEnumerable<string> list)
-        {
-            return list.Select(name => {
-                string spelling = String.Join("[ _-]*", name.Split(' ').Select(word => Regex.Escape(word.ToLowerInvariant())));
-                return new App { Key = Key(name), Name = name, Art = new Regex("^" + spelling + @"(?:[ _.-].*)?\z", RegexOptions.CultureInvariant),
-                    Files = new Regex("^" + spelling + @"[ _.-]files\z", RegexOptions.CultureInvariant) };
-            }).ToArray();
-        }
         static App[] Current() { lock (gate) return apps; }
         public static string[] Keys { get { lock (gate) return keys; } }
         public static string[] Further { get { lock (gate) return further; } }
@@ -336,22 +362,11 @@ namespace BetterIcon.Tray
             App app = Current().FirstOrDefault(a => a.Key == key);
             return app == null ? key : app.Name;
         }
-        // The key of the app a name names, folded as AppNames.Fold folds, or null. When two apps' names match, as a name of
-        // one word would within a longer one, the longer name wins.
-        public static string Match(string folded)
-        {
-            App best = null;
-            foreach (App app in Current()) if (!app.Custom && (best == null || app.Key.Length > best.Key.Length) && app.Art.IsMatch(folded)) best = app;
-            return best == null ? null : best.Key;
-        }
-        // Whether a FileTypes stem, folded, names an app's art for all of its files, such as PhotoCraft-files.
-        public static bool AllFiles(string folded, string key)
+        // The same for lists, which can have two added apps of one name: each then says where its program is.
+        public static string Title(string key)
         {
             App app = Current().FirstOrDefault(a => a.Key == key);
-            if (app != null && !app.Custom) return app.Files.IsMatch(folded);
-            // An added app's, or that of an app that is none here: its whole name, then the separator and "files".
-            Match stem = Regex.Match(folded, @"^(.+)[ _.-]files\z", RegexOptions.CultureInvariant | RegexOptions.Singleline);
-            return stem.Success && String.Equals(Spelled(stem.Groups[1].Value), key, StringComparison.OrdinalIgnoreCase);
+            return app == null ? key : app.Title ?? app.Name;
         }
         // Sets the apps: the built-in ones, then each further name, as ArtCraft Launcher's catalog names them. A name of
         // the wrong form, one without "Craft", one with an excluded word and one that is already an app, ignoring case and
@@ -364,7 +379,7 @@ namespace BetterIcon.Tray
             List<string> chosen = new List<string>();
             foreach (string name in extra ?? new string[0]) {
                 if (chosen.Count >= MoreApps || name == null || name.Length > 40 || !Form.IsMatch(name) || name.IndexOf("Craft", StringComparison.Ordinal) < 0 ||
-                    Excluded.IsMatch(AppNames.Fold(name)) || !seen.Add(Key(name))) continue;
+                    KnownApps.Excluded.IsMatch(KnownApps.Fold(name)) || !seen.Add(Key(name))) continue;
                 chosen.Add(name);
             }
             lock (gate) {
@@ -446,6 +461,7 @@ namespace BetterIcon.Tray
         const string RemovedFile = "removed";
         // Why an item of a personal pack is left out. It follows the item's name.
         public const string LostImage = "The image is missing or can't be read. Edit the pack to choose it again.";
+        const string HeldImage = "Another program may have the image open. Close that program, then export again.";
         // The name of a pack whose own went with the list.
         public const string LostName = "Recovered icon pack";
         static readonly string[] ImageTypes = { ".png", ".ico", ".svg" };
@@ -528,7 +544,10 @@ namespace BetterIcon.Tray
                     try { pack = json.ConvertToType<StoredPack>(record); }
                     // The serializer throws whatever the conversion of a value of the wrong type throws.
                     catch (Exception error) { System.Diagnostics.Trace.WriteLine("BetterIcon personal pack record: " + error.Message); }
-                    if (pack != null && Usable(pack) && ids.Add(pack.Id)) { state.List(list).Add(pack); continue; }
+                    if (pack != null && Usable(pack) && ids.Add(pack.Id)) {
+                        if (pack.MoreIcons != null) pack.MoreIcons.Remove(PackLibraryState.FilesOnly);
+                        state.List(list).Add(pack); continue;
+                    }
                     if (!state.Unusable.ContainsKey(list)) state.Unusable[list] = new List<object>();
                     state.Unusable[list].Add(record);
                 }
@@ -539,7 +558,7 @@ namespace BetterIcon.Tray
         static bool Usable(StoredPack pack)
         {
             if (!GuidName(pack.Id) || !GuidName(pack.Revision) || String.IsNullOrWhiteSpace(pack.Name) || pack.Icons == null ||
-                (pack.Icons.Count == 0 && (pack.FileIcons == null || pack.FileIcons.Count == 0) && (pack.MoreIcons == null || pack.MoreIcons.Count == 0))) return false;
+                !new[] { pack.Icons, pack.FileIcons, pack.MoreIcons, pack.UnlistedFileIcons, pack.MoreUnlistedFileIcons }.Any(icons => icons != null && icons.Keys.Any(key => key != PackLibraryState.FilesOnly))) return false;
             Func<string, bool> known = app => Applications.Contains(app);
             // Art for an app that is no app any more, as when ArtCraft Launcher's catalog stopped naming it, is skipped.
             Func<string, bool> named = app => app.Length <= 40 && Regex.IsMatch(app, @"^[A-Za-z][A-Za-z0-9]*\z");
@@ -607,10 +626,11 @@ namespace BetterIcon.Tray
             return File.Exists(mark) && Folders(folder).SelectMany(Written).All(written => written <= marked);
         }
         // A name no personal pack has yet, made from this one.
-        static string FreeName(string stem, PackLibraryState state)
+        static string FreeName(string stem, PackLibraryState state) { return FreeName(stem, state.AllPacks().Where(pack => !pack.Removed).Select(pack => pack.Name)); }
+        public static string FreeName(string stem, IEnumerable<string> taken)
         {
             string name = stem.Substring(0, Math.Min(64, stem.Length));
-            for (int number = 2; state.AllPacks().Any(pack => !pack.Removed && pack.Name.Equals(name, StringComparison.OrdinalIgnoreCase)); number++) {
+            for (int number = 2; taken.Any(other => other.Equals(name, StringComparison.OrdinalIgnoreCase)); number++) {
                 string suffix = " (" + number + ")";
                 name = stem.Substring(0, Math.Min(64 - suffix.Length, stem.Length)) + suffix;
             }
@@ -759,16 +779,10 @@ namespace BetterIcon.Tray
             foreach (var icons in new[] { pack.UnlistedFileIcons, pack.MoreUnlistedFileIcons }) foreach (var icon in icons ?? new Dictionary<string, string>()) items[UnlistedKey(icon.Key)] = Path.Combine("FileTypes", icon.Value);
             return items;
         }
-        // Whether FileTypes art for an app opts in to file types outside BetterIcon's list: the stem of its file name is the
-        // app's name, then exactly one ASCII space, underscore, dot or hyphen, then "files". Letters match in any case, as the
-        // shared helper's craftApp.files and the catalog's Test-UnlistedFileArtName match them (Go's case folding, which also
-        // takes the Kelvin sign for k and the long s for s). A name of several words, such as ArtCraft Launcher, may be split
-        // by spaces, underscores or hyphens. A Unicode space, a format label (PhotoCraft-PSD) or more text
+        // Whether FileTypes art for an app opts in to file types outside BetterIcon's list, by the stem of its file name
+        // (KnownApps.ArtForFiles): the app's name, one separator, then "files". A format label (PhotoCraft-PSD) or more text
         // (PhotoCraft-files-v2) never counts.
-        public static bool UnlistedFileArtName(string stem, string application)
-        {
-            return !String.IsNullOrEmpty(stem) && ArtCraftApps.AllFiles(AppNames.Fold(stem), application);
-        }
+        public static bool UnlistedFileArtName(string stem, string application) { return application != null && !String.IsNullOrEmpty(stem) && ArtCraftApps.Known.ArtForFiles(stem) == application; }
         // Held for each change of the list, and while unused artwork goes, which happens beside the user's work. So one waits for
         // the other, for ten seconds at most.
         FileStream Lock(int attempts = 200)
@@ -781,8 +795,20 @@ namespace BetterIcon.Tray
                 Thread.Sleep(50);
             }
         }
-        // Whether each stored image is whole, by its stamp, as first looked at: every look at the list asks.
-        static readonly ConcurrentDictionary<string, bool> wholeImages = new ConcurrentDictionary<string, bool>();
+        // What is known of each stored image, by its stamp: every look at the list asks whether it is whole, and every save of a pack
+        // whether its own images can be drawn. A changed file has another stamp.
+        enum Stored { Lost, Whole, Drawn }
+        static readonly ConcurrentDictionary<string, Stored> storedImages = new ConcurrentDictionary<string, Stored>();
+        static void Know(string path, Stored state)
+        {
+            string stamp = ThumbnailCache.Stamp(path);
+            // Of the packs saved so far, most images are gone again.
+            if (storedImages.Count > 8192) storedImages.Clear();
+            if (stamp != null) storedImages[stamp] = state;
+        }
+        // An image of a pack is decoded, or drawn to see that it can be, three at once: more would mostly wait beside each other, and
+        // the window's own painting with them.
+        static readonly int AtOnce = Math.Max(1, Math.Min(3, Environment.ProcessorCount - 1));
         static bool ImageIsWhole(string path)
         {
             // BetterIcon stored no link.
@@ -791,7 +817,7 @@ namespace BetterIcon.Tray
             catch (System.ComponentModel.Win32Exception) { return false; }
             try {
                 string stamp = ThumbnailCache.Stamp(path);
-                return stamp != null && wholeImages.GetOrAdd(stamp, key => ArtworkFile.Problem(path) == null);
+                return stamp != null && storedImages.GetOrAdd(stamp, key => ArtworkFile.Problem(path) == null ? Stored.Whole : Stored.Lost) != Stored.Lost;
             }
             // Another program has it open: nothing is known to be wrong with it.
             catch (IOException) { return File.Exists(path); }
@@ -801,26 +827,32 @@ namespace BetterIcon.Tray
         ThemeEntry Theme(StoredPack pack)
         {
             List<LeftOutItem> leftOut = new List<LeftOutItem>();
-            Func<Dictionary<string, string>, string, string, Func<string, string>, Dictionary<string, string>> stored = (items, folder, kind, name) => {
+            Func<Dictionary<string, string>, string, string, Func<string, string>, Dictionary<string, string>> stored = (items, folder, kind, key) => {
                 var found = new Dictionary<string, string>();
                 foreach (var item in (items ?? found).Where(p => p.Key.StartsWith(".", StringComparison.Ordinal) || Applications.Contains(p.Key))) {
                     string path = Path.Combine(Folder(pack), folder, item.Value);
                     if (ImageIsWhole(path)) found[item.Key] = path;
-                    else leftOut.Add(new LeftOutItem { Item = name(item.Key), Reason = LostImage, Kind = kind });
+                    else leftOut.Add(new LeftOutItem { Item = ItemName(key(item.Key)), Key = key(item.Key), Reason = LostImage, Kind = kind });
                 }
                 return found;
             };
-            Func<string, string> files = app => ArtCraftApps.Display(app) + " files";
-            ThemeIcon[] icons = stored(pack.Icons, "", "App", ArtCraftApps.Display).Concat(stored(pack.MoreIcons, "", "App", ArtCraftApps.Display))
+            ThemeIcon[] icons = stored(pack.Icons, "", "App", app => app).Concat(stored(pack.MoreIcons, "", "App", app => app))
                 .Select(p => new ThemeIcon { Application = p.Key, Path = p.Value }).ToArray();
-            var documents = stored(pack.FileIcons, "FileTypes", "File", key => key);
-            var unlisted = stored(pack.UnlistedFileIcons, "FileTypes", "File", files).Concat(stored(pack.MoreUnlistedFileIcons, "FileTypes", "File", files)).ToDictionary(p => p.Key, p => p.Value);
-            // Art for apps that are no app here: kept, and theirs once they are added.
-            var beyond = (pack.MoreIcons ?? new Dictionary<string, string>()).Where(p => IsBeyond(p.Key)).Select(p => new KeyValuePair<string, string>(p.Key, Path.Combine(Folder(pack), p.Value)))
-                .Where(p => ImageIsWhole(p.Value)).ToDictionary(p => p.Key, p => p.Value);
-            var beyondFiles = (pack.MoreUnlistedFileIcons ?? new Dictionary<string, string>()).Where(p => IsBeyond(p.Key)).Select(p => new KeyValuePair<string, string>(p.Key, Path.Combine(Folder(pack), "FileTypes", p.Value)))
-                .Where(p => ImageIsWhole(p.Value)).ToDictionary(p => p.Key, p => p.Value);
-            return new ThemeEntry { Id = "User/" + pack.Id + "/" + pack.Revision, LibraryId = pack.Id, Managed = true, Name = pack.Name, Author = pack.Author, Pack = "Personal", IconCount = icons.Length, Icons = icons, FileIcons = documents,
+            var documents = stored(pack.FileIcons, "FileTypes", "File", type => type);
+            var unlisted = stored(pack.UnlistedFileIcons, "FileTypes", "File", UnlistedKey).Concat(stored(pack.MoreUnlistedFileIcons, "FileTypes", "File", UnlistedKey)).ToDictionary(p => p.Key, p => p.Value);
+            // Art for apps that are no app here: kept, and theirs once they are added. What of it is lost is named too, by the
+            // app's key, which is all that tells the app.
+            Func<Dictionary<string, string>, bool, Dictionary<string, string>> others = (items, art) => {
+                var found = new Dictionary<string, string>();
+                foreach (var item in (items ?? found).Where(p => IsBeyond(p.Key))) {
+                    string path = Path.Combine(Folder(pack), art ? "FileTypes" : "", item.Value);
+                    if (ImageIsWhole(path)) found[item.Key] = path;
+                    else leftOut.Add(new LeftOutItem { Item = item.Key + (art ? " files" : ""), Reason = LostImage, Kind = art ? "File" : "App", OtherApp = art ? UnlistedKey(item.Key) : item.Key });
+                }
+                return found;
+            };
+            var beyond = others(pack.MoreIcons, false); var beyondFiles = others(pack.MoreUnlistedFileIcons, true);
+            return new ThemeEntry { Id = "User/" + pack.Id + "/" + pack.Revision, LibraryId = pack.Id, Managed = true, Folder = Folder(pack), Name = pack.Name, Author = pack.Author, Pack = "Personal", IconCount = icons.Length, Icons = icons, FileIcons = documents,
                 UnlistedFileIcons = unlisted, BeyondIcons = beyond, BeyondFileIcons = beyondFiles, LeftOut = leftOut.ToArray() };
         }
         public ThemeEntry[] VisibleThemes(IEnumerable<ThemeEntry> bundled)
@@ -832,26 +864,35 @@ namespace BetterIcon.Tray
             return bundled.Where(t => !state.HiddenBundled.Contains(t.Id)).Concat(state.AllPacks().Where(p => !p.Removed).Select(Theme)).ToArray();
         }
         // lost: the items of the edited pack whose image is missing or damaged and that the user did not take out of it. They stay
-        // in the pack until they get another image. Null for all that the library itself finds.
-        public ThemeEntry Save(string name, IDictionary<string, string> files, string editId, string author = null, IEnumerable<string> lost = null)
+        // in the pack until they get another image. Null for all that the library itself finds. cleared: the items the user took
+        // out of it. An app that is not added here can only lose its art so: the pack keeps the rest of such art unasked.
+        public ThemeEntry Save(string name, IDictionary<string, string> files, string editId, string author = null, IEnumerable<string> lost = null, IEnumerable<string> cleared = null)
         {
             Dictionary<string, byte[]> images = new Dictionary<string, byte[]>();
             Dictionary<string, string> extensions = new Dictionary<string, string>();
             HashSet<string> looked = new HashSet<string>(), worn = new HashSet<string>(lost ?? new string[0]);
-            foreach (var entry in files) {
+            var entries = files.ToArray(); byte[][] read = new byte[entries.Length][]; bool[] owned = new bool[entries.Length];
+            SideBySide.Each(entries.Length, AtOnce, at => {
+                var entry = entries[at];
                 if (!IsItem(entry.Key) && !IsBeyond(entry.Key) && !IsBeyondFiles(entry.Key)) throw new ArgumentException("Unsupported icon target: " + entry.Key);
-                string extension = Path.GetExtension(entry.Value).ToLowerInvariant();
                 // An image of the pack's own that was lost since the pack was listed costs only its own item, as the others do.
-                bool own = editId != null && entry.Value.StartsWith(Path.Combine(Root, editId) + "\\", StringComparison.OrdinalIgnoreCase) && Path.GetFileNameWithoutExtension(entry.Value) == Stem(entry.Key);
-                if (own && !ImageIsWhole(entry.Value)) { worn.Add(entry.Key); continue; }
+                bool own = owned[at] = editId != null && entry.Value.StartsWith(Path.Combine(Root, editId) + "\\", StringComparison.OrdinalIgnoreCase) && Path.GetFileNameWithoutExtension(entry.Value) == Stem(entry.Key);
+                if (own && !ImageIsWhole(entry.Value)) return;
                 RegularPath(entry.Value);
                 if (new FileInfo(entry.Value).Length > MaxImageBytes) throw new IOException("Each icon must be smaller than 16 MB.");
+                // One that was drawn since it was written is not drawn again.
+                Stored state; string stamp = own ? ThumbnailCache.Stamp(entry.Value) : null;
+                bool drawn = stamp != null && storedImages.TryGetValue(stamp, out state) && state == Stored.Drawn;
                 byte[] bytes = File.ReadAllBytes(entry.Value);
-                if (own && ImageProblem(bytes, extension) != null) { worn.Add(entry.Key); continue; }
-                images.Add(entry.Key, bytes); extensions.Add(entry.Key, extension);
-                if (own) looked.Add(entry.Key);
+                if (!own || drawn || ImageProblem(bytes, Path.GetExtension(entry.Value).ToLowerInvariant()) == null) read[at] = bytes;
+            });
+            for (int at = 0; at < entries.Length; at++) {
+                string key = entries[at].Key;
+                if (read[at] == null) { worn.Add(key); continue; }
+                images.Add(key, read[at]); extensions.Add(key, Path.GetExtension(entries[at].Value).ToLowerInvariant());
+                if (owned[at]) looked.Add(key);
             }
-            return SaveBytes(name, images, extensions, editId, author, looked, (item, image) => worn.Contains(item) || (lost == null && !ImageIsWhole(image)));
+            return SaveBytes(name, images, extensions, editId, author, looked, (item, image) => worn.Contains(item) || (lost == null && !ImageIsWhole(image)), new HashSet<string>(cleared ?? new string[0]), new HashSet<byte[]>());
         }
         static string Label(string value, string field, bool required)
         {
@@ -880,33 +921,35 @@ namespace BetterIcon.Tray
             return name.Substring(0, Math.Min(64, name.Length));
         }
         // looked: the items whose image was found to be one BetterIcon can draw. isLost: whether the edited pack has lost an item
-        // that gets no image here, by its key and the path of its image.
-        ThemeEntry SaveBytes(string name, Dictionary<string, byte[]> images, Dictionary<string, string> extensions, string editId, string author, ICollection<string> looked, Func<string, string, bool> isLost)
+        // that gets no image here, by its key and the path of its image. converted: the images that were WebP and are PNG now.
+        ThemeEntry SaveBytes(string name, Dictionary<string, byte[]> images, Dictionary<string, string> extensions, string editId, string author, ICollection<string> looked, Func<string, string, bool> isLost, ICollection<string> cleared, HashSet<byte[]> converted)
         {
             name = Label(name, "Pack name", true);
             author = Label(author, "Author", false);
             // WebP artwork is kept as PNG, which every part of the app, earlier versions and the other platforms read.
             // Windows' own decoder converts it, or BetterIcon's libwebp where Windows has none.
-            foreach (string key in extensions.Where(e => e.Value == ".webp").Select(e => e.Key).ToArray()) {
-                if (images[key].Length == 0 || images[key].Length > MaxImageBytes) throw new IOException("Each icon must be between 1 byte and 16 MB.");
+            string[] webp = extensions.Where(e => e.Value == ".webp").Select(e => e.Key).ToArray(); byte[][] png = new byte[webp.Length][];
+            SideBySide.Each(webp.Length, AtOnce, at => {
+                byte[] image = images[webp[at]];
+                if (image.Length == 0 || image.Length > MaxImageBytes) throw new IOException("Each icon must be between 1 byte and 16 MB.");
                 // With several icons the message says which one it means.
-                try { images[key] = ConvertWebP(images[key]); }
-                catch (IOException error) { if (images.Count == 1) throw; throw new IOException(ItemName(key) + ": " + error.Message, error); }
-                extensions[key] = ".png";
-            }
-            if (images.Values.Sum(b => (long)b.Length) > MaxPackBytes - MaxMetadataBytes) throw new IOException("A pack must be smaller than 128 MB to share as a ZIP.");
-            foreach (var image in images) if (!looked.Contains(image.Key)) CheckImage(image.Key, image.Value, extensions[image.Key]);
+                try { png[at] = ConvertWebP(image); }
+                catch (IOException error) { if (images.Count == 1) throw; throw new IOException(ItemName(webp[at]) + ": " + error.Message, error); }
+            });
+            for (int at = 0; at < webp.Length; at++) { images[webp[at]] = png[at]; extensions[webp[at]] = ".png"; converted.Add(png[at]); }
+            FitPack(images, extensions, converted);
+            var unknown = images.Where(image => !looked.Contains(image.Key)).ToArray();
+            SideBySide.Each(unknown.Length, AtOnce, at => CheckImage(unknown[at].Key, unknown[at].Value, extensions[unknown[at].Key]));
             using (Lock()) {
                 PackLibraryState state = Read(true);
                 StoredPack old = editId == null ? null : state.AllPacks().SingleOrDefault(p => p.Id == editId && !p.Removed);
                 if (editId != null && old == null) throw new IOException("This pack was removed. Create a new pack instead.");
                 if (state.AllPacks().Any(p => !p.Removed && p.Id != editId && p.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) throw new ArgumentException("A personal pack already has that name.");
                 // What the pack has lost stays in it, with what is left of the file. So does art for an app that no list names now, as
-                // while ArtCraft Launcher's catalog is away: the editor can't show it.
+                // while ArtCraft Launcher's catalog is away, or that is not added here: the editor shows none of it but what is lost.
                 Dictionary<string, string> kept = old == null ? new Dictionary<string, string>() : Items(old)
-                    .Where(item => !images.ContainsKey(item.Key) && (!IsItem(item.Key) || isLost(item.Key, Path.Combine(Folder(old), item.Value)))).ToDictionary(item => item.Key, item => item.Value);
-                // Art for other file types alone is no pack: earlier versions read a pack by its app icons and listed formats.
-                if (!images.Keys.Concat(kept.Keys.Where(IsItem)).Any(key => !key.StartsWith(SharedFileArt, StringComparison.Ordinal))) throw new ArgumentException("Choose artwork for at least one app or file type.");
+                    .Where(item => !images.ContainsKey(item.Key) && !cleared.Contains(item.Key) && (!IsItem(item.Key) || isLost(item.Key, Path.Combine(Folder(old), item.Value)))).ToDictionary(item => item.Key, item => item.Value);
+                if (images.Count + kept.Count == 0) throw new ArgumentException("Choose artwork for at least one app or file type.");
                 StoredPack pack = new StoredPack { Id = old == null ? Guid.NewGuid().ToString("N") : old.Id, Revision = Guid.NewGuid().ToString("N"), Name = name, Author = author, Icons = new Dictionary<string, string>() };
                 string folder = Folder(pack); RegularPath(folder);
                 pack.FileIcons = new Dictionary<string, string>();
@@ -915,12 +958,15 @@ namespace BetterIcon.Tray
                     Directory.CreateDirectory(folder);
                     // Empty until every image is there: when this save is cut off, a list that is made again takes an earlier revision.
                     File.WriteAllText(Path.Combine(folder, MetadataFile), "");
-                    foreach (var image in images) {
-                        string directory = IsAppKey(image.Key) ? folder : Path.Combine(folder, "FileTypes"), file = Stem(image.Key) + extensions[image.Key];
+                    var written = images.ToArray();
+                    SideBySide.Each(written.Length, AtOnce, at => {
+                        string key = written[at].Key, directory = IsAppKey(key) ? folder : Path.Combine(folder, "FileTypes"), path = Path.Combine(directory, Stem(key) + extensions[key]);
                         Directory.CreateDirectory(directory);
-                        WriteImage(Path.Combine(directory, file), image.Value);
-                        Assign(pack, image.Key, file);
-                    }
+                        WriteImage(path, written[at].Value);
+                        // Each was drawn before it came here, now or as it was first saved.
+                        Know(path, Stored.Drawn);
+                    });
+                    foreach (var image in written) Assign(pack, image.Key, Stem(image.Key) + extensions[image.Key]);
                     foreach (var item in kept) {
                         string left = Path.Combine(Folder(old), item.Value), copy = Path.Combine(folder, item.Value);
                         try {
@@ -989,69 +1035,109 @@ namespace BetterIcon.Tray
                 else throw new IOException("Choose SVG, PNG, ICO or WebP artwork.");
             }
         }
-        static string AppForFile(string file)
+        // Whose art an image of a pack is, by its path in the pack: an app's key, a listed file type, or SharedFileArt and an app
+        // for art of the files that app opens. Null when it is nobody's. The path and ArtCraft's own apps decide, never the apps
+        // the user added, so a pack says the same on every computer. The pack helper (identify) and the worker (PackList.Look)
+        // read published names so too. all: the art also draws file types outside BetterIcon's list.
+        static string AppForFile(string file, out bool all)
         {
-            string name = Path.GetFileNameWithoutExtension(file);
-            string parent = Path.GetDirectoryName(file) ?? "";
-            // Art in a Beyond folder is that of the app whose key its name gives, whether or not the app is added here.
-            if (parent.Split('\\', '/').Contains(BeyondFolder, StringComparer.OrdinalIgnoreCase)) {
-                string key = ArtCraftApps.CustomKey(name);
-                return key == null ? null : Applications.FirstOrDefault(app => String.Equals(app, key, StringComparison.OrdinalIgnoreCase)) ?? key;
+            all = false;
+            string name = Path.GetFileNameWithoutExtension(file), folder = ArtFolder(file);
+            // The pack's own folder is for ArtCraft's apps alone. "PhotoCraft with Roodini" is a PhotoCraft icon there.
+            KnownApps apps = ArtCraftApps.Known;
+            if (folder == null) return apps.Named(name, true);
+            if (folder == BeyondFolder) {
+                string key = KnownApps.Key(name);
+                return apps.IsOwn(key) ? null : key;
             }
-            // An added app's art has the app's whole name. It is looked for first: "PhotoCraft with Roodini" is not PhotoCraft's.
-            string named = ArtCraftApps.MatchCustom(name) ?? Applications.FirstOrDefault(app => !ArtCraftApps.IsCustom(app) && Regex.IsMatch(name, "^" + (app == "CraftAnything" ? "Craft[ _-]*Anything" : app == "ArtCraftLauncher" ? "ArtCraft[ _-]*Launcher" : Regex.Escape(app)) + "(?:[ _.-].*)?$", RegexOptions.IgnoreCase));
-            if (parent.Split('\\', '/').Contains("FileTypes", StringComparer.OrdinalIgnoreCase)) {
-                // An extension names one format. A name that starts with an app, such as
-                // PhotoCraft-PSD, is that app's icon for every file type it opens.
-                string key = "." + name.TrimStart('.').ToLowerInvariant();
-                if (ProjectFormat.IsKey(key)) return key;
-                if (named != null) return SharedFileArt + named;
-                // An app beyond ArtCraft's has its art for all of its files under its key and "files", such as
-                // Blender-files, whether or not the app is added here.
-                Match files = Regex.Match(name, @"^(.+)[ _.-]files\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline);
-                string beyond = files.Success ? ArtCraftApps.CustomKey(files.Groups[1].Value) : null;
-                return beyond == null ? null : SharedFileArt + (Applications.FirstOrDefault(app => String.Equals(app, beyond, StringComparison.OrdinalIgnoreCase)) ?? beyond);
-            }
-            return named;
+            // An extension names one format.
+            string type = "." + name.TrimStart('.').ToLowerInvariant();
+            if (ProjectFormat.IsKey(type)) return type;
+            bool beyond;
+            string app = apps.OwnerOfFiles(name, out beyond);
+            all = app != null && app == apps.ArtForFiles(name);
+            return app == null ? null : SharedFileArt + app;
+        }
+        // The folder that says what an image is for, FileTypes or Beyond: the closest one above it. Null in the pack's own.
+        static string ArtFolder(string file)
+        {
+            string closest = (Path.GetDirectoryName(file) ?? "").Split('\\', '/').LastOrDefault(part => part.Equals(BeyondFolder, StringComparison.OrdinalIgnoreCase) || part.Equals("FileTypes", StringComparison.OrdinalIgnoreCase));
+            return closest == null ? null : closest.Equals(BeyondFolder, StringComparison.OrdinalIgnoreCase) ? BeyondFolder : "FileTypes";
+        }
+        // What an import did not use, as the person is told: up to two names, and what to do about the first of them. Null when
+        // it used everything.
+        public static string NotUsedText(IEnumerable<string> files)
+        {
+            string[] unused = (files ?? new string[0]).OrderBy(file => ArtFolder(file) == null ? 0 : ArtFolder(file) == BeyondFolder ? 2 : 1).ThenBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase).ToArray();
+            if (unused.Length == 0) return null;
+            string[] names = unused.Take(2).Select(FileName).ToArray();
+            string said = "Not used: " + (unused.Length == 1 ? names[0] : unused.Length == 2 ? names[0] + " and " + names[1] : names[0] + ", " + names[1] + " and " + (unused.Length - 2).ToString(CultureInfo.InvariantCulture) + " more") + ".";
+            string folder = ArtFolder(unused[0]), stem = Path.GetFileNameWithoutExtension(unused[0]);
+            KnownApps apps = ArtCraftApps.Known;
+            if (folder == BeyondFolder) return said + (apps.IsOwn(KnownApps.Key(stem)) ? " Icons for ArtCraft's apps go beside that folder, not in it." : "");
+            if (folder != null) return said + " Artwork for the files of an app is named like Blender-files.png.";
+            if (ProjectFormat.IsKey("." + stem.TrimStart('.').ToLowerInvariant()) || apps.ArtForFiles(stem) != null) return said + " File type artwork goes in a folder named FileTypes.";
+            return said + (apps.IsExcluded(stem) ? " Icons for ArtCraft's apps are named like PhotoCraft.png." : " Icons for other apps go in a folder named Beyond.");
+        }
+        // An image as messages name it, with its folder when that is not the pack's own.
+        static string FileName(string file)
+        {
+            string folder = ArtFolder(file), stem = new string(Path.GetFileNameWithoutExtension(file).Where(c => !Char.IsControl(c)).ToArray());
+            return (folder == null ? "" : folder + "/") + (stem.Length > 48 ? stem.Substring(0, 47) + "\u2026" : stem) + Path.GetExtension(file);
         }
         const string SharedFileArt = "*";
         // A personal pack stores one image per format, so each can later be replaced on its own. The formats the pack's
-        // maker cleared stay without one.
-        static void ExpandSharedFileArt(Dictionary<string, byte[]> images, Dictionary<string, string> extensions, string[] cleared)
+        // maker cleared stay without one. Returns the items that drew no format: their app has none in the list, or each has an
+        // image of its own.
+        static string[] ExpandSharedFileArt(Dictionary<string, byte[]> images, Dictionary<string, string> extensions, string[] cleared)
         {
-            foreach (string shared in images.Keys.Where(key => key.StartsWith(SharedFileArt)).ToArray()) {
+            string[] all = images.Keys.Where(key => key.StartsWith(SharedFileArt)).ToArray(); HashSet<string> drawn = new HashSet<string>();
+            foreach (string shared in all) {
                 foreach (ProjectFormat format in ProjectFormat.All.Where(f => f.Fallback == null && f.Application == shared.Substring(SharedFileArt.Length) && !cleared.Contains(f.Key)))
-                    if (!images.ContainsKey(format.Key)) { images[format.Key] = images[shared]; extensions[format.Key] = extensions[shared]; }
+                    if (!images.ContainsKey(format.Key)) { images[format.Key] = images[shared]; extensions[format.Key] = extensions[shared]; drawn.Add(shared); }
                 images.Remove(shared); extensions.Remove(shared);
             }
+            return all.Where(shared => !drawn.Contains(shared)).ToArray();
         }
         // SVG, then ICO, WebP and PNG, as in pack folders and the catalog.
         static int FormatPriority(string extension) { return extension == ".svg" ? 5 : extension == ".ico" ? 4 : extension == ".webp" ? 3 : extension == ".png" ? 2 : 0; }
-        // Every candidate of each item, one per extension, as a way to read it: nothing is read until ChooseImages tries
-        // that candidate, so an import holds only the artwork it keeps. A second file of an extension is remembered in
-        // duplicates: it makes the item ambiguous only when that extension is the one the item ends up using.
-        // named records, for each app's FileTypes art, whether every candidate file is named <App>-files, duplicates included.
-        static void AddImage(Dictionary<string, Dictionary<string, Func<byte[]>>> candidates, HashSet<string> duplicates, Dictionary<string, bool> named, string file, Func<byte[]> read)
+        // The artwork an import finds.
+        sealed class ImportFiles
         {
-            string extension = Path.GetExtension(file).ToLowerInvariant(), app = AppForFile(file);
-            if (app == null || FormatPriority(extension) == 0) return;
-            if (app.StartsWith(SharedFileArt, StringComparison.Ordinal)) {
-                bool all, opted = UnlistedFileArtName(Path.GetFileNameWithoutExtension(file), app.Substring(SharedFileArt.Length));
-                named[app] = opted && (!named.TryGetValue(app, out all) || all);
-            }
+            // Every candidate of each item, one per extension, as a way to read it: nothing is read until ChooseImages looks at
+            // that candidate, so an import holds little more than the artwork it keeps.
+            public readonly Dictionary<string, Dictionary<string, Func<byte[]>>> Candidates = new Dictionary<string, Dictionary<string, Func<byte[]>>>();
+            // The files of each item and extension. A second one makes the item ambiguous only when that extension is the one
+            // the item ends up using.
+            public readonly Dictionary<string, List<string>> Files = new Dictionary<string, List<string>>();
+            // For each app's FileTypes art, whether every candidate file is named <App>-files, duplicates included.
+            public readonly Dictionary<string, bool> Named = new Dictionary<string, bool>();
+            // The artwork that is no app's and no file type's, what gave way to an image of its item under another name, and what
+            // draws nothing.
+            public readonly List<string> Unused = new List<string>();
+        }
+        static void AddImage(ImportFiles found, string file, Func<byte[]> read)
+        {
+            string extension = Path.GetExtension(file).ToLowerInvariant();
+            // A Mac puts a file of its own beside each one in a ZIP, under the same name with ._ before it.
+            if (FormatPriority(extension) == 0 || Path.GetFileName(file).StartsWith("._", StringComparison.Ordinal)) return;
+            bool all, before;
+            string app = AppForFile(file, out all);
+            if (app == null) { found.Unused.Add(file); return; }
+            if (app.StartsWith(SharedFileArt, StringComparison.Ordinal)) found.Named[app] = all && (!found.Named.TryGetValue(app, out before) || before);
+            List<string> files;
+            if (!found.Files.TryGetValue(app + "|" + extension, out files)) found.Files[app + "|" + extension] = files = new List<string>();
+            files.Add(file);
+            if (files.Count > 1) return;
             Dictionary<string, Func<byte[]>> formats;
-            if (!candidates.TryGetValue(app, out formats)) candidates[app] = formats = new Dictionary<string, Func<byte[]>>();
-            if (formats.ContainsKey(extension)) { duplicates.Add(app + "|" + extension); return; }
+            if (!found.Candidates.TryGetValue(app, out formats)) found.Candidates[app] = formats = new Dictionary<string, Func<byte[]>>();
             formats[extension] = read;
         }
         // The bytes one import may read in all. A ZIP entry can claim a smaller size than it inflates to, so what counts
         // is what was actually read.
-        sealed class ImportBudget
-        {
-            public long Remaining = MaxPackBytes;
-            public string Exceeded;
-        }
-        static string ItemName(string key) { return key.StartsWith(SharedFileArt) ? ArtCraftApps.Display(key.Substring(SharedFileArt.Length)) + " files" : ArtCraftApps.Display(key); }
+        sealed class ImportBudget { public long Remaining = MaxPackBytes; }
+        // An item as lists and messages name it: PhotoCraft, .pcraft or PhotoCraft files.
+        internal static string ItemName(string key) { return key.StartsWith(SharedFileArt) ? AppNames.Display(key.Substring(SharedFileArt.Length)) + " files" : AppNames.Display(key); }
         // A single chosen WebP: the cause alone, with a hint for animation.
         static byte[] ConvertWebP(byte[] bytes)
         {
@@ -1065,94 +1151,184 @@ namespace BetterIcon.Tray
             if (png.Length > MaxImageBytes) throw new IOException("BetterIcon keeps WebP artwork as PNG, and this image is then larger than 16 MB. Use a smaller one.");
             return png;
         }
-        // For each item, its formats in precedence order: SVG, ICO, WebP, PNG. The first one that can be drawn is used, WebP
-        // stored as PNG, and two files of a format that is reached leave the item ambiguous. When an item is ambiguous, or
-        // nothing is left of it, the import stops with the first such item by name and the library is unchanged.
-        static void ChooseImages(Dictionary<string, Dictionary<string, Func<byte[]>>> candidates, HashSet<string> duplicates, Dictionary<string, byte[]> images, Dictionary<string, string> extensions)
+        // Brings a pack that is past the limit under it, if that can be done without a visible change: Windows writes a PNG
+        // quickly, not small, so the images that were WebP (converted) are written again. When that is not enough, the plain
+        // pictures among the others are too. Whatever would not get smaller stays as it is.
+        static void FitPack(Dictionary<string, byte[]> images, Dictionary<string, string> extensions, HashSet<byte[]> converted)
         {
-            List<string> ambiguous = new List<string>();
+            const long limit = MaxPackBytes - MaxMetadataBytes;
+            Func<long> size = () => images.Values.Sum(bytes => (long)bytes.Length);
+            foreach (bool others in new[] { false, true }) {
+                if (size() <= limit) return;
+                // Several file types can share an image.
+                byte[][] left = images.Where(image => extensions[image.Key] == ".png" && converted.Contains(image.Value) != others && (!others || IsPlainPng(image.Value))).Select(image => image.Value).Distinct().ToArray();
+                byte[][] smaller = new byte[left.Length][];
+                SvgArtwork.RegisterEmbeddedAssemblies();
+                Parallel.For(0, left.Length, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Math.Min(8, Environment.ProcessorCount - 1)) }, i => { smaller[i] = Smaller(left[i]); });
+                var written = new Dictionary<byte[], byte[]>();
+                for (int i = 0; i < left.Length; i++) written[left[i]] = smaller[i];
+                foreach (string key in images.Keys.ToArray()) { byte[] bytes; if (written.TryGetValue(images[key], out bytes)) images[key] = bytes; }
+                converted.UnionWith(smaller);
+            }
+            if (size() > limit) throw new IOException("This pack takes " + Megabytes(size()) + ", and a pack must be smaller than 128 MB to share as a ZIP. Use fewer icons or smaller images.");
+        }
+        // Rounded up: a pack that is just past the limit is not said to be at it.
+        static string Megabytes(long bytes) { return (Math.Ceiling(bytes / 104857.6) / 10).ToString("0.0", CultureInfo.InvariantCulture) + " MB"; }
+        // The same picture as a smaller PNG, or the one given when that can't be had. ImageSharp's assembly is embedded: the JIT
+        // enters this method only once it can be found.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static byte[] Smaller(byte[] png)
+        {
+            try {
+                using (var input = new MemoryStream(png, false))
+                using (var image = new PngDecoder().Decode(SixLabors.ImageSharp.Configuration.Default, input, CancellationToken.None))
+                using (var output = new MemoryStream()) {
+                    // Icons are flat, which PNG packs best without a filter for each row. Of the file's extras none is kept: Windows'
+                    // own only say that the colors are sRGB, as they are taken for without them.
+                    image.Save(output, new PngEncoder { CompressionLevel = PngCompressionLevel.Level9, FilterMethod = PngFilterMethod.None, InterlaceMethod = PngInterlaceMode.None,
+                        TransparentColorMode = PngTransparentColorMode.Clear, ChunkFilter = PngChunkFilter.ExcludeAll });
+                    return output.Length < png.Length ? output.ToArray() : png;
+                }
+            }
+            catch (Exception error) { System.Diagnostics.Trace.WriteLine("BetterIcon pack size: " + error.Message); return png; }
+        }
+        // Whether a PNG is the plain kind that looks the same once it is written again without its extras: 8 bits a channel in RGB,
+        // no animation, no color profile, and no gamma but sRGB's.
+        static bool IsPlainPng(byte[] png)
+        {
+            Func<int, long> number = at => ((long)png[at] << 24) | ((long)png[at + 1] << 16) | ((long)png[at + 2] << 8) | png[at + 3];
+            string[] plain = { "IHDR", "IDAT", "IEND", "sRGB", "gAMA", "pHYs", "tEXt", "zTXt", "iTXt", "tIME" };
+            if (png.Length < 33 || png[24] != 8 || (png[25] != 2 && png[25] != 6)) return false;
+            for (long at = 8; at + 12 <= png.Length; at += 12 + number((int)at)) {
+                string chunk = Encoding.ASCII.GetString(png, (int)at + 4, 4);
+                if (chunk == "IEND") return true;
+                if (!plain.Contains(chunk) || (chunk == "gAMA" && (at + 16 > png.Length || number((int)at + 8) != 45455))) return false;
+            }
+            return false;
+        }
+        // An image as the library keeps it, a WebP as PNG, or what is wrong with it.
+        sealed class LookedAt { public byte[] Image; public string Problem; }
+        static LookedAt Look(byte[] bytes, string type)
+        {
+            if (type != ".webp") return new LookedAt { Image = bytes, Problem = ImageProblem(bytes, type) };
+            try { return new LookedAt { Image = PngOf(bytes) }; }
+            catch (IOException error) { return new LookedAt { Problem = error.Message }; }
+        }
+        // A file's name without what can stand between its words, to tell one image in several formats from two images.
+        static string Words(string file) { return Regex.Replace(Path.GetFileNameWithoutExtension(file).ToLowerInvariant(), "[ _.-]", ""); }
+        // For each item, its formats in precedence order: SVG, ICO, WebP, PNG. The first one that can be drawn is used, WebP
+        // stored as PNG, and two files of a format that is reached leave the item ambiguous. Where a format has one file with
+        // the item's own name, only the formats with that name count: beside PhotoCraft.png, "PhotoCraft with Roodini.svg" was
+        // not meant for PhotoCraft, also when PhotoCraft.png is damaged. Files with neither the item's name nor that of the
+        // one used are among those the import names. When an item is ambiguous, or nothing is left of it, the import stops
+        // with the first such item by name and the library is unchanged.
+        // converted: gets the images that were WebP.
+        static void ChooseImages(ImportFiles found, Dictionary<string, byte[]> images, Dictionary<string, string> extensions, HashSet<byte[]> converted)
+        {
+            Dictionary<string, List<string>> ambiguous = new Dictionary<string, List<string>>();
             SortedDictionary<string, string> unusable = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var item in candidates) {
-                string cause = null;
+            // The formats of each item, in the order they are tried.
+            var choices = found.Candidates.ToDictionary(item => item.Key, item => {
+                string own = Words(Stem(item.Key));
+                Func<string, int> named = type => found.Files[item.Key + "|" + type].Count(file => Words(file) == own);
+                bool settled = item.Value.Keys.Any(type => named(type) == 1);
+                return item.Value.Where(c => !settled || named(c.Key) > 0).OrderByDescending(c => FormatPriority(c.Key)).ToArray();
+            });
+            // Looking at a picture takes the longest. So the first one of each item is looked at while the next files are read, four
+            // at a time: a large one takes 64 MB meanwhile. A file that can't be read, or that goes past a size limit, stops the import
+            // whatever its format.
+            var room = new SemaphoreSlim(4);
+            var ahead = new Dictionary<string, Task<LookedAt>>();
+            foreach (var item in choices.Where(item => found.Files[item.Key + "|" + item.Value[0].Key].Count == 1)) {
+                string type = item.Value[0].Key; byte[] bytes = item.Value[0].Value();
+                room.Wait();
+                ahead[item.Key] = Task.Run(() => { try { return Look(bytes, type); } finally { room.Release(); } });
+            }
+            foreach (var item in found.Candidates) {
+                string cause = null, own = Words(Stem(item.Key));
                 bool chosen = false;
-                foreach (var candidate in item.Value.OrderByDescending(c => FormatPriority(c.Key))) {
-                    if (duplicates.Contains(item.Key + "|" + candidate.Key)) { ambiguous.Add(item.Key); chosen = true; break; }
-                    // A file that can't be read, or that goes past a size limit, stops the import whatever its format.
-                    byte[] bytes = candidate.Value();
-                    string problem = null;
-                    if (candidate.Key == ".webp") {
-                        try { images[item.Key] = PngOf(bytes); }
-                        catch (IOException error) { problem = error.Message; }
+                foreach (var candidate in choices[item.Key]) {
+                    List<string> files = found.Files[item.Key + "|" + candidate.Key];
+                    if (files.Count > 1) { ambiguous[item.Key] = files; chosen = true; break; }
+                    LookedAt seen = candidate.Key == choices[item.Key][0].Key ? ahead[item.Key].GetAwaiter().GetResult() : Look(candidate.Value(), candidate.Key);
+                    string problem = seen.Problem;
+                    if (problem == null) {
+                        images[item.Key] = seen.Image; if (candidate.Key == ".webp") converted.Add(seen.Image);
+                        extensions[item.Key] = candidate.Key == ".webp" ? ".png" : candidate.Key; chosen = true;
+                        found.Unused.AddRange(item.Value.Keys.SelectMany(type => found.Files[item.Key + "|" + type]).Where(file => Words(file) != own && Words(file) != Words(files[0])));
+                        break;
                     }
-                    else if ((problem = ImageProblem(bytes, candidate.Key)) == null) images[item.Key] = bytes;
-                    if (problem == null) { extensions[item.Key] = candidate.Key == ".webp" ? ".png" : candidate.Key; chosen = true; break; }
                     if (cause == null) cause = problem;
                 }
                 if (!chosen) unusable[ItemName(item.Key)] = cause + (cause == WebpArtwork.Animated ? WebpArtwork.StillImage : "");
             }
-            if (ambiguous.Count != 0) throw new IOException("Several icons match " + ambiguous.Select(app => ArtCraftApps.Display(app.TrimStart('*'))).OrderBy(app => app).First() + ". Import one theme at a time.");
+            if (ambiguous.Count != 0) {
+                var first = ambiguous.OrderBy(item => ArtCraftApps.Display(item.Key.TrimStart('*'))).First();
+                // "PhotoCraft with Roodini.png" beside "PhotoCraft.png" is a second PhotoCraft icon, whatever it was meant for.
+                throw new IOException("Several icons match " + ArtCraftApps.Display(first.Key.TrimStart('*')) + ": " + AppNames.Join(first.Value.Select(FileName).ToArray()) + ". Import one pack at a time." +
+                    (ArtFolder(first.Value[0]) == null ? " Icons for other apps go in a folder named Beyond." : ""));
+            }
             if (unusable.Count != 0) throw new IOException(unusable.First().Key + ": " + unusable.First().Value);
         }
         const string DamagedZip = "The ZIP can't be read. It is damaged, has a password, is packed in a way BetterIcon can't read, or is not a ZIP file. Get a new copy, or make it again as a normal ZIP without a password.", UnsafeZip = "The ZIP contains an unsafe path or link.";
+        const string TooLarge = "This pack takes more than 128 MB. Import one pack at a time.", TooMany = "This pack has more than 1024 files. Import one pack at a time.";
         public ThemeEntry Import(string source)
         {
             RegularPath(source);
             Dictionary<string, byte[]> images = new Dictionary<string, byte[]>();
             Dictionary<string, string> extensions = new Dictionary<string, string>();
-            Dictionary<string, Dictionary<string, Func<byte[]>>> candidates = new Dictionary<string, Dictionary<string, Func<byte[]>>>();
-            HashSet<string> duplicates = new HashSet<string>();
-            Dictionary<string, bool> named = new Dictionary<string, bool>();
+            ImportFiles found = new ImportFiles();
+            HashSet<byte[]> converted = new HashSet<byte[]>();
             string name; SharedPackMetadata metadata = null;
             if (Directory.Exists(source)) {
                 source = Path.GetFullPath(source);
                 name = new DirectoryInfo(source).Name;
-                ImportBudget budget = new ImportBudget { Exceeded = "Import a single theme folder smaller than 128 MB." };
+                ImportBudget budget = new ImportBudget();
                 Stack<string> pending = new Stack<string>(); pending.Push(source); int count = 0;
                 while (pending.Count > 0) foreach (string path in Directory.EnumerateFileSystemEntries(pending.Pop())) {
-                    if (++count > 1024) throw new IOException("Import a single theme folder with fewer than 1024 entries.");
+                    if (++count > 1024) throw new IOException(TooMany);
                     RegularPath(path);
                     if (Directory.Exists(path)) pending.Push(path);
                     else if (Path.GetFileName(path).Equals(MetadataFile, StringComparison.OrdinalIgnoreCase)) {
-                        if (metadata != null) throw new IOException("Several pack descriptions found. Import one theme at a time.");
+                        if (metadata != null) throw new IOException("Several pack descriptions found. Import one pack at a time.");
                         using (Stream input = File.OpenRead(path)) metadata = ReadMetadata(ReadLimited(input, MaxMetadataBytes));
                     }
-                    else AddImage(candidates, duplicates, named, path.Substring(Path.GetFullPath(source).TrimEnd('\\', '/').Length + 1), delegate {
+                    else AddImage(found, path.Substring(Path.GetFullPath(source).TrimEnd('\\', '/').Length + 1), delegate {
                         // Read when chosen, so the path is checked again then.
                         RegularPath(path);
                         if (new FileInfo(path).Length > MaxImageBytes) throw new IOException("An icon exceeds 16 MB.");
                         using (Stream input = File.OpenRead(path)) return ReadLimited(input, MaxImageBytes, budget);
                     });
                 }
-                ChooseImages(candidates, duplicates, images, extensions);
+                ChooseImages(found, images, extensions, converted);
             }
             else {
-                if (!Path.GetExtension(source).Equals(".zip", StringComparison.OrdinalIgnoreCase)) throw new IOException("Choose a theme folder or ZIP file.");
+                if (!Path.GetExtension(source).Equals(".zip", StringComparison.OrdinalIgnoreCase)) throw new IOException("Choose a folder or a ZIP file with an icon pack.");
                 name = Path.GetFileNameWithoutExtension(source);
-                const string tooLarge = "Import a single theme ZIP smaller than 128 MB when expanded.";
-                ImportBudget budget = new ImportBudget { Exceeded = tooLarge };
+                ImportBudget budget = new ImportBudget();
                 try {
                     using (ZipArchive zip = ZipFile.OpenRead(source)) {
                         // A name that Windows can't have already ends the reading of the list.
-                        try { if (zip.Entries.Count > 1024) throw new IOException(tooLarge); }
+                        try { if (zip.Entries.Count > 1024) throw new IOException(TooMany); }
                         catch (ArgumentException error) { throw new IOException(UnsafeZip, error); }
                         // The sizes the entries claim, then, as each is read, the bytes it actually inflates to.
-                        if (zip.Entries.Sum(e => e.Length) > MaxPackBytes) throw new IOException(tooLarge);
+                        if (zip.Entries.Sum(e => e.Length) > MaxPackBytes) throw new IOException(TooLarge);
                         foreach (ZipArchiveEntry entry in zip.Entries) {
                             string path = entry.FullName.Replace('\\', '/');
                             if (path.Length == 0 || path.StartsWith("/") || path.Contains(":") || path.Split('/').Any(p => p == ".." || p == ".") || ((entry.ExternalAttributes >> 16) & 0xf000) == 0xa000) throw new IOException(UnsafeZip);
                             if (Path.GetFileName(path).Equals(MetadataFile, StringComparison.OrdinalIgnoreCase)) {
-                                if (metadata != null) throw new IOException("Several pack descriptions found. Import one theme at a time.");
+                                if (metadata != null) throw new IOException("Several pack descriptions found. Import one pack at a time.");
                                 using (Stream input = entry.Open()) metadata = ReadMetadata(ReadLimited(input, MaxMetadataBytes));
                                 continue;
                             }
                             ZipArchiveEntry captured = entry;
-                            AddImage(candidates, duplicates, named, path, delegate {
+                            AddImage(found, path, delegate {
                                 if (captured.Length > MaxImageBytes) throw new IOException("An icon exceeds 16 MB.");
                                 using (Stream input = captured.Open()) return ReadLimited(input, MaxImageBytes, budget);
                             });
                         }
                         // The archive stays open while the chosen candidates are read.
-                        ChooseImages(candidates, duplicates, images, extensions);
+                        ChooseImages(found, images, extensions, converted);
                     }
                 }
                 catch (InvalidDataException error) { throw new IOException(DamagedZip, error); }
@@ -1164,13 +1340,16 @@ namespace BetterIcon.Tray
             }
             // App art in FileTypes named <App>-files in every candidate is also kept as an item of its own: that app's art for
             // file types outside BetterIcon's list. Each listed format still gets its copy, as before.
-            var items = images.Where(image => { bool all; return image.Key.StartsWith(SharedFileArt, StringComparison.Ordinal) && named.TryGetValue(image.Key, out all) && all; })
+            var items = images.Where(image => { bool all; return image.Key.StartsWith(SharedFileArt, StringComparison.Ordinal) && found.Named.TryGetValue(image.Key, out all) && all; })
                 .ToDictionary(image => image.Key, image => image.Value);
             var itemExtensions = items.Keys.ToDictionary(key => key, key => extensions[key]);
-            ExpandSharedFileArt(images, extensions, metadata == null ? new string[0] : metadata.ClearedFileTypes);
-            if (images.Count == 0 && items.Count == 0) throw new IOException("No matching icons found. Use app names, or put file type artwork in FileTypes, such as FileTypes/pdf.png.");
+            foreach (string idle in ExpandSharedFileArt(images, extensions, metadata == null ? new string[0] : metadata.ClearedFileTypes).Where(key => !items.ContainsKey(key)))
+                found.Unused.AddRange(found.Files.Where(files => files.Key.StartsWith(idle + "|", StringComparison.Ordinal)).SelectMany(files => files.Value).Except(found.Unused).ToArray());
+            if (images.Count == 0 && items.Count == 0) throw new IOException("No matching icons found. Use app names, or put file type artwork in FileTypes, such as FileTypes/pdf.png." + (found.Unused.Count == 0 ? "" : " " + NotUsedText(found.Unused)));
             foreach (var item in items) { images[item.Key] = item.Value; extensions[item.Key] = itemExtensions[item.Key]; }
-            return SaveBytes(metadata == null ? name : metadata.Name, images, extensions, null, metadata == null ? "" : metadata.Author, images.Keys, null);
+            ThemeEntry saved = SaveBytes(metadata == null ? name : metadata.Name, images, extensions, null, metadata == null ? "" : metadata.Author, images.Keys, null, new string[0], converted);
+            saved.NotUsed = found.Unused.ToArray();
+            return saved;
         }
         static byte[] ReadLimited(Stream input, int limit) { return ReadLimited(input, limit, null); }
         // At most limit bytes from one file, and no more in all than the import's budget allows.
@@ -1182,7 +1361,7 @@ namespace BetterIcon.Tray
                     if (output.Length + read > limit) throw new IOException("A pack file exceeds its size limit.");
                     if (budget != null) {
                         budget.Remaining -= read;
-                        if (budget.Remaining < 0) throw new IOException(budget.Exceeded);
+                        if (budget.Remaining < 0) throw new IOException(TooLarge);
                     }
                     output.Write(buffer, 0, read);
                 }
@@ -1220,43 +1399,77 @@ namespace BetterIcon.Tray
             destination = Path.GetFullPath(destination); RegularPath(destination);
             if (!Path.GetExtension(destination).Equals(".zip", StringComparison.OrdinalIgnoreCase)) throw new ArgumentException("Save the pack as a ZIP file.");
             if (File.Exists(destination) && !overwrite) throw new IOException("The ZIP already exists. Choose a new filename.");
-            ThemeEntry theme;
+            StoredPack pack;
+            Dictionary<string, string> items;
+            Dictionary<string, byte[]> images = new Dictionary<string, byte[]>();
             using (Lock()) {
-                StoredPack pack = Read(true).AllPacks().SingleOrDefault(p => p.Id == selected.LibraryId && !p.Removed);
+                pack = Read(true).AllPacks().SingleOrDefault(p => p.Id == selected.LibraryId && !p.Removed);
                 if (pack == null || selected.Id != "User/" + pack.Id + "/" + pack.Revision) throw new IOException("This pack changed. Select it again before exporting.");
-                theme = Theme(pack);
+                // Everything the pack has, also for apps that are not added here, for whoever has them. It is read before the library
+                // is let go: an edit or a clean-up could take an image away.
+                items = Items(pack);
+                foreach (var item in items) {
+                    string path = Path.Combine(Folder(pack), item.Value);
+                    images[item.Key] = StoredImage(path);
+                    // Not lost: it is there, and only can't be opened now.
+                    if (images[item.Key] == null && ImageIsWhole(path)) throw new IOException(ItemName(item.Key) + ": " + HeldImage);
+                }
             }
             // A ZIP without one of the pack's icons would look like the whole pack.
-            if (theme.LeftOut.Length > 0) throw new IOException(theme.LeftOut[0].Item + ": " + theme.LeftOut[0].Reason);
-            Dictionary<string, byte[]> files = new Dictionary<string, byte[]>();
-            // An app's art for other file types travels as FileTypes/<App>-files.<ext>, so a reimport keeps it too.
-            foreach (var icon in theme.Icons.ToDictionary(icon => icon.Application, icon => icon.Path).Concat(theme.FileIcons).Concat(theme.UnlistedFileIcons.ToDictionary(icon => SharedFileArt + icon.Key, icon => icon.Value))) {
-                byte[] bytes; using (Stream input = File.OpenRead(icon.Value)) bytes = ReadLimited(input, MaxImageBytes);
-                if (ImageProblem(bytes, Path.GetExtension(icon.Value)) != null) throw new IOException(ItemName(icon.Key) + ": " + LostImage);
-                files.Add((ArtCraftApps.IsCustom(icon.Key) ? BeyondFolder + "/" : Applications.Contains(icon.Key) ? "" : "FileTypes/") + Path.GetFileName(icon.Value), bytes);
-            }
-            // Art for apps that are not added here travels on, for whoever has them.
-            foreach (var art in theme.BeyondIcons ?? new Dictionary<string, string>()) {
-                byte[] bytes; using (Stream input = File.OpenRead(art.Value)) bytes = ReadLimited(input, MaxImageBytes);
-                if (ImageProblem(bytes, Path.GetExtension(art.Value)) == null) files[BeyondFolder + "/" + Path.GetFileName(art.Value)] = bytes;
-            }
-            foreach (var art in theme.BeyondFileIcons ?? new Dictionary<string, string>()) {
-                byte[] bytes; using (Stream input = File.OpenRead(art.Value)) bytes = ReadLimited(input, MaxImageBytes);
-                if (ImageProblem(bytes, Path.GetExtension(art.Value)) == null) files["FileTypes/" + Path.GetFileName(art.Value)] = bytes;
-            }
+            string[] keys = items.Keys.ToArray(); bool[] gone = new bool[keys.Length];
+            SideBySide.Each(keys.Length, AtOnce, at => gone[at] = images[keys[at]] == null || ImageProblem(images[keys[at]], Path.GetExtension(items[keys[at]])) != null);
+            string[] lost = keys.Where((key, at) => gone[at]).ToArray();
+            // One that looks whole and can't be drawn counts as lost in the list too from now on, so the editor offers to choose it.
+            foreach (string key in lost) Know(Path.Combine(Folder(pack), items[key]), Stored.Lost);
+            if (lost.Length == 1) throw new IOException(ItemName(lost[0]) + ": " + LostImage);
+            if (lost.Length > 1) throw new IOException("Nothing was exported. Images of this pack are missing or can't be read. Edit the pack to choose them again: " + String.Join(", ", lost.Select(ItemName)) + ".");
+            Dictionary<string, byte[]> files = items.ToDictionary(item => EntryFolder(item.Key) + Path.GetFileName(item.Value), item => images[item.Key]);
             // An import gives the listed file types of an app the app's art for all of its files, so it is told which have none here.
-            string[] cleared = ProjectFormat.All.Where(format => format.Fallback == null && theme.UnlistedFileIcons.ContainsKey(format.Application) && !theme.FileIcons.ContainsKey(format.Key)).Select(format => format.Key).ToArray();
-            files.Add(MetadataFile, Encoding.UTF8.GetBytes(DescriptionText(Label(theme.Name, "Pack name", true), Label(theme.Author, "Author", false), cleared)));
+            string[] cleared = ProjectFormat.All.Where(format => format.Fallback == null && items.ContainsKey(UnlistedKey(format.Application)) && !items.ContainsKey(format.Key)).Select(format => format.Key).ToArray();
+            files.Add(MetadataFile, Encoding.UTF8.GetBytes(DescriptionText(Label(pack.Name, "Pack name", true), Label(pack.Author, "Author", false), cleared)));
             if (files.Values.Sum(b => (long)b.Length) > MaxPackBytes) throw new IOException("A shared pack must be smaller than 128 MB.");
             string temporary = Path.Combine(Path.GetDirectoryName(destination), ".bettericon-export-" + Guid.NewGuid().ToString("N") + ".tmp");
             try {
                 using (ZipArchive zip = ZipFile.Open(temporary, ZipArchiveMode.Create)) foreach (var file in files.OrderBy(f => f.Key)) {
-                    using (Stream output = zip.CreateEntry(file.Key, CompressionLevel.Optimal).Open()) output.Write(file.Value, 0, file.Value.Length);
+                    // A PNG is compressed already.
+                    using (Stream output = zip.CreateEntry(file.Key, file.Key.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ? CompressionLevel.NoCompression : CompressionLevel.Optimal).Open()) output.Write(file.Value, 0, file.Value.Length);
                 }
+                // What is on the disk now is what the other person gets, and it takes an earlier ZIP's place.
+                if (!Holds(temporary, files)) throw new IOException("The ZIP came out different from the pack, so it was not kept. Try again, or save it on another drive.");
                 RegularPath(destination);
-                if (overwrite && File.Exists(destination)) File.Replace(temporary, destination, null); else File.Move(temporary, destination);
+                if (overwrite) BetterIcon.Windows.FileFacts.Put(temporary, destination); else File.Move(temporary, destination);
             }
             finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        }
+        // A stored image's bytes, or null when it is gone or can't be read.
+        static byte[] StoredImage(string path)
+        {
+            try { RegularPath(path); using (Stream input = File.OpenRead(path)) return ReadLimited(input, MaxImageBytes); }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+            catch (System.ComponentModel.Win32Exception) { return null; }
+        }
+        // Where a ZIP has an item's image, by the item's key alone, so that it says the same whichever apps are added here. An
+        // app's art for all of its files travels as FileTypes/<App>-files.<ext>. Only the key of an ArtCraft app has capitals.
+        static string EntryFolder(string key) { return !IsAppKey(key) ? "FileTypes/" : key.Any(c => c >= 'A' && c <= 'Z') ? "" : BeyondFolder + "/"; }
+        // Whether a ZIP has exactly these files. .NET does not look at the checksums in it.
+        static bool Holds(string zipFile, Dictionary<string, byte[]> files)
+        {
+            try {
+                using (ZipArchive zip = ZipFile.OpenRead(zipFile))
+                    return zip.Entries.Count == files.Count && zip.Entries.Select(entry => entry.FullName).Distinct().Count() == files.Count && zip.Entries.All(entry => {
+                        byte[] meant;
+                        if (!files.TryGetValue(entry.FullName, out meant) || entry.Length != meant.Length) return false;
+                        byte[] buffer = new byte[81920]; int at = 0, read;
+                        using (Stream input = entry.Open()) while ((read = input.Read(buffer, 0, buffer.Length)) != 0) {
+                            if (read > meant.Length - at) return false;
+                            for (int i = 0; i < read; i++) if (buffer[i] != meant[at + i]) return false;
+                            at += read;
+                        }
+                        return at == meant.Length;
+                    });
+            }
+            catch (InvalidDataException) { return false; }
         }
         public void Remove(ThemeEntry theme)
         {

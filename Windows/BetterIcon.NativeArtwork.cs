@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
+using BetterIcon.Windows;
 namespace BetterIcon.Tray {
  public static class NativeArtwork {
   [StructLayout(LayoutKind.Sequential)] struct Header { public uint Size;public int Width,Height;public ushort Planes,Bits;public uint Compression,ImageSize;public int Xppm,Yppm;public uint Colors,Important; }
@@ -17,20 +18,38 @@ namespace BetterIcon.Tray {
    if(artwork==null)throw new ArgumentNullException("artwork");
    if(size<1||size>4096)throw new ArgumentOutOfRangeException("size");
    if(artwork.Count==0)return IntPtr.Zero;
-   IntPtr list=ImageList_Create(size,size,0x0021,artwork.Count,1);
-   if(list==IntPtr.Zero)throw new OutOfMemoryException("Windows could not allocate the icon artwork.");
-   bool complete=false;
+   Bitmap[] scaled=Scale(artwork,size);IntPtr list=IntPtr.Zero;bool complete=false;
    try {
-    foreach(Bitmap source in artwork)using(Bitmap scaled=new Bitmap(size,size,PixelFormat.Format32bppArgb)) {
-     using(Graphics canvas=Graphics.FromImage(scaled)) {
+    list=Empty(size,artwork.Count);
+    for(int i=0;i<scaled.Length;i++)Add(list,scaled[i]??artwork[i]);
+    complete=true;return list;
+   }finally{Free(scaled);if(!complete&&list!=IntPtr.Zero)ImageList_Destroy(list);}
+  }
+  // A list without a picture. Windows takes the size of an item from it.
+  public static IntPtr Empty(int size,int room=0) {
+   IntPtr list=ImageList_Create(size,size,0x0021,room,1);
+   if(list==IntPtr.Zero)throw new OutOfMemoryException("Windows could not allocate the icon artwork.");
+   return list;
+  }
+  // The artwork at this size, in its order, and null for a picture that can be taken as it is. They are made smaller on every
+  // processor at once. What grows, or isn't square, is left to GDI+, which draws one at a time.
+  public static Bitmap[] Scale(IList<Bitmap> artwork,int size) {
+   Bitmap[] scaled=new Bitmap[artwork.Count];bool complete=false;
+   try {
+    SideBySide.Each(scaled.Length,-1,i=>{ if(artwork[i].Width==artwork[i].Height&&ArtworkScale.Shrinks(artwork[i],size))scaled[i]=ArtworkScale.Fit(artwork[i],size); });
+    for(int i=0;i<scaled.Length;i++) {
+     Bitmap source=artwork[i];
+     if(scaled[i]!=null||source.Width==size&&source.Height==size&&source.PixelFormat==PixelFormat.Format32bppArgb)continue;
+     scaled[i]=new Bitmap(size,size,PixelFormat.Format32bppArgb);
+     using(Graphics canvas=Graphics.FromImage(scaled[i])) {
       canvas.Clear(Color.Transparent);canvas.InterpolationMode=InterpolationMode.HighQualityBicubic;
       canvas.DrawImage(source,new Rectangle(0,0,size,size));
      }
-     Add(list,scaled);
     }
-    complete=true;return list;
-   }finally{if(!complete)ImageList_Destroy(list);}
+    complete=true;return scaled;
+   }finally{if(!complete)Free(scaled);}
   }
+  public static void Free(Bitmap[] scaled) { foreach(Bitmap one in scaled)if(one!=null)one.Dispose(); }
   static void Add(IntPtr list,Bitmap image) {
    Header header=new Header{Size=40,Width=image.Width,Height=-image.Height,Planes=1,Bits=32,ImageSize=checked((uint)(image.Width*image.Height*4))};
    IntPtr bits;IntPtr bitmap=CreateDIBSection(IntPtr.Zero,ref header,0,out bits,IntPtr.Zero,0);

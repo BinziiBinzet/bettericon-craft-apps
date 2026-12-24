@@ -1,0 +1,31 @@
+{
+ "about": "The key that names an app's artwork, by the app's name. Every platform makes the same key of a name: its ASCII letters and digits, or, for a name without any, u and four hex digits for each of the first eight UTF-16 units of its other characters, in lower case. null for a name that can be no app's.",
+ "keys": [
+  {"name": "Blender", "key": "blender"},
+  {"name": "BLENDER", "key": "blender"},
+  {"name": "PhotoCraft with Roodini", "key": "photocraftwithroodini"},
+  {"name": "7-Zip File Manager", "key": "app7zipfilemanager"},
+  {"name": "Notepad++", "key": "notepad"},
+  {"name": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+  {"name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "key": null},
+  {"name": "WeChat 微信", "key": "wechat"},
+  {"name": "微信 2", "key": "app2"},
+  {"name": "微信", "key": "u5faeu4fe1"},
+  {"name": "音楽", "key": "u97f3u697d"},
+  {"name": "ガ + ン!", "key": "u30acu30f3"},
+  {"name": "ДИСК", "key": "u0434u0438u0441u043a"},
+  {"name": "диск", "key": "u0434u0438u0441u043a"},
+  {"name": "ΟΣ", "key": "u03bfu03c3"},
+  {"name": "İŞ", "key": "u0307u015f"},
+  {"name": "🎵", "key": "ud83cudfb5"},
+  {"name": "一二三四五六七八九", "key": "u4e00u4e8cu4e09u56dbu4e94u516du4e03u516b"},
+  {"name": "微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微", "key": "u5faeu5faeu5faeu5faeu5faeu5faeu5faeu5fae"},
+  {"name": "微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微微", "key": null},
+  {"name": "", "key": null},
+  {"name": "!!!", "key": null},
+  {"name": " Blender", "key": null},
+  {"name": "微信 ", "key": null},
+  {"name": "Tab\tbed", "key": null},
+  {"name": "微\t信", "key": null}
+ ]
+}

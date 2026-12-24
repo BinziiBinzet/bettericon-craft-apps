@@ -34,6 +34,16 @@ static partial class PackEditionTests
             if (watch.Elapsed.TotalSeconds > 22) throw new Exception("Timed out: " + description);
         }
     }
+    // The line under the artwork, when it is drawn there and stands whole within the window, or what is wrong with it.
+    static string Credited(Form popup, Bitmap shot)
+    {
+        string credit = Field<string>(popup, "credit"); Rectangle art = Field<Rectangle>(popup, "content"), named = Field<Rectangle>(popup, "named");
+        if (credit.Length == 0) return named.Height == 0 ? "" : "an empty line";
+        if (named.Top < art.Bottom || !popup.ClientRectangle.Contains(named) || !popup.ClientRectangle.Contains(art)) return "outside: " + art + ", " + named + " in " + popup.ClientRectangle;
+        int left = named.Right, right = 0, ink = 0;
+        for (int y = named.Top; y < named.Bottom; y++) for (int x = 1; x < shot.Width - 1; x++) if (shot.GetPixel(x, y).ToArgb() != popup.BackColor.ToArgb()) { ink++; left = Math.Min(left, x); right = Math.Max(right, x); }
+        return ink > 40 && left >= named.Left && right <= named.Right ? credit : "not drawn: " + ink + " points from " + left + " to " + right;
+    }
     // Rolls over one row and returns a description of the strip it showed. key names the strip's row in the preview index.
     static string HoverPack(ComboBox combo, ThemeEntry target, string state, string source, bool lean, bool scroll = false, string key = null)
     {
@@ -69,6 +79,7 @@ static partial class PackEditionTests
             using (var shot = new Bitmap(popup.Width, popup.Height)) {
                 popup.DrawToBitmap(shot, new Rectangle(Point.Empty, shot.Size));
                 shot.Save(Path.Combine(state, "hover-window.png"));
+                Check(target.ListAuthor.Length > 0 && Credited(popup, shot) == "Created by " + target.ListAuthor, "The preview names who made the pack under its artwork");
             }
             if (large != null) { entry = large; previews = Path.Combine(previews, "LargeApps"); }
             var cache = Path.Combine(state, "pack-previews", entry[2] + ".webp");
@@ -128,6 +139,23 @@ static partial class PackEditionTests
         using (var preview = (Bitmap)store.GetType().GetMethod("Load").Invoke(store, new object[] { unlisted, CancellationToken.None })) {
             Color centre = preview.GetPixel(32, 32);
             Check(preview.Width == 64 && centre.A == 255 && centre.R > 200 && centre.G < 90 && centre.B < 70, "A local preview draws WebP artwork");
+        }
+    }
+    // The window by itself: a pack that names nobody has the artwork alone, and a name of 64 letters goes on in the next lines, also under a single icon.
+    static void HoverCredits(LauncherForm form)
+    {
+        Type type = typeof(LauncherForm).Assembly.GetType("BetterIcon.Tray.PackHoverPreview+PreviewWindow");
+        using (var popup = (Form)Activator.CreateInstance(type, true)) {
+            Func<string, int, string> show = (author, width) => {
+                var image = new Bitmap(width, 64); using (var g = Graphics.FromImage(image)) g.Clear(Color.Lime);
+                type.GetMethod("Display").Invoke(popup, new object[] { image, new Rectangle(form.Left + 20, form.Top + 20, 80, 20), form, new ThemeEntry { Managed = true, Name = "Own", Author = author } });
+                using (var shot = new Bitmap(popup.Width, popup.Height)) { popup.DrawToBitmap(shot, new Rectangle(Point.Empty, shot.Size)); return Credited(popup, shot); }
+            };
+            string plain = show(null, 204); Size alone = popup.ClientSize;
+            string few = show("Zoe", 64); Size named = popup.ClientSize;
+            string longest = new string('W', 64), many = show(longest, 64); Size tall = popup.ClientSize;
+            Check(plain == "" && few == "Created by Zoe" && named.Width == alone.Width && named.Height > alone.Height, "A pack that names nobody shows its artwork alone, and a single icon leaves room for a name");
+            Check(many == "Created by " + longest && tall.Width == named.Width && tall.Height > named.Height, "A long name goes on in the next lines");
         }
     }
     static void HoverRaces(LauncherForm form, ThemeEntry target, ThemeEntry other, string state, string source, bool lean)

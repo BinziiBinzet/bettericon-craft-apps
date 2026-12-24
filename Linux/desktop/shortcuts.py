@@ -10,6 +10,7 @@ MODS = (("control", "Control", 4), ("option", "Alt", 8), ("shift", "Shift", 1), 
 SCHEMA = "org.gnome.settings-daemon.plugins.media-keys"
 OWN = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/bettericon/"
 CUSTOM = SCHEMA + ".custom-keybinding"
+TAKEN = "That shortcut is already in use. Choose another combination."
 
 
 def accelerator(choice):
@@ -20,7 +21,7 @@ def accelerator(choice):
 
 def label(choice):
     if not choice["enabled"]:
-        return "Disabled"
+        return "Off"
     return "+".join([n for k, n in (("control","Ctrl"), ("option","Alt"), ("shift","Shift"), ("command","Super"))
                      if choice.get(k)] + [choice["key"]])
 
@@ -32,12 +33,12 @@ class GnomeShortcut:
         self.command = shlex.quote(str(launcher)) + " --launcher"
 
     def conflict(self, target):
+        """Whether GNOME has this shortcut for something else."""
         def same(value):
             return bool(value) and Gtk.accelerator_parse(value) == target
         for path in self.settings.get_strv("custom-keybindings"):
-            item = Gio.Settings.new_with_path(CUSTOM, path)
-            if path != OWN and same(item.get_string("binding")):
-                return item.get_string("name") or "another shortcut"
+            if path != OWN and same(Gio.Settings.new_with_path(CUSTOM, path).get_string("binding")):
+                return True
         src = Gio.SettingsSchemaSource.get_default()
         for name in (SCHEMA, "org.gnome.desktop.wm.keybindings", "org.gnome.mutter.keybindings",
                      "org.gnome.mutter.wayland.keybindings", "org.gnome.shell.keybindings"):
@@ -48,17 +49,16 @@ class GnomeShortcut:
             for key in schema.list_keys():
                 value = settings.get_value(key)
                 if value.get_type_string() == "as" and key != "custom-keybindings" and any(same(v) for v in value.unpack()):
-                    return key
-        return None
+                    return True
+        return False
 
     def use(self, choice):
         if not choice["enabled"]:
             self.close()
             return
         acc = accelerator(choice)
-        other = self.conflict(Gtk.accelerator_parse(acc))
-        if other:
-            raise ValueError("Shortcut already used by " + other + ".")
+        if self.conflict(Gtk.accelerator_parse(acc)):
+            raise ValueError(TAKEN)
         paths = self.settings.get_strv("custom-keybindings")
         if self.own.get_string("command") not in ("", self.command):
             raise ValueError("The BetterIcon desktop shortcut slot belongs to another command.")
@@ -144,7 +144,7 @@ class XShortcut:
             if error:
                 self.free(error)
                 self.release(fresh)
-                raise ValueError("Another app is using this shortcut.")
+                raise ValueError(TAKEN)
             fresh.add((key, mods))
         self.release(self.grabs - next_grabs)
         self.grabs = next_grabs

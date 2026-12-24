@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -26,11 +28,16 @@ var listed struct {
 	read time.Time
 }
 
-// listedHead is a branch's commit by the listing, or "" when the listing cannot be had or does not name the branch.
-func listedHead(branch string) string {
+// listedHead is a branch's commit by the listing, or "" when the listing cannot be had or does not name the branch. An error
+// is a wait that nobody answered. GitHub's API would not answer then either.
+func listedHead(branch string) (string, error) {
 	if listed.text == "" || time.Since(listed.read) > time.Minute {
 		listed.text = ""
-		if b, err := fetch(listing, 4<<20); err == nil {
+		b, err := fetch(listing, 4<<20)
+		if os.IsTimeout(err) {
+			return "", err
+		}
+		if err == nil {
 			listed.text, listed.read = string(b), time.Now()
 		}
 	}
@@ -38,29 +45,55 @@ func listedHead(branch string) string {
 	// after the listing's header starts with its flush, 0000.
 	line := regexp.MustCompile(`(?m)^(?:0000)?[0-9a-f]{4}([0-9a-f]{40}) refs/heads/` + regexp.QuoteMeta(branch) + "\r?$")
 	if m := line.FindStringSubmatch(listed.text); m != nil {
-		return m[1]
+		return m[1], nil
 	}
-	return ""
+	return "", nil
 }
 
-// fetchWorkers is how many files of a download are fetched at once. The client keeps its connections open, so the files
-// share a few of them instead of each opening its own.
-const fetchWorkers = 8
+// fetchWorkers is how many files of a download are asked for at once. GitHub takes some 65 ms to find a file that nobody asked
+// for lately, so a pack of many small files waits more for answers than for bytes.
+const fetchWorkers = 16
+
+// pauses are how long a file waits before it is asked for again, each time its answer broke off or GitHub was busy.
+var pauses = []time.Duration{300 * time.Millisecond, 2 * time.Second}
+
+// fetchFile fetches one file of a download, and asks for it again when it may still come. One that stalled has waited long
+// enough to be asked for only once more. Where GitHub cannot be reached, or refuses a file, as when it was asked for too
+// many (429), the user is told at once.
+func fetchFile(ctx context.Context, revision, source string) ([]byte, error) {
+	for tries := 0; ; tries++ {
+		b, passing, err := fetchArtwork(ctx, revision, source)
+		if !passing || tries >= len(pauses) {
+			return b, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(pauses[tries]):
+		}
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			tries++
+		}
+	}
+}
 
 // fetchAll fetches published artwork into the stage folder, several files at once. Each file passes the check a fetched
-// file must pass. The first failure is the answer, and no file is asked for after it.
+// file must pass. The first failure is the answer, and ends whatever is under way.
 func fetchAll(revision string, assets []asset, stage string) error {
 	if len(assets) == 0 {
 		return nil
 	}
-	jobs, failures := make(chan asset), make(chan error, len(assets))
+	jobs, failures, open := make(chan asset), make(chan error, len(assets)), make(chan struct{})
+	connected := sync.OnceFunc(func() { close(open) })
+	ctx, stop := context.WithCancel(httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected() }}))
+	defer stop()
 	var workers sync.WaitGroup
 	for i := 0; i < min(fetchWorkers, len(assets)); i++ {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
 			for a := range jobs {
-				b, err := fetchArtwork(revision, a.Source)
+				b, err := fetchFile(ctx, revision, a.Source)
 				if err == nil && !sameBlob(b, a) {
 					err = fmt.Errorf("Artwork checksum differs: %s", a.File)
 				}
@@ -69,11 +102,17 @@ func fetchAll(revision string, assets []asset, stage string) error {
 				}
 				if err != nil {
 					failures <- err
+					stop()
 				}
+				connected()
 			}
 		}()
 	}
-	for _, a := range assets {
+	for i, a := range assets {
+		// The first file opens the connection. The others are asked for once it stands, instead of opening one each.
+		if i == 1 {
+			<-open
+		}
 		if len(failures) > 0 {
 			break
 		}

@@ -75,11 +75,24 @@ final class FileOpeners {
 
 /// One review of files chosen in Apply file icons… or Restore file icons…, with the pack it applies.
 struct FilePlan {
+    /// A Restore, also as a part of an Apply: files of types outside the list whose opener no longer gets art from the pack have
+    /// their own icons back.
     let review: Review
     let apps: [AppEntry]
     let pack: Pack
-    /// Files of types outside the list whose opener no longer gets art from the pack: BetterIcon restores their icons.
-    var releasing = false
+    /// Its files, each with what becomes of it.
+    var files: [FileChanges.Item] {
+        review.rows.map { row in
+            var item = FileChanges.Item(url: row.app.url)
+            if row.change {
+                if review.restore { item.result.restored = 1 } else if row.current { item.result.current = 1 } else { item.result.changed = 1 }
+            } else if let why = row.stays, !review.restore || !row.record.isEmpty || why == .unread {
+                // A Restore has nothing to say of a file that BetterIcon holds no record of.
+                item.result.left = [(row.app.name, why)]
+            }
+            return item
+        }
+    }
 }
 
 /// The kinds of items the file panel of Apply file icons… and Restore file icons… offers. Folders and regular files, and
@@ -92,7 +105,7 @@ func filePanelTypes(restore: Bool, formats: [ProjectFormat], catchAll: Bool) -> 
 }
 
 extension AppIcons {
-    /// The reviews for files the user chose, and the chosen files that get nothing, each with a reason. A listed format
+    /// The reviews for files the user chose, and the chosen files that none is about, each with a reason. A listed format
     /// takes the artwork for its design, as always. With Apply, a file of a type outside the list takes the pack's art for
     /// the ArtCraft app that opens it by default, asked file by file; a file whose icon BetterIcon set that way, and whose
     /// opener no longer gets art, has its saved icon back. With Restore, every chosen file has its saved icon back. Such a
@@ -102,49 +115,37 @@ extension AppIcons {
     func filePlans(
         _ urls: [URL], pack: Pack, artwork: [String: URL], lost: Set<String> = [], formats: [ProjectFormat], restore: Bool,
         unlisted: (URL) -> Bool, openers: FileOpeners
-    ) -> (plans: [FilePlan], skipped: [(name: String, reason: String)]) {
-        let covered = restore ? formats : formats.filter { artwork[$0.Key] != nil }
+    ) -> (plans: [FilePlan], skipped: [FileChanges.Item]) {
         func entry(_ file: URL, _ craft: String) -> AppEntry {
             AppEntry(name: file.lastPathComponent, craft: craft, url: file, launchURL: file, bundleID: "", scope: .personal,
                 isDocument: true)
         }
         var listed = [AppEntry](), releasing = [AppEntry]()
         var groups = [(art: URL, apps: [AppEntry])]()
-        var skipped = [(name: String, reason: String)]()
+        var skipped = [FileChanges.Item]()
         for file in urls {
-            let ext = "." + file.pathExtension.lowercased()
-            if getxattr(file.path, FolderIcons.marker, nil, 0, 0, XATTR_NOFOLLOW) >= 0, !(restore && hasRecord(file.path)) {
-                skipped.append((file.lastPathComponent,
-                    "Its icon comes from a folder BetterIcon keeps up to date" + (restore ? ". Restore that folder to remove it" : "")))
-                continue
-            }
-            if let type = formats.first(where: { $0.extensions.contains(ext) }) {
-                if let format = covered.first(where: { $0.extensions.contains(ext) }) {
-                    listed.append(entry(file, format.Key))
-                } else {
-                    skipped.append((file.lastPathComponent, lost.contains(type.Key) ? Pack.lostReason : "No artwork in this pack"))
-                }
-                continue
-            }
-            guard unlisted(file) else {
-                skipped.append((file.lastPathComponent,
-                    file.pathExtension.isEmpty ? "Files without an extension are left alone"
-                        : "Folders, packages, links, Finder aliases and apps are left alone"))
-                continue
-            }
-            let target = entry(file, ext)
-            if restore {
+            let ext = "." + file.pathExtension.lowercased(), type = formats.first { $0.extensions.contains(ext) }
+            let target = entry(file, type?.Key ?? ext)
+            if FolderIcons.isMarked(file), !(restore && hasRecord(file.path)) {
+                skipped.append(.staying(file, .because("in a folder BetterIcon keeps up to date")))
+            } else if restore {
                 listed.append(target)
-            } else if !pack.unlisted.isEmpty, let craft = openers.craft(for: file), let art = pack.unlisted[craft] {
-                if let index = groups.firstIndex(where: { $0.art == art }) { groups[index].apps.append(target) }
-                else { groups.append((art, [target])) }
-            } else if let craft = openers.craft(for: file), lost.contains(sharedFileArt + craft) {
-                skipped.append((file.lastPathComponent, Pack.lostReason))
-            } else if hasRecord(file.path) {
-                releasing.append(target)
+            } else if let type {
+                if artwork[type.Key] != nil { listed.append(target) } else { skipped.append(.staying(file, lost.contains(type.Key) ? .lost : .noIcon)) }
+            } else if !unlisted(file) {
+                skipped.append(.staying(file, ext == "." ? .because("no extension") : .noDocument))
             } else {
-                skipped.append((file.lastPathComponent,
-                    openers.opener(for: file).app == nil ? "No app opens it" : "Opens with an app this pack has no art for"))
+                let craft = openers.craft(for: file)
+                if let art = craft.flatMap({ pack.unlisted[$0] }) {
+                    if let index = groups.firstIndex(where: { $0.art == art }) { groups[index].apps.append(target) }
+                    else { groups.append((art, [target])) }
+                } else if let craft, lost.contains(sharedFileArt + craft) {
+                    skipped.append(.staying(file, .lost))
+                } else if hasRecord(file.path) {
+                    releasing.append(target)
+                } else {
+                    skipped.append(.staying(file, .noIcon))
+                }
             }
         }
         var plans = [FilePlan]()
@@ -162,8 +163,13 @@ extension AppIcons {
         }
         if !releasing.isEmpty {
             plans.append(FilePlan(review: review(apps: releasing, pack: .defaults, scope: .personal, restore: true),
-                apps: releasing, pack: .defaults, releasing: true))
+                apps: releasing, pack: .defaults))
         }
         return (plans, skipped)
+    }
+    /// The Restore of those of these files that are in a folder, or of this one file.
+    func restorePlan(in item: URL) -> FilePlan {
+        let files = chosenFiles(in: item.path).files
+        return FilePlan(review: review(apps: files, pack: .defaults, scope: .personal, restore: true), apps: files, pack: .defaults)
     }
 }

@@ -48,8 +48,7 @@ try {
     foreach ($row in $rows) {
         $parts = $row.Split([char]9)
         $path = Join-Path $root $parts[2]
-        $asset = [pscustomobject]@{ Hash='-'; Blob=$parts[0] }
-        $local = [IO.File]::Exists($path) -and (& $module { param($p,$a) Test-PackAsset $p $a } $path $asset)
+        $local = [BetterIcon.Windows.PackStore]::Whole($path, [BetterIcon.Windows.PackAsset]@{ Hash = '-'; Blob = $parts[0] })
         $canonical = $parts[1]
         $item = $canonical.Substring(0, $canonical.Length - [IO.Path]::GetExtension($canonical).Length)
         if (!$items.ContainsKey($item)) { $items[$item] = [Collections.Generic.List[string]]::new() }

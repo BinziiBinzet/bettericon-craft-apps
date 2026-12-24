@@ -6,7 +6,10 @@ using System.IO;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
 namespace BetterIcon.Windows
@@ -228,6 +231,233 @@ namespace BetterIcon.Windows
         }
     }
 
+    // A shortcut as it will be: the same with another icon. It is made as a copy beside the shortcut, since what it says can depend on
+    // the folder, read back, and kept here until the records name it. A few are made at a time, and no copy stays meanwhile.
+    public sealed class NextShortcut
+    {
+        public string Shortcut, Icon, Digest;
+        // Same: a shortcut with a record shows the icon already, so there is nothing to make. Failure: why none could be made.
+        public bool Same;
+        public Exception Failure;
+        byte[] bytes;
+
+        // Out of the Shell's sight, also in the folder of the taskbar pins.
+        static string Beside(string shortcut) { return Path.Combine(Path.GetDirectoryName(shortcut), ".bettericon-" + Guid.NewGuid().ToString("N") + ".tmp"); }
+        // Explorer, an indexer or a virus scanner can have a file open at this moment, above all one that has just appeared. After half a
+        // second it counts as held.
+        static void Again(Action step)
+        {
+            for (int tries = 0; ; tries++)
+            {
+                try { step(); return; }
+                catch (IOException) { if (tries == 10) throw; }
+                Thread.Sleep(50);
+            }
+        }
+        // What stays in spite of that goes with a later change (RemoveLeft).
+        static void Delete(string path) { try { Again(() => File.Delete(path)); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
+        void Make(bool recorded)
+        {
+            string copy = Beside(Shortcut);
+            try
+            {
+                LinkInfo before = ShellLink.Read(Shortcut);
+                if (recorded && Icon.Equals(before.IconPath, StringComparison.OrdinalIgnoreCase) && before.IconIndex == 0) { Same = true; return; }
+                if ((File.GetAttributes(Shortcut) & FileAttributes.ReadOnly) != 0) throw new UnauthorizedAccessException("The shortcut is read-only.");
+                File.Copy(Shortcut, copy, false);
+                Again(() => ShellLink.SetIcon(copy, Icon));
+                LinkInfo after = ShellLink.Read(copy);
+                if (before.LaunchFingerprint != after.LaunchFingerprint) throw new IOException("Windows changed launch metadata while saving. Original shortcut left untouched.");
+                if (!Icon.Equals(after.IconPath, StringComparison.OrdinalIgnoreCase) || after.IconIndex != 0) throw new IOException("Windows did not preserve the requested icon.");
+                bytes = File.ReadAllBytes(copy); Digest = FileFacts.Digest(bytes);
+            }
+            catch (Exception error) { Failure = error; }
+            finally { Delete(copy); }
+        }
+        // recorded: whether BetterIcon has a record of the shortcut. Shell links want threads with an apartment of their own.
+        public static NextShortcut[] Make(string[] shortcuts, string[] icons, bool[] recorded)
+        {
+            NextShortcut[] all = new NextShortcut[shortcuts.Length];
+            int next = -1;
+            Thread[] threads = new Thread[Math.Min(4, all.Length)];
+            for (int i = 0; i < threads.Length; i++)
+            {
+                threads[i] = new Thread(delegate() { int at; while ((at = Interlocked.Increment(ref next)) < all.Length) { all[at] = new NextShortcut { Shortcut = shortcuts[at], Icon = icons[at] }; all[at].Make(recorded[at]); } });
+                threads[i].SetApartmentState(ApartmentState.STA); threads[i].Start();
+            }
+            foreach (Thread thread in threads) thread.Join();
+            return all;
+        }
+        // Takes the place of the shortcut, if that still is the one it was made from (current: its digest).
+        public void Place(string current)
+        {
+            Place(Shortcut, Shortcut, bytes, Digest, current);
+        }
+        // Puts the original back: the copy that was kept of the shortcut (original: its digest).
+        public static void Restore(string shortcut, string kept, string original, string current) { Place(shortcut, kept, null, original, current); }
+        // from: the file whose attributes and streams the new one has. bytes: its contents, or null for those of the file.
+        static void Place(string shortcut, string from, byte[] bytes, string digest, string current)
+        {
+            string copy = Beside(shortcut);
+            try
+            {
+                File.Copy(from, copy, false);
+                if (bytes != null) Again(() => { using (FileStream file = new FileStream(copy, FileMode.Truncate, FileAccess.Write)) file.Write(bytes, 0, bytes.Length); });
+                if (FileFacts.Digest(copy) != digest) throw new IOException("The new shortcut failed integrity verification. Left untouched.");
+                Again(() => {
+                    if (FileFacts.Digest(shortcut) != current) throw new InvalidDataException("Shortcut changed before replacement. Left untouched.");
+                    File.Replace(copy, shortcut, null);
+                });
+            }
+            finally { Delete(copy); }
+        }
+        // What a worker left that was ended by force: copies, and a shortcut that File.Replace had moved aside, which goes back where no
+        // new one is. A change looks for them beside its shortcuts, and as an administrator only in the folders for everyone, whatever the
+        // records name.
+        public static void RemoveLeft(string[] shortcuts, ShortcutPlaces places)
+        {
+            HashSet<string> folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string shortcut in shortcuts) if (places.Scope != "AllUsers" || FileFacts.Under(shortcut, places.Shared)) folders.Add(Path.GetDirectoryName(shortcut));
+            foreach (string folder in folders)
+            {
+                if (!Directory.Exists(folder) || FileFacts.IsLinked(folder)) continue;
+                foreach (string file in Directory.GetFiles(folder, ".bettericon-*.tmp"))
+                    if (Regex.IsMatch(Path.GetFileName(file), @"\A\.bettericon-[0-9a-f]{32}\.tmp\z") && File.GetCreationTimeUtc(file) < DateTime.UtcNow.AddMinutes(-1)) Delete(file);
+                foreach (string file in Directory.GetFiles(folder, "*.lnk~RF*.TMP"))
+                {
+                    string shortcut = file.Substring(0, file.LastIndexOf('~'));
+                    if (Array.Exists(shortcuts, one => one.Equals(shortcut, StringComparison.OrdinalIgnoreCase))) { if (File.Exists(shortcut)) Delete(file); else File.Move(file, shortcut); }
+                }
+            }
+        }
+    }
+
+    // What the window and the module ask of hundreds of files and folders. PowerShell needs longer for one than the disk does.
+    public static class FileFacts
+    {
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern int GetFileAttributesW(string path);
+
+        // A full path without a backslash at its end, but for that of a drive.
+        public static string Full(string path)
+        {
+            string full = Path.GetFullPath(path);
+            return full == Path.GetPathRoot(full) ? full : full.TrimEnd('\\');
+        }
+        // Whether a path is inside one of these folders. A path that isn't a full one is in none.
+        public static bool Under(string path, string[] folders)
+        {
+            if (String.IsNullOrEmpty(path) || path.IndexOfAny(Path.GetInvalidPathChars()) >= 0 || !Path.IsPathRooted(path)) return false;
+            string full = Full(path);
+            return Array.Exists(folders, folder => !String.IsNullOrEmpty(folder) && full.StartsWith(Full(folder).TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase));
+        }
+        // Follow no directory junctions or symbolic links during writes or discovery. A part of the path that isn't there is none.
+        public static void CheckRegular(string path)
+        {
+            for (string part = Full(path); !String.IsNullOrEmpty(part); part = Path.GetDirectoryName(part))
+            {
+                int attributes = GetFileAttributesW(part);
+                if (attributes == -1 && Marshal.GetLastWin32Error() == 5) throw new UnauthorizedAccessException("Access to the path '" + part + "' is denied.");
+                if (attributes != -1 && (attributes & (int)FileAttributes.ReparsePoint) != 0 && ShellLink.IsRedirectedPath(part)) throw new IOException("Linked paths are not supported: " + part);
+            }
+        }
+        // Whether another program has a file, or a part of it, to itself: ERROR_SHARING_VIOLATION and ERROR_LOCK_VIOLATION.
+        public static bool Held(Exception error) { return error.HResult == unchecked((int)0x80070020) || error.HResult == unchecked((int)0x80070021); }
+        // The same as an answer. A path that can't be looked at counts as linked.
+        public static bool IsLinked(string path) { try { CheckRegular(path); return false; } catch (Exception) { return true; } }
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool MoveFileExW(string from, string to, int flags);
+        // Puts a file in the place of another, or where none is, in one step: the old one or the new one is there at any moment.
+        // File.Replace takes the old one away first, and leaves none where the program is ended then.
+        public static void Put(string file, string place)
+        {
+            // MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH. Another program can have one of them open for a moment.
+            for (int tries = 0; tries < 10; tries++) { if (MoveFileExW(file, place, 9)) return; Thread.Sleep(10); }
+            // One that has the old file open for longer can still let it be moved aside, as one that syncs a folder does. Otherwise this
+            // says what is in the way.
+            if (File.Exists(place)) File.Replace(file, place, null); else File.Move(file, place);
+        }
+        static string Hex(byte[] hash) { return BitConverter.ToString(hash).Replace("-", "").ToLowerInvariant(); }
+        public static string Digest(byte[] bytes) { using (SHA256 sha = SHA256.Create()) return Hex(sha.ComputeHash(bytes)); }
+        public static string Digest(string path) { using (FileStream stream = File.OpenRead(path)) using (SHA256 sha = SHA256.Create()) return Hex(sha.ComputeHash(stream)); }
+        // What a shortcut's records and backups are named by, however its path is written.
+        public static string PathId(string path) { return Digest(Encoding.UTF8.GetBytes(Full(path).ToLowerInvariant())); }
+        // The files of a folder and its subfolders with these extensions: those of the first, then those of the next. appArtwork: not
+        // those in folders for file types.
+        public static FileInfo[] Find(string root, string[] extensions, bool appArtwork)
+        {
+            if (!Directory.Exists(root)) return new FileInfo[0];
+            CheckRegular(root);
+            List<FileInfo>[] found = Array.ConvertAll(extensions, extension => new List<FileInfo>());
+            Stack<DirectoryInfo> pending = new Stack<DirectoryInfo>();
+            pending.Push(new DirectoryInfo(root));
+            while (pending.Count > 0)
+                foreach (FileSystemInfo item in pending.Pop().GetFileSystemInfos())
+                {
+                    if ((item.Attributes & FileAttributes.ReparsePoint) != 0 && ShellLink.IsRedirectedPath(item.FullName)) continue;
+                    DirectoryInfo folder = item as DirectoryInfo;
+                    int at = folder != null ? -1 : Array.FindIndex(extensions, extension => extension.Equals(item.Extension, StringComparison.OrdinalIgnoreCase));
+                    if (at >= 0) found[at].Add((FileInfo)item);
+                    else if (folder != null && !(appArtwork && folder.Name.Equals("FileTypes", StringComparison.OrdinalIgnoreCase))) pending.Push(folder);
+                }
+            List<FileInfo> all = new List<FileInfo>();
+            foreach (List<FileInfo> list in found) all.AddRange(list);
+            return all.ToArray();
+        }
+    }
+
+    // Which program a shortcut starts, as text to compare: the program's file, however the shortcut spells it. The options a
+    // shortcut passes on don't count, since one that starts an app at sign-in often has some of its own. They do where they
+    // say what runs: with a host such as Python, and with a browser's web apps. The tray and the module both ask, to tell
+    // apart apps whose names have the same letters. Taskbar pins keep their own rule, by the exact arguments.
+    public static class ProgramIdentity
+    {
+        // Programs that run what their options name.
+        static readonly HashSet<string> Hosts = new HashSet<string>(new[] { "explorer", "cmd", "powershell", "pwsh", "wscript", "cscript", "mshta", "rundll32", "conhost", "wt", "msiexec",
+            "python", "pythonw", "py", "pyw", "java", "javaw", "node", "dotnet", "update", "chrome_proxy", "msedge_proxy", "mmc", "control" }, StringComparer.OrdinalIgnoreCase);
+        // Brave writes where its shortcut is into the shortcut.
+        static readonly Regex Source = new Regex(@"(^|\s)--source-shortcut-location=\S+", RegexOptions.CultureInvariant);
+        // Discord and others start through an updater beside them, or name themselves as it does.
+        static readonly Regex Started = new Regex(@"(?:^|\s)--processStart(?:AndWait)?[\s=]+(?:""([^""\\/]+\.exe)""|([^""\s\\/]+\.exe))", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+        static readonly Regex WebApp = new Regex(@"(^|\s)--app(-id)?=", RegexOptions.CultureInvariant);
+
+        public static bool IsHost(string program) { return Hosts.Contains(Path.GetFileNameWithoutExtension((program ?? "").Trim('"'))); }
+        // The options that change how the program starts.
+        public static string Options(string arguments) { return Source.Replace(arguments ?? "", "").Trim(); }
+        // The program file as the shortcut spells it. A Windows Installer link has the state of its component in front.
+        public static string Target(LinkInfo link)
+        {
+            string target = link.LaunchTarget ?? "";
+            return !String.IsNullOrEmpty(link.InstallerIdentity) && target.StartsWith("3:", StringComparison.Ordinal) ? target.Substring(2) : target;
+        }
+        public static string Of(LinkInfo link) { return Of(Target(link), link.Arguments); }
+        // Null for what is no path of a file.
+        public static string Of(string target, string arguments)
+        {
+            string full;
+            try
+            {
+                full = Environment.ExpandEnvironmentVariables((target ?? "").Trim().Trim('"'));
+                if (!Path.IsPathRooted(full)) return null;
+                full = Path.GetFullPath(full);
+            }
+            catch (ArgumentException) { return null; }
+            catch (NotSupportedException) { return null; }
+            catch (PathTooLongException) { return null; }
+            string options = Options(arguments), named = Named(full, options);
+            if (named != null) return named.ToUpperInvariant() + "\0";
+            return full.ToUpperInvariant() + "\0" + (IsHost(full) || WebApp.IsMatch(options) ? options : "");
+        }
+        // The program that the options of an updater name, or its own that say the same. Null where they name none.
+        public static string Named(string file, string options)
+        {
+            Match started = Started.Match(options);
+            if (!started.Success) return null;
+            string named = started.Groups[1].Success ? started.Groups[1].Value : started.Groups[2].Value, name = Path.GetFileName(file);
+            return name.Equals("Update.exe", StringComparison.OrdinalIgnoreCase) || name.Equals(named, StringComparison.OrdinalIgnoreCase) ? Path.Combine(Path.GetDirectoryName(file) ?? "", named) : null;
+        }
+        // The program's file, in capitals.
+        public static string FileOf(string identity) { return identity.Substring(0, identity.IndexOf('\0')); }
+    }
+
     // Whether Windows can draw the image file of an icon pack in full, as far as its first and last bytes tell without
     // decoding it. It also draws what there is of an image that was cut short, so drawing one does not notice. The tray and
     // the module both ask.
@@ -250,6 +480,8 @@ namespace BetterIcon.Windows
             using (FileStream file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 return Whole(file, Path.GetExtension(path)) ? null : Fault(file, path);
         }
+        // The same in every case: a file that can't be read says so.
+        public static string ProblemOf(string path) { try { return Problem(path); } catch (Exception error) { return error.Message; } }
         // What to call a file that isn't whole. One that is named .ico but holds another kind of image is not damaged, and a new
         // copy of it would be the same.
         public static string Fault(Stream file, string path)

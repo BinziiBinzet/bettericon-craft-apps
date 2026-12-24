@@ -8,7 +8,7 @@ struct KeyChoice: Codable, Equatable {
         [control ? "⌃" : "", option ? "⌥" : "", shift ? "⇧" : "", command ? "⌘" : "", key].joined()
     }
     func displayText(registered: Bool) -> String {
-        guard enabled else { return "Disabled" }
+        guard enabled else { return "Off" }
         return registered ? text : "\(text) (unavailable)"
     }
     var modifiers: UInt32 {
@@ -85,7 +85,7 @@ final class GlobalKey {
     func use(_ choice: KeyChoice, voiceOverEnabled: Bool = NSWorkspace.shared.isVoiceOverEnabled) throws -> String {
         guard choice.enabled else {
             release()
-            return "The global shortcut is disabled."
+            return "The shortcut is off."
         }
         if choice.isVoiceOverReadAll && voiceOverEnabled {
             release()

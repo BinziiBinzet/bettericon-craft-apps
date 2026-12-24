@@ -249,8 +249,8 @@ import WebKit
         let disabled = KeyChoice(enabled: false)
         try check(try launcher.use(choice, voiceOverEnabled: true).contains("VoiceOver"), "VoiceOver gets Read All")
         try check(choice.displayText(registered: launcher.isRegistered) == "⌃⌥A (unavailable)", "VoiceOver-paused shortcut keeps its combination in the footer")
-        try check(try launcher.use(disabled, voiceOverEnabled: true).contains("disabled"), "disabled stays disabled")
-        try check(disabled.displayText(registered: launcher.isRegistered) == "Disabled", "disabled shortcut label")
+        try check(try launcher.use(disabled, voiceOverEnabled: true) == "The shortcut is off.", "a shortcut that is off stays off")
+        try check(disabled.displayText(registered: launcher.isRegistered) == "Off", "and is called so")
 
         // Opt in on a Mac where the default is available. All events stay inside this test process.
         guard ProcessInfo.processInfo.environment["BETTERICON_TEST_HOTKEY"] == "1" else { return }
@@ -329,15 +329,15 @@ import WebKit
         let published = try PublishedPacks(resources: resources, state: root.appendingPathComponent("test-pack-cache"))
         var packs = try published.list()
         try check(
-            packs.count == 68 && packs.allSatisfy { $0.status == "Download" && $0.icons.isEmpty && $0.appFiles.isEmpty }
+            packs.count == 130 && packs.allSatisfy { $0.status == "Download" && $0.icons.isEmpty && $0.appFiles.isEmpty }
                 && packs.filter { $0.expanded && $0.canApps && !$0.canFiles && $0.beyondApps.count == 90 }.count == 13
                 && !fm.fileExists(atPath: resources.appendingPathComponent("Packs").path),
-            "the installer lists 68 packs, 13 of them expanded ones with icons for 90 other apps, and carries none of their artwork")
+            "the installer lists 130 packs, 13 of them expanded ones with icons for 90 other apps, and carries none of their artwork")
         let komplett = packs.filter { $0.id.hasPrefix("Craft-Icons-Komplett/") }
         let mike = packs.filter { $0.id.hasPrefix("Craft-Icons-Mike22/") }
         try check(komplett.count == 5 && komplett.allSatisfy { !$0.canApps && $0.canFiles && $0.icons.isEmpty }
             && mike.count == 3 && mike.allSatisfy { $0.canApps && $0.canFiles }
-            && packs.filter(\.canFiles).count == 19 && packs.filter { $0.canApps && !$0.expanded }.count == 39,
+            && packs.filter(\.canFiles).count == 19 && packs.filter { $0.canApps && !$0.expanded }.count == 101,
             "Komplett's five packs and Mike22's three file type sets are file type packs")
         // Cardboard's PNG files serve as PNG art in the checks below, so it is fetched without its WebP twins. The others
         // come as the Mac fetches them: an icon's WebP twin alone.
@@ -680,23 +680,31 @@ import WebKit
             $0.fileSelected = flat + " - Bolt - Sliders"
         }
         let migrated = try Application(install, hidden: true)
+        try migrated.takeFirstList()
         try check(migrated.prefs.selected == appPack.id && migrated.prefs.fileSelected == nil,
                   "an app icon pack saved as the file choice gives way to the original file icons, keeping the personal app pack")
         _ = try updatePreferences(install.state) {
             $0.selected = flat + " - Spark - Knob"
             $0.fileSelected = filePack.id
         }
-        var openedURLs = [URL]()
-        let allowPackCheck = DispatchSemaphore(value: 0)
+        var openedURLs = [URL](), reads = 0
+        var allowPackCheck = false
+        let published = try PublishedPacks(resources: install.resources, state: install.state)
         let host = try Application(install, hidden: true, openProjectURL: { url in
             openedURLs.append(url)
             return true
-        }, checkPackUpdates: { previous in
-            guard previous == nil, allowPackCheck.wait(timeout: .now() + 60) == .success else {
-                throw Problem("Unexpected startup pack update check")
-            }
-            return PackUpdateCheck(revision: "published", baseline: "seed", count: 2)
+        }, refreshPackList: {
+            // The first new list has a pack for apps that is new, and an update for one for files. The next is GitHub's.
+            defer { reads += 1 }
+            guard reads == 0 else { return try published.list("refresh") }
+            guard allowPackCheck else { throw Problem("Unexpected startup pack update check") }
+            return try published.list().map { pack in
+                var pack = pack
+                if pack.id == "Craft-Icons-Komplett/Standard" { pack.status = "Update available" }
+                return pack
+            } + [Pack(id: "Craft-Icons-Checks/Fresh", name: "Fresh", author: "Checks", icons: [:], status: "Download")]
         })
+        try host.takeFirstList()
         let prefs = try saved(Preferences.self, at: install.state.appendingPathComponent("preferences.json"), fallback: Preferences())
         try check(prefs.selected == flat && prefs.fileSelected == filePack.id, "app selection migrates on disk and preserves personal file choice")
         host.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
@@ -710,7 +718,7 @@ import WebKit
             }
             throw Problem("Interface timed out: " + source)
         }
-        try await until("typeof model !== 'undefined' && model && model.apps.length===2 && !working")
+        try await until("typeof model !== 'undefined' && model && model.apps.length===2 && !working && " + searched)
         try check(true, "actual app discovers fixture apps and creates its grids")
         let gridNames = try await js("model.apps.map(a => a.name).join('|')") as? String ?? ""
         try check(gridNames == "FilmCraft|PhotoCraft", "the Launcher shows FilmCraft once, not again for its alias: \(gridNames)")
@@ -734,7 +742,7 @@ import WebKit
             untippedItems = menu.items.filter { !$0.isSeparatorItem && ($0.toolTip ?? "").isEmpty }.map(\.title)
         }
         try check(
-            menuTitles == ["Open BetterIcon", "Launch an ArtCraft app", "Manage Icons…", "Settings…", "-", "Exit BetterIcon"]
+            menuTitles == ["Open BetterIcon", "Open an app", "Manage Icons…", "Settings…", "-", "Exit BetterIcon"]
                 && untippedItems.isEmpty,
             "the menu bar menu holds opening, launching, Manage Icons, Settings and Exit, each with a tip: \(menuTitles) \(untippedItems)")
         let footerStyle = """
@@ -757,103 +765,105 @@ import WebKit
         try check(acquired() == 1 && host.prefs.selected == flat, "opening downloads nothing but the app pack that was chosen before")
         let shown = try await js("model.pack.id==='\(flat)' && model.pack.status==='Downloaded'") as? Bool
         try check(shown == true, "a chosen pack that was not on the computer is downloaded again and shown as the choice")
-        let packsBeforeCheck = try await js("JSON.stringify(model.packs)") as? String
-        let selectionsBeforeCheck = [host.prefs.selected, host.prefs.fileSelected]
-        allowPackCheck.signal()
-        try await until("model.packUpdateCount === 2 && el('refreshPacks').classList.contains('has-pack-updates')")
-        let packBadge = try await js("""
-            (() => {
-                const button = el('refreshPacks'), dot = getComputedStyle(button, '::after');
-                return page === 'launcher' && !working && !button.disabled && dot.width === '7px' &&
-                    button.title === 'Check for new icon packs and for updates to the packs you have.' &&
-                    button.getAttribute('aria-describedby') === 'packUpdateDescription' &&
-                    el('packUpdateDescription').textContent === '2 new or updated icon packs available.';
-            })()
-            """)
-        try check(packBadge as? Bool == true, "startup pack checks show an accessible badge without interrupting the launcher")
-        let packsAfterCheck = try await js("JSON.stringify(model.packs)") as? String
-        try check(packsBeforeCheck == packsAfterCheck && selectionsBeforeCheck == [host.prefs.selected, host.prefs.fileSelected] &&
-                  acquired() == 1,
-                  "startup pack checks preserve the displayed catalog and pack choices without downloading artwork")
-        // The Settings page's row for the available packs, with the page opened by the gear in Manage Icons.
+        // The regular check finds packs that the lists don't have.
         _ = try await js("el('manageTab').click(); true")
         try await until("page==='manage' && document.body.dataset.page==='manage'")
+        let lineBefore = try await js("model.statusLine") as? String
+        let selectionsBeforeCheck = [host.prefs.selected, host.prefs.fileSelected], frameBefore = host.window.frame
+        allowPackCheck = true
+        host.checkForPackUpdates()
+        try await until("model.packs.some(p => p.id === 'Craft-Icons-Checks/Fresh')")
+        let marks = try await js("""
+            (() => {
+                const said = (id) => [el(id).classList.contains('fresh'), el(id).getAttribute('aria-describedby') === 'freshPacks'].join();
+                return page === 'manage' && !working && said('packs') === 'true,true' && said('filePacks') === 'true,true' &&
+                    getComputedStyle(el('packs'), '::before').width === '7px' && el('freshPacks').textContent === 'New or updated packs are in the list.' &&
+                    model.packs.filter(p => p.fresh).map(p => p.name || p.title).sort().join() === 'Fresh / Checks,Standard / Komplett';
+            })()
+            """)
+        let lineAfter = try await js("model.statusLine") as? String
+        try check(marks as? Bool == true, "a new list of packs that the regular check finds comes by itself, and each list with something new in it has an accessible dot")
+        try check(
+            selectionsBeforeCheck == [host.prefs.selected, host.prefs.fileSelected] && acquired() == 1 && reads == 1 && host.window.frame == frameBefore
+                && lineAfter == lineBefore,
+            "it keeps the chosen packs, the status line and the window as they are, and downloads nothing")
+        _ = try await js("el('packs').click(); true")
+        try await until("!el('packOptions').hidden && !el('packs').classList.contains('fresh')")
+        let newRow = try await js("""
+            [...el('packOptions').children].find(r => r.dataset.id === 'Craft-Icons-Checks/Fresh').lastElementChild.textContent + ' ' + el('filePacks').classList.contains('fresh')
+            """) as? String ?? ""
+        _ = try await js("closePackPicker(true); el('packs').click(); true")
+        let seenRow = try await js("[...el('packOptions').children].find(r => r.dataset.id === 'Craft-Icons-Checks/Fresh').lastElementChild.textContent") as? String ?? ""
+        _ = try await js("closePackPicker(true); true")
+        let seen = try saved(Preferences.self, at: install.state.appendingPathComponent("preferences.json"), fallback: Preferences()).seenPacks ?? [:]
+        try check(
+            newRow == "New true" && seenRow == "Download" && seen["Craft-Icons-Checks/Fresh"] == false && seen["Craft-Icons-Komplett/Standard"] == false,
+            "opening a list takes its dot away for good, the new row says New until then, and the other list keeps its dot: \(newRow) \(seenRow)")
+        // Look now on the Settings page, with the page opened by the gear in Manage Icons, asks GitHub for the list.
         _ = try await js("el('manageSettings').click(); true")
         try await until("document.body.dataset.page==='settings'")
-        _ = try await js("el('settingsRefreshPacks').click(); true")
-        try await until("model.status==='Available icon packs refreshed.' && !working")
+        _ = try await js("el('lookAgain').click(); true")
+        try await until("model.status.startsWith('No new apps or packs.') && !working")
         let toldOnPage = try await js("""
-            document.body.dataset.page === 'settings' && el('settingsStatus').textContent === 'Available icon packs refreshed.'
+            document.body.dataset.page === 'settings' && el('settingsStatus').textContent === el('status').textContent
+              && !model.packs.some(p => p.id === 'Craft-Icons-Checks/Fresh' || p.fresh)
             """)
         _ = try await js("el('settingsBack').click(); true")
         try await until("document.body.dataset.page==='manage'")
-        let badgeCleared = try await js("""
-            model.packUpdateCount === 0 && !el('refreshPacks').classList.contains('has-pack-updates') &&
-                !el('refreshPacks').hasAttribute('aria-describedby')
-            """)
-        try check(badgeCleared as? Bool == true, "successful manual refresh clears both the dot and its description")
-        try check(acquired() == 1 && toldOnPage as? Bool == true, "the Settings page's refresh fetches metadata only and tells on the page")
+        try check(
+            acquired() == 1 && reads == 2 && toldOnPage as? Bool == true && selectionsBeforeCheck == [host.prefs.selected, host.prefs.fileSelected],
+            "Look now on the Settings page reads the list from GitHub without downloading a pack, and tells on the page")
         try await until("page==='manage'")
-        let refreshLayout = try await js("""
+        let listLayout = try await js("""
             (() => {
-                const apps = el('packs').getBoundingClientRect(), picker = el('filePacks'), button = el('refreshPacks');
-                const a = picker.getBoundingClientRect(), b = button.getBoundingClientRect();
-                return picker.nextElementSibling === button && b.left > a.right && a.left > apps.right &&
-                    Math.abs(a.top - b.top) < 1 && Math.abs(a.height - b.height) < 1 &&
-                    Math.abs(a.top - apps.top) < 1 && Math.abs(a.height - apps.height) < 1 &&
-                    document.querySelectorAll('#refreshPacks').length === 1 &&
+                const box = (id) => el(id).getBoundingClientRect(), [a, m, f, n] = ['packs', 'packMenu', 'filePacks', 'fileMenu'].map(box);
+                const beside = (list, more) => more.left > list.right && Math.abs(list.top - more.top) < 1 && Math.abs(list.height - more.height) < 1;
+                return el('packs').nextElementSibling === el('packMenu') && el('filePacks').nextElementSibling === el('fileMenu') &&
+                    beside(a, m) && beside(f, n) && f.left > m.right && Math.abs(a.top - f.top) < 1 && Math.abs(a.height - f.height) < 1 &&
                     document.querySelector('label[for=packs]').textContent === 'App icon pack' &&
                     document.querySelector('label[for=filePacks]').textContent === 'File type icon pack' &&
-                    button.title === 'Check for new icon packs and for updates to the packs you have.' &&
-                    button.getAttribute('aria-label') === 'Refresh available icon packs' &&
-                    button.querySelector('svg path') !== null;
+                    el('packMenu').getAttribute('aria-label') === 'App icon pack menu' && el('fileMenu').getAttribute('aria-label') === 'File type icon pack menu';
             })()
             """)
-        try check(refreshLayout as? Bool == true, "the app and file type pickers share one row with a single refresh button at its right")
+        try check(listLayout as? Bool == true, "the app and file type lists share one row, each with its menu button at its end")
+        // The two rows of Settings that a fixture does without get their tooltips as they show.
         let untipped = try await js("""
-            [...document.querySelectorAll('button, input, select')]
+            (() => {
+              const before = model;
+              update({...model, loginItem: {on: false}, settings: {...model.settings, folder: {name: 'Another apps folder', hint: 'Also look for apps in a folder.'}}});
+              const bare = [...document.querySelectorAll('button, input, select')]
                 .filter(c => !c.closest('#packOptions') && !(c.title || c.closest('[title]')))
-                .map(c => c.id || c.textContent.trim()).join(' | ')
+                .map(c => c.id || c.textContent.trim()).join(' | ');
+              update(before);
+              return bare;
+            })()
             """) as? String ?? "?"
         try check(untipped.isEmpty, "every button, box and field in the window has a tooltip that says what it does: \(untipped)")
         let captions = try await js("""
             (() => {
                 const shown = [...document.querySelectorAll('#manage .actions button')].filter(b => !b.hidden);
-                return el('remove').textContent === 'Remove app pack' && el('removeFiles').textContent === 'Remove file pack' &&
-                    el('restore').textContent === 'Restore app defaults…' &&
+                return shown.map(b => b.textContent).join('|') === 'Apply icons…|Apply file icons…' &&
                     document.querySelector('label[for=slider]').textContent === 'Launcher icon size' &&
                     el('exact').getAttribute('aria-label') === 'Launcher icon size in pixels' &&
                     shown.every(b => b.scrollWidth <= b.clientWidth && b.getBoundingClientRect().height < 40);
             })()
             """)
-        try check(captions as? Bool == true, "pack and apply buttons name the app or file pack they act on, and no caption is cut off")
-        let refreshFrame = host.window.frame
-        let selections = [host.prefs.selected, host.prefs.fileSelected]
-        _ = try await js("""
-            (() => {
-                const button = el('refreshPacks');
-                window.sawInlineRefresh = false;
-                const observer = new MutationObserver(() => {
-                    if (button.disabled) {
-                        window.sawInlineRefresh = true;
-                        observer.disconnect();
-                    }
-                });
-                observer.observe(button, {attributes: true, attributeFilter: ['disabled']});
-                button.click();
-            })()
-            """)
-        try await until("window.sawInlineRefresh && !working && !el('refreshPacks').disabled && model.status==='Available icon packs refreshed.'")
-        try check(acquired() == 1 &&
-                  selections == [host.prefs.selected, host.prefs.fileSelected] && host.window.frame == refreshFrame,
-                  "inline refresh fetches metadata and preserves pack choices and window position")
+        try check(captions as? Bool == true, "the apply buttons say whether they are for apps or files, and no caption is cut off")
         let personalFiles = try await js("""
             !el('filePreview').hidden && el('filePreview').children.length === 1 &&
-                el('fileDetail').textContent === '1 file type / Personal pack' &&
-                el('applyFiles').textContent === 'Apply file icons…' && el('applyFiles').classList.contains('primary') &&
-                !el('restoreFiles').hidden && !el('removeFiles').disabled
+                el('fileDetail').textContent === 'An icon for 1 file type' &&
+                el('applyFiles').textContent === 'Apply file icons…' && el('applyFiles').classList.contains('primary')
             """)
         try check(personalFiles as? Bool == true, "a personal file type pack previews its artwork beside the app pack")
+        /// What the menu of a pack list has for the pack it shows.
+        func packMenu(_ button: String) async throws -> String {
+            try await js("el('\(button)').click(); [...el('menu').children].map(i => i.tagName === 'HR' ? '-' : i.textContent).join('|')") as? String ?? ""
+        }
+        let ownMenu = try await packMenu("fileMenu"), publishedMenu = try await packMenu("packMenu")
+        _ = try await js("closeMenu(); true")
+        try check(
+            ownMenu == "Edit pack…|Customize…|Export ZIP…|Remove pack…|-|New pack…|Import…" && publishedMenu == "Customize…|Remove pack…|-|New pack…|Import…",
+            "a list's menu has what can be done with its pack and what brings another pack: \(ownMenu) \(publishedMenu)")
         _ = try await js("el('filePacks').click();true")
         try await until("!el('packOptions').hidden")
         let fileChoices = try await js("""
@@ -868,12 +878,15 @@ import WebKit
         _ = try await js("el('packOptions').firstElementChild.click();true")
         try await until("model.filePack.default && !working")
         let originalFiles = try await js("""
-            el('filePacks').textContent.startsWith('Original file icons') && el('filePreview').hidden &&
+            el('filePacks').textContent.startsWith('Original file icons') && el('filePacks').textContent.endsWith('In use') && el('filePreview').hidden &&
                 el('fileDetail').textContent === 'Original file icons from your installed apps.' &&
-                el('applyFiles').textContent === 'Restore original file icons…' && !el('applyFiles').classList.contains('primary') &&
-                !el('applyFiles').disabled && el('restoreFiles').hidden && el('removeFiles').disabled
+                el('applyFiles').textContent === 'Restore original file icons…' && el('applyFiles').hidden && model.canRestore.files === false
             """)
-        try check(originalFiles as? Bool == true, "with the original file icons chosen, the one file action is to restore them")
+        let defaultMenu = try await packMenu("fileMenu")
+        _ = try await js("closeMenu(); true")
+        try check(
+            originalFiles as? Bool == true && defaultMenu == "New pack…|Import…",
+            "with the original file icons chosen and no file changed there is no button to restore them, and the list says that they are in use: \(defaultMenu)")
         _ = try await js("el('filePacks').click();true")
         try await until("!el('packOptions').hidden")
         // The preview a row of the open pack list shows: a strip 204 wide, or an app pack's square one 240 wide.
@@ -883,7 +896,7 @@ import WebKit
               row.scrollIntoView({block:'nearest'});const r=row.getBoundingClientRect();
               row.dispatchEvent(new MouseEvent('pointerover',{bubbles:true,clientX:r.left+12,clientY:r.top+r.height/2}));return true})()
               """)
-            try await until("!el('hoverPreview').hidden && el('hoverPreview').naturalWidth===\(width)")
+            try await until("!el('packHover').hidden && el('hoverPreview').naturalWidth===\(width)")
             return try await js("el('hoverPreview').src") as? String ?? ""
         }
         let both = "Craft-Icons-Mike22/CraftApps AIO November - Dark"
@@ -895,7 +908,7 @@ import WebKit
           row.dispatchEvent(new MouseEvent('pointerover',{bubbles:true,clientX:r.left+12,clientY:r.top+r.height/2}));return true})()
           """
         _ = try await js(mouse)
-        try await until("!el('hoverPreview').hidden && el('hoverPreview').naturalWidth===204")
+        try await until("!el('packHover').hidden && el('hoverPreview').naturalWidth===204")
         try check(acquired() == 1, "WebP hover renders without downloading full artwork")
         _ = try await js("hoverRow.click();true")
         try await until("model.filePack.id==='Craft-Icons-Komplett/Standard' && !working")
@@ -906,9 +919,9 @@ import WebKit
             (() => {
               const tiles = [...el('filePreview').children], a = el('preview').getBoundingClientRect(), b = el('filePreview').getBoundingClientRect();
               return tiles.length === 14 && tiles.some(t => t.textContent === 'PhotoCraft' && t.title.includes('.psd') && t.title.includes('.psb')) &&
-                model.fileCount === 27 && el('fileDetail').textContent === '27 file types / Built-in pack' &&
+                model.fileCount === 27 && el('fileDetail').textContent === 'Icons for 27 file types' &&
                 b.left >= a.right && Math.abs(a.top - b.top) < 1 && Math.abs(a.width - b.width) <= 1 &&
-                el('applyFiles').classList.contains('primary') && !el('restoreFiles').hidden && !el('removeFiles').disabled;
+                el('applyFiles').classList.contains('primary') && !el('applyFiles').hidden;
             })()
             """)
         try check(fileTypePack as? Bool == true, "Komplett's document artwork previews as file type icons for the apps it draws")
@@ -922,6 +935,8 @@ import WebKit
             })()
             """)
         try check(appChoices as? Bool == true, "the app icon list leaves out packs that only draw file types")
+        let named = try await js("model.packs.filter((pack) => pack.id.includes('_filetypes')).map((pack) => pack.title).join()") as? String ?? ""
+        try check(named.contains("Skewd / OmegaDarling") && !named.contains("_filetypes"), "a published file type pack goes by its name without the ending of its folder: " + named)
         let appStrip = try await hoverStrip(both, width: 240)
         let strips = try PublishedPacks(resources: install.resources, state: install.state)
         guard let bothPack = try strips.list().first(where: { $0.id == both }),
@@ -939,22 +954,25 @@ import WebKit
         // size, stays inside the window and leaves the hovered row in view.
         let squareBox = try await js("""
             (() => {
-              const image = el('hoverPreview'), box = image.getBoundingClientRect(), row = hoverRow.getBoundingClientRect();
-              return image.naturalHeight === 240 && image.classList.contains('square') &&
-                Math.round(box.width) === 250 && Math.round(box.height) === 250 &&
+              const card = el('packHover'), image = el('hoverPreview').getBoundingClientRect(), credit = el('hoverCredit').getBoundingClientRect(),
+                box = card.getBoundingClientRect(), row = hoverRow.getBoundingClientRect();
+              return el('hoverPreview').naturalHeight === 240 && card.classList.contains('square') && image.width === 240 && image.height === 240 &&
+                Math.round(box.width) === 250 && el('hoverCredit').textContent === 'Created by Mike22' && credit.top >= image.bottom && credit.bottom <= box.bottom &&
                 box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight &&
                 (box.left >= row.right || box.right <= row.left || box.top >= row.bottom || box.bottom <= row.top);
             })()
             """)
-        try check(squareBox as? Bool == true && appArt.deletingLastPathComponent().lastPathComponent == "LargeApps",
-                  "an app pack's square preview is shown whole, 240 by 240, inside the window and clear of its row")
+        // The app takes a newer picture from GitHub for a bundled one, as soon as there is one.
+        try check(squareBox as? Bool == true && ["LargeApps", "previews"].contains(appArt.deletingLastPathComponent().lastPathComponent),
+                  "an app pack's square preview is shown whole, 240 by 240, with who made the pack under it, inside the window and clear of its row")
         // A strip that follows a square preview gets the strip's box back.
         _ = try await js("packPreview(hoverRow.dataset.id, hoverToken, '\(fileStrip)');true")
-        try await until("!el('hoverPreview').hidden && el('hoverPreview').naturalWidth===204")
+        try await until("!el('packHover').hidden && el('hoverPreview').naturalWidth===204")
         let stripBox = try await js("""
             (() => {
-              const image = el('hoverPreview'), box = image.getBoundingClientRect();
-              return !image.classList.contains('square') && Math.round(box.width) === 214 && Math.round(box.height) === 74 &&
+              const card = el('packHover'), image = el('hoverPreview').getBoundingClientRect(), box = card.getBoundingClientRect();
+              return !card.classList.contains('square') && image.width === 204 && image.height === 64 && Math.round(box.width) === 214 &&
+                el('hoverCredit').textContent === 'Created by Mike22' &&
                 box.right <= innerWidth && box.bottom <= innerHeight;
             })()
             """)
@@ -991,11 +1009,6 @@ import WebKit
         guard let cardboard = listed.first(where: { $0.id == "Craft-Icons-Zach/Cardboard" && !$0.icons.isEmpty }) else {
             throw Problem("Cardboard artwork is missing after selection")
         }
-        func refreshApps() async throws {
-            try await until("!working")
-            let before = try await js("(() => { const g = viewGeneration; el('refreshApps').click(); return g; })()") as? Int ?? 0
-            try await until("viewGeneration > \(before) && !working")
-        }
         for restore in [false, true] {
             // The command line applies with the same store and record as the Apply button.
             let found = install.catalog.discover()
@@ -1006,11 +1019,16 @@ import WebKit
                 if restore { $0.defaultPaths.formUnion(result.defaults) } else { $0.defaultPaths.subtract(result.changed) }
                 $0.noteApplied(plan, result, pack: cardboard)
             }
-            try await refreshApps()
+            await refreshApps(host)
             try await until("!working && " + (restore ? browsing : adopted))
             try check(true, restore
                 ? "restoring every default returns the Launcher to the original icons"
                 : "the Launcher adopts a pack once it was applied, for every app the pack draws")
+            let wayBack = try await packMenu("packMenu")
+            _ = try await js("closeMenu(); true")
+            try check(
+                wayBack == (restore ? publishedMenu : "Customize…|Restore app defaults…|Remove pack…|-|New pack…|Import…"),
+                "a list's menu has the way back while icons on its side were changed, and only then: \(wayBack)")
         }
         let stored = try saved(Preferences.self, at: install.state.appendingPathComponent("preferences.json"), fallback: Preferences())
         try check(stored.appliedPack == Pack.defaults.id && stored.appliedArt == nil, "the applied pack is remembered across restarts")
@@ -1091,7 +1109,7 @@ import WebKit
             """)
         try await until("model.prefs.size===112&&model.prefs.names===true")
         try await until(
-            "\(tiles).length > 0 && \(tiles).every(i => i.complete && i.naturalWidth > 0 && i.getAttribute('src').endsWith('?size=' + Math.min(4096, Math.round(112 * window.devicePixelRatio))))")
+            "\(tiles).length > 0 && \(tiles).every(i => i.complete && i.naturalWidth > 0 && i.getAttribute('src').endsWith('?size=' + model.iconSteps.find((step) => step >= Math.round(112 * window.devicePixelRatio))))")
         let blank = try await js("window.tileWatch.disconnect(); window.blankTiles")
         try check(blank as? Int == 0, "a new icon size keeps every tile's picture on screen until its artwork at that size is ready")
         // Control or Command with the wheel changes the icon size anywhere in Manage Icons, as over the Launcher.
@@ -1104,9 +1122,11 @@ import WebKit
               return page === 'manage' && taken && larger && !turn(-120, false) && model.prefs.size === 120;
             })()
             """)
-        let sized = "\(tiles).every(i => i.complete && i.naturalWidth > 0 && i.getAttribute('src').endsWith('?size=' + Math.min(4096, Math.round(model.prefs.size * window.devicePixelRatio))))"
+        let sized = "\(tiles).every(i => i.complete && i.naturalWidth > 0 && i.getAttribute('src').endsWith('?size=' + model.iconSteps.find((step) => step >= Math.round(model.prefs.size * window.devicePixelRatio))))"
         try await until("model.prefs.size===120&&!working&&" + sized)
         try check(turned as? Bool == true, "Control and the wheel enlarge the icons from anywhere in Manage Icons, and the wheel alone leaves the size")
+        // The pictures are the same at both sizes. The next turn of the wheel counts a moment after this one.
+        try await until("Date.now() - zoomAt >= 65")
         _ = try await js("el('manage').dispatchEvent(new WheelEvent('wheel', { deltaY: 120, ctrlKey: true, bubbles: true, cancelable: true }));true")
         try await until("model.prefs.size===112&&!working&&" + sized)
         _ = try await js("if(model.prefs.theme==='System')el('appearance').click();true")
@@ -1187,12 +1207,16 @@ import WebKit
             (() => {
               const css = getComputedStyle(document.documentElement), value = name => css.getPropertyValue('--' + name).trim();
               const hex = color => '#' + color.match(/\\d+/g).slice(0, 3).map(v => Number(v).toString(16).padStart(2, '0')).join('');
-              const stops = image => (image.match(/rgba?\\([^)]*\\)/g) || []).map(hex).join(' ');
+              const each = values => [...new Set(values)].join(' ');
+              const stops = image => each((image.match(/rgba?\\([^)]*\\)/g) || []).map(c => /, 0\\)$/.test(c) ? 'clear' : hex(c)));
+              const layers = value => each(value.split(', '));
               const bars = [el('busy').querySelector('progress'), el('offerBar')].map(bar => getComputedStyle(bar));
               return {
                 face: value('control-face'), thumb: value('scroll-thumb'), track: value('scroll-track'), accent: value('accent'),
                 bars: bars.map(look => hex(look.backgroundColor) + ' ' + look.animationName).join('|'),
-                drawn: bars.map(look => stops(look.backgroundImage) + ' ' + look.backgroundSize + ' ' + look.backgroundRepeat).join('|'),
+                drawn: bars.map(look => stops(look.backgroundImage) + ' ' + layers(look.backgroundSize) + ' ' + layers(look.backgroundRepeat)).join('|'),
+                ends: bars.map(look => (look.backgroundImage.match(/radial-gradient/g) || []).length + ' ' + (parseFloat(look.borderTopLeftRadius) >= parseFloat(look.height) / 2)
+                  + ' ' + look.overflowX).join('|'),
                 still: String(matchMedia('(prefers-reduced-motion: reduce)').matches),
                 scroll: CSS.supports('scrollbar-color', 'red blue')
                   ? (css.scrollbarColor.match(/rgba?\\([^)]*\\)/g) || []).map(hex).join(' ') : 'not colored',
@@ -1201,16 +1225,18 @@ import WebKit
             """) as? [String: String]
         let accent = chrome?["accent"] ?? ""
         let (move, chunk) = chrome?["still"] == "true" ? ("loading-still", "100% 100%") : ("loading", "25% 100%")
-        let drawn = "\(accent) \(accent) \(chunk) no-repeat"
+        let drawn = "\(accent) clear \(chunk) no-repeat"
         let sheet = try String(contentsOf: install.resources.appendingPathComponent("Web/popup.css"), encoding: .utf8)
         let inner = sheet.range(of: #"progress::-webkit-progress-bar \{\s*background: transparent;\s*\}"#, options: .regularExpression) != nil
+        let filled = sheet.range(
+            of: #"progress::-webkit-progress-value \{\s*background: var\(--accent\);\s*border-radius: 999px;\s*\}"#, options: .regularExpression) != nil
         try check(
             chrome?["face"] == "#7f726d" && chrome?["thumb"] == "#7f726d" && chrome?["track"] == "#42312c"
                 && chrome?["bars"] == "#7f726d \(move)|#7f726d \(move)" && accent.count == 7 && accent != "#7f726d"
-                && chrome?["drawn"] == "\(drawn)|\(drawn)" && inner
+                && chrome?["drawn"] == "\(drawn)|\(drawn)" && chrome?["ends"] == "2 true hidden|2 true hidden" && inner && filled
                 && ["#7f726d #42312c", "not colored"].contains(chrome?["scroll"] ?? ""),
-            "the loading bars take Clay Dark's colors too, the button gray with an accent chunk that moves, or fades with Reduce Motion on, and the scroll bars take them where this WebKit can color them")
-        _ = try await js("el('new').click();true")
+            "the loading bars take Clay Dark's colors too, the button gray with an accent chunk that moves, or fades with Reduce Motion on, all with round ends, and the scroll bars take them where this WebKit can color them: \(chrome?["bars"] ?? "") \(chrome?["drawn"] ?? "") \(chrome?["ends"] ?? "")")
+        _ = try await js("\(menuItem("packMenu", "New pack…"));true")
         try await until("el('editor').open&&el('assignments').children.length===128")
         let fileRows = try await js("""
             [...el('assignments').children].some(r => r.firstChild.textContent === '.psb (PhotoCraft)') &&
@@ -1235,8 +1261,9 @@ import WebKit
             })()
             """)
         try check(footerKeys as? Bool == true, "Return and Space on the focused shortcut keep their native button action")
-        let openKey = "el('launcherShortcut').click();true"
-        _ = try await js(openKey)
+        // The app hears a moment after the page that a dialog was closed, and opens none before. So the click is repeated.
+        func openKey() async throws { try await until("el('hotkey').open || (el('launcherShortcut').click(), false)") }
+        try await openKey()
         try await until("el('hotkey').open && page==='launcher'")
         let defaultShown = try await js(
             "el('keyEnabled').checked && el('mod-Control').checked && el('mod-Option').checked && !el('mod-Shift').checked && !el('mod-Command').checked && el('key').value==='A'")
@@ -1244,7 +1271,7 @@ import WebKit
         _ = try await js("el('key').value='F8';el('hotkey').querySelector('button[value=cancel]').click();true")
         try await until("!el('hotkey').open && page==='launcher' && prefix==='p' && el('launcherShortcut').textContent.endsWith('⌃⌥A')")
         try check(host.prefs.hotkey.text == "⌃⌥A", "cancel preserves the shortcut, tab and current filter")
-        _ = try await js(openKey)
+        try await openKey()
         try await until("el('hotkey').open")
         let prefFile = install.state.appendingPathComponent("preferences.json")
         let previousBytes = try Data(contentsOf: prefFile)
@@ -1258,11 +1285,11 @@ import WebKit
         _ = try await js("el('mod-Control').click();el('mod-Command').click();el('key').value='F8';el('saveKey').click();true")
         try await until("!el('hotkey').open && page==='launcher' && model.prefs.hotkey.key==='F8' && el('launcherShortcut').textContent.endsWith('⌥⌘F8')")
         try check(try Application(install, hidden: true).prefs.hotkey.text == "⌥⌘F8", "custom shortcut survives relaunch")
-        _ = try await js(openKey)
+        try await openKey()
         try await until("el('hotkey').open")
         _ = try await js("el('keyEnabled').click();el('saveKey').click();true")
-        try await until("!el('hotkey').open && !model.prefs.hotkey.enabled && el('launcherShortcut').textContent.endsWith('Disabled')")
-        _ = try await js(openKey)
+        try await until("!el('hotkey').open && !model.prefs.hotkey.enabled && el('launcherShortcut').textContent === 'Launcher shortcut · Off'")
+        try await openKey()
         try await until("el('hotkey').open && !el('keyEnabled').checked")
         _ = try await js("el('hotkey').close();true")
         try check(true, "the disabled shortcut remains editable from Launcher")
@@ -1369,9 +1396,10 @@ import WebKit
             try s.apply(tealPack)
             let was = try forkBytes(film)
             s.store.sizesArtwork = true
+            let write = s.store.writeIcon
             s.store.writeIcon = { _, _ in false }
             let refused = try s.store.reconcile(s.apps(), appliedPack: tealPack.id, defaultPaths: [], appliedArt: nil)
-            s.store.writeIcon = { setFinderIcon($0, $1) }
+            s.store.writeIcon = write
             try check(
                 refused.resized.isEmpty && refused.errors.isEmpty && refused.failed.isEmpty && refused.declined[path] != nil
                     && (try forkBytes(film)) == was,
@@ -2092,6 +2120,40 @@ import WebKit
         try check(
             gaveUp && looked && back,
             "a new event on an app starts its retries afresh, so an install folder that lingered past them does not leave it without its icon")
+
+        // A pass that stays at an app, as with a disk that does not answer. A review does not wait for it for good, and the pass
+        // gives no further app an icon under the review. The rest follows after it.
+        let stuck = IconKeeper(icons: s.store, catalog: s.catalog)
+        stuck.context = { context }
+        try update(film, "FilmCraft")
+        try update(photo, "PhotoCraft")
+        // PhotoCraft comes first, by its path.
+        let photoPath = photo.standardizedFileURL.path
+        let stopped = DispatchSemaphore(value: 0), goesOn = DispatchSemaphore(value: 0)
+        s.store.writeIcon = { image, path in
+            if path == photoPath {
+                stopped.signal()
+                _ = goesOn.wait(timeout: .now() + 20)
+            }
+            return write(image, path)
+        }
+        stuck.request([photoPath, filmPath])
+        let stays = await waitUntil(10) { stopped.wait(timeout: .now()) == .success }
+        let asker = Unchecked(stuck), began = Date()
+        let waitedFor: Bool = await withCheckedContinuation { done in
+            DispatchQueue.global().async { done.resume(returning: asker.value.pause(limit: 1.5)) }
+        }
+        let took = Date().timeIntervalSince(began)
+        goesOn.signal()
+        let over = await waitUntil(10) { !stuck.busy }
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        let photoDone = !clean(photo), leftAlone = clean(film)
+        stuck.resume()
+        let rest = await waitUntil(10) { !clean(film) }
+        s.store.writeIcon = write
+        try check(
+            stays && !waitedFor && took < 5 && over && photoDone && leftAlone && rest,
+            "a review waits only a while for a pass that stays at one app, and the pass then changes no further app until the review is over: \(stays) \(waitedFor) \(took) \(over) \(photoDone) \(leftAlone) \(rest)")
     }
     /// The running app puts icons back by itself and says so on the status line, never in an alert.
     @MainActor static func reapplyUI(resources: URL, root: URL) async throws {
@@ -2131,14 +2193,14 @@ import WebKit
         func statusLine() async -> String {
             (try? await web.evaluateJavaScript("el('status').textContent") as? String) ?? ""
         }
-        // Apps put back within a short time are named together, as in "Put your icons back on 2 updated apps: …".
+        // Apps put back within a short time are named together, as in "FilmCraft and PhotoCraft were updated."
         // With `previous`, the line must differ from it: the icon is on the app a moment before the line names it.
         func back(_ app: URL, _ name: String, within seconds: Double, previous: String? = nil) async -> Bool {
             let end = Date().addingTimeInterval(seconds)
             while Date() < end {
                 if !clean(app) {
                     let line = await statusLine()
-                    if line.hasPrefix("Put your icon") && line.contains(name) && line != previous { return true }
+                    if line.contains(" updated. BetterIcon put ") && line.contains(name) && line != previous { return true }
                 }
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
@@ -2155,7 +2217,7 @@ import WebKit
         flock(lock, LOCK_UN)
         close(lock)
         let running = await back(film, "FilmCraft", within: 30)
-        let together = await statusLine() == "Put your icons back on 2 updated apps: FilmCraft, PhotoCraft."
+        let together = await statusLine() == "FilmCraft and PhotoCraft were updated. BetterIcon put their icons back."
         try check(
             held && running && together && host.alertsShown == 0 && NSApp.modalWindow == nil,
             "an update while BetterIcon runs is put back once the lock is free and reported on the status line without an alert")
@@ -2200,7 +2262,7 @@ import WebKit
         let line = await statusLine()
         let photoTile = await tile(photo), filmTile = await tile(film)
         try check(
-            filmBack && line.hasPrefix("Put your icon back on FilmCraft after its update.")
+            filmBack && line.hasPrefix("FilmCraft was updated. BetterIcon put its icon back.")
                 && line.contains("PhotoCraft still has its original icon") && line.contains("Privacy & Security > App Management")
                 && !photoTile.isEmpty && photoTile != tealTile && filmTile == tealTile && host.alertsShown == 0,
             "after a refusal the status line keeps naming the app that still lacks its icon while other apps get theirs back, and its tile shows the icon it has")
@@ -2329,12 +2391,11 @@ import WebKit
         let updated = shared.map { fixture.apps[$0]! }
         let midway = await waitUntil(30) { updated.contains { !clean($0) } }
         let stillWriting = updated.contains(where: clean)
-        var offered = [String](), errors = [String]()
+        var asked = "", errors = [String]()
         let driver = AlertDriver { alert in
-            if alert.text.contains("Restore icons in which location?") { return alert.buttons.first { $0.hasPrefix("Everywhere") } }
-            if alert.text.contains("Review original icons") {
-                offered = alert.buttons
-                return alert.buttons.first
+            if alert.text.contains("Restore the original icons?") {
+                asked = alert.text
+                return "Restore"
             }
             if alert.buttons == ["OK"] {
                 errors.append(alert.text)
@@ -2348,23 +2409,21 @@ import WebKit
         let end = Date().addingTimeInterval(40)
         while Date() < end {
             line = (try? await host.web.evaluateJavaScript("el('status').textContent") as? String) ?? ""
-            if line.contains("restored") || !errors.isEmpty { break }
+            if line.contains("their own icons back") || !errors.isEmpty { break }
             try await Task.sleep(nanoseconds: 100_000_000)
         }
         let records = ((try? fm.contentsOfDirectory(atPath: fixture.install.state.appendingPathComponent("App Icons/records").path)) ?? [])
             .filter { $0.hasSuffix(".json") }
         try check(
-            midway && stillWriting && errors.isEmpty && offered.first == "Restore 4 icons" && line == "4 icons restored."
+            midway && stillWriting && errors.isEmpty && asked.contains("4 apps get their own icons back.") && line == "4 apps have their own icons back."
                 && fixture.apps.values.allSatisfy(clean) && records.isEmpty,
-            "a Restore chosen while BetterIcon puts icons back waits for it, then restores every app without an error")
+            "a Restore chosen while BetterIcon puts icons back waits for it, then restores every app without an error: \(asked) \(line) \(errors)")
     }
-    /// An app put back while the location alert is open does not drop the review the alert leads to, and icons keep
-    /// coming back afterwards.
+    /// An app that gets its icon back as a Restore is chosen does not drop its window, and icons keep coming back afterwards.
     @MainActor static func reviewDuringRefresh(resources: URL, root: URL) async throws {
         let icon = resources.appendingPathComponent("BetterIcon.icns")
         let holding = root.appendingPathComponent("Uninstalled")
         var photoHome: URL?
-        // GridCraft stays, so there are apps in both locations and the location alert is asked.
         let fixture = try reapplyHost(
             resources: resources, root: root, shared: ["FilmCraft"], personal: ["PhotoCraft", "GridCraft"], tag: "refresh"
         ) { install in
@@ -2383,16 +2442,16 @@ import WebKit
         var ready = false
         for _ in 0..<300 where !ready {
             ready = (try? await host.web.evaluateJavaScript(
-                "typeof model !== 'undefined' && !!model && model.apps.length === 2 && !working") as? Bool) == true
+                "typeof model !== 'undefined' && !!model && model.apps.length === 2 && !working && " + searched) as? Bool) == true
             if !ready { try await Task.sleep(nanoseconds: 100_000_000) }
         }
         // From now on finding the installed apps takes a while, as it can with many apps or a slow disk.
-        let discover = host.discoverApps
-        host.discoverApps = { folders in
+        let read = host.search.readPlace
+        host.search.readPlace = { place, going in
             Thread.sleep(forTimeInterval: 3)
-            return discover(folders)
+            return read(place, going)
         }
-        // The first icon write waits until the location alert is open.
+        // The first icon write waits until the Restore was chosen.
         let entered = DispatchSemaphore(value: 0), proceed = DispatchSemaphore(value: 0)
         let write = host.icons.writeIcon
         let gate = NSLock()
@@ -2411,20 +2470,9 @@ import WebKit
         // ArtCraft Launcher installs PhotoCraft again, and BetterIcon starts putting its icon back.
         try launcherInstall(photo, with: release(root, "PhotoCraft", id: "local.bettericon.keep.refresh-photocraft", icon: icon, version: "2"))
         let writing = await waitUntil(20) { entered.wait(timeout: .now()) == .success }
-        var released = false, reviewed = false, backAt: Date?
-        var errors = [String]()
+        var reviewed = false, errors = [String]()
         let driver = AlertDriver { alert in
-            if alert.text.contains("Restore icons in which location?") {
-                if !released {
-                    released = true
-                    proceed.signal()
-                }
-                // The user answers just after PhotoCraft has its icon back.
-                if backAt == nil && !clean(photo) { backAt = Date() }
-                guard let at = backAt, Date().timeIntervalSince(at) > 0.5 else { return nil }
-                return alert.buttons.first { $0.hasPrefix("All users") }
-            }
-            if alert.text.contains("Review original icons") {
+            if alert.text.contains("Restore the original icons?") {
                 reviewed = true
                 return "Cancel"
             }
@@ -2436,21 +2484,21 @@ import WebKit
         }
         defer { driver.stop() }
         _ = try await host.web.evaluateJavaScript("send('review', {restore: true}); true")
-        _ = await waitUntil(25) { reviewed }
+        let waits = await jsUntil(host, "working", 10) && !reviewed
+        // PhotoCraft gets its icon, which has the apps looked for once more.
+        proceed.signal()
+        _ = await waitUntil(40) { reviewed }
         // Icons keep coming back afterwards.
         try launcherUpdate(film, with: release(root, "FilmCraft", id: "local.bettericon.keep.refresh-filmcraft", icon: icon, version: "2"))
         let filmBack = await waitUntil(25) { !clean(film) }
         try check(
-            writing && released && reviewed && errors.isEmpty && filmBack && !clean(photo),
-            "a review opened while BetterIcon puts an icon back is not lost, and icons keep coming back afterwards")
+            writing && waits && reviewed && errors.isEmpty && filmBack && !clean(photo),
+            "a Restore chosen while BetterIcon puts an icon back is not lost, and icons keep coming back afterwards: \(writing) \(waits) \(reviewed) \(errors) \(filmBack)")
     }
-    /// The offer's downloads end while an Apply's location alert is open. Work on the main queue goes on under that alert,
-    /// as it does under the panel that chooses files for Apply file icons, so the removal of the packs' earlier downloads
-    /// could run there. It waits until the Apply is over: here its review, which follows the alert, is closed again.
-    /// (Under the review itself nothing on the main queue runs, because that alert is opened from the main queue.)
+    /// The offer's downloads end while the window of an Apply is open. The removal of the packs' earlier downloads waits until the
+    /// Apply is over: here its window is closed again.
     @MainActor static func removalWaitsForReview(resources: URL, root: URL) async throws {
         let user = root.appendingPathComponent("Applications"), all = root.appendingPathComponent("Shared")
-        // An app in each location, so the location alert is asked.
         for (folder, name) in [(user, "PhotoCraft"), (all, "FilmCraft")] {
             try fm.createDirectory(at: folder, withIntermediateDirectories: true)
             _ = try fixtureApp(
@@ -2502,48 +2550,47 @@ import WebKit
         let host = try startHost(install, acquire: acquire, prune: prune)
         defer { host.window.orderOut(nil) }
         let offered = await jsUntil(host, "typeof model !== 'undefined' && !!model && model.apps.length === 2 && !el('offer').hidden && !working")
+        let art = try Data(contentsOf: paint(root.appendingPathComponent("art.png"), .systemTeal))
+        let own = try host.library.importPack(folder(root.appendingPathComponent("Own"), ["PhotoCraft.png": art, "FilmCraft.png": art]))
+        _ = await js(host, "send('select', {id: '\(own)', group: 'apps'}); true")
+        let chosen = await jsUntil(host, "model.pack.id === '\(own)' && !working")
         _ = await js(host, "el('offerDownload').click(); true")
         let downloading = await waitUntil(20) { entered.wait(timeout: .now()) == .success }
-        // The location alert stays open until this check has looked. The review is closed as soon as it opens: this
-        // check cannot go on under it.
-        var answer = false, location = false
-        var closed: Date?
+        // The window opens from the main queue, where this check runs too: nothing goes on there until it is closed. So the driver, a
+        // timer, does what is to happen under it, and looks.
+        var opened: Date?, closed: Date?, landed = false, kept = false
         let driver = AlertDriver { alert in
-            if alert.text.contains("in which location?") {
-                location = true
-                return answer ? alert.buttons.first(where: { $0.hasPrefix("All users") }) : nil
+            guard alert.text.contains("Apply Own?") else { return alert.buttons == ["OK"] ? "OK" : nil }
+            guard let since = opened else {
+                opened = Date()
+                proceed.signal()
+                return nil
             }
-            if alert.text.contains("Review ") {
-                closed = Date()
-                return alert.buttons.first(where: { ["Cancel", "Done"].contains($0) })
-            }
-            return alert.buttons == ["OK"] ? "OK" : nil
+            landed = asked() == seed.count
+            // Longer than the two seconds after which the app tries a removal again.
+            guard landed && Date().timeIntervalSince(since) > 5 || Date().timeIntervalSince(since) > 60 else { return nil }
+            kept = removed().isEmpty
+            closed = Date()
+            return "Cancel"
         }
         defer { driver.stop() }
         _ = try await host.web.evaluateJavaScript("send('review', {restore: false}); true")
-        let asking = await waitUntil(20) { location }
-        proceed.signal()
-        let landed = await waitUntil(60) { asked() == seed.count }
-        // Longer than the two seconds after which the app tries a removal again.
-        try await Task.sleep(nanoseconds: 2_600_000_000)
-        let kept = removed().isEmpty
-        answer = true
-        let reviewed = await waitUntil(40) { closed != nil }
+        let reviewed = await waitUntil(90) { closed != nil }
         let gone = await waitUntil(20) { removed().count >= seed.count }
         try await Task.sleep(nanoseconds: 2_600_000_000)
         let after = closed.map { end in removed().allSatisfy { $0.at >= end } } ?? false
-        if !(offered && downloading && asking && landed && kept && reviewed && gone && after) {
-            print("  removal during an Apply: offered \(offered), downloading \(downloading), location alert \(asking), "
-                + "landed \(landed) (\(asked()) of \(seed.count)), kept under the alert \(kept), review closed \(reviewed), "
-                + "removed \(removed().count), all after the review \(after)")
+        if !(offered && chosen && downloading && landed && kept && reviewed && gone && after) {
+            print("  removal during an Apply: offered \(offered), chosen \(chosen), downloading \(downloading), window \(opened != nil), "
+                + "landed \(landed) (\(asked()) of \(seed.count)), kept under the window \(kept), closed \(reviewed), "
+                + "removed \(removed().count), all after that \(after)")
         }
         try check(
-            offered && downloading && asking && landed && kept && reviewed && gone && after
+            offered && chosen && downloading && landed && kept && reviewed && gone && after
                 && removed().count == seed.count && Set(removed().map(\.id)) == Set(seed.map(\.id)),
-            "while an Apply's location alert is open, the earlier downloads of packs whose download has just ended stay, and they are removed, once each, when the Apply's review is closed")
+            "while an Apply's window is open, the earlier downloads of packs whose download has just ended stay, and they are removed, once each, when it is closed")
     }
     /// Right-click > Restore on an app that already shows its original icon, here because macOS refused to put its
-    /// icon back after an update: the review offers to keep that icon, and the status line says the app is at it.
+    /// icon back after an update: there is nothing to ask, and the status line says the app is at it.
     @MainActor static func restoreLabel(resources: URL, root: URL) async throws {
         let icon = resources.appendingPathComponent("BetterIcon.icns")
         let fixture = try reapplyHost(resources: resources, root: root, shared: [], personal: ["PhotoCraft"], tag: "label")
@@ -2564,24 +2611,126 @@ import WebKit
             return false
         }
         let refused = await says("PhotoCraft still has its original icon", within: 30)
-        var offered = [String]()
-        let driver = AlertDriver { alert in
-            if alert.text.contains("Restore icons in which location?") { return alert.buttons.first { $0.hasPrefix("Current user") } }
-            if alert.text.contains("Review original icons") {
-                offered = alert.buttons
-                return alert.buttons.first
-            }
-            return alert.buttons == ["OK"] ? "OK" : nil
-        }
+        let driver = AlertDriver { $0.buttons.last }
         defer { driver.stop() }
         _ = try await host.web.evaluateJavaScript("send('review', {restore: true, only: 'PhotoCraft'}); true")
-        let kept = await says("PhotoCraft is at its original icon.", within: 30)
+        let kept = await says("PhotoCraft has its own icon already.", within: 30)
         let line = await statusLine()
         let store = fixture.install.state.appendingPathComponent("App Icons")
         try check(
-            refused && kept && offered.first == "Keep original icon" && record(store, photo.standardizedFileURL.path) == nil
-                && !line.contains("PhotoCraft still has") && clean(photo),
-            "restoring an app that already shows its original icon offers to keep it and says so, instead of 0 icons restored")
+            refused && kept && driver.seen.isEmpty && line == "PhotoCraft has its own icon already." && record(store, photo.standardizedFileURL.path) == nil
+                && storedPrefs(fixture.install)?.restoredApps?.map(\.chosen) == [true] && clean(photo),
+            "restoring an app that already shows its original icon keeps it that way from now on and says so, without a window: \(line) \(driver.seen.map(\.text))")
+    }
+    /// The window of an Apply as the user gets it: with the box for the apps all users share off, the sentence and the list follow at
+    /// once, and only the user's own apps change.
+    @MainActor static func applyInPerson(resources: URL, root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let png = try Data(contentsOf: paint(root.appendingPathComponent("red.png"), .systemRed)), bench = try Bench(resources, root, "apply")
+        let mine = try bench.app("Applications/PhotoCraft", "photo"), shared = try bench.app("Shared/FilmCraft", "film")
+        _ = try bench.app("Shared/GridCraft", "grid")
+        try await bench.start()
+        defer { retire([bench.host]) }
+        let id = try bench.host.library.importPack(folder(root.appendingPathComponent("Ink"), ["PhotoCraft.png": png, "FilmCraft.png": png]))
+        _ = await js(bench.host, "send('select', {id: '\(id)', group: 'apps'}); true")
+        _ = await jsUntil(bench.host, "model.pack.id === '\(id)' && !working")
+        func box(_ view: NSView?) -> NSButton? {
+            if let button = view as? NSButton, button.title == IconChanges.sharedToo { return button }
+            return view?.subviews.lazy.compactMap(box).first
+        }
+        var texts = [String](), buttons = [String]()
+        let driver = AlertDriver { alert in
+            guard alert.text.contains("Apply Ink?") else { return alert.buttons.last }
+            texts.append(alert.text)
+            if texts.count == 1 {
+                buttons = alert.buttons
+                box(NSApp.modalWindow?.contentView)?.performClick(nil)
+                return nil
+            }
+            return "Apply"
+        }
+        defer { driver.stop() }
+        _ = await js(bench.host, "send('review', {restore: false}); true")
+        let applied = await statusUntil(bench.host, "PhotoCraft has Ink’s icon.")
+        _ = await settled(bench.host)
+        let first = texts.first ?? "", second = texts.dropFirst().first ?? ""
+        try check(
+            applied && Set(buttons) == [IconChanges.sharedToo, "Apply", "Cancel"] && !clean(mine) && clean(shared)
+                && first.contains("2 of your apps get its icons. You can put the original ones back at any time.")
+                && first.contains("Gets the pack’s icon") && !first.contains("all users share it") && first.contains("Stays: the pack has no icon for it")
+                && second.contains("PhotoCraft gets its icon. You can put the original one back at any time.") && second.contains("Stays: all users share it")
+                && storedPrefs(bench.install)?.appliedScopes == ["personal"],
+            "the window of an Apply says how many apps change and lists them, and the box for shared apps changes both at once: \(applied) \(buttons) \(first) / \(second)")
+    }
+    /// The list of apps that Apply offers, in the alert as the user gets it: a click on a check box changes the button, and the
+    /// button adds the apps that are still checked.
+    @MainActor static func offerInPerson(resources: URL, root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let png = try Data(contentsOf: paint(root.appendingPathComponent("red.png"), .systemRed)), bench = try Bench(resources, root, "person")
+        for name in ["FilmCraft", "Inkpad", "Krita", "Otter"] { try bench.app("Applications/" + name, name.lowercased()) }
+        try await bench.start()
+        defer { retire([bench.host]) }
+        let art = ["FilmCraft.png": png, "Beyond/Inkpad.png": png, "Beyond/Krita.png": png, "Beyond/Otter.png": png]
+        let id = try bench.host.library.importPack(folder(root.appendingPathComponent("Pack"), art))
+        _ = await js(bench.host, "send('select', {id: '\(id)', group: 'apps'}); true")
+        _ = await jsUntil(bench.host, "model.pack.id === '\(id)' && !working")
+        func button(_ title: String, _ view: NSView?) -> NSButton? {
+            if let button = view as? NSButton, button.title == title { return button }
+            return view?.subviews.lazy.compactMap { button(title, $0) }.first
+        }
+        var seen = [String](), reviewed = false
+        let driver = AlertDriver { alert in
+            if alert.text.contains("Icons for more of your apps") {
+                let add = alert.buttons.first { $0.hasPrefix("Add ") } ?? "none"
+                if seen.last != add { seen.append(add) }
+                guard add == "Add 3 apps" else { return add }
+                button("Krita", NSApp.modalWindow?.contentView)?.performClick(nil)
+                return nil
+            }
+            reviewed = reviewed || alert.text.contains("Apply Pack?")
+            return alert.buttons.last
+        }
+        defer { driver.stop() }
+        _ = await js(bench.host, "send('review', {restore: false}); true")
+        let added = await waitUntil(30) { bench.choices?.customApps == ["Inkpad", "Otter"] && reviewed }
+        _ = await settled(bench.host)
+        try check(
+            added && seen == ["Add 3 apps", "Add 2 apps"],
+            "the check boxes of the offered apps work in the alert itself: \(seen) \(bench.choices?.customApps ?? []) \(reviewed)")
+    }
+    /// A message that has only OK is closed by Escape, as the page's own dialogs are. The key is pressed in the alert itself.
+    @MainActor static func messageInPerson(resources: URL, root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let png = try Data(contentsOf: paint(root.appendingPathComponent("red.png"), .systemRed)), bench = try Bench(resources, root, "message")
+        try bench.app("Applications/FilmCraft", "film")
+        try await bench.start()
+        defer { retire([bench.host]) }
+        let id = try bench.host.library.importPack(folder(root.appendingPathComponent("Solo"), ["Beyond/Blender.png": png]))
+        _ = await js(bench.host, "send('select', {id: '\(id)', group: 'apps'}); true")
+        _ = await jsUntil(bench.host, "model.pack.id === '\(id)' && !working")
+        var pressed: Date?, text = "none", button = false
+        let driver = AlertDriver { alert in
+            guard let window = NSApp.modalWindow, window.isVisible else { return nil }
+            if let pressed {
+                // A key that does nothing leaves the message to its button.
+                button = Date().timeIntervalSince(pressed) > 3
+                return button ? alert.buttons.last : nil
+            }
+            (pressed, text) = (Date(), alert.text)
+            for kind in [NSEvent.EventType.keyDown, .keyUp] {
+                NSEvent.keyEvent(
+                    with: kind, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                    characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: escapeKey)
+                    .map { NSApp.postEvent($0, atStart: false) }
+            }
+            return nil
+        }
+        defer { driver.stop() }
+        _ = await js(bench.host, "send('review', {restore: false}); true")
+        let over = await waitUntil(20) { pressed != nil && NSApp.modalWindow == nil }
+        try check(
+            over && !button && text.contains("Solo has an icon for blender, which BetterIcon didn’t find on this Mac.") && bench.host.alertsShown == 1,
+            "a message with OK alone is closed by Escape: \(over) \(button) \(text)")
     }
     /// An apps folder that appears after BetterIcon started, such as a first personal Applications folder, is watched
     /// from the next sweep on.
@@ -2600,7 +2749,7 @@ import WebKit
         var ready = false
         for _ in 0..<300 where !ready {
             ready = (try? await host.web.evaluateJavaScript(
-                "typeof model !== 'undefined' && !!model && model.apps.length === 1 && !working") as? Bool) == true
+                "typeof model !== 'undefined' && !!model && model.apps.length === 1 && !working && " + searched) as? Bool) == true
             if !ready { try await Task.sleep(nanoseconds: 100_000_000) }
         }
         // The folder appears with an app in it, which gets the pack.
@@ -2692,7 +2841,7 @@ import WebKit
                 let local = NSPoint(x: point[0], y: web.isFlipped ? point[1] : web.bounds.height - point[1])
                 return window.convertPoint(toScreen: web.convert(local, to: nil))
             }
-            try await waitFor("!!model && !working")
+            try await waitFor("!!model && !working && " + searched)
             try clickMenuBar()
             try await ready(pass == 0 ? .launcher : .manage, pass == 0 ? legacy : manage)
             if pass == 0 {
@@ -2745,10 +2894,33 @@ import WebKit
                 "resizing or opening one tab preserves the other tab and unrelated preferences")
         }
     }
-    @MainActor static func runQuitMenuApp(resources: URL, fixture: URL) throws {
+    /// What BetterIcon is doing when a process of its own quits: nothing (--quit-menu), it looks into a folder that never
+    /// answers and the window has named it (--quit-search), or it puts an icon back, for a moment (--quit-write) or for good
+    /// (--quit-stuck).
+    static let quitModes = ["--quit-menu", "--quit-search", "--quit-write", "--quit-stuck"]
+    @MainActor static func runQuitMenuApp(resources: URL, fixture: URL, mode: String) throws {
         let app = NSApplication.shared
         let host = try Application(Installation(resources: resources, fixture: fixture), hidden: true)
         app.delegate = host
+        if mode == "--quit-search" {
+            let read = host.search.readPlace, pipe = fixture.appendingPathComponent("pipe").path
+            host.search.readPlace = { place, going in
+                if place.name == "Applications" { close(open(pipe, O_RDONLY)) }
+                return read(place, going)
+            }
+        }
+        let writing = DispatchSemaphore(value: 0)
+        if mode == "--quit-write" || mode == "--quit-stuck" {
+            let write = host.icons.writeIcon
+            host.icons.writeIcon = { image, path in
+                writing.signal()
+                Thread.sleep(forTimeInterval: mode == "--quit-write" ? 1.5 : 3600)
+                return write(image, path)
+            }
+        } else {
+            writing.signal()
+        }
+        let begun = { writing.wait(timeout: .now()) == .success }
         var key: GlobalKey?
         if ProcessInfo.processInfo.environment["BETTERICON_TEST_HOTKEY"] == "1" {
             key = GlobalKey {}
@@ -2756,9 +2928,11 @@ import WebKit
         }
         Task { @MainActor in
             do {
-                let ready = "typeof model !== 'undefined' && !!model && !working"
+                let ready = mode == "--quit-search"
+                    ? "!working && model.apps.length === 1 && model.search.slow.length === 1 && !el('searchNotice').hidden"
+                    : "typeof model !== 'undefined' && !!model && !working && " + searched
                 for _ in 0..<150 {
-                    if let web = host.web, let loaded = try? await web.evaluateJavaScript(ready) as? Bool, loaded {
+                    if let web = host.web, let loaded = try? await web.evaluateJavaScript(ready) as? Bool, loaded, begun() {
                         host.statusMenu { menu, _ in
                             let index = menu.indexOfItem(withTitle: "Exit BetterIcon")
                             guard index >= 0, menu.item(at: index)?.isEnabled == true else { return }
@@ -2783,10 +2957,13 @@ import WebKit
         }
         withExtendedLifetime((host, key)) { app.run() }
     }
-    @MainActor static func checkQuitMenu(resources: URL, fixture: URL) async throws {
+    @MainActor static func checkQuitMenu(
+        resources: URL, fixture: URL, mode: String = "--quit-menu",
+        _ title: String = "Exit BetterIcon terminates the menu bar process during menu tracking"
+    ) async throws {
         let child = Process()
         child.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
-        child.arguments = ["--quit-menu", resources.path, fixture.path]
+        child.arguments = [mode, resources.path, fixture.path]
         try child.run()
         for _ in 0..<250 {
             if !child.isRunning { break }
@@ -2794,13 +2971,552 @@ import WebKit
         }
         if child.isRunning { child.terminate(); throw Problem("Timed out waiting for the quit test app.") }
         try check(child.terminationReason == .exit && child.terminationStatus == 0 &&
-            fm.fileExists(atPath: fixture.appendingPathComponent("quit-complete").path),
-            "Exit BetterIcon terminates the menu bar process during menu tracking")
+            fm.fileExists(atPath: fixture.appendingPathComponent("quit-complete").path), title)
         if ProcessInfo.processInfo.environment["BETTERICON_TEST_HOTKEY"] == "1" {
             let next = GlobalKey {}
             _ = try next.use(KeyChoice())
             try check(next.isRegistered, "a new process can register the launcher's shortcut after Exit BetterIcon")
         }
+    }
+    // MARK: Speed. These count work that BetterIcon no longer does, or does only once: a clock would fail on a busy Mac.
+
+    /// Counts what BetterIcon has macOS do: the pictures NSWorkspace encodes as icons, the apps' icons asked for, on any thread and on
+    /// the main one, the programs started on that, the waits for a program's end that notice it late, and the folders written with ~
+    /// for the home folder.
+    enum MacCalls {
+        static var pictures = 0, programsOnMain = 0, slowWaits = 0, icons = 0, iconsOnMain = 0, homes = 0
+        private static var usual = [(method: Method, code: IMP)]()
+        private static let lock = NSLock()
+        static func install() {
+            (pictures, programsOnMain, slowWaits, icons, iconsOnMain, homes) = (0, 0, 0, 0, 0, 0)
+            guard usual.isEmpty, let task: AnyClass = NSClassFromString("NSConcreteTask") else { return }
+            typealias SetIcon = @convention(c) (AnyObject, Selector, NSImage?, NSString, UInt) -> Bool
+            typealias Icon = @convention(c) (AnyObject, Selector, NSString) -> NSImage
+            typealias Text = @convention(c) (AnyObject, Selector) -> NSString
+            typealias Launch = @convention(c) (AnyObject, Selector, AutoreleasingUnsafeMutablePointer<NSError?>?) -> Bool
+            typealias Wait = @convention(c) (AnyObject, Selector) -> Void
+            replace(NSWorkspace.self, #selector(NSWorkspace.setIcon(_:forFile:options:))) { code, selector in
+                let block: @convention(block) (AnyObject, NSImage?, NSString, UInt) -> Bool = { this, image, path, options in
+                    if image != nil { pictures += 1 }
+                    return unsafeBitCast(code, to: SetIcon.self)(this, selector, image, path, options)
+                }
+                return block
+            }
+            replace(NSWorkspace.self, #selector(NSWorkspace.icon(forFile:))) { code, selector in
+                let block: @convention(block) (AnyObject, NSString) -> NSImage = { this, path in
+                    lock.lock()
+                    icons += 1
+                    if Thread.isMainThread { iconsOnMain += 1 }
+                    lock.unlock()
+                    return unsafeBitCast(code, to: Icon.self)(this, selector, path)
+                }
+                return block
+            }
+            for kind in [NSString.self, NSClassFromString("NSPathStore2")].compactMap({ $0 }) {
+                replace(kind, #selector(getter: NSString.abbreviatingWithTildeInPath)) { code, selector in
+                    let block: @convention(block) (AnyObject) -> NSString = { this in
+                        homes += 1
+                        return unsafeBitCast(code, to: Text.self)(this, selector)
+                    }
+                    return block
+                }
+            }
+            replace(task, NSSelectorFromString("launchAndReturnError:")) { code, selector in
+                let block: @convention(block) (AnyObject, AutoreleasingUnsafeMutablePointer<NSError?>?) -> Bool = { this, error in
+                    if Thread.isMainThread { programsOnMain += 1 }
+                    return unsafeBitCast(code, to: Launch.self)(this, selector, error)
+                }
+                return block
+            }
+            replace(task, #selector(Process.waitUntilExit)) { code, selector in
+                let block: @convention(block) (AnyObject) -> Void = { this in
+                    slowWaits += 1
+                    unsafeBitCast(code, to: Wait.self)(this, selector)
+                }
+                return block
+            }
+        }
+        private static func replace(_ kind: AnyClass, _ selector: Selector, _ make: (IMP, Selector) -> Any) {
+            guard let method = class_getInstanceMethod(kind, selector) else { return }
+            let code = method_getImplementation(method)
+            usual.append((method, code))
+            method_setImplementation(method, imp_implementationWithBlock(make(code, selector)))
+        }
+        static func remove() {
+            for (method, code) in usual { method_setImplementation(method, code) }
+            usual = []
+        }
+    }
+    /// What is worked out once, or at once on every processor: the names of added apps, checksums as text, and the images of a pack,
+    /// which an exported ZIP holds as they are.
+    static func onceChecks(root: URL) throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        MacCalls.install()
+        defer {
+            MacCalls.remove()
+            Craft.useCustom([])
+        }
+        let known = ["whale", "whalealso2"].enumerated().map { at, key in
+            AddedApp(key: key, name: "Whale", copies: [AddedApp.Copy(bundleID: "local.\(key)", path: "/Folder \(at)/Whale.app")])
+        }
+        Craft.useCustom(["Whale", "Whale"], known: known)
+        MacCalls.homes = 0
+        let titles = (0..<10).map { Craft.customTitle($0 % 2 == 0 ? "whale" : "whalealso2") ?? "" }
+        try check(
+            Set(titles) == ["Whale (/Folder 0)", "Whale (/Folder 1)"] && MacCalls.homes == 0,
+            "the names of added apps are not worked out again for each place that shows them: \(Set(titles).sorted()) \(MacCalls.homes)")
+        var threads = Set<String>()
+        let lock = NSLock(), answers = together(Array(0..<64)) { number -> Int in
+            lock.lock()
+            threads.insert(Thread.current.description)
+            lock.unlock()
+            Thread.sleep(forTimeInterval: 0.002)
+            return number * 2
+        }
+        try check(
+            answers == (0..<64).map { $0 * 2 } && threads.count > 1 && digest(Data("abc".utf8)) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            "work on many things goes on side by side, and each answer stays with its own: \(threads.count) \(answers.prefix(4))")
+        let red = try paint(root.appendingPathComponent("red.png"), .systemRed), library = try PackLibrary(root.appendingPathComponent("Packs"))
+        let id = try library.store(name: "Own", author: "", files: ["PhotoCraft": red, "FilmCraft": red]), zip = root.appendingPathComponent("Own.zip")
+        guard let pack = library.visible([]).first(where: { $0.id == id }) else { throw Problem("no pack") }
+        try library.export(pack, to: zip)
+        // Each entry of the ZIP's own list: its signature, how it is packed at byte 10, and the length of its name at byte 28.
+        let bytes = [UInt8](try Data(contentsOf: zip))
+        let entries = bytes.indices.filter { bytes[$0...].starts(with: [0x50, 0x4B, 0x01, 0x02]) }.map { at in
+            (name: String(decoding: bytes[(at + 46)..<(at + 46 + Int(bytes[at + 28]))], as: UTF8.self), packed: bytes[at + 10] != 0)
+        }
+        let again = entries.filter { $0.name.hasSuffix(".png") && $0.packed }.map(\.name)
+        try check(entries.count == 3 && again.isEmpty, "an exported ZIP holds the images as they are, which are packed already: \(entries.map(\.name)) \(again)")
+    }
+    /// The icons BetterIcon makes by itself are macOS' own to the byte. An Apply has macOS encode no picture, and one on a folder no
+    /// more than one for all the files that show it.
+    static func iconDataChecks(resources: URL, root: URL) throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        MacCalls.install()
+        defer { MacCalls.remove() }
+        /// A picture drawn on a square canvas of this many pixels.
+        func picture(_ side: Int, _ draw: @escaping (CGFloat) -> Void) throws -> NSBitmapImageRep {
+            let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { draw($0.width); return true }
+            return try Artwork.square(image, pixels: side)
+        }
+        func shapes(_ side: CGFloat) {
+            for at in 0..<40 {
+                let part = CGFloat(at) / 40
+                NSColor(srgbRed: part, green: 1 - part, blue: 0.5, alpha: 0.15 + part * 0.8).setFill()
+                NSBezierPath(ovalIn: NSRect(x: part * side * 0.8, y: side * (0.4 + 0.4 * sin(part * 9)), width: side * 0.2, height: side * 0.3)).fill()
+            }
+        }
+        func gradient(_ side: CGFloat) { NSGradient(starting: .systemOrange, ending: .systemPurple)?.draw(in: NSRect(x: 0, y: 0, width: side, height: side), angle: 35) }
+        var same = [String]()
+        for (name, side, draw) in [
+            ("shapes", 1024, shapes), ("gradient", 1024, gradient), ("nothing", 1024, { _ in }), ("a small one", 512, shapes),
+        ] as [(String, Int, (CGFloat) -> Void)] {
+            let drawn = try picture(side, draw), file = root.appendingPathComponent(name)
+            try Data().write(to: file)
+            guard setFinderIcon(NSImage(data: try Artwork.png(drawn)), file.path) else { throw Problem("macOS set no icon") }
+            let theirs = try attribute(resourceFork, file).flatMap(iconFamily), ours = iconFamily(inFork: try Artwork.iconFork(drawn))
+            if ours != nil, ours == theirs { same.append(name) }
+        }
+        try check(same == ["shapes", "gradient", "nothing", "a small one"], "the icons BetterIcon makes have macOS' own data, to the byte: \(same)")
+
+        let icon = resources.appendingPathComponent("BetterIcon.icns"), install = try emptyFixture(resources, root, "apps")
+        for name in ["PhotoCraft", "FilmCraft", "GridCraft"] {
+            _ = try fixtureApp(root.appendingPathComponent("apps/Applications"), name, id: "local.bettericon.speed." + name.lowercased(), icon: icon)
+        }
+        let art = try Data(Artwork.png(picture(1024, shapes))), large = root.appendingPathComponent("large.png")
+        try art.write(to: large)
+        let store = AppIcons(install.state.appendingPathComponent("App Icons")), apps = install.catalog.discover()
+        let pack = Pack(id: "Checks/Shapes", name: "Shapes", author: "Checks", icons: ["PhotoCraft": large, "FilmCraft": large, "GridCraft": large])
+        var counts = [Int]()
+        for restore in [false, true] {
+            MacCalls.pictures = 0
+            let plan = store.review(apps: apps, pack: restore ? .defaults : pack, scope: nil, restore: restore)
+            let result = try store.perform(plan, apps: apps, pack: restore ? .defaults : pack)
+            counts += [result.changed.count, MacCalls.pictures]
+        }
+        try check(counts == [3, 0, 3, 0], "macOS encodes no picture while three apps get their icons and lose them again: \(counts)")
+
+        let formats = try PublishedPacks(resources: resources, state: install.state).formats, small = root.appendingPathComponent("small.png")
+        try Artwork.png(picture(512, gradient)).write(to: small)
+        let folder = root.appendingPathComponent("files"), designs = Array(formats.prefix(2).map(\.Key))
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        for at in 0..<12 { try Data("text".utf8).write(to: folder.appendingPathComponent("File \(at)" + designs[at % 2])) }
+        counts = []
+        for art in [large, small] {
+            let engine = FolderIcons(formats: formats)
+            MacCalls.pictures = 0
+            let result = engine.apply(folder, art: [designs[0]: art, designs[1]: art])
+            counts += [result.changed, MacCalls.pictures]
+        }
+        try check(counts == [12, 0, 12, 1], "macOS encodes no picture for twelve files, or a small one once for them all: \(counts)")
+    }
+    /// An app gets another icon as one: BetterIcon can be ended at any moment, and an app with half of an icon would seem to have one of
+    /// the user's own. A disk without room for an icon leaves an app and a file as they are.
+    static func wholeIconChecks(resources: URL, root: URL) throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let icon = resources.appendingPathComponent("BetterIcon.icns")
+        let arts = [try paint(root.appendingPathComponent("red.png"), .systemRed), try paint(root.appendingPathComponent("teal.png"), .systemTeal)]
+        let icons = try arts.map { art in FinderIcon.made(try Artwork.iconFork(Artwork.square(NSImage(contentsOf: art)!, pixels: 1024))) }
+        let film = try fixtureApp(root, "FilmCraft", id: "local.bettericon.speed.whole", icon: icon), child = film.path + "/Icon\r"
+        try icons[0].write(film, alias: false)
+        /// Another thread looks all the time while this one works: how often it was not `good`, and how often it looked.
+        func watched(_ good: @escaping () -> Bool, _ work: () throws -> Void) throws -> (bad: Int, looks: Int) {
+            var on = true, seen = (bad: 0, looks: 0)
+            let ended = DispatchSemaphore(value: 0)
+            Thread {
+                while on { seen = (seen.bad + (good() ? 0 : 1), seen.looks + 1) }
+                ended.signal()
+            }.start()
+            let result = Result { try work() }
+            on = false
+            ended.wait()
+            try result.get()
+            return seen
+        }
+        let lengths = icons.map { $0.fork!.count }
+        let halves = try watched({
+            lengths.contains(getxattr(child, resourceFork, nil, 0, 0, XATTR_NOFOLLOW)) && getxattr(child, "com.apple.FinderInfo", nil, 0, 0, XATTR_NOFOLLOW) == 32
+        }) { for at in 1...200 { try icons[at % 2].write(film, alias: false) } }
+        let left = try fm.contentsOfDirectory(atPath: film.path).sorted()
+        try check(halves.bad == 0 && halves.looks > 200 && left == ["Contents", "Icon\r"], "an app's icon is whole at every moment while others take its place: \(halves) \(left)")
+        // macOS takes an app with anything else in it for a damaged one. The first icon of most apps is made in its place.
+        let guests = try watched({ Set((try? fm.contentsOfDirectory(atPath: film.path)) ?? []).isSubset(of: ["Contents", "Icon\r"]) }) {
+            for at in 1...200 { try (at % 2 == 1 ? FinderIcon.none : icons[0]).write(film, alias: false) }
+        }
+        try check(guests.bad == 0 && guests.looks > 200, "an app without an icon gets one, and loses it, with nothing else in the app at any moment: \(guests)")
+
+        // Files, of both kinds of types in a folder, and one that was chosen by itself.
+        let engine = FolderIcons(formats: try PublishedPacks(resources: resources, state: root.appendingPathComponent("cache")).formats)
+        let files = ["a.pcraft", "a.checks", "b.pcraft"].map(root.appendingPathComponent)
+        for file in files { try Data("project".utf8).write(to: file) }
+        /// Whether a file has no icon, or has this too. Its attributes are asked for at once.
+        func with(_ other: String, _ file: URL) -> Bool {
+            var names = [CChar](repeating: 0, count: 1024)
+            let count = max(0, listxattr(file.path, &names, names.count, XATTR_NOFOLLOW)), all = names.prefix(count).split(separator: 0).map { String(cString: Array($0) + [0]) }
+            return !all.contains(resourceFork) || all.contains(other)
+        }
+        let alone = try watched({ files.prefix(2).allSatisfy { with(FolderIcons.marker, $0) } }) {
+            for at in 0..<150 {
+                if at % 3 == 2 { for file in files.prefix(2) { _ = engine.restore(file) } } else {
+                    _ = try engine.stamp(files[0], with: arts[at % 2])
+                    _ = try engine.stampUnlisted(files[1], with: arts[at % 2])
+                }
+            }
+        }
+        let parts = try watched({ with("com.apple.FinderInfo", files[2]) }) {
+            for at in 1...200 { try (at % 2 == 0 ? FinderIcon.none : FinderIcon(custom: true, file: nil, fork: icons[0].fork, flags: nil)).write(files[2], alias: true) }
+        }
+        try check(
+            alone.bad == 0 && alone.looks > 200 && parts.bad == 0 && parts.looks > 200 && files.allSatisfy { (try? FinderIcon.capture($0, alias: true)) == FinderIcon.none && !FolderIcons.isMarked($0) },
+            "a file with an icon has BetterIcon's mark, or macOS' flag, at every moment while it gets others and loses them: \(alone) \(parts)")
+        // The user took the icon off, or BetterIcon was ended midway: the mark is there alone, with macOS' flag, or with the empty
+        // resource fork that macOS leaves.
+        guard setFinderIcon(NSImage(contentsOf: arts[0]), files[2].path), setFinderIcon(nil, files[2].path), let empty = try attribute(resourceFork, files[2]) else { throw Problem("no empty fork") }
+        var freed = [Int]()
+        for (flag, fork) in [(nil, nil), (Data(count: 8) + [4] + Data(count: 23), nil), (nil, empty)] as [(Data?, Data?)] {
+            try putAttribute(FolderIcons.marker, Data("changing".utf8), files[0])
+            try putAttribute("com.apple.FinderInfo", flag, files[0])
+            try putAttribute(resourceFork, fork, files[0])
+            freed.append(engine.restore(files[0]).restored)
+        }
+        try check(
+            freed == [1, 1, 1] && (try FinderIcon.capture(files[0], alias: true)) == FinderIcon.none && !FolderIcons.isMarked(files[0]),
+            "a Restore also takes BetterIcon's mark off a file whose icon isn't there: \(freed)")
+
+        let image = root.appendingPathComponent("Small.dmg"), disk = root.appendingPathComponent("Small")
+        try fm.createDirectory(at: disk, withIntermediateDirectories: true)
+        guard try run("/usr/bin/hdiutil", ["create", "-quiet", "-size", "24m", "-fs", "APFS", "-volname", "BetterIcon small", image.path]) == 0,
+            try run("/usr/bin/hdiutil", ["attach", "-quiet", "-nobrowse", "-noautoopen", "-mountpoint", disk.path, image.path]) == 0
+        else { throw Problem("the disk image could not be made") }
+        defer { _ = try? run("/usr/bin/hdiutil", ["detach", "-quiet", "-force", disk.path]) }
+        let photo = try fixtureApp(disk, "PhotoCraft", id: "local.bettericon.speed.room", icon: icon), file = disk.appendingPathComponent("a.pcraft")
+        try Data("project".utf8).write(to: file)
+        let store = AppIcons(root.appendingPathComponent("State")), apps = AppCatalog(locations: [(disk, .shared)]).discover()
+        func apply(_ at: Int?) throws -> (app: IconResult, file: FolderIconResult) {
+            let pack = at.map { Pack(id: "Checks/\($0)", name: "\($0)", author: "", icons: ["PhotoCraft": arts[$0]]) } ?? .defaults
+            let plan = store.review(apps: apps, pack: pack, scope: nil, restore: at == nil)
+            return (try store.perform(plan, apps: apps, pack: pack), at.map { engine.apply(file, art: [".pcraft": arts[$0]]) } ?? engine.restore(file))
+        }
+        // Nothing more goes onto the disk, in ever smaller pieces.
+        let filler = disk.appendingPathComponent("filler").path, full = open(filler, O_CREAT | O_WRONLY, 0o600)
+        for size in [1 << 20, 1 << 14, 1 << 12] { let bytes = [UInt8](repeating: 7, count: size); while write(full, bytes, size) == size {} }
+        fsync(full)
+        close(full)
+        func bare() -> Bool { clean(photo) && (try? FinderIcon.capture(file, alias: true)) == FinderIcon.none && !FolderIcons.isMarked(file) }
+        let none = try apply(0), kept = bare()
+        unlink(filler)
+        // What BetterIcon left in the app when it was ended midway goes with a Restore, also where the app has its original icon.
+        try Data().write(to: FinderIcon.aside(photo))
+        _ = try apply(nil)
+        let tidy = try fm.contentsOfDirectory(atPath: photo.path) == ["Contents"], given = try apply(1), back = try apply(nil)
+        try check(
+            none.app.changed.isEmpty && none.app.failed.count == 1 && none.file.changed == 0 && none.file.left.count == 1 && kept && tidy
+                && given.app.changed.count == 1 && given.file.changed == 1 && back.app.changed.count == 1 && back.file.restored == 1 && bare(),
+            "a disk without room for an icon leaves an app and a file as they are, and with room they get one and lose it again: "
+                + "\(none.app.errors) \(none.file.left) \(kept) \(tidy) \(given.app.errors) \(given.file.left) \(back.app.errors) \(bare())")
+    }
+    /// A request of the page's for a picture, answered or not.
+    final class PictureTask: NSObject, WKURLSchemeTask {
+        let request: URLRequest
+        private(set) var data = Data(), kind = "", calls = 0, ended = false, failed = false
+        /// The answer came while the page asked, with the main thread waiting for it.
+        var atOnce = false
+        init(_ link: String, _ pixels: Int?) { request = URLRequest(url: URL(string: link + (pixels.map { "?size=\($0)" } ?? ""))!) }
+        func didReceive(_ response: URLResponse) { (kind, calls) = (response.mimeType ?? "", calls + 1) }
+        func didReceive(_ data: Data) {
+            self.data += data
+            calls += 1
+        }
+        func didFinish() { (ended, calls) = (true, calls + 1) }
+        func didFailWithError(_ error: Error) { (failed, calls) = (true, calls + 1) }
+        /// The longer side of the picture.
+        var side: Int {
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                let size = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any]
+            else { return 0 }
+            return max(size["PixelWidth"] as? Int ?? 0, size["PixelHeight"] as? Int ?? 0)
+        }
+    }
+    /// The page's pictures: small copies that are made once, beside the main thread, never larger than the artwork, and no answer for
+    /// a request the page has given up.
+    @MainActor static func pictureChecks(root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let web = WKWebView(frame: .zero), scheme = ArtScheme()
+        func ask(_ link: String, _ pixels: Int?) async -> PictureTask {
+            let task = PictureTask(link, pixels)
+            scheme.webView(web, start: task)
+            task.atOnce = task.calls > 0
+            _ = await waitUntil(10) { task.ended || task.failed }
+            return task
+        }
+        // 256 pixels, and an ICNS of 128.
+        let red = try paint(root.appendingPathComponent("red.png"), .systemRed), link = scheme.link(red), whole = try Data(contentsOf: red)
+        let icns = root.appendingPathComponent("red.icns"), svg = root.appendingPathComponent("red.svg")
+        try check(run("/usr/bin/sips", ["-Z", "128", "-s", "format", "icns", red.path, "--out", icns.path]) == 0, "make an ICNS of 128 pixels")
+        try Data(#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="red"/></svg>"#.utf8).write(to: svg)
+        let small = await ask(link, 96), other = await ask(link, 128), own = await ask(link, 256), large = await ask(link, 1024), plain = await ask(link, nil)
+        let drawn = await ask(scheme.link(svg), 1024), icon = await ask(scheme.link(icns), 512)
+        let app = await ask(scheme.link(URL(fileURLWithPath: "/System/Applications/Calculator.app"), system: true), 96)
+        try check(
+            [small, other, own, large, plain, drawn, icon, app].map(\.side) == [96, 128, 256, 256, 256, 1024, 128, 96] && [own, large, plain].allSatisfy { $0.data == whole }
+                && small.kind == "image/png",
+            "the page gets artwork as small as it asks for, never enlarged, and as it is where it names no size: \([small, other, own, large, plain, drawn, icon, app].map(\.side))")
+        // The file is gone: what comes was kept, also after the apps' icons were let go of.
+        try fm.removeItem(at: red)
+        let kept = await ask(link, 96)
+        scheme.reset()
+        let again = await ask(scheme.link(red), 96), gone = await ask(scheme.link(red), 64)
+        try check(kept.data == small.data && again.data == small.data && gone.failed, "a small picture is made once: \(kept.side) \(again.side) \(gone.failed)")
+        let drew = [small, other, own, drawn, icon, app].map(\.atOnce), had = [large, plain, kept, again].map(\.atOnce)
+        try check(!drew.contains(true) && !had.contains(false), "no picture is made while the main thread waits, and one that is there goes out at once: \(drew) \(had)")
+        // Many at once, every second one given up right away, and one more while it is being made.
+        let tasks = (0..<40).map { _ in PictureTask(scheme.link(URL(fileURLWithPath: "/System/Applications/Calculator.app"), system: true), 256) }
+        for task in tasks { scheme.webView(web, start: task) }
+        for (at, task) in tasks.enumerated() where at % 2 == 1 { scheme.webView(web, stop: task) }
+        _ = await waitUntil(20) { tasks.enumerated().allSatisfy { $0.offset % 2 == 1 || $0.element.ended } }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let answered = tasks.map(\.calls)
+        try check(
+            answered.enumerated().allSatisfy { $0.element == ($0.offset % 2 == 1 ? 0 : 3) }, "a request the page has given up gets no answer: \(answered)")
+    }
+    /// The start: the window's thread starts no program, no program's end is noticed late, and the files of the packs that are not
+    /// drawn are not looked at. A state that says the same changes nothing on the page.
+    @MainActor static func startWorkChecks(resources: URL, root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let red = try Data(contentsOf: paint(root.appendingPathComponent("red.png"), .systemRed)), names = ["First", "Second", "Third"]
+        let ids = names.map { "Craft-Icons-Checks/" + $0 }, art = Dictionary(uniqueKeysWithValues: ids.map { ($0 + "/PhotoCraft.png", red) })
+        downloads(from: try folder(root.appendingPathComponent("Source"), art))
+        defer { downloadsAsUsual() }
+        let install = try emptyFixture(smallCatalog(resources, root.appendingPathComponent("App"), art), root, "start")
+        // Each pack has a sample picture, as nearly every published one has: another pack's is as good here.
+        let samples = install.resources.appendingPathComponent("Catalog/previews.tsv"), rows = try String(contentsOf: samples, encoding: .utf8)
+        guard let row = rows.split(separator: "\n").dropFirst().first?.split(separator: "\t").dropFirst().joined(separator: "\t") else { throw Problem("no sample pictures") }
+        try Data((rows.trimmingCharacters(in: .newlines) + "\n" + ids.map { $0 + "\t" + row }.joined(separator: "\n") + "\n").utf8).write(to: samples, options: .atomic)
+        _ = try fixtureApp(root.appendingPathComponent("start/Applications"), "PhotoCraft", id: "local.bettericon.speed.start", icon: resources.appendingPathComponent("BetterIcon.icns"))
+        let published = try PublishedPacks(resources: install.resources, state: install.state)
+        for id in ids { _ = try published.list("acquire", id: id) }
+        _ = try updatePreferences(install.state) { $0.selected = ids[0] }
+        MacCalls.install()
+        defer { MacCalls.remove() }
+        let host = try startHost(install), begun = [MacCalls.programsOnMain, MacCalls.slowWaits]
+        defer { retire([host]) }
+        func looked() -> [String] { host.builtins.filter(\.art.isKnown).map(\.name).sorted() }
+        _ = await settled(host)
+        host.show(tab: .manage)
+        _ = await jsUntil(host, "document.body.dataset.page === 'manage' && model.preview.length === 1", 10)
+        _ = await js(host, "el('packs').click(); true")
+        _ = await jsUntil(host, "!el('packOptions').hidden", 10)
+        let first = looked()
+        _ = await js(host, "closePackPicker(true); send('select', {id: '\(ids[1])', group: 'apps'}); true")
+        let chosen = await jsUntil(host, "model.pack.id === '\(ids[1])' && model.preview.length === 1 && !working", 10), then = looked()
+        try check(
+            begun == [0, 0] && [MacCalls.programsOnMain, MacCalls.slowWaits] == [0, 0],
+            "the pack helper never runs while the window's thread waits for it, and its end is noticed at once: \(begun) \(MacCalls.programsOnMain) \(MacCalls.slowWaits)")
+        try check(
+            first == ["First"] && chosen && then == ["First", "Second"], "only the files of packs that are drawn are looked at: \(first) \(chosen) \(then)")
+        let icon = NSApp.applicationIconImage?.size ?? .zero
+        try check(icon == NSSize(width: 128, height: 128), "macOS gets BetterIcon's own icon at an icon's size, not at that of its artwork: \(icon)")
+        // The same state twice. The first of them has what is left of the choice before.
+        _ = await js(host, "send('names', {value: true}); true")
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        _ = await js(host, """
+            window.changed = 0; window.states = []; {
+              const update = betterIcon.update, watch = new MutationObserver((all) => { changed += all.length; });
+              betterIcon.update = (next) => { states.push(JSON.stringify(next)); update(next); };
+              for (const id of ['apps', 'preview']) watch.observe(el(id), { subtree: true, childList: true });
+              for (let at = 0; at < 4; at++) send('names', {value: true});
+            } true
+            """)
+        _ = await jsUntil(host, "states.length === 4", 10)
+        let changed = await js(host, "changed") as? Int, texts = await js(host, "new Set(states).size") as? Int
+        let steps = await js(host, "model.iconSteps") as? [Int] ?? [], most = await js(host, "Math.ceil(model.maxSize * devicePixelRatio)") as? Int ?? 0
+        try check(
+            changed == 0 && texts == 1 && steps == steps.sorted() && steps.starts(with: [64, 96, 128, 256]) && steps.last == min(4096, most),
+            "a state that says the same makes no tile again, and each names the sizes of the pictures: \(changed ?? -1) \(texts ?? -1) \(steps) \(most)")
+    }
+    /// While BetterIcon looks for packs, the Launcher opens apps and closes, is reached from Manage Icons, and a size that was on its
+    /// way is taken. Nothing else is. While icons are changed all of it waits, and what is slow of that is done during the question.
+    @MainActor static func lightWorkChecks(resources: URL, root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let red = try paint(root.appendingPathComponent("red.png"), .systemRed), install = try emptyFixture(resources, root, "light")
+        _ = try fixtureApp(root.appendingPathComponent("light/Applications"), "PhotoCraft", id: "local.bettericon.speed.light", icon: resources.appendingPathComponent("BetterIcon.icns"))
+        let own = try PackLibrary(install.state.appendingPathComponent("Packs")).store(name: "Own", author: "", files: ["PhotoCraft": red])
+        _ = try updatePreferences(install.state) { $0.selected = own }
+        let published = try PublishedPacks(resources: install.resources, state: install.state), looks = DispatchSemaphore(value: 0)
+        let host = try startHost(install, refresh: {
+            looks.wait()
+            return try published.list()
+        })
+        ModalStub.install()
+        MacCalls.install()
+        defer {
+            MacCalls.remove()
+            ModalStub.remove()
+            ModalStub.answer = { _, _ in nil }
+            retire([host])
+        }
+        var opened = 0, during = 0, after = 0
+        ModalStub.answer = { _, buttons in
+            // The user reads what will change.
+            MacCalls.icons = 0
+            for _ in 0..<100 where MacCalls.icons == 0 { Thread.sleep(forTimeInterval: 0.1) }
+            (during, MacCalls.icons) = (MacCalls.icons, 0)
+            return buttons.first
+        }
+        host.openApp = { _, _, done in
+            opened += 1
+            done(nil)
+        }
+        _ = await settled(host)
+        /// What happens now: a click on the tile, Escape, the red button's way and the menu bar icon close the window, the click opens the
+        /// app, the tab leads to the Launcher, a new size is taken, and so is another choice.
+        func tried() async -> [Bool] {
+            var closes = [Bool]()
+            let before = opened
+            for (at, close) in ["send('launch', {id: model.apps[0].id})", "send('hide')", "", ""].enumerated() {
+                host.show()
+                _ = await jsUntil(host, "document.body.dataset.page === 'launcher'", 10)
+                if at == 2 { _ = host.windowShouldClose(host.window) } else if at == 3 { host.menuBarItem?.button?.performClick(nil) } else { _ = await js(host, close + "; true") }
+                closes.append(await waitUntil(1) { !host.window.isVisible })
+            }
+            closes.append(opened == before + 1)
+            host.show(tab: .manage)
+            _ = await jsUntil(host, "document.body.dataset.page === 'manage'", 10)
+            _ = await js(host, "send('tab', {name: 'launcher'}); true")
+            closes.append(await jsUntil(host, "document.body.dataset.page === 'launcher'", 1))
+            let size = host.prefs.size, names = host.prefs.names
+            _ = await js(host, "send('size', {value: \(size + 8)}); send('names', {value: \(!names)}); true")
+            closes.append(await waitUntil(1) { host.prefs.size != size })
+            closes.append(await waitUntil(0.5) { host.prefs.names != names })
+            return closes
+        }
+        _ = await js(host, "send('lookAgain'); true")
+        let busy = await jsUntil(host, "working && el('busy').textContent.includes('Looking for icon packs')", 10), light = await tried()
+        // What goes wrong with an app meanwhile is told at once, not when the work ends.
+        let open = host.openApp
+        host.openApp = { _, _, done in done(Problem("PhotoCraft can’t be opened.")) }
+        host.show()
+        _ = await js(host, "send('launch', {id: model.apps[0].id}); true")
+        let told = await jsUntil(host, "model.status === 'PhotoCraft can’t be opened.' && working", 3)
+        host.openApp = open
+        looks.signal()
+        let free = await settled(host), idle = await tried()
+        let entered = DispatchSemaphore(value: 0), goes = DispatchSemaphore(value: 0), write = host.icons.writeIcon
+        host.icons.writeIcon = { icon, path in
+            after = MacCalls.icons
+            entered.signal()
+            goes.wait()
+            return write(icon, path)
+        }
+        _ = await js(host, "send('review', {restore: false}); true")
+        let writing = await waitUntil(20) { entered.wait(timeout: .now()) == .success }, heavy = await tried()
+        goes.signal()
+        let done = await statusUntil(host, "PhotoCraft has Own’s icon."), every = [Bool](repeating: true, count: 7)
+        try check(
+            busy && light == every + [false] && told && free && idle == every + [true] && writing && !heavy.contains(true) && done,
+            "the Launcher is reached, opens apps and closes while BetterIcon looks for packs, and says so when one can't be opened, and not while it changes icons: \(busy) \(light) \(told) \(idle) \(writing) \(heavy) \(done)")
+        try check(during == 1 && after == 0, "an app's own icon, which BetterIcon keeps, is drawn while the user reads the question: \(during) \(after)")
+    }
+    /// An app that comes or goes while BetterIcon looks for packs, or downloads one for minutes, does so in the Launcher at once.
+    @MainActor static func lightNewsChecks(resources: URL, root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let icon = resources.appendingPathComponent("BetterIcon.icns"), install = try emptyFixture(resources, root, "news"), folder = root.appendingPathComponent("news/Applications")
+        let photo = try fixtureApp(folder, "PhotoCraft", id: "local.bettericon.speed.news.photo", icon: icon)
+        let published = try PublishedPacks(resources: install.resources, state: install.state), looks = DispatchSemaphore(value: 0), usual = Application.sweepInterval
+        Application.sweepInterval = 1.5
+        let host = try startHost(install, refresh: {
+            looks.wait()
+            return try published.list()
+        })
+        Application.sweepInterval = usual
+        defer { retire([host]) }
+        _ = await settled(host)
+        _ = await js(host, "send('lookAgain'); true")
+        let busy = await jsUntil(host, "working && el('busy').textContent.includes('Looking for icon packs')", 10), tiles = "[...el('apps').children].map((tile) => tile.querySelector('span').textContent).join()"
+        _ = try fixtureApp(folder, "FilmCraft", id: "local.bettericon.speed.news.film", icon: icon)
+        let came = await jsUntil(host, "working && \(tiles) === 'FilmCraft,PhotoCraft'", 10)
+        try fm.removeItem(at: photo)
+        let went = await jsUntil(host, "working && \(tiles) === 'FilmCraft'", 10)
+        looks.signal()
+        let free = await settled(host)
+        try check(busy && came && went && free, "an app that comes or goes while BetterIcon looks for packs does so in the Launcher at once: \(busy) \(came) \(went) \(free)")
+    }
+    /// The regular look for packs asks once, and where it finds nothing new nothing is drawn. The switch for icons beyond ArtCraft asks
+    /// nobody.
+    @MainActor static func regularLookChecks(resources: URL, root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let install = try emptyFixture(resources, root, "look"), published = try PublishedPacks(resources: install.resources, state: install.state)
+        _ = try fixtureApp(root.appendingPathComponent("look/Applications"), "PhotoCraft", id: "local.bettericon.speed.look", icon: resources.appendingPathComponent("BetterIcon.icns"))
+        let go = DispatchSemaphore(value: 0), lock = NSLock()
+        var asked = 0
+        let host = try startHost(install, looks: true, refresh: {
+            lock.lock()
+            asked += 1
+            lock.unlock()
+            go.wait()
+            return try published.list()
+        })
+        defer { retire([host]) }
+        _ = await settled(host)
+        _ = await js(host, "window.states = 0; { const update = betterIcon.update; betterIcon.update = (next) => { states++; update(next); }; } true")
+        go.signal()
+        try await Task.sleep(nanoseconds: 2_000_000_000)
+        let drawn = await js(host, "states") as? Int, once = asked
+        _ = await js(host, "send('beyond', {value: true}); true")
+        let on = await jsUntil(host, "model.settings.beyond.on && !working", 20)
+        _ = await settled(host)
+        go.signal()
+        try await Task.sleep(nanoseconds: 500_000_000)
+        try check(
+            drawn == 0 && once == 1 && on && asked == 1, "a look for packs that finds nothing new asks once and draws nothing: \(drawn ?? -1) \(once) \(on) \(asked)")
+        // Look now, with the same apps as before.
+        MacCalls.install()
+        defer { MacCalls.remove() }
+        go.signal()
+        _ = await js(host, "send('lookAgain'); true")
+        let told = await statusUntil(host, "No new apps or packs.", 20)
+        _ = await settled(host)
+        try check(told && MacCalls.iconsOnMain == 0, "Look now measures no app's icon again that is the same: \(told) \(MacCalls.iconsOnMain)")
     }
     // MARK: Open at login, new apps, each copy's artwork in the Launcher, and the downloads a new installation offers
 
@@ -2817,14 +3533,18 @@ import WebKit
     @MainActor static func startHost(
         _ install: Installation, hidden: Bool = true, login: LoginItem? = nil,
         acquire: ((String) throws -> [Pack])? = nil, event: @escaping () -> NSAppleEventDescriptor? = { nil },
-        presented: @escaping () -> Void = {}, prune: ((String?) throws -> Void)? = nil
+        presented: @escaping () -> Void = {}, prune: ((String?) throws -> Void)? = nil,
+        looks: Bool = false, refresh: (() throws -> [Pack])? = nil
     ) throws -> Application {
+        // The list of packs as it is, where a check brings none of its own: nobody asks GitHub.
+        let published = try PublishedPacks(resources: install.resources, state: install.state)
         let host = try Application(install, hidden: hidden, presentWindow: { window in
             presented()
             window.alphaValue = 0
             window.ignoresMouseEvents = true
             window.orderBack(nil)
-        }, loginItem: .some(login), acquirePack: acquire, currentEvent: event, prunePack: prune)
+        }, loginItem: .some(login), acquirePack: acquire, currentEvent: event, prunePack: prune,
+            refreshPackList: refresh ?? { try published.list() }, looksForPacks: looks)
         host.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
         return host
     }
@@ -2849,9 +3569,11 @@ import WebKit
         }
         return false
     }
-    /// The interface has its model and no work is under way.
+    /// The search for apps has ended, which goes on beside everything else.
+    static let searched = "!(model.search && model.search.on)"
+    /// The interface has its model, no work is under way and the apps are found.
     @MainActor static func settled(_ host: Application) async -> Bool {
-        await jsUntil(host, "typeof model !== 'undefined' && !!model && !working")
+        await jsUntil(host, "typeof model !== 'undefined' && !!model && !working && " + searched)
     }
     @MainActor static func statusText(_ host: Application) async -> String {
         await js(host, "el('status').textContent") as? String ?? ""
@@ -2863,6 +3585,14 @@ import WebKit
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
         return false
+    }
+    /// Choose a pack in one of the lists of the window: what the status line says once that is done.
+    @MainActor static func selectPack(_ host: Application, _ id: String, _ group: String = "apps") async -> String {
+        _ = await settled(host)
+        let before = await js(host, "model.statusCount") as? Int ?? 0
+        _ = await js(host, "send('select', {id: '\(id)', group: '\(group)'}); true")
+        _ = await jsUntil(host, "model.statusCount > \(before) && !working")
+        return await statusText(host)
     }
     static func storedPrefs(_ install: Installation) -> Preferences? {
         try? saved(Preferences.self, at: install.state.appendingPathComponent("preferences.json"), fallback: Preferences())
@@ -2921,8 +3651,8 @@ import WebKit
             getComputedStyle(document.querySelector('nav')).display === 'none' && !el('settings').hidden && el('manage').hidden
               && el('launcher').hidden && el('settingsTitle').textContent === 'Settings' && document.activeElement === el('settingsBack')
               && !el('loginRow').hidden && el('openAtLogin').getAttribute('role') === 'switch' && !el('shortcutRow').hidden
-              && !el('appsRow').hidden && !el('packsRow').hidden && !el('builtInRow').hidden && el('folderRow').hidden
-              && el('devBuildsRow').hidden && el('settingsVersion').textContent === el('version').textContent
+              && !el('appsRow').hidden && ['folderRow', 'devBuildsRow', 'devTagRow', 'orderRow', 'removedRow', 'switchingRow'].every((id) => el(id).hidden)
+              && el('launcherSettingsGroup').hidden && el('settingsVersion').textContent === el('version').textContent && el('loginHint').textContent === ''
             """) as? Bool == true
         try check(
             ready && opened && over && sized(.manage),
@@ -2985,9 +3715,7 @@ import WebKit
         let told = await js(host, """
             (() => {
               const s = model.shortcut;
-              const want = s === 'Disabled' ? 'The shortcut is turned off.'
-                : s.endsWith(' (unavailable)') ? s.slice(0, -14) + ' is not available right now. Change it to see why, or to choose another combination.'
-                : s + ' opens the Launcher.';
+              const want = s.endsWith(' (unavailable)') ? s.slice(0, -14) + ' is not available right now. Change it to see why, or to choose another combination.' : s;
               return el('shortcutName').textContent === 'Launcher shortcut' && el('shortcutHint').textContent === want
                 && el('shortcutChange').textContent === 'Change…';
             })()
@@ -2998,27 +3726,39 @@ import WebKit
         let closed = await jsUntil(host, "!el('hotkey').open && document.body.dataset.page === 'settings'", 10)
         try await Task.sleep(nanoseconds: 300_000_000)
         try check(onPage && told && editing && closed, "the Settings page tells the shortcut, and Change opens the shortcut editor")
+        // Look now, with nothing new and then with an app that came since.
+        var said = [String]()
+        for new in [nil, "PhotoCraft"] as [String?] {
+            if let new { _ = try fixtureApp(user, new, id: "local.bettericon.settings.photo", icon: icon) }
+            _ = await js(host, "el('status').textContent = ''; el('lookAgain').click(); true")
+            _ = await jsUntil(host, "/^(Found|No new)/.test(el('settingsStatus').textContent) && !working && " + searched)
+            said.append(await js(host, "[el('settingsStatus').textContent, el('appsHint').textContent, document.body.dataset.page].join(' | ')") as? String ?? "")
+        }
+        let packCount = host.library.visible(host.builtins, expanded: false).count - 1
+        try check(
+            said == [
+                "No new apps or packs. | 2 apps and \(packCount) packs. BetterIcon also looks by itself. | settings",
+                "Found 1 new app. | 3 apps and \(packCount) packs. BetterIcon also looks by itself. | settings",
+            ],
+            "Look now looks for apps and packs and says on the page what is new, and its row counts both: \(said)")
+        // Published packs the user takes off the lists come back from here. The row is there only then.
+        let published = host.builtins.filter { !$0.expanded }.prefix(2)
+        for pack in published { try host.library.remove(pack) }
         await refreshApps(host)
-        let count = await js(host, "model.settings.apps") as? Int ?? -1
-        let said = count == 1 ? "1 ArtCraft app found." : "\(count) ArtCraft apps found."
-        let hint = (count == 1 ? "1 app found." : "\(count) apps found.") + " Refresh after you install or remove an ArtCraft app."
-        let refreshed = await js(host, """
-            el('settingsStatus').textContent === '\(said)' && el('appsHint').textContent === '\(hint)'
-              && model.apps.filter(a => !a.dev).length === \(count) && document.body.dataset.page === 'settings'
-            """) as? Bool == true
-        try check(count == 2 && refreshed, "Refresh on the installed apps row looks again and tells how many apps there are: \(count)")
-        let before = await js(host, "(() => { const g = viewGeneration; el('restoreBuiltIn').click(); return g; })()") as? Int ?? 0
+        let removed = await js(host, "[!el('removedRow').hidden, el('removedHint').textContent, model.settings.packs].join(' | ')") as? String ?? ""
+        _ = await js(host, "el('showRemoved').click(); true")
         let restored = await jsUntil(host, """
-            viewGeneration > \(before) && el('settingsStatus').textContent === 'Built-in packs restored.'
+            el('settingsStatus').textContent === '2 packs are back on the lists.' && el('removedRow').hidden && model.settings.packs === \(packCount)
               && document.body.dataset.page === 'settings'
             """, 10)
-        let packsTold = await js(host, """
-            model.settings.packs === model.packs.filter(p => !p.default).length
-              && el('packsHint').textContent.startsWith((model.settings.packs === 1 ? '1 pack' : model.settings.packs + ' packs') + ' in the list. ')
-            """) as? Bool == true
+        try host.library.remove(published[published.startIndex])
+        await refreshApps(host)
+        let one = await js(host, "el('removedHint').textContent") as? String ?? ""
+        _ = await js(host, "el('showRemoved').click(); true")
+        let last = await jsUntil(host, "el('settingsStatus').textContent === '1 pack is back on the lists.' && el('removedRow').hidden", 10)
         try check(
-            restored && packsTold,
-            "Restore brings the built-in packs back and tells on the page, and the packs row counts the packs in the lists")
+            removed == "true | 2 packs you took off the lists. | \(packCount - 2)" && restored && one == "1 pack you took off the lists." && last,
+            "the published packs that were taken off the lists have a row of their own, whose button brings them back and tells on the page: \(removed) \(restored) \(one) \(last)")
         let waits = await js(host, """
             (() => { busy('Working…'); const inert = el('settings').inert; busy(''); return inert && !el('settings').inert; })()
             """) as? Bool == true
@@ -3053,6 +3793,636 @@ import WebKit
         try check(small && fits, "the smallest Launcher keeps the gear inside, beside a line of the shortcut's text")
         retire([host])
     }
+    /// While BetterIcon writes icons it can't be quit or closed, from the menu or by macOS, and it can again once they are
+    /// written: an app would be left with half of its icon.
+    @MainActor static func writeGuardChecks(resources: URL, root: URL) async throws {
+        let icon = resources.appendingPathComponent("BetterIcon.icns")
+        let teal = try Data(contentsOf: paint(
+            try folder(root, [:]).appendingPathComponent("teal.png"), NSColor(srgbRed: 0.1, green: 0.6, blue: 0.6, alpha: 1)))
+        let install = try emptyFixture(resources, root, "guard")
+        let film = try fixtureApp(root.appendingPathComponent("guard/Shared"), "FilmCraft", id: "local.bettericon.guard.film", icon: icon)
+        ModalStub.install()
+        defer {
+            ModalStub.remove()
+            ModalStub.answer = { _, _ in nil }
+        }
+        let host = try startHost(install)
+        defer { retire([host]) }
+        let ready = await settled(host)
+        let pack = try host.library.importPack(folder(root.appendingPathComponent("Guard pack"), ["FilmCraft.png": teal]))
+        _ = await js(host, "send('select', {id: '\(pack)', group: 'apps'}); true")
+        let chosen = await jsUntil(host, "model.pack.id === '\(pack)' && !working")
+        host.show()
+        // The write is held as it begins.
+        let entered = DispatchSemaphore(value: 0), proceed = DispatchSemaphore(value: 0)
+        let write = host.icons.writeIcon
+        host.icons.writeIcon = { image, path in
+            entered.signal()
+            _ = proceed.wait(timeout: .now() + 60)
+            return write(image, path)
+        }
+        ModalStub.answer = { title, buttons in title == "Apply Guard pack?" ? buttons.first : nil }
+        _ = await js(host, "send('review', {restore: false}); true")
+        let writing = await waitUntil(30) { entered.wait(timeout: .now()) == .success }
+        var items = [String]()
+        host.statusMenu { menu, _ in items = menu.items.map(\.title) }
+        let quits = host.applicationShouldTerminate(NSApp), closes = host.windowShouldClose(host.window)
+        // The user goes to another program while the icons are written, just before that is done.
+        host.applicationDidResignActive(Notification(name: NSApplication.didResignActiveNotification))
+        proceed.signal()
+        let applied = await statusUntil(host, "FilmCraft has Guard pack’s icon."), free = await settled(host)
+        try await Task.sleep(nanoseconds: 600_000_000)
+        let stays = host.window.isVisible
+        // It was in front once more, and is left again.
+        host.applicationDidResignActive(Notification(name: NSApplication.didResignActiveNotification))
+        let leaves = await waitUntil(5) { !host.window.isVisible }
+        try check(
+            stays && leaves,
+            "the window stays with the result of what was under way as the user went to another program, until it is left once more: \(stays) \(leaves)")
+        host.show()
+        host.icons.writeIcon = write
+        let hides = !host.windowShouldClose(host.window) && !host.window.isVisible
+        // The icon that is on the app is looked at once more by the keeper, which a quit lets finish.
+        host.terminateReply = { _ in }
+        let ends = host.applicationShouldTerminate(NSApp)
+        try check(
+            ready && chosen && writing && quits == .terminateCancel && !closes && stays && items.isEmpty && applied && free && !clean(film)
+                && hides && ends != .terminateCancel,
+            "while icons are written BetterIcon can't be quit or closed, and it can once they are: \(ready) \(chosen) \(writing) \(quits.rawValue) \(stays) \(items) \(applied) \(hides) \(ends.rawValue)")
+    }
+    /// The Launcher's apps by name, in their order.
+    @MainActor static func appNames(_ host: Application) async -> [String] {
+        await js(host, "model.apps.map((app) => app.name)") as? [String] ?? []
+    }
+    /// How the search gets on with places that answer at once, late, steadily or not at all, without a window.
+    @MainActor static func searchOrder(root: URL) async throws {
+        typealias Place = AppCatalog.Place
+        func place(_ name: String) -> Place { Place(id: name, name: name, kind: .folder(root.appendingPathComponent(name), .shared, topLevel: false)) }
+        func app(_ name: String, _ folder: String = "Any") -> AppEntry {
+            let url = root.appendingPathComponent(folder + "/" + name + ".app", isDirectory: true)
+            return AppEntry(name: name, craft: "PhotoCraft", url: url, launchURL: url, bundleID: "local.bettericon.search", scope: .shared)
+        }
+        func found(_ place: Place) -> AppCatalog.Found { AppCatalog.Found(entries: [app("In " + place.name, place.name)]) }
+        /// What a search shows, and how long after its start, until it is over.
+        func shows(_ places: [Place], _ read: @escaping AppSearch.Read) async -> (list: [(first: Bool, names: [String], at: TimeInterval)], slow: [String]) {
+            let search = AppSearch(read), began = Date()
+            var list = [(first: Bool, names: [String], at: TimeInterval)](), slow = [String]()
+            search.found = { first in list.append((first, search.result.apps.map(\.name), Date().timeIntervalSince(began))) }
+            search.told = { slow += $0.slow.map(\.name) }
+            search.start(places)
+            _ = await waitUntil(20) { search.result.over && !search.progress.on }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            return (list, slow)
+        }
+        let quick = await shows([place("A"), place("B")]) { place, _ in found(place) }
+        try check(
+            quick.list.count == 1 && quick.list.first?.first == true && quick.list.first?.names == ["In A", "In B"] && quick.slow.isEmpty
+                && quick.list.first.map { $0.at < AppSearch.showAfter } == true,
+            "a search whose places answer at once shows the apps once: \(quick.list)")
+        // B comes to an item every 0.3 seconds, for three seconds.
+        let steady = await shows([place("A"), place("B")]) { place, going in
+            if place.name == "B" { for _ in 0..<10 where going() { Thread.sleep(forTimeInterval: 0.3) } }
+            return found(place)
+        }
+        try check(
+            steady.list.map(\.names) == [["In A"], ["In A", "In B"]] && steady.list.map(\.first) == [true, false] && steady.slow.isEmpty
+                && steady.list.first.map { $0.at >= AppSearch.showAfter && $0.at < AppSearch.slowAfter } == true,
+            "a place that takes long but gets on is not called slow, and the others' apps show meanwhile: \(steady.list) \(steady.slow)")
+
+        // B has looked, but its answer comes only after it was skipped.
+        let skipping = AppSearch { place, _ in found(place) }, gate = PlaceGate(skipping, "B", after: true)
+        skipping.start([place("A"), place("B")])
+        let slow = await waitUntil(10) { skipping.progress.slow.map(\.name) == ["B"] }
+        skipping.skip("B")
+        gate.open()
+        _ = await waitUntil(10) { gate.threads.inside == 0 }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let without = skipping.result, skipped = skipping.progress, looks = gate.threads.entered
+        skipping.retry("B")
+        let with = await waitUntil(10) { skipping.result.apps.map(\.name) == ["In A", "In B"] && !skipping.progress.on }
+        try check(
+            slow && without.apps.map(\.name) == ["In A"] && without.over && without.missing.map(\.name) == ["B"] && !skipped.on
+                && skipped.skipped.map(\.name) == ["B"] && looks == 1 && with && gate.threads.entered == 2,
+            "what a skipped place still answers counts for nothing, and Try again looks into it anew: \(slow) \(without.apps.map(\.name)) \(looks) \(with) \(gate.threads)")
+        // The next search holds B up again.
+        gate.close()
+        skipping.start([place("A"), place("B")])
+        let apart = await waitUntil(1.5) { gate.threads.inside == 1 && skipping.reachable.map(\.name) == ["In A"] }
+        let still = skipping.result.apps.map(\.name), dropped = await waitUntil(10) { skipping.result.apps.map(\.name) == ["In A"] }
+        gate.open()
+        let back = await waitUntil(10) { skipping.reachable.map(\.name) == ["In A", "In B"] }
+        try check(
+            apart && still == ["In A", "In B"] && dropped && back,
+            "a place that is looked into again keeps its apps until it proves slow, and their files are left alone meanwhile: \(apart) \(still) \(dropped) \(back)")
+
+        // The apps of the Dock can be others from one search to the next. An Apply gets those it asked about, also when another
+        // search asks for others meanwhile.
+        func dock(_ names: String...) -> Place { Place(id: "the Dock", name: "the Dock", kind: .apps, known: names.map { app($0).url }) }
+        let listed = AppSearch { place, _ in
+            Thread.sleep(forTimeInterval: 0.3)
+            return AppCatalog.Found(targets: place.known.map { app($0.deletingPathExtension().lastPathComponent) })
+        }
+        let asking = Unchecked(listed), asked = dock("One")
+        async let answer: Unchecked<AppSearch.Answer> = withCheckedContinuation { done in
+            DispatchQueue.global().async { done.resume(returning: Unchecked(asking.value.answer([asked]))) }
+        }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        listed.start([dock("Two")], again: true)
+        let got = await answer.value
+        try check(
+            got.apps.map(\.name) == ["One"] && got.left.isEmpty,
+            "an Apply is about the apps it asked for, whatever another search asks for meanwhile: \(got.apps.map(\.name))")
+
+        // What a place is called beside others.
+        func called(_ folders: URL...) -> [String] {
+            AppCatalog.names(folders.map { Place(id: $0.path, name: $0.lastPathComponent, kind: .folder($0, .shared, topLevel: false)) })
+        }
+        let home = fm.homeDirectoryForCurrentUser, all = URL(fileURLWithPath: "/Applications")
+        let two = called(home.appendingPathComponent("Applications"), home.appendingPathComponent("Desktop"))
+        let same = called(home.appendingPathComponent("Applications"), all, home.appendingPathComponent("Desktop"))
+        let single = Place(id: Place.apart + "/Volumes/Disk/Applications", name: "Applications", kind: .apps)
+        let beside = AppCatalog.names([single, Place(id: all.path, name: "Applications", kind: .folder(all, .shared, topLevel: false))])
+        try check(
+            two == ["Applications", "Desktop"] && same == ["~/Applications", "/Applications", "Desktop"]
+                && AppCatalog.names([single]) == ["Applications"] && beside == ["/Volumes/Disk/Applications", "/Applications"],
+            "places are called by their own names, and by where they are where two share one: \(two) \(same) \(beside)")
+    }
+    /// Every app is found as before its places were looked into apart, whichever place answers first.
+    @MainActor static func placeChecks(resources: URL, root: URL) async throws {
+        let icon = resources.appendingPathComponent("BetterIcon.icns")
+        let user = root.appendingPathComponent("Applications"), all = root.appendingPathComponent("Shared")
+        let suite = user.appendingPathComponent("Suite"), extra = root.appendingPathComponent("Extra"), away = root.appendingPathComponent("Away")
+        for folder in [user, all, suite, extra, away] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        func app(_ folder: URL, _ name: String) throws -> URL {
+            try fixtureApp(folder, name, id: "local.bettericon.place." + (Craft.customKey(name) ?? "none"), icon: icon)
+        }
+        let photo = try app(user, "PhotoCraft"), film = try app(all, "FilmCraft"), whale = try app(away, "Whale")
+        for (folder, name) in [
+            (user, "Krita"), (user, "Uninstall PhotoCraft"), (suite, "GridCraft"), (all, "PhotoCraft"), (extra, "SoundCraft"), (extra, ".FigCraft"),
+        ] {
+            _ = try app(folder, name)
+        }
+        // Inside another app, through a link, and an alias: only the alias is one.
+        try fm.copyItem(at: film, to: photo.appendingPathComponent("Contents/Resources/DeckCraft.app"))
+        try fm.createSymbolicLink(at: user.appendingPathComponent("CADCraft.app"), withDestinationURL: film)
+        let alias = user.appendingPathComponent("My film shortcut")
+        try URL.writeBookmarkData(film.bookmarkData(options: .suitableForBookmarkFile, includingResourceValuesForKeys: nil, relativeTo: nil), to: alias)
+        let gone = away.standardizedFileURL.appendingPathComponent("Gone/Krita.app")
+        // The look through a folder follows no link, so an added app behind one is found where it was added.
+        let behind = root.appendingPathComponent("Behind"), link = user.appendingPathComponent("Linked")
+        try fm.createDirectory(at: behind, withIntermediateDirectories: true)
+        _ = try app(behind, "Otter")
+        try fm.createSymbolicLink(at: link, withDestinationURL: behind)
+        let otter = link.standardizedFileURL.appendingPathComponent("Otter.app")
+        Craft.useCustom(["Whale", "Krita", "Otter"], places: [whale.standardizedFileURL.path, gone.path, otter.path])
+        defer { Craft.useCustom([]) }
+        let catalog = AppCatalog(locations: [(user, .personal), (all, .shared)])
+        let whole = catalog.discover(extraFolders: [extra, suite])
+        func said(_ apps: [AppEntry]) -> [String] {
+            let base = root.standardizedFileURL.path + "/"
+            return apps.map { "\($0.url.path.replacingOccurrences(of: base, with: "")) \($0.craft) \($0.scope.rawValue)" }
+        }
+        // Suite is in Applications and an included folder too: the later one counts.
+        let wanted = [
+            "Shared/FilmCraft.app FilmCraft shared", "Applications/Suite/GridCraft.app GridCraft shared", "Applications/Krita.app krita personal",
+            "Applications/My film shortcut FilmCraft personal", "Applications/Linked/Otter.app otter shared",
+            "Applications/PhotoCraft.app PhotoCraft personal", "Shared/PhotoCraft.app PhotoCraft shared",
+            "Extra/SoundCraft.app SoundCraft shared", "Away/Whale.app whale shared",
+        ]
+        let places = catalog.places(extraFolders: [extra, suite])
+        var found = [String: AppCatalog.Found]()
+        for place in places.reversed() { found[place.id] = catalog.read(place) }
+        let merged = AppCatalog.merge(places.compactMap { found[$0.id] })
+        let bundles = Set(places.flatMap { found[$0.id]?.bundles ?? [] }.map { $0.deletingPathExtension().lastPathComponent })
+        try check(
+            said(whole) == wanted && merged == whole && places.map(\.name) == ["Applications", "Shared", "Extra", "Suite", "Away", "Gone"]
+                && places.map { $0.known.map(\.lastPathComponent) } == [["Otter.app"], [], [], [], ["Whale.app"], ["Krita.app"]],
+            "the places together hold the apps the search finds, whichever answers first, and an app in an apps folder is that folder's alone: \(said(whole)) \(places.map { ($0.name, $0.known.map(\.lastPathComponent)) })")
+        try check(
+            bundles == ["PhotoCraft", "FilmCraft", "Krita", "Uninstall PhotoCraft", "GridCraft", "SoundCraft"],
+            "a look into the apps folders brings every app that can start, for the offer of a pack's other apps: \(bundles.sorted())")
+        // What an Apply gets is the same, with each bundle once: GridCraft is in two of these folders.
+        let asking = Unchecked(AppSearch { catalog.read($0, going: $1) })
+        let answer: Unchecked<AppSearch.Answer> = await withCheckedContinuation { done in
+            DispatchQueue.global().async { done.resume(returning: Unchecked(asking.value.answer(places))) }
+        }
+        let each = answer.value.bundles.map { $0.deletingPathExtension().lastPathComponent }.sorted()
+        try check(
+            answer.value.apps == whole && answer.value.left.isEmpty && answer.value.places == places
+                && each == ["FilmCraft", "GridCraft", "Krita", "PhotoCraft", "PhotoCraft", "SoundCraft", "Uninstall PhotoCraft"],
+            "an Apply gets the apps of every place, and each app bundle once: \(said(answer.value.apps)) \(each)")
+        // One that ends early goes no further.
+        var asked = 0
+        let cut = catalog.read(places[0]) {
+            asked += 1
+            return asked < 2
+        }
+        try check(asked == 2 && cut.entries.count <= 1, "a look into a place ends when it is told to: \(asked) \(cut.entries.count)")
+    }
+    /// Looking for apps never keeps the user from Settings, from closing the window or from quitting: a folder that does not
+    /// answer is named in the window and can be skipped, the other folders' apps show, and an Apply or Restore goes on
+    /// without it.
+    @MainActor static func searchChecks(resources: URL, root: URL) async throws {
+        let icon = resources.appendingPathComponent("BetterIcon.icns")
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let teal = try paint(root.appendingPathComponent("teal.png"), NSColor(srgbRed: 0.1, green: 0.6, blue: 0.6, alpha: 1))
+        let art = try Data(contentsOf: teal)
+        ModalStub.install()
+        let limit = AppSearch.giveUpAfter, lookup = FileOpeners.lookup
+        var hosts = [Application]()
+        defer {
+            ModalStub.remove()
+            ModalStub.answer = { _, _ in nil }
+            AppSearch.giveUpAfter = limit
+            FileOpeners.lookup = lookup
+            Craft.useCustom([])
+            retire(hosts)
+        }
+        /// A fixture with these apps in its folders.
+        func fixture(_ name: String, _ apps: [String: [String]]) throws -> (install: Installation, folder: URL) {
+            let install = try emptyFixture(resources, root, name), folder = root.appendingPathComponent(name)
+            for (place, names) in apps {
+                try fm.createDirectory(at: folder.appendingPathComponent(place), withIntermediateDirectories: true)
+                for app in names {
+                    _ = try fixtureApp(folder.appendingPathComponent(place), app, id: "local.bettericon.search.\(name)-\(app.lowercased())", icon: icon)
+                }
+            }
+            return (install, folder)
+        }
+        /// The app on a fixture, whose folder of this name does not answer from the start.
+        func start(_ install: Installation, holding place: String) throws -> (host: Application, gate: PlaceGate) {
+            let host = try startHost(install)
+            hosts.append(host)
+            return (host, PlaceGate(host.search, place))
+        }
+        func choose(_ host: Application, _ pack: String) async -> Bool {
+            _ = await js(host, "send('select', {id: '\(pack)', group: 'apps'}); true")
+            return await jsUntil(host, "model.pack.id === '\(pack)' && !working", 20)
+        }
+        let naming = "!el('searchNotice').hidden && el('searchAct').textContent === 'Skip this folder' && el('searchText').textContent === "
+
+        // Shared does not answer from the start.
+        let one = try fixture("held", ["Applications": ["PhotoCraft"], "Shared": ["FilmCraft"]])
+        let (host, gate) = try start(one.install, holding: "Shared")
+        let others = await jsUntil(host, "model.apps.map((app) => app.name).join() === 'PhotoCraft'", 10)
+        let named = await jsUntil(host, naming + "'Still looking for apps in Shared. macOS may be asking whether BetterIcon can open it.'", 10)
+        let free = await js(host, """
+            !working && model.search.on && el('busy').hidden && !document.querySelector('nav').inert
+              && ['launcher', 'manage', 'settings', 'offer'].every((id) => !el(id).inert)
+            """) as? Bool == true
+        var items = [String]()
+        host.statusMenu { menu, _ in items = menu.items.filter { !$0.isSeparatorItem }.map { $0.title + ($0.isEnabled ? "" : " (off)") } }
+        let settings = await openSettings(host)
+        host.show()
+        // macOS asks about a folder in a window of its own, which takes the keyboard from this one.
+        host.applicationDidResignActive(Notification(name: NSApplication.didResignActiveNotification))
+        try await Task.sleep(nanoseconds: 500_000_000)
+        let stays = host.window.isVisible
+        let closed = !host.windowShouldClose(host.window) && !host.window.isVisible
+        let quits = host.applicationShouldTerminate(NSApp)
+        try check(
+            others && named && free && items == ["Open BetterIcon", "Open an app", "Manage Icons…", "Settings…", "Exit BetterIcon"]
+                && settings && stays && closed && quits == .terminateNow && gate.threads.inside == 1,
+            "a folder that does not answer holds up nothing else: the other apps show, the window names it, Settings and the menu are there, and the window closes and BetterIcon quits: \(others) \(named) \(free) \(items) \(settings) \(stays) \(closed) \(quits.rawValue)")
+
+        // Skipped, it is left out. What it finds late does not show, until the user asks for it again.
+        _ = await js(host, "el('searchAct').click(); true")
+        let skipped = await jsUntil(host, "el('searchText').textContent === 'BetterIcon skipped Shared.' && el('searchAct').textContent === 'Try again' && !model.search.on", 10)
+        let settledThen = await settled(host)
+        host.show()
+        host.applicationDidResignActive(Notification(name: NSApplication.didResignActiveNotification))
+        let leaves = await waitUntil(5) { !host.window.isVisible }
+        gate.open()
+        let cameBack = await waitUntil(10) { gate.threads.inside == 0 }
+        try await Task.sleep(nanoseconds: 600_000_000)
+        let late = await appNames(host)
+        _ = await js(host, "el('searchAct').click(); true")
+        let again = await jsUntil(host, "model.apps.map((app) => app.name).join() === 'FilmCraft,PhotoCraft' && el('searchNotice').hidden && !model.search.on", 10)
+        try check(
+            skipped && settledThen && leaves && cameBack && late == ["PhotoCraft"] && again,
+            "a folder the user skips is left out, also when it answers after all, until they choose Try again: \(skipped) \(settledThen) \(leaves) \(cameBack) \(late) \(again)")
+
+        // Look now, again and again, while it does not answer: one thread stays in it. What is new there is counted once it has
+        // answered.
+        gate.close()
+        let before = gate.threads.entered
+        _ = try fixtureApp(one.folder.appendingPathComponent("Shared"), "GridCraft", id: "local.bettericon.search.held-gridcraft", icon: icon)
+        _ = await js(host, "el('status').textContent = ''; send('lookAgain'); true")
+        _ = await waitUntil(10) { gate.threads.inside == 1 }
+        let looking = await jsUntil(host, "el('status').textContent === 'Looking for your apps…' && model.search.on", 1.5)
+        _ = await js(host, "send('lookAgain'); send('lookAgain'); true")
+        let without = await statusUntil(host, "No new apps or packs. Left out: Shared, which did not answer.", 10)
+        _ = await js(host, "send('lookAgain'); true")
+        try await Task.sleep(nanoseconds: 500_000_000)
+        let threads = gate.threads
+        gate.open()
+        let counted = await jsUntil(host, "el('status').textContent === 'Found 1 new app.'", 10)
+        let once = await waitUntil(10) { gate.threads.inside == 0 && gate.threads.entered == before + 2 }
+        try check(
+            looking && without && threads.inside == 1 && threads.entered == before + 1 && gate.threads.most == 1 && counted && once,
+            "however often Look now is pressed, one thread waits in a folder that does not answer, and it is looked into once more after that: \(looking) \(without) \(threads) \(gate.threads) \(counted)")
+
+        // The command line's change shows while a dialog is open, too.
+        _ = await js(host, "el('launcherShortcut').click(); true")
+        let dialog = await jsUntil(host, "el('hotkey').open", 10)
+        _ = try updatePreferences(one.install.state) {
+            $0.appliedPack = "Checks/Elsewhere"
+            $0.appliedArt = ["FilmCraft": teal.path, "GridCraft": teal.path, "PhotoCraft": teal.path]
+        }
+        host.perform(NSSelectorFromString("otherInstance:"), with: NSNotification(name: one.install.notificationName, object: "refresh"))
+        let toldElsewhere = await jsUntil(host, "model.prefs.appliedPack === 'Checks/Elsewhere' && model.apps.every((app) => app.image === '\(artLink(teal))')", 10)
+        _ = await js(host, "el('hotkey').close(); true")
+        try check(dialog && toldElsewhere, "a pack that the command line applied shows at once, also while a dialog is open: \(dialog) \(toldElsewhere)")
+        retire([host])
+
+        // An Apply while a folder does not answer: the review names it, and applying looks only where the review did. So it works
+        // although the folder answers while the review is open, with one more app in the same location.
+        AppSearch.giveUpAfter = 3
+        let two = try fixture("apply", ["Shared": ["PhotoCraft"], "Work": ["FilmCraft"]])
+        _ = try updatePreferences(two.install.state) { $0.folders = [two.folder.appendingPathComponent("Work")] }
+        let (applier, door) = try start(two.install, holding: "Work")
+        _ = await jsUntil(applier, "model.apps.length === 1", 10)
+        let own = try applier.library.importPack(folder(root.appendingPathComponent("Own pack"), ["PhotoCraft.png": art, "FilmCraft.png": art]))
+        let chosen = await choose(applier, own)
+        var alerts = ModalStub.alerts.count, answeredMeanwhile = false
+        ModalStub.answer = { title, buttons in
+            guard title == "Apply Own pack?" else { return nil }
+            door.open()
+            for _ in 0..<100 where door.threads.inside > 0 { Thread.sleep(forTimeInterval: 0.05) }
+            answeredMeanwhile = door.threads.inside == 0
+            return buttons.first
+        }
+        _ = await js(applier, "send('review', {restore: false}); true")
+        let applied = await statusUntil(applier, "PhotoCraft has Own pack’s icon. Left out: Work, which did not answer.", 30)
+        let review = ModalStub.alerts.dropFirst(alerts).first
+        let bothThen = await jsUntil(applier, "model.apps.length === 2", 10)
+        let film = two.folder.appendingPathComponent("Work/FilmCraft.app"), photo = two.folder.appendingPathComponent("Shared/PhotoCraft.app")
+        try check(
+            chosen && applied && answeredMeanwhile && ModalStub.alerts.count == alerts + 1 && review?.buttons == ["Apply", "Cancel"]
+                && review?.info == "PhotoCraft gets its icon. You can put the original one back at any time. Left out: Work, which did not answer."
+                && !clean(photo) && clean(film) && bothThen,
+            "an Apply goes on without a folder that does not answer, names it in the review, and is not upset when it answers meanwhile: \(applied) \(answeredMeanwhile) \(ModalStub.alerts.dropFirst(alerts).map { $0.info })")
+
+        // The review had none of the folder's apps. They are not new to BetterIcon once it answers, and wait for the next Apply.
+        try await Task.sleep(nanoseconds: 2_000_000_000)
+        let work2 = two.folder.appendingPathComponent("Work").standardizedFileURL.path
+        try check(
+            clean(film) && storedPrefs(two.install)?.appliedWithout == [work2] && storedPrefs(two.install)?.appliedScopes == ["shared"],
+            "the apps in a folder that an Apply left out get no icon without a review: \(clean(film)) \(storedPrefs(two.install)?.appliedWithout ?? [])")
+
+        // An Apply that waits for a folder goes on at once when the user skips it.
+        AppSearch.giveUpAfter = 60
+        door.close()
+        alerts = ModalStub.alerts.count
+        let count = await js(applier, "model.statusCount") as? Int ?? 0
+        _ = await js(applier, "send('review', {restore: false}); true")
+        let waits = await jsUntil(
+            applier, "working && !el('searchNotice').closest('[inert]') && " + naming
+                + "'Still looking for apps in Work. macOS may be asking whether BetterIcon can open it.'", 10)
+        let refused = applier.applicationShouldTerminate(NSApp), stillWaits = await js(applier, "model.statusCount") as? Int == count
+        _ = await js(applier, "el('searchAct').click(); true")
+        let goesOn = await jsUntil(applier, "model.statusCount > \(count)", 5), freed = await settled(applier), saidThen = await statusText(applier)
+        door.open()
+        try check(
+            waits && refused == .terminateCancel && stillWaits && goesOn && freed && saidThen == "PhotoCraft has Own pack’s icon. Left out: Work, which did not answer."
+                && ModalStub.alerts.count == alerts,
+            "Skip also frees an Apply that waits for the folder, which is work that quitting waits for: \(waits) \(refused.rawValue) \(stillWaits) \(goesOn) \(freed) \(saidThen)")
+
+        // The folder answers for the review, and no longer once the user has agreed to it.
+        AppSearch.giveUpAfter = 3
+        _ = await js(applier, "el('searchAct').click(); true")
+        let whole = await jsUntil(applier, "model.apps.length === 2 && !model.search.on", 10)
+        alerts = ModalStub.alerts.count
+        ModalStub.answer = { title, buttons in
+            if title == "Apply Own pack?" { door.close() }
+            return buttons.first
+        }
+        _ = await js(applier, "el('status').textContent = ''; send('review', {restore: false}); true")
+        let stopped = await statusUntil(applier, "No icons changed.", 20), reason = await statusText(applier), untouched = clean(film)
+        door.open()
+        try check(
+            whole && stopped && reason == "No icons changed. Work does not answer any more. Choose Apply icons again." && untouched
+                && ModalStub.alerts.count == alerts + 1,
+            "an Apply changes nothing when a folder that is in its review stops answering: \(whole) \(reason) \(untouched)")
+        // The next Apply covers it.
+        _ = await jsUntil(applier, "model.apps.length === 2 && !working && !model.search.on", 10)
+        ModalStub.answer = { _, buttons in buttons.first }
+        _ = await js(applier, "el('status').textContent = ''; send('review', {restore: false}); true")
+        let next = await statusUntil(applier, "2 apps have Own pack’s icons.", 30)
+        try check(
+            next && !clean(film) && storedPrefs(two.install)?.appliedWithout == nil,
+            "and the next Apply, with the folder in its review, gives them theirs: \(next) \(storedPrefs(two.install)?.appliedWithout ?? [])")
+        retire([applier])
+
+        // Restore everywhere while a folder with BetterIcon's icons does not answer: the pack stays applied for the copies there,
+        // which get their icons back after an update, and no location gets new apps the pack.
+        AppSearch.giveUpAfter = 3
+        let three = try fixture("restore", ["Applications": ["PhotoCraft"], "Shared": ["FilmCraft"], "Work": ["GridCraft"]])
+        let work = three.folder.appendingPathComponent("Work"), grid = work.appendingPathComponent("GridCraft.app")
+        let store = AppIcons(three.install.state.appendingPathComponent("App Icons"))
+        let pack = Pack(id: "Checks/Teal", name: "Teal", author: "Checks", icons: ["PhotoCraft": teal, "FilmCraft": teal, "GridCraft": teal])
+        let there = three.install.catalog.discover(extraFolders: [work])
+        let plan = store.review(apps: there, pack: pack, scope: nil, restore: false)
+        let result = try store.perform(plan, apps: there, pack: pack)
+        _ = try updatePreferences(three.install.state) {
+            $0.folders = [work]
+            $0.noteApplied(plan, result, pack: pack)
+        }
+        let (restorer, shut) = try start(three.install, holding: "Work")
+        let two2 = await jsUntil(restorer, "model.apps.length === 2 && model.search.slow.length === 1", 10)
+        ModalStub.answer = { title, buttons in title == "Restore the original icons?" ? buttons.first : nil }
+        alerts = ModalStub.alerts.count
+        _ = await js(restorer, "send('review', {restore: true}); true")
+        let restored = await statusUntil(restorer, "2 apps have their own icons back. Left out: Work, which did not answer.", 30)
+        let asked = ModalStub.alerts.dropFirst(alerts).map { $0.info }, kept = storedPrefs(three.install)
+        let photo3 = three.folder.appendingPathComponent("Applications/PhotoCraft.app"), film3 = three.folder.appendingPathComponent("Shared/FilmCraft.app")
+        shut.open()
+        let gridBack = await jsUntil(restorer, "model.apps.length === 3 && model.apps.find((app) => app.name === 'GridCraft').image === '\(artLink(teal))'", 10)
+        try launcherUpdate(grid, with: release(root, "GridCraft", id: "local.bettericon.search.restore-gridcraft", icon: icon, version: "2"))
+        let putBack = await waitUntil(20) { !clean(grid) }
+        try check(
+            result.changed.count == 3 && two2 && restored && asked == ["2 apps get their own icons back. Left out: Work, which did not answer."]
+                && clean(photo3) && clean(film3) && kept?.appliedPack == pack.id && kept?.appliedArt != nil && kept?.appliedScopes == [] && kept?.appliedFolders == []
+                && gridBack && putBack,
+            "Restore everywhere leaves the pack applied for the copies in a folder that did not answer, and for no new app: \(restored) \(asked) \(kept?.appliedPack ?? "none") \(String(describing: kept?.appliedScopes)) \(gridBack) \(putBack)")
+        // Once the folder answers, Restore everywhere is that again.
+        _ = await settled(restorer)
+        _ = await js(restorer, "el('status').textContent = ''; send('review', {restore: true}); true")
+        let rest = await statusUntil(restorer, "GridCraft has its own icon back.", 30)
+        let wholly = await waitUntil(10) { storedPrefs(three.install)?.appliedPack == Pack.defaults.id }
+        try check(rest && wholly && clean(grid), "and once the folder answers, it takes the pack off everywhere: \(rest) \(wholly)")
+        retire([restorer])
+
+        // No app is found yet: the size the user chose is not cut to the icons there are, nor saved so.
+        let four = try fixture("size", ["Applications": ["PhotoCraft"]])
+        _ = try updatePreferences(four.install.state) { $0.size = 900 }
+        let (sizer, bolt) = try start(four.install, holding: "Applications")
+        let none = await jsUntil(sizer, "model.search.slow.length === 1 && model.apps.length === 0 && model.emptyMessage === 'Looking for your apps…'", 10)
+        _ = await js(sizer, "send('names', {value: false}); true")
+        let savedNames = await waitUntil(10) { storedPrefs(four.install)?.names == false }
+        let small = (storedPrefs(four.install)?.size, await js(sizer, "model.prefs.size") as? Int)
+        _ = await js(sizer, "el('searchAct').click(); true")
+        let ended = await jsUntil(sizer, "!model.search.on && !el('empty').hidden && el('empty').textContent.startsWith('No ArtCraft apps found.')", 10)
+        try check(ended, "an empty Launcher no longer says that it is finding apps once the folder that kept it waiting is skipped")
+        bolt.open()
+        _ = await js(sizer, "el('searchAct').click(); true")
+        let allFound = await jsUntil(sizer, "model.apps.length === 1 && !model.search.on", 10)
+        let size = await js(sizer, "[model.prefs.size, model.maxSize].join()") as? String
+        try check(
+            none && savedNames && small == (900, 900) && allFound && size?.hasPrefix("900,") == true,
+            "while apps are missing, the chosen icon size stays, also in what is saved: \(small) \(size ?? "none")")
+        retire([sizer])
+
+        // Which locations an Apply by an earlier version covered is worked out once, and saved: only when every folder has
+        // answered.
+        let old = try fixture("covered", ["Applications": ["PhotoCraft"], "Shared": ["FilmCraft"]])
+        let earlier = AppIcons(old.install.state.appendingPathComponent("App Icons")), both = old.install.catalog.discover()
+        let first = earlier.review(apps: both, pack: pack, scope: nil, restore: false), given = try earlier.perform(first, apps: both, pack: pack)
+        _ = try updatePreferences(old.install.state) {
+            $0.noteApplied(first, given, pack: pack)
+            $0.appliedScopes = nil
+            $0.appliedFolders = nil
+        }
+        let (covering, bar) = try start(old.install, holding: "Shared")
+        let half = await jsUntil(covering, "model.apps.length === 1 && model.search.slow.length === 1", 10)
+        let unsaved = storedPrefs(old.install)?.appliedScopes
+        bar.open()
+        let covered = await waitUntil(10) { storedPrefs(old.install)?.appliedScopes == ["personal", "shared"] }
+        try check(
+            given.changed.count == 2 && half && unsaved == nil && covered,
+            "the locations an earlier Apply covered are worked out once every folder has answered: \(half) \(unsaved ?? []) \(covered)")
+        retire([covering])
+
+        // The Apply that follows an app added from the offer is not lost while a folder does not answer.
+        let five = try fixture("offer", ["Applications": ["FilmCraft", "Krita"], "Shared": ["Krita"]])
+        try Choices.update(five.install.state) { $0.beyondArtCraft = true }
+        let (offerer, lock) = try start(five.install, holding: "Shared")
+        _ = await jsUntil(offerer, "model.apps.length === 1", 10)
+        let more = try offerer.library.importPack(folder(root.appendingPathComponent("More pack"), ["FilmCraft.png": art, "Beyond/Krita.png": art]))
+        _ = await choose(offerer, more)
+        ModalStub.answer = { title, buttons in title == "Icons for more of your apps" ? "Add it" : buttons.first }
+        alerts = ModalStub.alerts.count
+        _ = await js(offerer, "send('review', {restore: false}); true")
+        let followed = await statusUntil(offerer, "2 apps have More pack’s icons.", 40)
+        let asks = ModalStub.alerts.dropFirst(alerts).map { $0.title }
+        let kritas = ["Applications", "Shared"].map { five.folder.appendingPathComponent($0 + "/Krita.app") }
+        try check(
+            followed && asks == ["Icons for more of your apps", "Apply More pack?"] && !clean(kritas[0]) && clean(kritas[1])
+                && Choices.load(five.install.state)?.customApps == ["Krita"],
+            "an Apply that adds an app from the offer goes on to its review while a folder does not answer: \(followed) \(asks)")
+
+        // Removing an added app while the folder with one of its copies does not answer: the app stays, with its reason, and a file
+        // chosen for the art of its files keeps that.
+        lock.open()
+        _ = await waitUntil(10) { offerer.search.result.apps.count == 3 }
+        _ = await settled(offerer)
+        let copies = offerer.search.result.apps, mine = Pack(id: "Checks/Krita", name: "Krita", author: "Checks", icons: ["krita": teal, ".kra1": teal])
+        let second = offerer.icons.review(apps: copies, pack: mine, scope: .shared, restore: false, only: "krita")
+        _ = try offerer.icons.perform(second, apps: copies, pack: mine, wait: 10)
+        let file = try folder(five.folder.appendingPathComponent("Files"), ["a.kra1": Data("a".utf8)]).appendingPathComponent("a.kra1"), table = OpenerTable()
+        table.open("kra1", with: kritas[0])
+        FileOpeners.lookup = { table.opener($0) }
+        let drawing = [AppEntry(name: "a.kra1", craft: ".kra1", url: file, launchURL: file, bundleID: "", scope: .personal, isDocument: true)]
+        let files = AppIcons(five.install.state.appendingPathComponent("Project File Icons"))
+        _ = try files.perform(files.review(apps: drawing, pack: mine, scope: .personal, restore: false), apps: drawing, pack: mine)
+        lock.close()
+        _ = await js(offerer, "send('lookAgain'); true")
+        _ = await jsUntil(offerer, "model.search.slow.length === 1 && el('status').textContent.startsWith('No new') && !working", 10)
+        ModalStub.answer = { _, buttons in buttons.first }
+        alerts = ModalStub.alerts.count
+        _ = await js(offerer, "send('removeApp', {key: 'krita'}); true")
+        let told = await waitUntil(20) { ModalStub.alerts.count == alerts + 2 }
+        let words = ModalStub.alerts.last?.info ?? "", still = kritas.allSatisfy { !clean($0) }, drawn = try customFlag(file)
+        let registered = Choices.load(five.install.state)?.customApps
+        lock.open()
+        _ = await settled(offerer)
+        _ = await js(offerer, "send('removeApp', {key: 'krita'}); true")
+        let gone = await waitUntil(20) { kritas.allSatisfy(clean) && Choices.load(five.install.state)?.customApps == nil }, plain = try !customFlag(file)
+        try check(
+            told && words == "Krita keeps its icon and stays in BetterIcon for now. Left out: Shared, which did not answer." && still && drawn
+                && registered == ["Krita"] && gone && plain,
+            "an added app stays in BetterIcon while a folder with a copy that has its icon does not answer, with the icons of its files, and leaves once it does: "
+                + "\(words) \(still) \(drawn) \(registered ?? []) \(gone) \(plain)")
+        retire([offerer])
+
+        // An alias of an added app in such a folder holds the app back as a copy does, whatever its name.
+        let desk = try Bench(resources, root, "alias"), whale = try desk.app("Applications/Whale", "whale"), link = try desk.alias("Shared/Sea alias", of: whale)
+        try await desk.start()
+        hosts.append(desk.host)
+        _ = await desk.add(whale)
+        let onBoth = await desk.give(teal, "whale", "Whale now has the icon you chose, on 2 copies."), hold = PlaceGate(desk.host.search, "Shared")
+        var reasons = [String]()
+        for way in ["'removeApp', {key: 'whale'}", "'beyond', {value: false}"] {
+            alerts = ModalStub.alerts.count
+            _ = await js(desk.host, "send(\(way)); true")
+            _ = await waitUntil(20) { ModalStub.alerts.count == alerts + 2 }
+            _ = await jsUntil(desk.host, "!working", 10)
+            reasons.append(ModalStub.alerts.last?.info ?? "")
+        }
+        let keeps = try !clean(whale) && customFlag(link) && desk.choices?.customApps == ["Whale"] && desk.choices?.beyondArtCraft == true
+        hold.open()
+        let goesThen = await desk.send("'removeApp', {key: 'whale'}", "Removed Whale from BetterIcon. The app itself is still installed.")
+        let because = "Whale keeps its icon and stays in BetterIcon for now. Left out: Shared, which did not answer."
+        try check(
+            onBoth && reasons == [because, because] && keeps && goesThen && clean(whale) && !customFlag(link) && desk.host.icons.recorded().isEmpty,
+            "so it does while an alias of it has its icon there, and also when the setting is turned off: \(onBoth) \(reasons) \(keeps) \(goesThen) \(clean(whale))")
+        retire([desk.host])
+
+        // A Restore does not look into such a folder by itself. Which apps there are in the Dock or run can have changed since the look
+        // began. A place that the user added an app from stands in for them.
+        let six = try fixture("blocked", ["Applications": ["PhotoCraft"], "Shared": ["FilmCraft"]])
+        let dressed = AppIcons(six.install.state.appendingPathComponent("App Icons")), all = six.install.catalog.discover()
+        _ = try dressed.perform(dressed.review(apps: all, pack: pack, scope: nil, restore: false), apps: all, pack: pack)
+        let (blocked, stop) = try start(six.install, holding: "Shared")
+        _ = await jsUntil(blocked, "model.apps.length === 1 && model.search.slow.length === 1", 10)
+        Craft.useCustom(["Otter"], places: [six.folder.standardizedFileURL.appendingPathComponent("Shared/Tools/Otter.app").path])
+        ModalStub.answer = { _, _ in "Cancel" }
+        alerts = ModalStub.alerts.count
+        _ = await js(blocked, "send('review', {restore: true}); true")
+        _ = await waitUntil(20) { ModalStub.alerts.count > alerts }
+        let question = ModalStub.alerts.dropFirst(alerts).first
+        stop.open()
+        try check(
+            question?.title == "Restore the original icons?" && question?.info == "PhotoCraft gets its own icon back. Left out: Shared, which did not answer."
+                && question?.buttons == ["Restore", "Cancel"],
+            "a Restore leaves a folder alone that does not answer, also when other apps in it are known by now: \(question?.title ?? "no alert") \(question?.info ?? "") \(question?.buttons ?? [])")
+        retire([blocked])
+    }
+    /// A folder that never answers, as macOS holds one up: the thread in it waits inside the system's own open, here for a pipe
+    /// that nobody writes to. In a process of its own, Exit in the menu bar menu ends BetterIcon all the same.
+    @MainActor static func stuckQuitChecks(resources: URL, root: URL) async throws {
+        let icon = resources.appendingPathComponent("BetterIcon.icns")
+        _ = try emptyFixture(resources, root, "stuck")
+        let fixture = root.appendingPathComponent("stuck")
+        _ = try fixtureApp(fixture.appendingPathComponent("Applications"), "PhotoCraft", id: "local.bettericon.stuck.photo", icon: icon)
+        _ = try fixtureApp(fixture.appendingPathComponent("Shared"), "FilmCraft", id: "local.bettericon.stuck.film", icon: icon)
+        guard mkfifo(fixture.appendingPathComponent("pipe").path, 0o600) == 0 else { throw Problem("could not make a pipe") }
+        try await checkQuitMenu(
+            resources: resources, fixture: fixture, mode: "--quit-search",
+            "Exit BetterIcon ends the process while a folder never answers, and the other folder's apps show")
+
+        // While an icon is put back, a quit waits for it, but only for a few seconds. It begins on the main queue here, as after
+        // an update: the answer macOS waits for must not need that queue.
+        let teal = try paint(root.appendingPathComponent("teal.png"), NSColor(srgbRed: 0.1, green: 0.6, blue: 0.6, alpha: 1))
+        for (mode, name) in [("--quit-write", "writing"), ("--quit-stuck", "stuck-writing")] {
+            let install = try emptyFixture(resources, root, name), id = "local.bettericon.\(name).photo"
+            let photo = try fixtureApp(root.appendingPathComponent(name + "/Applications"), "PhotoCraft", id: id, icon: icon)
+            let store = AppIcons(install.state.appendingPathComponent("App Icons"))
+            let pack = Pack(id: "Checks/Teal", name: "Teal", author: "Checks", icons: ["PhotoCraft": teal]), apps = install.catalog.discover()
+            let plan = store.review(apps: apps, pack: pack, scope: nil, restore: false)
+            let result = try store.perform(plan, apps: apps, pack: pack)
+            _ = try updatePreferences(install.state) { $0.noteApplied(plan, result, pack: pack) }
+            try launcherUpdate(photo, with: release(root, "PhotoCraft", id: id, icon: icon, version: "2"))
+            let updated = clean(photo)
+            try await checkQuitMenu(
+                resources: resources, fixture: root.appendingPathComponent(name), mode: mode,
+                mode == "--quit-write" ? "a quit that began on the main queue ends the process once the icon that is being put back is on its app"
+                    : "a quit does not wait for an icon whose disk never answers")
+            try check(
+                result.changed.count == 1 && updated && clean(photo) == (mode == "--quit-stuck"),
+                "and the app \(mode == "--quit-write" ? "has the pack's icon again" : "waits for the next start")")
+        }
+    }
     /// Icons beyond ArtCraft: off until the switch of the Settings page is turned on. An app the user adds is an app of its
     /// own by its whole name, with a tile, an icon chosen on that tile at once, art in packs and for the files it opens.
     /// It leaves again with its own icons back, and nothing is uninstalled.
@@ -3077,24 +4447,33 @@ import WebKit
         let keyed = ["Blender", "blender", "7-Zip File Manager", "PhotoCraft with Roodini", "Notepad++", forty, String(repeating: "é", count: 63) + "a"]
             .map(Craft.customKey)
         let unkeyed = [
-            "", "微信", " Blender", "Blender ", "Blen\u{7}der", forty + "a", String(repeating: "é", count: 64) + "a",
-            String(repeating: "1", count: 38),
+            "", "+++", " Blender", "Blender ", "Blen\u{7}der", forty + "a", String(repeating: "é", count: 64) + "a",
+            String(repeating: "1", count: 38), " 微信", "微\u{7}信", String(repeating: "微", count: 65),
         ].map(Craft.customKey)
         try check(
             keyed == ["blender", "blender", "app7zipfilemanager", "photocraftwithroodini", "notepad", forty, "a"] && unkeyed.allSatisfy { $0 == nil },
             "an added app's key is its name's ASCII letters and digits in lower case, with app before a digit, 1 to 40 of them: \(keyed) \(unkeyed)")
-        let changed = Craft.useCustom(["Blender", "blender", "PhotoCraft", "Photo Craft", "微信", "Blender 4"]), again = Craft.useCustom(["Blender", "Blender 4"])
+        // The table of the pack helper's own checks. The last two are one name, as two file systems hand it out.
+        let others = ["微信", "音楽", "ЖУК", "微 信!", "微信 2", "\u{1F40B}", String(repeating: "微", count: 9), "\u{30AC}", "\u{30AB}\u{3099}"].map(Craft.customKey)
+        try check(
+            others == ["u5faeu4fe1", "u97f3u697d", "u0436u0443u043a", "u5faeu4fe1", "app2", "ud83dudc0b", String(repeating: "u5fae", count: 8), "u30ac", "u30ac"],
+            "a name without any of those has the numbers of its other characters for its key, eight at most: \(others)")
+        let wanted = ["Blender", "blender", "PhotoCraft", "Photo Craft", "微信", "+++", "Blender 4"]
+        let changed = Craft.useCustom(wanted), again = Craft.useCustom(wanted)
         let took = Craft.custom.map { $0.key + "=" + $0.name }
-        let matches = ["Blender", "BLENDER", "Blender 3", "Blender-4", "Blender Launcher", "PhotoCraft"].map { Craft.customMatch($0) ?? "none" }
+        let matches = ["Blender", "BLENDER", "Blender 3", "Blender-4", "Blender Launcher", "PhotoCraft"].map { name in
+            Craft.artworkOwner("Beyond/" + name + ".png", formats: []).map { Craft.isCustom($0.item) ? $0.item : "not added" } ?? "none"
+        }
         let apart = !Craft.names.contains("blender") && Craft.displayName("blender4") == "Blender 4" && Craft.canonical("Blender") == nil
             && Craft.isCustom("blender") && !Craft.isCustom("PhotoCraft") && Craft.beyondKey("Krita") == "krita" && Craft.beyondKey("Photo Craft") == nil
         Craft.useCustom((1...70).map { "Tool \($0)" })
         let most = Craft.custom.count
         Craft.useCustom([])
         try check(
-            changed && !again && took == ["blender=Blender", "blender4=Blender 4"] && matches == ["blender", "blender", "none", "blender4", "none", "none"]
+            changed && !again && took == ["blender=Blender", "photocraftalso2=Photo Craft", "u5faeu4fe1=微信", "blender4=Blender 4"]
+                && matches == ["blender", "blender", "not added", "blender4", "not added", "none"]
                 && apart && most == Craft.moreCustom && most == 64 && Craft.custom.isEmpty,
-            "the added apps are apart from ArtCraft's: one per key, none with an ArtCraft app's key, at most 64, each matched by its whole name: \(took) \(matches) \(most)")
+            "the added apps are apart from ArtCraft's: one per name, none with an ArtCraft app's key, at most 64, each with artwork by its whole name: \(took) \(matches) \(most)")
         let filesNamed = ["Blender-files", "blender_FILES", "PhotoCraft with Roodini files", "7-Zip.files", "Blender-PSD", "Blenderfiles", "PhotoCraft-files", "-files"]
             .map { Craft.beyondFilesApp($0) ?? "none" }
         try check(
@@ -3110,7 +4489,7 @@ import WebKit
         }
         let roodiniName = "PhotoCraft with Roodini", roodiniKey = "photocraftwithroodini"
         let photo = try app("PhotoCraft"), film = try app("FilmCraft"), roodini = try app(roodiniName), blender = try app("Blender")
-        let krita = try app("Krita"), inkpad = try app("Inkpad"), unnamed = try app("微信")
+        let krita = try app("Krita"), inkpad = try app("Inkpad"), unnamed = try app("+++"), wechat = try app("微信")
         let away = try app("Inkscape", in: root.appendingPathComponent("Elsewhere"))
         let asPhoto = AppCatalog.identify(roodini)?.craft
         Craft.useCustom([roodiniName])
@@ -3157,13 +4536,11 @@ import WebKit
             return host.library.visible(host.builtins).first { $0.id == id }
         }
         let plain = ["FilmCraft:FilmCraft:false", "PhotoCraft:PhotoCraft:false", roodiniName + ":PhotoCraft:false"]
-        let offHint = "BetterIcon changes only ArtCraft apps. Turn this on to add other apps and to list the expanded icon packs, which have icons for many of them."
-        let onHint = "BetterIcon also changes the icons of the apps you add under Beyond ArtCraft, and lists the expanded icon packs."
 
         // Off at first.
         let offPage = await js(host, """
             model.settings.beyond.on === false && model.settings.beyond.apps.length === 0 && !el('beyondRow').hidden && el('beyondSettings').hidden
-              && !el('beyond').checked && el('beyondHint').textContent === '\(offHint)'
+              && !el('beyond').checked && el('beyondHint').textContent === 'Apps you add, and the expanded icon packs.'
               && document.querySelector('label[for=beyond] .option-name').textContent === 'Customize icons beyond ArtCraft?'
             """) as? Bool == true
         // The Launcher's empty space, by a right-click there and by the keyboard's menu with no tile chosen.
@@ -3204,15 +4581,13 @@ import WebKit
         let turnedOn = await jsUntil(host, "model.settings.beyond.on === true && !working", 20)
         let onLine = await statusUntil(host, "BetterIcon can now change the icons of other apps. Add one under Beyond ArtCraft.", 10)
         let onPage = await js(host, """
-            !el('beyondSettings').hidden && el('beyond').checked && el('beyondHint').textContent === '\(onHint)'
-              && el('addedAppsHint').textContent === model.settings.beyond.none && el('addedApps').children.length === 0
-              && el('addApp').textContent === 'Add app…'
+            !el('beyondSettings').hidden && el('beyond').checked && el('addedAppsCount').textContent === 'None yet.' && el('showAdded').hidden
+              && el('addedApps').children.length === 0 && el('addApp').textContent === 'Add app…'
             """) as? Bool == true
         let saved = (try? String(contentsOf: install.state.appendingPathComponent("preferences.json"), encoding: .utf8)) ?? ""
         try check(
             turnedOn && onLine && onPage && choices()?.beyondArtCraft == true && choices()?.customApps == nil && host.beyondOn
-                && !saved.contains("beyond") && !saved.contains("customApps")
-                && Application.beyondNone.hasPrefix("Add any app on this Mac, from any folder."),
+                && !saved.contains("beyond") && !saved.contains("customApps"),
             "turned on, Settings has the Beyond ArtCraft section, and the choice is kept beside the preferences, where an earlier version leaves it")
         let onEmpty = await js(host, emptyMenus) as? String ?? "?"
         try check(onEmpty == "menu Add app…, menu Add app…",
@@ -3260,39 +4635,38 @@ import WebKit
         let added = await tilesBecome(withRoodini)
         let addedLine = await statusUntil(host, "Added \(roodiniName). Right-click its tile in the Launcher to choose an icon for it.", 10)
         let rows = await js(host, "[...el('addedApps').children].map((row) => row.dataset.key + '|' + row.querySelector('.option-name').textContent)") as? [String] ?? []
-        let count = await js(host, "el('addedAppsHint').textContent") as? String ?? ""
+        let count = await js(host, "[el('addedAppsCount').textContent, el('showAdded').textContent, el('addedApps').hidden, el('appsHint').textContent.split(' and ')[0]].join(' | ')") as? String ?? ""
+        _ = await js(host, "el('showAdded').click(); true")
+        let shownRows = await js(host, "[el('showAdded').textContent, el('addedApps').hidden].join(' | ')") as? String ?? ""
         try check(
             none == plain && added && addedLine && choices()?.customApps == [roodiniName] && host.beyondNames == [roodiniName]
-                && rows == [roodiniKey + "|" + roodiniName] && count.hasPrefix("1 app. Each has a tile in the Launcher")
+                && rows == [roodiniKey + "|" + roodiniName] && count == "1 app. | Show | true | 3 apps" && shownRows == "Hide | false"
                 && Craft.custom.map(\.key) == [roodiniKey],
-            "Add app… adds the chosen app under its name: it has a tile of its own, and a row in Settings: \(none) \(rows) \(count)")
-        await refreshApps(host)
-        let foundLine = await statusText(host)
-        try check(foundLine.hasPrefix("3 apps found."), "with an added app among them, Refresh no longer calls the apps it found ArtCraft apps: \(foundLine)")
+            "Add app… adds the chosen app under its name: it has a tile of its own, and a row in Settings that Show opens: \(none) \(rows) \(count) \(shownRows)")
         // What can't be added, and why.
         let broken = user.appendingPathComponent("Broken.app")
         try fm.createDirectory(at: broken.appendingPathComponent("Contents"), withIntermediateDirectories: true)
         // A link to an app is not the app. An app in a folder BetterIcon does not look in can be added all the same.
         let linked = away.deletingLastPathComponent().appendingPathComponent("Linked.app")
         try fm.createSymbolicLink(at: linked, withDestinationURL: krita)
-        let problems = [roodini, photo, unnamed, linked, broken, away].map { host.addProblem($0) ?? "none" }
+        let problems = [roodini, photo, unnamed, linked, broken, away, wechat].map { host.addProblem($0) ?? "none" }
         try fm.removeItem(at: broken)
         try fm.removeItem(at: linked)
         let alertsBefore = ModalStub.alerts.count
         ModalStub.urls = [photo]
-        _ = await js(host, "el('addApp').click(); true")
-        let refused = await waitUntil(10) { ModalStub.alerts.count == alertsBefore + 1 }
+        _ = await js(host, "el('settingsStatus').textContent = el('status').textContent = ''; el('addApp').click(); true")
+        let refused = await statusUntil(host, problems[1], 10), toldHere = await text(host, "el('settingsStatus').textContent")
         _ = await settled(host)
         let afterRefusal = await tiles()
         try check(
             problems == [
                 "\(roodiniName) is already one of your apps.", "PhotoCraft is one of ArtCraft’s apps, which BetterIcon already changes.",
-                "BetterIcon can’t add “微信”. It tells added apps apart by the letters A to Z and the digits in their names, and needs between 1 and 40 of them.",
+                "BetterIcon can’t add “+++”. Its name is too long, or has no letter or digit.",
                 "This is a link to an app. Choose the app itself, then add it.",
                 "This isn’t an app macOS can start, so BetterIcon can’t give it an icon.",
-                "none",
-            ] && refused && ModalStub.alerts.last?.info == problems[1] && afterRefusal == withRoodini && choices()?.customApps == [roodiniName],
-            "an app that is added already, an ArtCraft app, one without letters in its name, a link to an app and one that can't start are refused, each with its reason; one in any other folder is not: \(problems)")
+                "none", "none",
+            ] && refused && toldHere == problems[1] && ModalStub.alerts.count == alertsBefore && afterRefusal == withRoodini && choices()?.customApps == [roodiniName],
+            "an app that is added already, an ArtCraft app, one with neither letter nor digit in its name, a link to an app and one that can't start are refused, each with its reason, on the line of the Settings page alone; one in any other folder is not, nor one with a Chinese name: \(problems) \(toldHere)")
 
         // Its tile's menu.
         let mine = await menuOf(roodiniName)
@@ -3300,15 +4674,15 @@ import WebKit
         let theirs = await menuOf("FilmCraft")
         _ = await js(host, "el('menu').hidden = true; true")
         try check(
-            mine == ["Choose icon…", "Restore original icon", "Hide from Launcher", "Remove from BetterIcon…"]
-                && theirs == ["Choose icon…", "Restore ArtCraft default", "Hide from Launcher"],
+            mine == ["Change icon now…", "Restore original icon…", "Hide from Launcher", "Remove from BetterIcon…"]
+                && theirs == ["Change icon now…", "Restore ArtCraft default…", "Hide from Launcher"],
             "an added app's tile offers its original icon and Remove from BetterIcon; an ArtCraft app's does not: \(mine) \(theirs)")
 
         // An icon chosen on the tile goes onto that app at once, and onto no other.
         ModalStub.urls = [red]
         _ = await menuOf(roodiniName)
         _ = await js(host, "el('status').textContent = ''; true")
-        await choose("Choose icon…")
+        await choose("Change icon now…")
         let atOnce = await statusUntil(host, "\(roodiniName) now has the icon you chose.", 30)
         _ = await settled(host)
         let own = applied(), ownArt = own?.icons[roodiniKey]
@@ -3317,7 +4691,7 @@ import WebKit
             atOnce && !clean(roodini) && clean(photo) && clean(film) && own?.personal == true && own?.name == "My icon pack"
                 && own.map { Array($0.icons.keys) } == [roodiniKey] && storedPrefs(install)?.appliedArt?[roodiniKey] == ownArt?.path
                 && record(store, roodini.path)?["art"] as? String == contents(ownArt).map(digest) && selectedOwn == own?.id
-                && ModalStub.alerts.count == alertsBefore + 1,
+                && ModalStub.alerts.count == alertsBefore,
             "an icon chosen on a Launcher tile is on that app at once, with no review, in a pack of the user's own that the Launcher then shows, and no other app changes: \(own?.title ?? "no pack")")
         // The next one joins it in the same pack.
         ModalStub.urls = [teal]
@@ -3398,7 +4772,7 @@ import WebKit
         let offAgain = await js(host, "!el('beyond').checked && el('beyondSettings').hidden && model.settings.beyond.apps.length === 0") as? Bool == true
         try check(
             blenderAdded && dressed && offQuestion?.buttons == ["Turn off", "Cancel"]
-                && offQuestion?.info == "BetterIcon gives Blender, and the files they open, the icons they came with and leaves them alone. Nothing is uninstalled, and BetterIcon remembers these apps for when you turn this on again."
+                && offQuestion?.info == "BetterIcon gives Blender, and the files it opens, their own icons back. Nothing is uninstalled, and BetterIcon remembers it for when you turn this on again."
                 && stays && left && offLine && offAgain && clean(blender) && choices()?.beyondArtCraft == false && choices()?.customApps == ["Blender"]
                 && Craft.custom.isEmpty && storedPrefs(install)?.appliedArt?["blender"] == nil && !clean(film),
             "turned off again, each added app has its own icon back and leaves the Launcher, and BetterIcon remembers it for the next time: \(offQuestion?.info ?? "")")
@@ -3411,12 +4785,13 @@ import WebKit
             "turned on once more, the remembered app is back with its own icon until a pack is applied")
 
         // A pack's art for apps beyond ArtCraft's is in its Beyond folder, under each app's name, and for their files in
-        // FileTypes. Blender is added here. PhotoCraft with Roodini and Krita are not: their art stays with the pack.
+        // FileTypes. Blender is added here. PhotoCraft with Roodini, Krita and 微信 are not: their art stays with the pack.
         let source = try folder(root.appendingPathComponent("Beyond pack"), [
             "PhotoCraft.png": tealPNG, "Beyond/Blender.png": redPNG, "Beyond/\(roodiniName).png": redPNG, "Beyond/Krita.png": redPNG,
-            "Beyond/微信.png": redPNG, "Beyond/FilmCraft.png": redPNG, "FileTypes/Blender-files.png": tealPNG,
+            "Beyond/微信.png": redPNG, "Beyond/+++.png": redPNG, "Beyond/FilmCraft.png": redPNG, "FileTypes/Blender-files.png": tealPNG,
             "FileTypes/\(roodiniKey)_files.png": tealPNG,
         ])
+        let wechatKey = "u5faeu4fe1"
         let packID = try host.library.importPack(source)
         func pack(_ id: String, in library: PackLibrary? = nil) throws -> Pack {
             guard let found = (library ?? host.library).visible([]).first(where: { $0.id == id }) else { throw Problem("the pack is missing") }
@@ -3430,16 +4805,17 @@ import WebKit
         let zipped = try zipNames(zip)
         try check(
             imported.icons.keys.sorted() == ["PhotoCraft", "blender"] && imported.unlisted.keys.sorted() == ["blender"]
-                && imported.beyondIcons.keys.sorted() == ["krita", roodiniKey] && imported.beyondFiles.keys.sorted() == [roodiniKey]
-                && imported.beyondApps == ["krita", roodiniKey] && imported.canApps && imported.canFiles
+                && imported.beyondIcons.keys.sorted() == ["krita", roodiniKey, wechatKey] && imported.beyondFiles.keys.sorted() == [roodiniKey]
+                && imported.beyondApps == ["krita", roodiniKey, wechatKey] && imported.canApps && imported.canFiles
                 && contents(imported.icons["blender"]) == redPNG && contents(imported.beyondFiles[roodiniKey]) == tealPNG
                 && entry?["files"] as? [String: String] == ["PhotoCraft": "PhotoCraft.png"] && entry?["unlisted"] == nil
                 && entry?["beyond"] as? [String: String] == [
                     "blender": "beyond-blender.png", "krita": "beyond-krita.png", roodiniKey: "beyond-\(roodiniKey).png",
+                    wechatKey: "beyond-\(wechatKey).png",
                     "*blender": "beyond-blender-files.png", "*" + roodiniKey: "beyond-\(roodiniKey)-files.png",
                 ]
                 && zipped == [
-                    "Beyond/blender.png", "Beyond/krita.png", "Beyond/\(roodiniKey).png", "FileTypes/blender-files.png",
+                    "Beyond/blender.png", "Beyond/krita.png", "Beyond/\(roodiniKey).png", "Beyond/\(wechatKey).png", "FileTypes/blender-files.png",
                     "FileTypes/\(roodiniKey)-files.png", "PhotoCraft.png", "bettericon-pack.json",
                 ],
             "a personal pack keeps art for apps beyond ArtCraft's apart, where an earlier version reads nothing it does not know: an added app's is its own, another's stays with the pack, and a ZIP has both in Beyond and FileTypes: \(imported.icons.keys.sorted()) \(imported.beyondApps.sorted()) \(zipped)")
@@ -3451,9 +4827,9 @@ import WebKit
         let reimported = try pack(elsewhere.importPack(zip), in: elsewhere)
         try check(
             edited.id == packID && contents(edited.icons["PhotoCraft"]) == redPNG && edited.icons.keys.sorted() == ["PhotoCraft", "blender"]
-                && edited.beyondIcons.keys.sorted() == ["krita", roodiniKey] && edited.beyondFiles.keys.sorted() == [roodiniKey]
+                && edited.beyondIcons.keys.sorted() == ["krita", roodiniKey, wechatKey] && edited.beyondFiles.keys.sorted() == [roodiniKey]
                 && edited.unlisted.keys.sorted() == ["blender"] && reimported.icons.keys.sorted() == ["PhotoCraft", "blender"]
-                && reimported.beyondIcons.keys.sorted() == ["krita", roodiniKey] && reimported.beyondFiles.keys.sorted() == [roodiniKey]
+                && reimported.beyondIcons.keys.sorted() == ["krita", roodiniKey, wechatKey] && reimported.beyondFiles.keys.sorted() == [roodiniKey]
                 && reimported.unlisted.keys.sorted() == ["blender"],
             "an edit of the pack keeps its art for the apps that are not added here, and the ZIP brings all of it back")
         // A published pack: the helper names the apps beyond ArtCraft's that are not added, with the art that is on this Mac.
@@ -3481,7 +4857,7 @@ import WebKit
             editorRows["Blender"] == "beyond-blender.png" && editorRows["Blender files"] == "beyond-blender-files.png"
                 && editorRows["PhotoCraft"] == "PhotoCraft.png" && !editorRows.keys.contains { $0.lowercased().contains("krita") || $0.lowercased().contains("roodini") }
                 && packPreview == ["Blender:true", "PhotoCraft:false"],
-            "the pack editor has a row for an added app's icon and one for its files, and the pack's preview marks the added app: \(editorRows.filter { $0.value != "Unassigned" }) \(packPreview)")
+            "the pack editor has a row for an added app's icon and one for its files, and the pack's preview marks the added app: \(editorRows.filter { $0.value != "Not assigned" }) \(packPreview)")
 
         // Apply offers the pack's art for other apps on this Mac first. Not now is remembered until BetterIcon quits.
         func applyPack(_ wait: Int) async -> [(title: String, info: String, buttons: [String])] {
@@ -3494,15 +4870,17 @@ import WebKit
             return Array(ModalStub.alerts.dropFirst(before))
         }
         ModalStub.answer = { title, _ in title == "Icons for more of your apps" ? "Not now" : nil }
-        let offered = await applyPack(2)
+        ModalStub.boxes = []
+        let offered = await applyPack(2), list = ModalStub.boxes
         let offeredAgain = await applyPack(1)
         let unchanged = await tiles()
         try check(
-            offered.map { $0.title } == ["Icons for more of your apps", "Review Beyond pack (personal)"] && offered.first?.buttons == ["Add them", "Not now"]
-                && offered.first?.info == "Beyond pack (personal) also has icons for other apps on this Mac: Krita and \(roodiniName).\n\nAdd them to BetterIcon, so that they get their icons too? You can remove any of them again in Settings, under Beyond ArtCraft."
-                && offeredAgain.map { $0.title } == ["Review Beyond pack (personal)"] && unchanged == withBlender && choices()?.customApps == ["Blender"]
+            offered.map { $0.title } == ["Icons for more of your apps", "Apply Beyond pack?"] && offered.first?.buttons == ["Add 3 apps", "Not now"]
+                && offered.first?.info == "Beyond pack also has icons for these apps on this Mac.\n\nAdd them to BetterIcon, so that they get their icons too? They stay added if you cancel the icon changes. You can remove any of them again in Settings, under Beyond ArtCraft."
+                && list.map(\.title) == ["Krita", roodiniName, "微信"] && list.allSatisfy { $0.on && $0.enabled }
+                && offeredAgain.map { $0.title } == ["Apply Beyond pack?"] && unchanged == withBlender && choices()?.customApps == ["Blender"]
                 && clean(krita) && clean(photo),
-            "Apply offers to add the other apps on this Mac that the pack has art for, and Not now is remembered: \(offered.map { $0.title }) \(offeredAgain.map { $0.title }) \(offered.first?.info ?? "")")
+            "Apply offers a list of the other apps on this Mac that the pack has art for, all of them checked, and Not now is remembered: \(offered.map { $0.title }) \(offered.first?.buttons ?? []) \(list) \(offeredAgain.map { $0.title }) \(offered.first?.info ?? "")")
         let secondID = try host.library.importPack(folder(
             root.appendingPathComponent("Second pack"), ["FilmCraft.png": tealPNG, "Beyond/Inkpad.png": redPNG, "Beyond/Krita.png": redPNG]))
         let alone = try pack(secondID)
@@ -3512,14 +4890,14 @@ import WebKit
         let aloneSelected = await jsUntil(host, "model.pack.id === '\(secondID)' && !working")
         ModalStub.answer = { title, buttons in title == "Icons for more of your apps" ? "Add it" : buttons.first }
         let accepted = await applyPack(2)
-        let appliedLine = await statusUntil(host, "2 icons applied.", 30)
+        let appliedLine = await statusUntil(host, "2 apps have Second pack’s icons.", 30)
         let withInkpad = ["Blender:blender:true", "FilmCraft:FilmCraft:false", "Inkpad:inkpad:true"] + plain.dropFirst()
         let inkpadAdded = await tilesBecome(withInkpad)
         try check(
             alone.icons.keys.sorted() == ["FilmCraft"] && alone.beyondApps == ["inkpad", "krita"] && aloneSelected
                 && bare.icons.isEmpty && bare.canApps && !bare.canFiles && bare.beyondIcons.keys.sorted() == ["krita"]
-                && accepted.map { $0.title } == ["Icons for more of your apps", "Review Second pack (personal)"] && accepted.first?.buttons == ["Add it", "Not now"]
-                && accepted.first?.info == "Second pack (personal) also has an icon for Inkpad, which is on this Mac.\n\nAdd Inkpad to BetterIcon, so that it gets its icon too? You can remove it again in Settings, under Beyond ArtCraft."
+                && accepted.map { $0.title } == ["Icons for more of your apps", "Apply Second pack?"] && accepted.first?.buttons == ["Add it", "Not now"]
+                && accepted.first?.info == "Second pack also has an icon for Inkpad, which is on this Mac.\n\nAdd Inkpad to BetterIcon, so that it gets its icon too? It stays added if you cancel the icon changes. You can remove it again in Settings, under Beyond ArtCraft."
                 && appliedLine && inkpadAdded && !clean(inkpad) && clean(krita) && choices()?.customApps == ["Blender", "Inkpad"]
                 && storedPrefs(install)?.appliedPack == secondID,
             "a yes adds the app, and the Apply that follows gives it the pack's icon; an app the user said Not now to is not offered again: \(accepted.map { $0.title }) \(accepted.first?.info ?? "")")
@@ -3627,6 +5005,1824 @@ import WebKit
                 && Choices.load(fileInstall.state)?.customApps == nil && contents(e) == Data("e".utf8),
             "when the app leaves BetterIcon, the files that took its art have their own icons back, in the folder kept up to date and those chosen one by one")
     }
+    /// Which app an app bundle is, the keys of added apps, and which copies share a tile. Nothing here is on a disk.
+    static func identityChecks() throws {
+        defer { Craft.useCustom([]) }
+        func added(_ key: String, _ name: String, _ copies: [(id: String, path: String, file: UInt64)]) -> AddedApp {
+            AddedApp(key: key, name: name, copies: copies.map { AddedApp.Copy(bundleID: $0.id, path: $0.path, file: $0.file) })
+        }
+        // Notepad++ was renamed to Pad since it was added. Blender and Blender 4 are two versions of one program. An earlier
+        // version added Whale, which has not been seen since.
+        let known = [
+            added("notepad", "Notepad++", [("org.plus", "/Apps/Pad.app", 11)]), added("blender", "Blender", [("org.blender", "/Apps/Blender.app", 21)]),
+            added("blender4", "Blender 4", [("org.blender", "/Apps/Blender 4.app", 22)]), added("whale", "Whale", []),
+        ]
+        func owner(_ path: String, _ id: String, _ file: UInt64?) -> String { AddedApp.owner(among: known, path, id, file: { file })?.key ?? "none" }
+        let cases: [(what: String, is: String, wanted: String)] = [
+            ("the app itself", owner("/Apps/Pad.app", "org.plus", 11), "notepad"),
+            ("a new version in its place", owner("/Apps/Pad.app", "org.plus", 12), "notepad"),
+            ("the same file with another name", owner("/Other/Orca.app", "org.plus", 11), "notepad"),
+            ("a copy with its first name, in another case", owner("/Other/notepad++.app", "ORG.Plus", 13), "notepad"),
+            ("an app of another program with the letters of its name", owner("/Apps/Notepad.app", "com.notepad", 14), "none"),
+            ("an app of another program with its whole name", owner("/Other/Notepad++.app", "com.notepad", 15), "none"),
+            ("an app of another program in its place", owner("/Apps/Pad.app", "com.pad", 16), "none"),
+            ("an app of its program with another name", owner("/Other/Orca.app", "org.plus", 17), "none"),
+            ("one version", owner("/Other/Blender.app", "org.blender", 23), "blender"),
+            ("another version", owner("/Other/Blender 4.app", "org.blender", 24), "blender4"),
+            ("a version that is not added", owner("/Apps/Blender 5.app", "org.blender", 25), "none"),
+            ("a version that took another one's name", owner("/Apps/Blender.app", "org.blender", 22), "blender4"),
+            ("an app from an earlier version, by its name", owner("/Apps/whale.app", "com.whale", 31), "whale"),
+            ("an app with the letters of that name", owner("/Apps/Wha-le.app", "com.whale", 32), "none"),
+        ]
+        let wrong = cases.filter { $0.is != $0.wanted }
+        try check(wrong.isEmpty, "an app bundle is an added app by its bundle ID and its file, its place or its name's letters, and never by the letters alone: \(wrong)")
+
+        // The keys, for names as earlier versions saved them and with what is known of the apps.
+        func keys(_ names: [String], _ apps: [AddedApp] = []) -> [String] {
+            Craft.useCustom(names, known: apps)
+            return Craft.addedApps.map(\.key)
+        }
+        let long = String(repeating: "a", count: 40), spaced = String(repeating: "a", count: 20) + " " + String(repeating: "a", count: 20)
+        let first = keys(["Notepad++", "Notepad", "NotePad!", "notepad", long, spaced])
+        let nextKeys = [Craft.newKey("Note-pad"), Craft.newKey("Krita"), Craft.newKey("+++")]
+        let second = keys(["Notepad", "Krita"], [added("notepadalso2", "Notepad", [("com.notepad", "/Apps/Notepad.app", 14)])]), free = Craft.newKey("Notepad++")
+        let twins = [added("discord", "Discord", [("com.a", "/Apps/Discord.app", 41)]), added("discordalso2", "Discord", [("com.b", "/Other/Discord.app", 42)])]
+        let third = keys(["Discord", "Discord", "Krita"], twins), titles = ["discord", "discordalso2", "krita", "none"].map { Craft.customTitle($0) ?? "none" }
+        let fourth = keys(["Discord", "Discord"], [twins[0]])
+        try check(
+            first == ["notepad", "notepadalso2", "notepadalso3", long, String(repeating: "a", count: 35) + "also2"]
+                && nextKeys == ["notepadalso4", "krita", nil] && second == ["notepadalso2", "krita"] && free == "notepad"
+                && third == ["discord", "discordalso2", "krita"] && fourth == ["discord"],
+            "a second app with the letters of a name gets a key of its own, 40 characters at most, which stays its own when the first one leaves: \(first) \(nextKeys) \(second) \(third) \(fourth)")
+        try check(
+            titles == ["Discord (/Apps)", "Discord (/Other)", "Krita", "none"],
+            "two added apps with one name are told apart by their folders where lists name them: \(titles)")
+        Craft.useCustom(["Notepad++", "Notepad"])
+        let art = ["Notepad", "Notepad++", "notepadalso2"].map { name in
+            Craft.artworkOwner("Beyond/" + name + ".png", formats: []).map { Craft.isCustom($0.item) ? $0.item : "not added" } ?? "none"
+        }
+        try check(
+            art == ["notepad", "notepad", "notepadalso2"],
+            "artwork still goes by the letters of a name, so the second app with them has none but what was saved under its own key: \(art)")
+
+        func entry(_ path: String, _ id: String, _ scope: Scope, opens: String? = nil) -> AppEntry {
+            let url = URL(fileURLWithPath: path, isDirectory: true), name = url.deletingPathExtension().lastPathComponent
+            return AppEntry(name: name, craft: "x", url: url, launchURL: opens.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? url, bundleID: id, scope: scope)
+        }
+        // Two copies of FilmCraft and an alias of one, a second version of it, and two programs called Discord.
+        let apps = [
+            entry("/Shared/FilmCraft.app", "ai.film", .shared), entry("/Mine/FilmCraft.app", "AI.Film", .personal), entry("/Mine/FilmCraft 2.app", "ai.film", .personal),
+            entry("/Mine/My film", "ai.film", .personal, opens: "/Shared/FilmCraft.app"), entry("/Shared/Discord.app", "com.a", .shared),
+            entry("/Mine/Discord.app", "com.b", .personal), entry("/Mine/Elsewhere", "ai.film", .personal, opens: "/Far/FilmCraft.app"),
+        ]
+        let shown = AppCatalog.launchEntries(apps).map(\.url.path)
+        try check(
+            shown == ["/Mine/FilmCraft.app", "/Mine/FilmCraft 2.app", "/Shared/Discord.app", "/Mine/Discord.app", "/Mine/Elsewhere"],
+            "copies with one bundle ID and one name share a tile, the user's own before the one for all users; another version and another program have their own: \(shown)")
+        func opening(_ app: Int, _ list: [AppEntry], _ running: [String]) -> String {
+            let found = AppCatalog.opening(list[app], among: list, running: running.map { URL(fileURLWithPath: $0, isDirectory: true) })
+            return found.url.path + (found.exact ? " exactly" : "")
+        }
+        let pair = Array(apps[0...1]), open = [
+            opening(1, pair, []), opening(4, apps, ["/Mine/Discord.app"]), opening(1, apps, ["/Mine/FilmCraft 2.app"]), opening(1, apps, ["/Shared/FilmCraft.app"]),
+            opening(2, apps, ["/Mine/FilmCraft.app"]), opening(1, apps, ["/Shared/FilmCraft.app", "/Mine/FilmCraft.app"]),
+        ]
+        try check(
+            open == [
+                "/Mine/FilmCraft.app", "/Shared/Discord.app", "/Mine/FilmCraft.app exactly", "/Shared/FilmCraft.app exactly", "/Mine/FilmCraft 2.app exactly",
+                "/Mine/FilmCraft.app exactly",
+            ],
+            "macOS brings an open copy forward for a tile, but not another version of the app while that has a tile of its own: \(open)")
+        let home = fm.homeDirectoryForCurrentUser.path
+        func place(_ path: String, _ others: [String]) -> String {
+            Application.folder(of: URL(fileURLWithPath: path), beside: ([path] + others).map { URL(fileURLWithPath: $0) })
+        }
+        let placed = [place("/Shared/Discord.app", ["/Mine/Discord.app"]), place(home + "/Applications/Discord.app", ["/Applications/Discord.app"])]
+        try check(placed == ["Shared", "~/Applications"], "two apps with one name are told apart by their folders' names, or by the paths of folders with one name: \(placed)")
+        // Where a moved app is comes from Launch Services itself, asked here for an app that every Mac has.
+        let finder = AppCatalog.others("com.apple.finder").map(\.path)
+        let bin = ["/Users/x/.Trash/Whale.app", "/Volumes/Disk/.Trashes/501/Whale.app", "/Applications/Trash.app"].map { AppCatalog.thrownAway(URL(fileURLWithPath: $0)) }
+        let passing = [
+            "/private/var/folders/x/T/AppTranslocation/y/d/Whale.app", "/tmp/new/Whale.app", "/Users/x/Library/Caches/whale/Whale.app", "/Applications/.old/Whale.app",
+            "/Applications/Whale.app", "/Users/x/Tools/Whale.app", "/Volumes/Disk/Whale.app",
+        ].map { AppCatalog.isPassing(URL(fileURLWithPath: $0)) }
+        try check(
+            finder.contains("/System/Library/CoreServices/Finder.app") && bin == [true, true, false] && passing == [true, true, true, true, false, false, false],
+            "macOS says where an app with a bundle ID is; one in the Trash does not count, and neither does one an update put aside: \(finder) \(bin) \(passing)")
+    }
+    /// The records of BetterIcon's icons follow apps that were renamed or moved, so that their own icons can still come back,
+    /// and say nothing of another app that is in such an app's place.
+    @MainActor static func followChecks(resources: URL, root: URL) async throws {
+        let icon = resources.appendingPathComponent("BetterIcon.icns")
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        // As the entries of apps have their paths, which is without /private once the folder is there.
+        let root = root.standardizedFileURL, user = root.appendingPathComponent("Applications"), away = root.appendingPathComponent("Away")
+        for folder in [user, away] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let red = try paint(root.appendingPathComponent("red.png"), .systemRed), teal = try paint(root.appendingPathComponent("teal.png"), .systemTeal)
+        let store = AppIcons(root.appendingPathComponent("State/App Icons")), catalog = AppCatalog(locations: [(user, .personal)])
+        func app(_ name: String, _ id: String = "", in folder: URL? = nil) throws -> URL {
+            try fixtureApp(folder ?? user, name, id: "local.bettericon.follow." + (id.isEmpty ? name.lowercased() : id), icon: icon)
+        }
+        func entry(_ url: URL) throws -> AppEntry {
+            guard let app = catalog.app(at: url) else { throw Problem("no app at " + url.path) }
+            return app
+        }
+        /// Put artwork on an app the way Apply does, and what the review said of it.
+        @discardableResult func give(_ art: URL, _ url: URL) throws -> String {
+            let app = try entry(url), pack = Pack(id: "Checks/Follow", name: "Follow", author: "Checks", icons: [app.craft: art])
+            let plan = store.review(apps: [app], pack: pack, scope: nil, restore: false), done = try store.perform(plan, apps: [app], pack: pack)
+            return done.changed == [url.path] ? plan.rows[0].message : "nothing: " + plan.rows[0].message + done.errors.joined()
+        }
+        /// What a Restore of the app does.
+        func restore(_ url: URL) throws -> String {
+            let app = try entry(url), plan = store.review(apps: [app], pack: .defaults, scope: nil, restore: true)
+            let done = try store.perform(plan, apps: [app], pack: .defaults)
+            return (done.changed == [url.path] && clean(url) && !store.hasRecord(url.path) ? "back" : "not back") + ": " + plan.rows[0].message
+        }
+        func rename(_ url: URL, _ name: String) throws -> URL {
+            let to = url.deletingLastPathComponent().appendingPathComponent(name + ".app", isDirectory: true)
+            guard Darwin.rename(url.path, to.path) == 0 else { throw Problem("could not rename " + url.path) }
+            return to
+        }
+        func art(_ url: URL) -> String? { record(store.root, url.path)?["art"] as? String }
+        let redArt = digest(try Data(contentsOf: red)), tealArt = digest(try Data(contentsOf: teal))
+        let yes = "back: Restore original icon"
+
+        // Renamed. Without the record its icon seems to be the user's own, for good.
+        let film = try app("FilmCraft")
+        try give(red, film)
+        let late = try rename(film, "FilmCraft 2")
+        let stranger = store.review(apps: [try entry(late)], pack: .defaults, scope: nil, restore: true).rows[0].message
+        let moved = try store.follow(catalog.discover()), again = try store.follow(catalog.discover())
+        let filmBack = try restore(late)
+        try check(
+            stranger == "Existing custom icon • not from BetterIcon" && moved == [film.path: late.path] && again.isEmpty
+                && !store.hasRecord(film.path) && filmBack == yes,
+            "the record of a renamed app follows it, so that its own icon comes back: \(stranger) \(moved) \(again) \(filmBack)")
+        // In a pass too, which would otherwise note that the app keeps an icon of the user's own.
+        let grid = try app("GridCraft")
+        try give(red, grid)
+        let gridLate = try rename(grid, "GridCraft old")
+        let covered = ["GridCraft", "WordCraft", "DeckCraft", "LightCraft", "TextureCraft", "VectorCraft"]
+        let adopt = Adoption(
+            pack: "Checks/Follow", art: Dictionary(uniqueKeysWithValues: covered.map { ($0, teal) }), scopes: [.personal], roots: [(url: user, topLevel: false)])
+        let pass = try store.reconcile([try entry(gridLate)], appliedPack: "Checks/Follow", defaultPaths: [], appliedArt: nil, adopt: adopt)
+        let quiet = try store.reconcile([try entry(gridLate)], appliedPack: "Checks/Follow", defaultPaths: [], appliedArt: nil, adopt: adopt)
+        try check(
+            pass.moved == [grid.path: gridLate.path] && pass.leftAlone.isEmpty && pass.adopted.isEmpty && quiet.moved.isEmpty && art(gridLate) == redArt
+                && store.keepsIcon(try entry(gridLate)),
+            "a pass has the record follow a renamed app and does not take its icon for the user's own: \(pass.moved) \(pass.leftAlone) \(pass.waiting)")
+        // An update of it under its new name is still an update.
+        try launcherUpdate(gridLate, with: release(root, "GridCraft", id: "local.bettericon.follow.gridcraft", icon: icon, version: "2"))
+        let updated = try store.reconcile([try entry(gridLate)], appliedPack: "Checks/Follow", defaultPaths: [], appliedArt: nil, adopt: adopt)
+        let updatedBack = try restore(gridLate)
+        try check(
+            updated.restored.map(\.url.path) == [gridLate.path] && updatedBack == yes,
+            "an update of a renamed app brings its icon back like any other's: \(updated.restored.map(\.name)) \(updatedBack)")
+        // Most disks find a file under its name in any case, also under one that differs in nothing else.
+        let sound = try app("SoundCraft")
+        try give(red, sound)
+        let small = try rename(sound, "soundcraft"), smallMoved = try store.follow([try entry(small)]), smallBack = try restore(small)
+        try check(
+            smallMoved == [sound.path: small.path] && !store.hasRecord(sound.path) && smallBack == yes,
+            "the record follows an app whose name only changed its case: \(smallMoved) \(smallBack)")
+
+        // Two versions of one program change names: the older one is kept under its number, and the newer one takes its name.
+        let photo = try app("PhotoCraft"), five = try app("PhotoCraft 5", "photocraft")
+        try give(red, photo)
+        try give(teal, five)
+        let four = try rename(photo, "PhotoCraft 4")
+        _ = try rename(five, "PhotoCraft")
+        let changed = try store.follow(catalog.discover()), arts = [art(four), art(photo), art(five)]
+        let swapped = try [restore(four), restore(photo)]
+        try check(
+            changed == [photo.path: four.path, five.path: photo.path] && arts == [redArt, tealArt, nil] && swapped == [yes, yes],
+            "when one version of an app takes the name of another, each keeps its own record: \(changed) \(swapped)")
+        // A new copy in the place of the renamed one: it gets the icon back as after an update, and the renamed one keeps its own.
+        let word = try app("WordCraft")
+        try give(red, word)
+        let wordOld = try rename(word, "WordCraft old")
+        _ = try app("WordCraft")
+        let two = try store.reconcile(catalog.discover().filter { $0.craft == "WordCraft" }, appliedPack: "Checks/Follow", defaultPaths: [], appliedArt: nil, adopt: adopt)
+        let twoArts = [art(word), art(wordOld)], twoBack = try [restore(word), restore(wordOld)]
+        try check(
+            two.moved == [word.path: wordOld.path] && two.restored.map(\.url.path) == [word.path] && twoArts == [redArt, redArt] && twoBack == [yes, yes],
+            "a new copy where a renamed app was gets the icon back, and the renamed app keeps its own: \(two.moved) \(two.restored.map(\.name)) \(twoBack)")
+        // By hand the new copy comes a while later, and BetterIcon has looked in between, after each step. It gets the icon once: a
+        // Restore of it holds.
+        func look(_ urls: URL...) throws -> Reconciled {
+            try store.reconcile(urls.map(entry), appliedPack: "Checks/Follow", defaultPaths: [], appliedArt: nil, adopt: adopt)
+        }
+        let solid = try app("SolidCraft")
+        try give(red, solid)
+        let solid2 = try rename(solid, "SolidCraft 2"), step = try look(solid2), solidOld = try rename(solid2, "SolidCraft old"), nextStep = try look(solidOld)
+        _ = try app("SolidCraft")
+        let came = try look(solid, solidOld), cameArts = [art(solid), art(solidOld)], cameBack = try restore(solid), afterwards = try look(solid, solidOld)
+        try check(
+            step.moved == [solid.path: solid2.path] && nextStep.moved == [solid2.path: solidOld.path] && came.restored.map(\.url.path) == [solid.path]
+                && cameArts == [redArt, redArt] && cameBack == yes && afterwards.restored.isEmpty && clean(solid) && art(solidOld) == redArt,
+            "so does one that comes after BetterIcon has followed the renamed app, once: \(came.moved) \(came.restored.map(\.name)) \(cameArts) \(cameBack) "
+                + "\(afterwards.restored.map(\.name))")
+        // The user gives an app an icon of their own. LightCraft had it before it was renamed, so its new version keeps its original icon, as
+        // after an update. The others get it afterwards, to tell the old ones apart, which a pass or an Apply notices: their new versions
+        // are new apps, which get the pack.
+        let light = try app("LightCraft"), texture = try app("TextureCraft"), vector = try app("VectorCraft")
+        for one in [light, texture, vector] { try give(red, one) }
+        try setIconElsewhere(teal, light)
+        let gaveWay = try look(light, texture, vector).yielded, lightOld = try rename(light, "LightCraft old")
+        let textureOld = try rename(texture, "TextureCraft old"), vectorOld = try rename(vector, "VectorCraft old")
+        _ = try look(lightOld, textureOld, vectorOld)
+        for one in [textureOld, vectorOld] { try setIconElsewhere(teal, one) }
+        let refused = try give(red, textureOld), laterOn = try look(lightOld, textureOld, vectorOld).yielded
+        for name in ["LightCraft", "TextureCraft", "VectorCraft"] { _ = try app(name) }
+        let versions = try look(light, lightOld, texture, textureOld, vector, vectorOld)
+        try check(
+            gaveWay == [light.path] && refused == "nothing: App or icon changed outside BetterIcon. Preserved." && laterOn == [vectorOld.path]
+                && versions.reasons == [light.path: .ownIcon] && clean(light) && versions.adopted.map(\.url.path) == [texture.path, vector.path]
+                && [art(texture), art(vector)] == [tealArt, tealArt],
+            "an icon the user gives the renamed app says nothing of a new version, and one it had before does: \(gaveWay.count) \(refused) \(laterOn.count) "
+                + "\(versions.reasons) \(versions.adopted.map(\.name)) \(versions.restored.map(\.name))")
+
+        // The same with the old copy in a folder of the user's own, where macOS knows it: a new version, and one that had an icon too.
+        let registered = AppCatalog.registered
+        defer { AppCatalog.registered = registered }
+        let effect = try app("EffectCraft"), effectOld = away.appendingPathComponent("EffectCraft.app", isDirectory: true)
+        try give(red, effect)
+        try fm.moveItem(at: effect, to: effectOld)
+        _ = try app("EffectCraft")
+        AppCatalog.registered = { _ in [effect, effectOld] }
+        let renewed = try store.reconcile([try entry(effect)], appliedPack: "Checks/Follow", defaultPaths: [], appliedArt: nil, adopt: adopt)
+        let renewedArts = [art(effect), art(effectOld)], renewedBack = try [restore(effect), restore(effectOld)]
+        let stencil = try app("StencilCraft"), stencilTwo = try app("StencilCraft 2", "stencilcraft"), stencilOld = away.appendingPathComponent("StencilCraft.app", isDirectory: true)
+        try give(red, stencil)
+        try give(teal, stencilTwo)
+        try fm.moveItem(at: stencil, to: stencilOld)
+        _ = try rename(stencilTwo, "StencilCraft")
+        AppCatalog.registered = { _ in [stencil, stencilOld] }
+        let traded = try store.follow([try entry(stencil)]), tradedArts = [art(stencil), art(stencilOld), art(stencilTwo)], tradedBack = try [restore(stencil), restore(stencilOld)]
+        AppCatalog.registered = { _ in [] }
+        try check(
+            renewed.moved.isEmpty && renewed.restored.map(\.url.path) == [effect.path] && renewedArts == [redArt, redArt] && renewedBack == [yes, yes]
+                && traded == [stencilTwo.path: stencil.path] && tradedArts == [tealArt, redArt, nil] && tradedBack == [yes, yes],
+            "an old version that was moved out of the way keeps its own record, so its own icon can still come back: \(renewed.restored.map(\.name)) \(renewedBack) \(traded) \(tradedBack)")
+
+        // Another program is in the place of an app that left with BetterIcon's icon on it.
+        let deck = try app("DeckCraft")
+        try give(red, deck)
+        let gone = away.appendingPathComponent("DeckCraft.app", isDirectory: true)
+        try fm.moveItem(at: deck, to: gone)
+        _ = try app("DeckCraft", "another")
+        let before = contents(recordURL(store.root, deck.path))
+        let left = try store.reconcile([try entry(deck)], appliedPack: "Checks/Follow", defaultPaths: [], appliedArt: nil, adopt: adopt)
+        let own = store.review(apps: [try entry(deck)], pack: .defaults, scope: nil, restore: true)
+        _ = try store.perform(own, apps: [try entry(deck)], pack: .defaults)
+        let same = before != nil && contents(recordURL(store.root, deck.path)) == before
+        try check(
+            clean(deck) && left.restored.isEmpty && left.yielded.isEmpty && left.adopted.isEmpty && !store.keepsIcon(try entry(deck)) && same
+                && store.launcherArt(try entry(deck)) == .own
+                && own.rows[0].message == "Already at its original icon" && store.recorded().first { $0.path == deck.path }?.keeps == true,
+            "another program in an app's place is left as it is, and so is the record of the app that left: \(left.yielded) \(own.rows[0].message) \(same)")
+        let found = try store.follow([try entry(gone)]), otherSaid = try give(teal, deck), bothBack = try [restore(gone), restore(deck)]
+        try check(
+            found == [deck.path: gone.path] && otherSaid == "Change application icon" && bothBack == [yes, yes],
+            "once the app is found its record follows it out of that place, where the other program can have an icon too: \(found) \(otherSaid) \(bothBack)")
+        // The record goes there by itself where macOS knows the app.
+        let ani = try app("AniCraft"), aniOld = away.appendingPathComponent("AniCraft.app", isDirectory: true)
+        try give(red, ani)
+        try fm.moveItem(at: ani, to: aniOld)
+        _ = try app("AniCraft", "another")
+        AppCatalog.registered = { _ in [aniOld] }
+        let told = try store.follow([try entry(ani)]), aniArts = [art(ani), art(aniOld)], aniBack = try restore(aniOld)
+        AppCatalog.registered = { _ in [] }
+        try check(
+            told.isEmpty && aniArts == [nil, redArt] && aniBack == yes && clean(ani),
+            "the record goes along with an app that left its place to another program, where macOS knows it: \(told) \(aniBack)")
+        // The same when the app that left was deleted: its record is in nobody's way.
+        let draft = try app("CADCraft")
+        try give(red, draft)
+        try fm.removeItem(at: draft)
+        _ = try app("CADCraft", "another")
+        let draftSaid = try give(teal, draft), draftBack = try restore(draft)
+        try check(draftSaid == "Change application icon" && draftBack == yes, "another program in the place of a deleted app can have an icon: \(draftSaid) \(draftBack)")
+
+        // Onto another disk a moved app is another file. There the icon tells, unless the app is still in its place.
+        let image = root.appendingPathComponent("Disk.dmg"), mount = root.appendingPathComponent("Disk")
+        try fm.createDirectory(at: mount, withIntermediateDirectories: true)
+        func attach() throws -> Bool { try run("/usr/bin/hdiutil", ["attach", "-quiet", "-nobrowse", "-noautoopen", "-mountpoint", mount.path, image.path]) == 0 }
+        func detach() throws -> Bool {
+            try run("/usr/bin/hdiutil", ["detach", "-quiet", mount.path]) == 0 || run("/usr/bin/hdiutil", ["detach", "-quiet", "-force", mount.path]) == 0
+        }
+        guard try run("/usr/bin/hdiutil", ["create", "-quiet", "-size", "24m", "-fs", "APFS", "-volname", "BetterIcon checks", image.path]) == 0, try attach()
+        else { throw Problem("the disk image could not be made") }
+        defer { _ = try? detach() }
+        let font = try app("FontCraft"), there = mount.appendingPathComponent("Apps/FontCraft.app", isDirectory: true)
+        try fm.createDirectory(at: there.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try give(red, font)
+        guard try run("/usr/bin/ditto", [font.path, there.path]) == 0 else { throw Problem("the app could not be copied to the disk image") }
+        let copied = try store.follow([try entry(there)])
+        try fm.removeItem(at: font)
+        let crossed = try store.follow([try entry(there)]), stays = store.hasRecord(font.path)
+        try check(
+            copied.isEmpty && crossed == [font.path: there.path] && !stays && art(there) == redArt,
+            "the record follows an app onto another disk by the icon on it, and not to a copy of an app that is still in its place: \(copied) \(crossed)")
+        // The disk is away while a copy from it is here: both can need the record.
+        guard try run("/usr/bin/ditto", [there.path, font.path]) == 0, try detach() else { throw Problem("the disk image could not be detached") }
+        let alone = try store.follow([try entry(font)]), both = store.hasRecord(font.path) && store.hasRecord(there.path), fontBack = try restore(font)
+        guard try attach() else { throw Problem("the disk image could not be attached again") }
+        let thereBack = try restore(there)
+        try check(
+            alone == [there.path: font.path] && both && fontBack == yes && thereBack == yes,
+            "an app whose disk is away keeps its record for when it comes back, also while a copy of it has one: \(alone) \(both) \(fontBack) \(thereBack)")
+
+        // Thrown away and still running: its record stays for a new copy in its place. A damaged record is left as it is.
+        let pdf = try app("PdfCraft"), bin = root.appendingPathComponent(".Trash")
+        try give(red, pdf)
+        try fm.createDirectory(at: bin, withIntermediateDirectories: true)
+        let thrown = bin.appendingPathComponent("PdfCraft.app", isDirectory: true)
+        try fm.moveItem(at: pdf, to: thrown)
+        let trash = try store.follow([try entry(thrown)])
+        try give(red, late)
+        let third = try rename(late, "FilmCraft 3")
+        try Data("{".utf8).write(to: recordURL(store.root, third.path))
+        let damaged = try store.follow([try entry(third)]), kept = contents(recordURL(store.root, third.path)) == Data("{".utf8)
+        try check(
+            trash.isEmpty && store.hasRecord(pdf.path) && damaged.isEmpty && kept,
+            "no record follows an app into the Trash, and none takes the place of a damaged one: \(trash) \(damaged) \(kept)")
+
+        // What is known of apps by their paths goes with them.
+        var prefs = Preferences()
+        prefs.defaultPaths = ["/Apps/Old.app", "/Apps/New name.app"]
+        prefs.restoredApps = [
+            RestoredApp(path: "/Apps/New name.app", bundleID: "a", copy: nil), RestoredApp(path: "/Apps/Other.app", bundleID: "b", copy: nil),
+        ]
+        prefs.follow(["/Apps/Name.app": "/Apps/New name.app", "/Apps/Old.app": "/Apps/Older.app"])
+        try check(
+            prefs.defaultPaths.contains("/Apps/Older.app") && !prefs.defaultPaths.contains("/Apps/New name.app") && prefs.restoredApps?.map(\.path) == ["/Apps/Other.app"],
+            "an app that was renamed counts as at its original icon only if it did before: \(prefs.defaultPaths.sorted()) \(prefs.restoredApps?.map(\.path) ?? [])")
+    }
+    /// An installation of its own with apps beyond ArtCraft's, and BetterIcon running on it, for the checks of which app is which.
+    @MainActor final class Bench {
+        let install: Installation, folder: URL, store: URL
+        private let icon: URL
+        private(set) var host: Application!
+        init(_ resources: URL, _ root: URL, _ name: String) throws {
+            install = try emptyFixture(resources, root, name)
+            // As the entries of apps have their paths, which is without /private.
+            folder = root.appendingPathComponent(name).standardizedFileURL
+            store = install.state.appendingPathComponent("App Icons")
+            icon = resources.appendingPathComponent("BetterIcon.icns")
+            try Choices.update(install.state) { $0.beyondArtCraft = true }
+        }
+        /// An app at a place in the fixture, such as Applications/Whale. Its bundle ID ends in `id`.
+        @discardableResult func app(_ place: String, _ id: String) throws -> URL {
+            let at = folder.appendingPathComponent(place)
+            try fm.createDirectory(at: at.deletingLastPathComponent(), withIntermediateDirectories: true)
+            return try fixtureApp(at.deletingLastPathComponent(), at.lastPathComponent, id: "local.bettericon.bench." + id, icon: icon)
+        }
+        /// A Finder alias of an app, at a place in the fixture.
+        func alias(_ place: String, of app: URL) throws -> URL {
+            let at = folder.appendingPathComponent(place)
+            try URL.writeBookmarkData(app.bookmarkData(options: .suitableForBookmarkFile, includingResourceValuesForKeys: nil, relativeTo: nil), to: at)
+            return at
+        }
+        /// Put artwork on an app the way an earlier version did, which took it for the app with this key, or on an alias `of` an app.
+        func theme(_ art: URL, _ app: URL, as key: String, of opened: URL? = nil) throws {
+            let icons = AppIcons(store), pack = Pack(id: "Checks/Earlier", name: "Earlier", author: "Checks", icons: [key: art])
+            guard let bundle = AppCatalog.entry(of: opened ?? app, as: key) else { throw Problem("no app at " + app.path) }
+            let entry = opened == nil ? bundle
+                : AppEntry(name: app.lastPathComponent, craft: key, url: app, launchURL: bundle.url, bundleID: bundle.bundleID, scope: bundle.scope)
+            let plan = icons.review(apps: [entry], pack: pack, scope: nil, restore: false), done = try icons.perform(plan, apps: [entry], pack: pack)
+            guard done.changed == [app.path] else { throw Problem("the app did not take an icon: " + done.errors.joined()) }
+            _ = try updatePreferences(install.state) { $0.noteApplied(plan, done, pack: pack) }
+        }
+        func move(_ app: URL, _ place: String) throws -> URL {
+            let to = folder.appendingPathComponent(place + ".app", isDirectory: true)
+            try fm.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
+            guard Darwin.rename(app.path, to.path) == 0 else { throw Problem("could not move " + app.path) }
+            return to
+        }
+        /// Start BetterIcon, once more if it runs already.
+        func start() async throws {
+            retire([host].compactMap { $0 })
+            host = try startHost(install)
+            _ = await settled(host)
+        }
+        var choices: Choices? { Choices.load(install.state) }
+        /// The added apps as they are saved: each with its key and the places of its copies.
+        var known: [String] {
+            (choices?.addedApps ?? []).map { app in
+                app.key + ": " + app.copies.map { short($0.path ?? "nowhere") }.joined(separator: ", ") + (app.ask == true ? " (asks)" : "")
+            }
+        }
+        func short(_ path: String) -> String { path.replacingOccurrences(of: folder.path + "/", with: "") }
+        /// The artwork BetterIcon has on an app, by its checksum, or nil when the app has its own icon.
+        func art(_ app: URL) -> String? { clean(app) ? nil : record(store, app.path)?["art"] as? String }
+        /// The Launcher's tiles: each with its name, the app's key and, where it has one, its place.
+        func tiles() async -> [String] {
+            await js(host, "model.apps.map((app) => app.name + ':' + app.craft + (app.where ? ':' + app.where : '') + (app.hidden ? ':hidden' : ''))") as? [String] ?? []
+        }
+        func shows(_ wanted: [String], _ seconds: Double = 30) async -> Bool {
+            let end = Date().addingTimeInterval(seconds)
+            while Date() < end {
+                if await tiles() == wanted, await js(host, "!working && " + searched) as? Bool == true { return true }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            return false
+        }
+        /// Send the page's message and wait for what the status line says then.
+        func send(_ message: String, _ status: String, _ seconds: Double = 30) async -> Bool {
+            _ = await settled(host)
+            _ = await js(host, "el('status').textContent = ''; send(\(message)); true")
+            let told = await statusUntil(host, status, seconds)
+            _ = await settled(host)
+            return told
+        }
+        func add(_ app: URL) async -> Bool {
+            ModalStub.urls = [app]
+            ModalStub.response = .OK
+            return await send("'addApp'", "Added \(app.deletingPathExtension().lastPathComponent).")
+        }
+        func give(_ art: URL, _ key: String, _ status: String = "now has the icon you chose") async -> Bool {
+            ModalStub.urls = [art]
+            ModalStub.response = .OK
+            return await send("'chooseIcon', {craft: '\(key)', now: true}", status)
+        }
+    }
+    /// Two programs whose names have the same letters. What happens to one concerns it alone: an icon chosen for it, an update,
+    /// a restart, a Restore and Remove. The other one can be added too, and has a key and an icon of its own.
+    @MainActor static func sameLetterChecks(resources: URL, root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let red = try paint(root.appendingPathComponent("red.png"), .systemRed), teal = try paint(root.appendingPathComponent("teal.png"), .systemTeal)
+        let redPNG = try Data(contentsOf: red), tealPNG = try Data(contentsOf: teal), redArt = digest(redPNG), tealArt = digest(tealPNG)
+        let bench = try Bench(resources, root, "letters"), lookup = FileOpeners.lookup
+        ModalStub.install()
+        defer {
+            ModalStub.remove()
+            ModalStub.answer = { _, _ in nil }
+            FileOpeners.lookup = lookup
+            Craft.useCustom([])
+            retire([bench.host].compactMap { $0 })
+        }
+        let plus = try bench.app("Applications/Notepad++", "plus"), pad = try bench.app("Applications/Notepad", "pad")
+        _ = try bench.app("Applications/FilmCraft", "film")
+        // Files that each of them opens, in a folder kept up to date with a pack that has art for Notepad's.
+        let table = OpenerTable()
+        table.open("nplus", with: plus)
+        table.open("npad", with: pad)
+        FileOpeners.lookup = { table.opener($0) }
+        let library = try PackLibrary(bench.install.state.appendingPathComponent("Packs"))
+        library.formats = try PublishedPacks(resources: resources, state: bench.install.state).formats
+        let packID = try library.importPack(folder(root.appendingPathComponent("Pack"), ["PhotoCraft.png": redPNG, "FileTypes/Notepad-files.png": tealPNG]))
+        let files = try folder(root.appendingPathComponent("Files").standardizedFileURL, ["a.nplus": Data("a".utf8), "b.npad": Data("b".utf8)])
+        let a = files.appendingPathComponent("a.nplus"), b = files.appendingPathComponent("b.npad")
+        _ = try updatePreferences(bench.install.state) {
+            $0.fileSelected = packID
+            $0.fileFolders = [files.path: packID]
+        }
+        try await bench.start()
+        let added = await bench.add(plus)
+        let one = await bench.shows(["FilmCraft:FilmCraft", "Notepad++:notepad"])
+        let given = await bench.give(red, "notepad", "Notepad++ now has the icon you chose.")
+        let drawn = await waitUntil(30) { markedUnlisted(a) }
+        try check(
+            added && one && given && bench.art(plus) == redArt && clean(pad) && !bench.host.icons.hasRecord(pad.path) && drawn && !marked(b),
+            "an added app's icon and its files' art go onto that app alone, and not onto one whose name has the same letters: \(await bench.tiles()) \(given) \(clean(pad)) \(drawn) \(marked(b))")
+        // Every step from here on tells the two apart.
+        let asked = ModalStub.alerts.count
+        let second = await bench.add(pad), both = ["FilmCraft:FilmCraft", "Notepad:notepadalso2", "Notepad++:notepad"], two = await bench.shows(both)
+        let gave = await bench.give(teal, "notepadalso2", "Notepad now has the icon you chose.")
+        try check(
+            second && two && gave && ModalStub.alerts.count == asked && bench.art(pad) == tealArt && bench.art(plus) == redArt
+                && bench.choices?.customApps == ["Notepad++", "Notepad"] && bench.known == ["notepad: Applications/Notepad++.app", "notepadalso2: Applications/Notepad.app"]
+                && !marked(b) && markedUnlisted(a),
+            "the other app is added without a question, with a key and an icon of its own: \(await bench.tiles()) \(bench.known) \(bench.choices?.customApps ?? [])")
+        try launcherUpdate(pad, with: release(root, "Notepad", id: "local.bettericon.bench.pad", icon: resources.appendingPathComponent("BetterIcon.icns"), version: "2"))
+        let updated = await waitUntil(30) { bench.art(pad) == tealArt }
+        try await bench.start()
+        let again = await bench.shows(both)
+        try check(
+            updated && again && bench.art(pad) == tealArt && bench.art(plus) == redArt,
+            "after an update and a restart each still has its own icon: \(updated) \(await bench.tiles())")
+        ModalStub.answer = { _, buttons in buttons.first }
+        let restored = await bench.send("'review', {restore: true, only: 'notepadalso2'}", "Notepad has its own icon back.")
+        let alone = clean(pad) && bench.art(plus) == redArt
+        _ = await bench.give(teal, "notepadalso2")
+        let removed = await bench.send("'removeApp', {key: 'notepad'}", "Removed Notepad++ from BetterIcon. The app itself is still installed.")
+        let left = await bench.shows(["FilmCraft:FilmCraft", "Notepad:notepadalso2"])
+        let free = await waitUntil(30) { !marked(a) }
+        try check(
+            restored && alone && removed && left && clean(plus) && free && bench.art(pad) == tealArt && bench.choices?.customApps == ["Notepad"]
+                && bench.known == ["notepadalso2: Applications/Notepad.app"],
+            "a Restore and Remove give one of them its own icon back, and the other keeps its icon and its key: \(restored) \(alone) \(removed) \(await bench.tiles()) \(bench.known)")
+    }
+    /// Apps that versions up to 1.41 added, which kept their names alone: each gets its identity once BetterIcon has seen it, and
+    /// an app that such a version took for one of them gets its own icon back, once.
+    @MainActor static func settlingChecks(resources: URL, root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let red = try paint(root.appendingPathComponent("red.png"), .systemRed), teal = try paint(root.appendingPathComponent("teal.png"), .systemTeal)
+        let redPNG = try Data(contentsOf: red), redArt = digest(redPNG), tealArt = digest(try Data(contentsOf: teal))
+        let lookup = FileOpeners.lookup, registered = AppCatalog.registered
+        var benches = [Bench]()
+        ModalStub.install()
+        AppCatalog.registered = { _ in [] }
+        defer {
+            ModalStub.remove()
+            ModalStub.answer = { _, _ in nil }
+            ModalStub.press = { _, _ in }
+            FileOpeners.lookup = lookup
+            AppCatalog.registered = registered
+            Craft.useCustom([])
+            retire(benches.compactMap(\.host))
+        }
+        // Notepad++ was added. Notepad got its icon too, as did an alias of it, and a file that Notepad opens the art for its files.
+        // Whale was added from a folder of the user's own, and renamed there before BetterIcon was updated.
+        let bench = try Bench(resources, root, "earlier")
+        benches.append(bench)
+        let plus = try bench.app("Applications/Notepad++", "plus"), pad = try bench.app("Applications/Notepad", "pad"), whale = try bench.app("Away/Whale", "whale")
+        let alias = try bench.alias("Shared/Simple editor", of: pad)
+        try bench.theme(red, plus, as: "notepad")
+        try bench.theme(red, pad, as: "notepad")
+        try bench.theme(red, alias, as: "notepad", of: pad)
+        try bench.theme(teal, whale, as: "whale")
+        let table = OpenerTable()
+        FileOpeners.lookup = { table.opener($0) }
+        /// Two files in the bench's folder Files, of types that these two apps open. Both have a pack's art for the files of the
+        /// added app with this name, which the earlier version took both apps for. Returns them with the store of such files.
+        func files(_ bench: Bench, _ name: String, _ first: URL, _ second: URL) throws -> (first: URL, second: URL, store: AppIcons, pack: String) {
+            let published = try PublishedPacks(resources: resources, state: bench.install.state), ext = (name.lowercased() + "1", name.lowercased() + "2")
+            let library = try PackLibrary(bench.install.state.appendingPathComponent("Packs"))
+            library.formats = published.formats
+            Craft.useCustom([first.deletingPathExtension().lastPathComponent])
+            for one in [ext.0, ext.1] { table.open(one, with: first) }
+            let art = try folder(bench.folder.appendingPathComponent("Pack"), ["PhotoCraft.png": redPNG, "FileTypes/\(name)-files.png": redPNG])
+            let id = try library.importPack(art)
+            guard let pack = library.visible([]).first(where: { $0.id == id }) else { throw Problem("the pack is missing") }
+            let place = try folder(bench.folder.appendingPathComponent("Files"), ["a." + ext.0: Data("a".utf8), "b." + ext.1: Data("b".utf8)])
+            let both = [place.appendingPathComponent("a." + ext.0), place.appendingPathComponent("b." + ext.1)]
+            let store = AppIcons(bench.install.state.appendingPathComponent("Project File Icons")), engine = FolderIcons(formats: published.formats)
+            let plans = store.filePlans(both, pack: pack, artwork: [:], formats: published.formats, restore: false, unlisted: engine.unlisted, openers: FileOpeners())
+            for plan in plans.plans { _ = try store.perform(plan.review, apps: plan.apps, pack: plan.pack) }
+            guard both.allSatisfy({ (try? customFlag($0)) == true }) else { throw Problem("the files did not take the pack's art") }
+            table.open(ext.1, with: second)
+            return (both[0], both[1], store, id)
+        }
+        let (a, b, fileStore, _) = try files(bench, "Notepad", plus, pad)
+        let before = !clean(plus) && !clean(pad) && (try? customFlag(alias)) == true
+        try Choices.update(bench.install.state) {
+            $0.customApps = ["Notepad++", "Whale"]
+            $0.customAppPlaces = [whale.path]
+        }
+        let orca = try bench.move(whale, "Away/Orca"), silent = ModalStub.alerts.count
+        try await bench.start()
+        let told = await statusUntil(
+            bench.host, "Notepad has its own icon again. An earlier version of BetterIcon gave it the one of Notepad++, whose name has the same letters.", 30)
+        let shown = await bench.shows(["Notepad++:notepad", "Orca:whale"])
+        let noted = await waitUntil(20) {
+            bench.known == ["notepad: Applications/Notepad++.app", "whale: Away/Orca.app"] && bench.host.icons.hasRecord(orca.path)
+        }
+        try check(
+            before && told && clean(pad) && !bench.host.icons.hasRecord(pad.path) && (try? customFlag(b)) == false && !fileStore.hasRecord(b.path)
+                && (try? customFlag(alias)) == false && !bench.host.icons.hasRecord(alias.path)
+                && bench.art(plus) == redArt && (try? customFlag(a)) == true && ModalStub.alerts.count == silent,
+            "an app that an earlier version took for an added one gets its own icon back, and so do its alias and its files, without a question: "
+                + "\(before) \(await statusText(bench.host)) \(clean(pad)) \((try? customFlag(alias)) ?? true) \((try? customFlag(b)) ?? true)")
+        try check(
+            shown && noted && bench.choices?.customAppPlaces == [whale.path, orca.path] && bench.art(orca) == tealArt,
+            "an app that was renamed before the update is known by the record of its icon, and has its tile under the new name: \(await bench.tiles()) \(bench.known) \(bench.choices?.customAppPlaces ?? []) \(bench.art(orca) ?? "no icon")")
+        // Once: an icon that Notepad gets from the user afterwards is not BetterIcon's to take off.
+        try setIconElsewhere(teal, pad)
+        try await bench.start()
+        _ = await bench.shows(["Notepad++:notepad", "Orca:whale"])
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        let later = await statusText(bench.host)
+        try check(!clean(pad) && !later.contains("earlier version") && bench.art(plus) == redArt, "that happens once: \(clean(pad)) \(later)")
+        // Only the files had art, and no app an icon.
+        let third = try Bench(resources, root, "files alone")
+        benches.append(third)
+        let thirdPlus = try third.app("Applications/Notepad++", "plus"), thirdPad = try third.app("Applications/Notepad", "pad")
+        let (c, d, thirdStore, _) = try files(third, "Notepad", thirdPlus, thirdPad)
+        try Choices.update(third.install.state) { $0.customApps = ["Notepad++"] }
+        try await third.start()
+        let toldFiles = await statusUntil(
+            third.host, "The files that open in Notepad have their own icons again. An earlier version of BetterIcon gave them those of Notepad++, whose name has the same letters.", 30)
+        try check(
+            toldFiles && (try? customFlag(d)) == false && !thirdStore.hasRecord(d.path) && (try? customFlag(c)) == true,
+            "files that such an app opens get their own icons back, also when it had none of the added app's itself: \(await statusText(third.host)) \((try? customFlag(d)) ?? true)")
+
+        // Two programs with exactly the added name. Both keep what they have until the user says which they mean.
+        let two = try Bench(resources, root, "ask")
+        benches.append(two)
+        let mine = try two.app("Applications/Discord", "discord"), other = try two.app("Shared/Discord", "discordptb")
+        try two.theme(red, mine, as: "discord")
+        try two.theme(red, other, as: "discord")
+        let (e, f, twoStore, twoPack) = try files(two, "Discord", mine, other)
+        let kept = try folder(two.folder.appendingPathComponent("Kept"), ["g.discord1": Data("g".utf8), "h.discord2": Data("h".utf8)])
+        let g = kept.appendingPathComponent("g.discord1"), h = kept.appendingPathComponent("h.discord2")
+        _ = try updatePreferences(two.install.state) {
+            $0.fileSelected = twoPack
+            $0.fileFolders = [kept.path: twoPack]
+        }
+        try Choices.update(two.install.state) { $0.customApps = ["Discord"] }
+        try await two.start()
+        let drawn = await waitUntil(30) { markedUnlisted(g) && markedUnlisted(h) }
+        // Until the folder's watcher has seen these changes too: it looks at each file again then.
+        try await Task.sleep(nanoseconds: 3_000_000_000)
+        let asks = await waitUntil(30) { two.known == ["discord: Applications/Discord.app, Shared/Discord.app (asks)"] }
+        let pair = await two.shows(["Discord:discord:Applications", "Discord:discord:Shared"])
+        let alerts = ModalStub.alerts.count
+        ModalStub.answer = { _, _ in "Cancel" }
+        _ = await js(two.host, "send('chooseIcon', {craft: 'discord', now: true}); true")
+        let questioned = await waitUntil(10) { ModalStub.alerts.count == alerts + 1 }
+        _ = await settled(two.host)
+        let question = ModalStub.alerts.last, rows = ModalStub.boxes.map { two.short($0.tip).replacingOccurrences(of: "\n", with: " at ") + ($0.on ? "" : " off") }
+        let tips = ModalStub.tips
+        try check(
+            asks && pair && drawn && questioned && question?.title == "Which Discord should BetterIcon change?" && question?.buttons == ["Choose icon…", "Cancel"]
+                && question?.info == "This Mac has more than one program of that name. BetterIcon changes the ones you check. It leaves the others alone and gives them their own icons back."
+                && tips == ["Pick an image for the ones you checked. Their icon changes at once.", "Close without changing anything."]
+                && rows == ["Discord at Applications/Discord.app", "Discord at Shared/Discord.app"] && two.art(mine) == redArt && two.art(other) == redArt
+                && two.known == ["discord: Applications/Discord.app, Shared/Discord.app (asks)"],
+            "where several programs have an added name, choosing an icon first asks which of them are meant, and Cancel changes nothing: \(two.known) \(await two.tiles()) \(rows) \(question?.title ?? "")")
+        ModalStub.answer = { _, buttons in buttons.first }
+        ModalStub.press = { _, boxes in boxes.last?.performClick(nil) }
+        let chosen = await two.give(teal, "discord")
+        let left = await two.shows(["Discord:discord"])
+        let count = ModalStub.alerts.count, next = await two.give(red, "discord")
+        try check(
+            chosen && left && two.known == ["discord: Applications/Discord.app"] && clean(other) && !two.host.icons.hasRecord(other.path) && next
+                && two.art(mine) == redArt && count == ModalStub.alerts.count && two.choices?.customApps == ["Discord"],
+            "the ones left out get their own icons back and are no longer BetterIcon's, and it does not ask again: \(two.known) \(await two.tiles()) \(clean(other))")
+        let released = await waitUntil(30) { !marked(h) }
+        try check(
+            released && markedUnlisted(g) && (try? customFlag(e)) == true && (try? customFlag(f)) == false && !twoStore.hasRecord(f.path),
+            "so do the files that they open, those chosen one by one and those in a folder kept up to date: \(released) \(markedUnlisted(g)) \((try? customFlag(f)) ?? true)")
+
+        // Added from a folder and moved since, which the earlier version did not note. While that folder is away the app can still be there,
+        // and so it can while what is there can't be read, as in Downloads after a no to macOS's question.
+        let elsewhere = try Bench(resources, root, "moved before")
+        benches.append(elsewhere)
+        let movedPlus = try elsewhere.app("Applications/Notepad++", "plus"), movedPad = try elsewhere.app("Applications/Notepad", "pad")
+        for app in [movedPlus, movedPad] { try elsewhere.theme(red, app, as: "notepad") }
+        let was = elsewhere.folder.appendingPathComponent("Downloads/Notepad++.app", isDirectory: true)
+        try Choices.update(elsewhere.install.state) {
+            $0.customApps = ["Notepad++"]
+            $0.customAppPlaces = [was.path]
+        }
+        try await elsewhere.start()
+        let open = await waitUntil(20) { elsewhere.known == ["notepad: "] }
+        func waits() -> Bool { elsewhere.known == ["notepad: "] && elsewhere.art(movedPad) == redArt && elsewhere.choices?.customAppPlaces == [was.path] }
+        let away = waits(), inside = try elsewhere.app("Downloads/Notepad++", "plus").appendingPathComponent("Contents").path
+        chmod(inside, 0)
+        await refreshApps(elsewhere.host)
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        let unread = waits()
+        chmod(inside, 0o755)
+        try fm.removeItem(at: was)
+        await refreshApps(elsewhere.host)
+        let settles = await waitUntil(20) { clean(movedPad) && elsewhere.known == ["notepad: Applications/Notepad++.app"] }
+        try check(
+            open && away && unread && settles && elsewhere.art(movedPlus) == redArt && elsewhere.choices?.customAppPlaces == nil,
+            "an app that was moved out of the folder it was added from gets its identity too, once it is sure to be gone from there: "
+                + "\(open) \(away) \(unread) \(elsewhere.known) \(clean(movedPad)) \(elsewhere.choices?.customAppPlaces ?? [])")
+
+        // BetterIcon ends before it is done. Only its app's record leads to an alias, so the next start must still find both.
+        let cut = try Bench(resources, root, "ended in between")
+        benches.append(cut)
+        let cutPlus = try cut.app("Applications/Notepad++", "plus"), cutPad = try cut.app("Applications/Notepad", "pad"), cutAlias = try cut.alias("Shared/Simple editor", of: cutPad)
+        for app in [cutPlus, cutPad] { try cut.theme(red, app, as: "notepad") }
+        try cut.theme(red, cutAlias, as: "notepad", of: cutPad)
+        try Choices.update(cut.install.state) { $0.customApps = ["Notepad++"] }
+        let ended = try startHost(cut.install), change = ended.icons.writeIcon
+        var changes = 0
+        ended.icons.writeIcon = { image, path in
+            changes += 1
+            return changes == 1 && change(image, path)
+        }
+        let halfway = await waitUntil(20) { changes == 2 && cut.known == ["notepad: Applications/Notepad++.app"] }
+        retire([ended])
+        // It had not come to saving this.
+        try Choices.update(cut.install.state) { $0.addedApps = nil }
+        let rest = [cutPad, cutAlias].filter { (try? customFlag($0)) == true }.count
+        try await cut.start()
+        let both = await waitUntil(20) { clean(cutPad) && (try? customFlag(cutAlias)) == false && cut.known == ["notepad: Applications/Notepad++.app"] }
+        try check(
+            halfway && rest == 1 && both && cut.host.icons.recorded().map(\.path) == [cutPlus.path],
+            "when BetterIcon ends in between, the next start gives the app or its alias the icon it still lacks: \(halfway) \(rest) \(clean(cutPad)) "
+                + "\((try? customFlag(cutAlias)) ?? true) \(cut.host.icons.recorded().map { cut.short($0.path) })")
+
+        // The user can answer while the first look's work is still under way, or during another look. Both began with both programs.
+        ModalStub.press = { _, boxes in boxes.last?.performClick(nil) }
+        for looks in [false, true] {
+            let early = try Bench(resources, root, looks ? "answer during a look" : "answer during the undoing")
+            benches.append(early)
+            let one = try early.app("Applications/Discord", "discord"), two = try early.app("Shared/Discord", "discordptb")
+            var themed = [(one, "discord"), (two, "discord")]
+            if !looks { themed += [(try early.app("Applications/Notepad++", "plus"), "notepad"), (try early.app("Applications/Notepad", "pad"), "notepad")] }
+            for (app, key) in themed { try early.theme(red, app, as: key) }
+            try Choices.update(early.install.state) { $0.customApps = looks ? ["Discord"] : ["Notepad++", "Discord"] }
+            let host = try startHost(early.install), write = host.icons.writeIcon, began = DispatchSemaphore(value: 0), goes = DispatchSemaphore(value: 0)
+            defer { retire([host]) }
+            var gate: PlaceGate?
+            if looks {
+                _ = await settled(host)
+                _ = await waitUntil(20) { early.known == ["discord: Applications/Discord.app, Shared/Discord.app (asks)"] }
+                gate = PlaceGate(host.search, "Shared", after: true)
+                host.search.start(early.install.catalog.places(), quiet: true)
+                _ = await waitUntil(20) { gate?.threads.inside == 1 }
+            } else {
+                // Notepad gets its own icon back once the user has answered.
+                host.icons.writeIcon = { image, path in
+                    if path.hasSuffix("/Notepad.app") {
+                        began.signal()
+                        _ = goes.wait(timeout: .now() + 30)
+                    }
+                    return write(image, path)
+                }
+                _ = await waitUntil(20) { began.wait(timeout: .now()) == .success }
+            }
+            ModalStub.urls = [teal]
+            ModalStub.response = .OK
+            let questions = ModalStub.alerts.count
+            _ = await js(host, "send('chooseIcon', {craft: 'discord', now: true}); true")
+            let answered = await waitUntil(20) { early.known == ["discord: Applications/Discord.app"] }
+            gate?.open()
+            goes.signal()
+            let chose = await statusUntil(host, "Discord now has the icon you chose")
+            _ = await settled(host)
+            _ = await waitUntil(5) { early.known.count == (looks ? 1 : 2) }
+            let known = early.known, said = await statusText(host)
+            try check(
+                answered && chose && said == "Discord now has the icon you chose." && ModalStub.alerts.count == questions + 1 && early.art(one) == tealArt && clean(two)
+                    && known == ["discord: Applications/Discord.app"] + (looks ? [] : ["notepad: Applications/Notepad++.app"]),
+                "an answer given \(looks ? "during a look for apps" : "while an earlier version's mistakes are being undone") stands, and the program left out has its own icon: "
+                    + "\(answered) \(ModalStub.alerts.count - questions) \(known) \(clean(two)) \(said)")
+        }
+    }
+    /// An added app that was renamed or moved is still that app, wherever it is found. Remove and turning the setting off look for
+    /// it, ask the user where it is when they must, and never say that an icon was put back when it was not.
+    @MainActor static func movedAppChecks(resources: URL, root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let red = try paint(root.appendingPathComponent("red.png"), .systemRed), redArt = digest(try Data(contentsOf: red))
+        let icon = resources.appendingPathComponent("BetterIcon.icns"), registered = AppCatalog.registered
+        let bench = try Bench(resources, root, "moved")
+        /// The apps that Launch Services knows, in the place of this Mac's own.
+        var known = [URL]()
+        ModalStub.install()
+        AppCatalog.registered = { _ in known }
+        defer {
+            ModalStub.remove()
+            ModalStub.answer = { _, _ in nil }
+            AppCatalog.registered = registered
+            Craft.useCustom([])
+            retire([bench.host].compactMap { $0 })
+        }
+        func places() -> [String] { (bench.choices?.customAppPlaces ?? []).map(bench.short) }
+        func row() async -> String { await js(bench.host, "model.settings.beyond.apps.map((app) => app.name).join()") as? String ?? "" }
+        let film = try bench.app("Applications/FilmCraft", "film"), whale = try bench.app("Away/Whale", "whale")
+        try await bench.start()
+        let added = await bench.add(whale), given = await bench.give(red, "whale")
+        // In its folder.
+        let orca = try bench.move(whale, "Away/Orca")
+        await refreshApps(bench.host)
+        let renamed = await bench.shows(["FilmCraft:FilmCraft", "Orca:whale"]), name = await row()
+        _ = await waitUntil(10) { bench.host.icons.hasRecord(orca.path) }
+        try check(
+            added && given && renamed && bench.known == ["whale: Away/Orca.app"] && places() == ["Away/Whale.app", "Away/Orca.app"] && bench.art(orca) == redArt
+                && !bench.host.icons.hasRecord(whale.path) && name == "Orca" && bench.choices?.customApps == ["Whale"],
+            "an added app that is renamed keeps its tile and its icon's record, and lists have its new name: \(await bench.tiles()) \(bench.known) \(places()) \(name)")
+        // A new version there is still the app, by its place alone.
+        try launcherUpdate(orca, with: release(root, "Orca", id: "local.bettericon.bench.whale", icon: icon, version: "2"))
+        await refreshApps(bench.host)
+        let updated = await waitUntil(20) { bench.art(orca) == redArt }, still = await bench.shows(["FilmCraft:FilmCraft", "Orca:whale"])
+        let regiven = await bench.give(red, "whale", "Orca now has the icon you chose.")
+        try check(
+            updated && still && regiven && bench.known == ["whale: Away/Orca.app"],
+            "so it does once it is updated under its new name: \(updated) \(await bench.tiles()) \(regiven)")
+        // Into another folder, where Launch Services has seen it, and then into an apps folder.
+        let far = try bench.move(orca, "Far/Away/Orca")
+        known = [far]
+        await refreshApps(bench.host)
+        let traced = await bench.shows(["FilmCraft:FilmCraft", "Orca:whale"]), at = places(), record = await waitUntil(10) { bench.host.icons.hasRecord(far.path) }
+        known = []
+        let home = try bench.move(far, "Applications/Whale")
+        await refreshApps(bench.host)
+        let back = await bench.shows(["FilmCraft:FilmCraft", "Whale:whale"]), none = await waitUntil(10) { places().isEmpty && bench.host.icons.hasRecord(home.path) }
+        try check(
+            traced && at == ["Far/Away/Orca.app"] && record && back && none && bench.art(home) == redArt && bench.known == ["whale: Applications/Whale.app"],
+            "an app that moved to another folder is found where macOS knows it, and in the apps folders: \(traced) \(at) \(back) \(places()) \(bench.known)")
+
+        // Its folder was renamed, and nobody knows the app there: BetterIcon asks before it forgets it.
+        let deep = try bench.move(home, "Tools/Whale")
+        known = [deep]
+        await refreshApps(bench.host)
+        _ = await bench.shows(["FilmCraft:FilmCraft", "Whale:whale"])
+        _ = await waitUntil(10) { bench.host.icons.hasRecord(deep.path) }
+        known = []
+        try fm.moveItem(at: deep.deletingLastPathComponent(), to: bench.folder.appendingPathComponent("Kit"))
+        let kit = bench.folder.appendingPathComponent("Kit/Whale.app", isDirectory: true)
+        await refreshApps(bench.host)
+        let gone = await bench.shows(["FilmCraft:FilmCraft"]), missing = await row()
+        /// What the user answers when an app can't be found, after a yes to the question before.
+        var answer = "Keep for later"
+        ModalStub.answer = { title, buttons in title.contains("can’t find") ? answer : buttons.first }
+        var before = ModalStub.alerts.count
+        let kept = await bench.send("'removeApp', {key: 'whale'}", "Whale stays in BetterIcon.")
+        let question = ModalStub.alerts.last, asked = ModalStub.alerts.count - before
+        try check(
+            gone && missing == "Whale (not found)" && kept && asked == 2 && question?.title == "BetterIcon can’t find Whale"
+                && question?.info == "BetterIcon gave it an icon at \((deep.path as NSString).abbreviatingWithTildeInPath). Find the app to put its own icon back, or keep it in BetterIcon until it turns up."
+                && question?.buttons == ["Locate…", "Remove anyway", "Keep for later"] && bench.known == ["whale: Tools/Whale.app"]
+                && bench.choices?.customApps == ["Whale"] && !clean(kit) && bench.host.icons.hasRecord(deep.path),
+            "Remove asks for an app that has BetterIcon's icon and is not where it got it, and can keep it for later: \(missing) \(asked) \(question?.title ?? "") \(question?.buttons ?? []) \(bench.known)")
+        // Found by the user: not any app, but this one.
+        answer = "Locate…"
+        ModalStub.urls = [film]
+        ModalStub.response = .OK
+        before = ModalStub.alerts.count
+        let refused = await bench.send("'removeApp', {key: 'whale'}", "“FilmCraft” is not the app BetterIcon gave this icon, so nothing was changed.")
+        let windows = ModalStub.alerts.dropFirst(before).map(\.title)
+        ModalStub.urls = [kit]
+        let located = await bench.send("'removeApp', {key: 'whale'}", "Removed Whale from BetterIcon. The app itself is still installed.")
+        try check(
+            refused && windows == ["Remove Whale from BetterIcon?", "BetterIcon can’t find Whale"] && located && clean(kit) && clean(film)
+                && !bench.host.icons.hasRecord(kit.path) && !bench.host.icons.hasRecord(deep.path) && bench.known.isEmpty && bench.choices?.customApps == nil,
+            "an app the user finds gets its own icon back, and no other app is taken for it: \(refused) \(windows) \(located) \(clean(kit)) \(bench.known)")
+
+        // Without it. Its record stays, and a later Restore can still use it.
+        func lose() async throws -> (URL, URL) {
+            _ = await bench.add(kit)
+            _ = await bench.give(red, "whale")
+            let to = bench.folder.appendingPathComponent("Kit " + UUID().uuidString.prefix(4))
+            try fm.moveItem(at: kit.deletingLastPathComponent(), to: to)
+            await refreshApps(bench.host)
+            _ = await bench.shows(["FilmCraft:FilmCraft"])
+            return (to, to.appendingPathComponent("Whale.app", isDirectory: true))
+        }
+        let (folder, lost) = try await lose()
+        answer = "Remove anyway"
+        let anyway = await bench.send(
+            "'removeApp', {key: 'whale'}", "Removed Whale from BetterIcon. Not found, so still with BetterIcon’s icon: \((kit.path as NSString).abbreviatingWithTildeInPath).")
+        let gaveWay = Checks.record(bench.store, kit.path)?["gaveWay"] as? String, forgotten = bench.known.isEmpty && bench.choices?.customApps == nil
+        let again = await bench.add(lost)
+        _ = await waitUntil(10) { bench.host.icons.hasRecord(lost.path) }
+        ModalStub.answer = { _, buttons in buttons.first }
+        let restored = await bench.send("'review', {restore: true, only: 'whale'}", "Whale has its own icon back.")
+        try check(
+            anyway && gaveWay == "restore" && forgotten && again && restored && clean(lost),
+            "an app that is removed without being found is told of, and gets its own icon back once it turns up: \(anyway) \(gaveWay ?? "none") \(forgotten) \(restored) \(clean(lost))")
+        try fm.moveItem(at: folder, to: kit.deletingLastPathComponent())
+
+        // The setting asks the same way.
+        _ = await bench.send("'removeApp', {key: 'whale'}", "Removed Whale from BetterIcon.")
+        let (_, off) = try await lose()
+        ModalStub.answer = { title, buttons in title.contains("can’t find") ? answer : buttons.first }
+        answer = "Keep for later"
+        let stays = await bench.send("'beyond', {value: false}", "Icons beyond ArtCraft are still on."), buttons = ModalStub.alerts.last?.buttons
+        let on = bench.choices?.beyondArtCraft
+        answer = "Turn off anyway"
+        let turned = await bench.send("'beyond', {value: false}", "BetterIcon changes only ArtCraft apps again. Not found, so still with BetterIcon’s icon: ")
+        try check(
+            stays && buttons == ["Locate…", "Turn off anyway", "Keep for later"] && on == true && turned && bench.choices?.beyondArtCraft == false
+                && bench.choices?.customApps == ["Whale"] && !clean(off),
+            "turning the setting off asks for a lost app too, and says what it could not put back: \(stays) \(buttons ?? []) \(turned) \(await statusText(bench.host))")
+
+        // Two copies that went to another disk are other files there. The user finds the second one first. macOS knows a third copy,
+        // so the two don't count as deleted.
+        ModalStub.answer = { _, buttons in buttons.first }
+        let pair = try Bench(resources, root, "two copies"), disk = pair.folder.appendingPathComponent("Disk")
+        let copies = [try pair.app("Applications/Whale", "whale"), try pair.app("Shared/Whale", "whale")]
+        defer { retire([pair.host].compactMap { $0 }) }
+        try await pair.start()
+        _ = await pair.add(copies[0])
+        let two = await pair.give(red, "whale", "Whale now has the icon you chose, on 2 copies."), found = ["One", "Two"].map { disk.appendingPathComponent($0 + "/Whale.app") }
+        for (copy, to) in zip(copies, found) {
+            try fm.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
+            guard try run("/usr/bin/ditto", [copy.path, to.path]) == 0 else { throw Problem("the app could not be copied to the other disk") }
+            try fm.removeItem(at: copy)
+        }
+        known = [try pair.app("Else/Whale 9", "whale")]
+        await refreshApps(pair.host)
+        var next = found
+        ModalStub.answer = { title, buttons in
+            guard title.contains("can’t find") else { return buttons.first }
+            guard let last = next.popLast() else { return "Keep for later" }
+            ModalStub.urls = [last]
+            return "Locate…"
+        }
+        let left = await pair.send("'removeApp', {key: 'whale'}", "Removed Whale from BetterIcon. The app itself is still installed.")
+        try check(
+            two && left && next.isEmpty && found.allSatisfy(clean) && pair.host.icons.recorded().isEmpty,
+            "of two lost copies each gets its own icon back, whichever the user finds first: \(two) \(left) \(found.map(clean)) \(pair.host.icons.recorded().map { pair.short($0.path) })")
+
+        // In its place, but not BetterIcon's to read any more, as in Downloads after a no to macOS's question. The panel gives access
+        // to what the user chooses in it.
+        let closed = try Bench(resources, root, "unreadable"), own = try closed.app("Downloads/Whale", "whale")
+        func readable(_ on: Bool) { chmod(own.appendingPathComponent("Contents").path, on ? 0o755 : 0) }
+        defer {
+            readable(true)
+            retire([closed.host].compactMap { $0 })
+        }
+        known = [own]
+        try await closed.start()
+        var ends = [String]()
+        for way in ["Locate…", "Remove anyway"] {
+            ModalStub.answer = { title, buttons in
+                guard title.contains("can’t find") else { return buttons.first }
+                readable(way == "Locate…")
+                ModalStub.urls = [own]
+                return way
+            }
+            _ = await closed.add(own)
+            _ = await closed.give(red, "whale")
+            readable(false)
+            await refreshApps(closed.host)
+            before = ModalStub.alerts.count
+            _ = await closed.send("'removeApp', {key: 'whale'}", "Removed Whale from BetterIcon.")
+            readable(true)
+            ends.append("\(ModalStub.alerts.count - before) \(clean(own)) \(await statusText(closed.host))")
+        }
+        try check(
+            ends == [
+                "2 true Removed Whale from BetterIcon. The app itself is still installed.",
+                "2 false Removed Whale from BetterIcon. Not found, so still with BetterIcon’s icon: \((own.path as NSString).abbreviatingWithTildeInPath).",
+            ],
+            "an app in its place that BetterIcon can't read is not taken for deleted: Remove asks for it, and promises nothing false: \(ends)")
+        // Nor is it given up for another copy that is found, as one that the user made in Finder with the icon on it.
+        _ = await closed.add(own)
+        _ = await closed.give(red, "whale")
+        let copy = closed.folder.appendingPathComponent("Applications/Whale.app", isDirectory: true), copied = ["whale: Downloads/Whale.app, Applications/Whale.app"]
+        try fm.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard try run("/usr/bin/ditto", [own.path, copy.path]) == 0 else { throw Problem("the app could not be copied") }
+        known = [own, copy]
+        await refreshApps(closed.host)
+        let beside = await waitUntil(10) { closed.known == copied }
+        readable(false)
+        await refreshApps(closed.host)
+        let recorded = await waitUntil(10) { closed.host.icons.hasRecord(copy.path) }
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        let unread = closed.known == copied && closed.host.icons.hasRecord(own.path)
+        readable(true)
+        ModalStub.answer = { _, buttons in buttons.first }
+        let leaves = await closed.send("'removeApp', {key: 'whale'}", "Removed Whale from BetterIcon. The app itself is still installed.")
+        try check(
+            beside && recorded && unread && leaves && clean(own) && clean(copy) && closed.host.icons.recorded().isEmpty,
+            "nor is it given up for another copy that is found, and Remove gives both their own icons back: \(beside) \(recorded) \(unread) \(leaves) \(clean(own)) \(clean(copy))")
+
+        // Beside an old version that the user keeps under another name, a new one is found in a folder of the user's own too. Where the old
+        // one went to another folder, BetterIcon no longer looks in the first: the new one is added by hand, as a copy of the app.
+        ModalStub.answer = { _, buttons in buttons.first }
+        let tools = try Bench(resources, root, "own folder"), one = try tools.app("Tools/Whale", "whale"), otter = try tools.app("Tools/Otter", "otter")
+        defer { retire([tools.host].compactMap { $0 }) }
+        known = [one, otter]
+        try await tools.start()
+        for (app, key) in [(one, "whale"), (otter, "otter")] {
+            _ = await tools.add(app)
+            _ = await tools.give(red, key)
+        }
+        let whaleOld = try tools.move(one, "Tools/Whale old"), otterOld = try tools.move(otter, "Attic/Otter")
+        known = [whaleOld, otterOld]
+        await refreshApps(tools.host)
+        let follows = await waitUntil(20) { tools.known == ["whale: Tools/Whale old.app", "otter: Attic/Otter.app"] && [whaleOld, otterOld].allSatisfy { tools.host.icons.hasRecord($0.path) } }
+        _ = try (tools.app("Tools/Whale", "whale"), tools.app("Tools/Otter", "otter"))
+        await refreshApps(tools.host)
+        let itself = await statusUntil(tools.host, "Whale was updated. BetterIcon put its icon back."), tile = await tools.shows(["Otter:otter", "Whale:whale", "Whale old:whale"])
+        let dressed = tools.art(one) == redArt, unseen = clean(otter)
+        let byHand = await tools.add(otter), byHandToo = await waitUntil(20) { tools.art(otter) == redArt }
+        let whole = tools.known, problem = tools.host.addProblem(otter)
+        try check(
+            follows && itself && tile && dressed && unseen && byHand && byHandToo && whole == ["whale: Tools/Whale old.app, Tools/Whale.app", "otter: Attic/Otter.app, Tools/Otter.app"]
+                && tools.choices?.customApps == ["Whale", "Otter"] && problem == "Otter is already one of your apps.",
+            "a new version in a folder of the user's own has the old one's icon, found beside it or added by hand: \(follows) \(itself) \(await tools.tiles()) \(dressed) \(unseen) \(byHand) "
+                + "\(byHandToo) \(whole) \(problem ?? "none")")
+        // Once the old ones are deleted, the new ones are still there, at every look.
+        for one in [whaleOld, otterOld] { try fm.removeItem(at: one) }
+        var after = [[String]]()
+        for _ in 0..<2 {
+            await refreshApps(tools.host)
+            after += [await tools.tiles(), tools.known]
+        }
+        let new = [["Otter:otter", "Whale:whale"], ["whale: Tools/Whale.app", "otter: Tools/Otter.app"]]
+        try check(after == new + new, "it stays one of the user's apps when they delete the old one: \(after)")
+    }
+    /// Another program where an added app was is left alone, also by Remove. A deleted app is removed without a question. An app
+    /// that comes back with another bundle ID is known once the user chooses it again.
+    @MainActor static func replacedAppChecks(resources: URL, root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let red = try paint(root.appendingPathComponent("red.png"), .systemRed), redArt = digest(try Data(contentsOf: red))
+        let teal = try paint(root.appendingPathComponent("teal.png"), .systemTeal), tealArt = digest(try Data(contentsOf: teal))
+        let bench = try Bench(resources, root, "replaced"), registered = AppCatalog.registered
+        var known = [URL]()
+        ModalStub.install()
+        AppCatalog.registered = { _ in known }
+        ModalStub.answer = { _, buttons in buttons.first }
+        defer {
+            ModalStub.remove()
+            ModalStub.answer = { _, _ in nil }
+            AppCatalog.registered = registered
+            Craft.useCustom([])
+            retire([bench.host].compactMap { $0 })
+        }
+        func row() async -> String { await js(bench.host, "model.settings.beyond.apps.map((app) => app.name).join()") as? String ?? "" }
+        _ = try bench.app("Applications/FilmCraft", "film")
+        let whale = try bench.app("Away/Whale", "whale")
+        try await bench.start()
+        _ = await bench.add(whale)
+        let given = await bench.give(red, "whale")
+        let moved = try bench.move(whale, "Far/Whale")
+        _ = try bench.app("Away/Whale", "another")
+        await refreshApps(bench.host)
+        let gone = await bench.shows(["FilmCraft:FilmCraft"]), missing = await row()
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        let waits = bench.host.icons.recorded().first { $0.path == whale.path }
+        try check(
+            given && gone && missing == "Whale (not found)" && clean(whale) && waits?.keeps == true && waits?.bundleID == "local.bettericon.bench.whale",
+            "another program in the place of an added app is not that app, and gets no icon: \(await bench.tiles()) \(missing) \(clean(whale)) \(waits?.bundleID ?? "no record")")
+        known = [moved]
+        var alerts = ModalStub.alerts.count
+        let removed = await bench.send("'removeApp', {key: 'whale'}", "Removed Whale from BetterIcon. The app itself is still installed.")
+        try check(
+            removed && clean(moved) && clean(whale) && bench.host.icons.recorded().isEmpty && ModalStub.alerts.count == alerts + 1 && bench.known.isEmpty,
+            "Remove finds the app where macOS knows it and gives it its own icon back there: \(removed) \(clean(moved)) \(ModalStub.alerts.count - alerts)")
+        // Deleted: its folder is there, and macOS knows no such app.
+        known = []
+        _ = await bench.add(moved)
+        _ = await bench.give(red, "whale")
+        try fm.removeItem(at: moved)
+        await refreshApps(bench.host)
+        alerts = ModalStub.alerts.count
+        let forgotten = await bench.send("'removeApp', {key: 'whale'}", "Removed Whale from BetterIcon."), line = await statusText(bench.host)
+        try check(
+            forgotten && line == "Removed Whale from BetterIcon." && ModalStub.alerts.count == alerts + 1 && bench.known.isEmpty && bench.host.icons.hasRecord(moved.path),
+            "an app that was deleted is removed without another question, and nothing is said of it being installed: \(line) \(ModalStub.alerts.count - alerts)")
+        // A new version with another bundle ID can't be told from another program. Chosen again, it is the app it was.
+        let krita = try bench.app("Applications/Krita", "krita")
+        await refreshApps(bench.host)
+        _ = await bench.add(krita)
+        _ = await bench.give(red, "krita")
+        try fm.removeItem(at: krita)
+        _ = try bench.app("Applications/Krita", "krita6")
+        await refreshApps(bench.host)
+        let lost = await bench.shows(["FilmCraft:FilmCraft"]), lostRow = await row()
+        ModalStub.urls = [krita]
+        ModalStub.response = .OK
+        let again = await bench.send("'addApp'", "BetterIcon knows again where Krita is.")
+        let back = await bench.shows(["FilmCraft:FilmCraft", "Krita:krita"]), backRow = await row(), dressed = await bench.give(red, "krita")
+        try check(
+            lost && lostRow == "Krita (not found)" && again && back && backRow == "Krita" && dressed && bench.art(krita) == redArt
+                && bench.choices?.customApps == ["Krita"] && bench.known == ["krita: Applications/Krita.app"],
+            "an app whose bundle ID changed is that app again once it is chosen in its place: \(lostRow) \(again) \(await bench.tiles()) \(dressed) \(bench.known)")
+        // Last seen while it ran, from a folder that no search looks into.
+        let otter = try bench.app("Away/Otter", "otter")
+        try Choices.update(bench.install.state) {
+            $0.customApps = ["Otter"]
+            $0.addedApps = [AddedApp(key: "otter", name: "Otter", copies: [AddedApp.Copy(bundleID: "local.bettericon.bench.otter", path: otter.path, file: fileID(otter.path))])]
+        }
+        try await bench.start()
+        let found = await bench.shows(["FilmCraft:FilmCraft", "Otter:otter"])
+        try check(
+            found && bench.choices?.customAppPlaces == [otter.path],
+            "an app that was only seen while it ran is looked for where it was: \(await bench.tiles()) \(bench.choices?.customAppPlaces ?? [])")
+
+        // Two versions of one program, with one bundle ID and both added. The older one is deleted. The newer one stays where it is,
+        // or takes the older one's place.
+        ModalStub.answer = { title, buttons in title.contains("can’t find") ? "Remove anyway" : buttons.first }
+        for takes in [false, true] {
+            let pair = try Bench(resources, root, takes ? "place taken" : "older version"), older = try pair.app("Applications/Paint", "paint")
+            var newer = try pair.app("Applications/Paint 26", "paint")
+            defer { retire([pair.host].compactMap { $0 }) }
+            known = [older, newer]
+            try await pair.start()
+            let both = await pair.add(older), added = await pair.add(newer)
+            let own = await pair.give(red, "paint"), others = await pair.give(teal, "paint26")
+            try fm.removeItem(at: older)
+            if takes { newer = try pair.move(newer, "Applications/Paint") }
+            known = [newer]
+            await refreshApps(pair.host)
+            _ = await waitUntil(10) { !takes || pair.host.icons.recorded().count == 1 }
+            alerts = ModalStub.alerts.count
+            _ = await pair.send("'removeApp', {key: 'paint'}", "Removed Paint")
+            let said = await statusText(pair.host)
+            try check(
+                both && added && own && others && said.hasPrefix("Removed Paint") && said.hasSuffix(" from BetterIcon.") && ModalStub.alerts.count == alerts + 1
+                    && pair.art(newer) == tealArt && pair.known == ["paint26: " + pair.short(newer.path)],
+                "a deleted version is removed without another question, and the version \(takes ? "in its place" : "beside it") keeps its icon: "
+                    + "\(said) \(ModalStub.alerts.count - alerts) \(pair.art(newer) ?? "own icon") \(pair.known)")
+        }
+    }
+    /// An app whose name has no letter from A to Z and no digit is added, given an icon and removed like any other.
+    @MainActor static func otherScriptChecks(resources: URL, root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let red = try paint(root.appendingPathComponent("red.png"), .systemRed), redPNG = try Data(contentsOf: red)
+        let bench = try Bench(resources, root, "scripts")
+        ModalStub.install()
+        ModalStub.answer = { _, buttons in buttons.first }
+        defer {
+            ModalStub.remove()
+            ModalStub.answer = { _, _ in nil }
+            Craft.useCustom([])
+            retire([bench.host].compactMap { $0 })
+        }
+        let wechat = try bench.app("Applications/微信", "wechat"), music = try bench.app("Applications/音楽", "music")
+        try await bench.start()
+        let added = await bench.add(wechat), given = await bench.give(red, "u5faeu4fe1", "微信 now has the icon you chose.")
+        let pack = bench.host.library.visible([]).first { $0.icons["u5faeu4fe1"] != nil }
+        let zip = root.appendingPathComponent("pack.zip")
+        if let pack { try bench.host.library.export(pack, to: zip) }
+        let names = try zipNames(zip).filter { $0 != "bettericon-pack.json" }
+        try await bench.start()
+        let kept = await bench.shows(["微信:u5faeu4fe1"])
+        // Its art comes from any pack that has some under its name.
+        let named = try bench.host.library.importPack(folder(root.appendingPathComponent("Pack"), ["Beyond/音楽.png": redPNG, "Beyond/微信.png": redPNG]))
+        let own = bench.host.library.visible([]).first { $0.id == named }
+        let removed = await bench.send("'removeApp', {key: 'u5faeu4fe1'}", "Removed 微信 from BetterIcon. The app itself is still installed.")
+        try check(
+            added && given && bench.choices?.customApps == nil && names == ["Beyond/u5faeu4fe1.png"] && kept && own?.icons.keys.sorted() == ["u5faeu4fe1"]
+                && own?.beyondApps == ["u97f3u697d"] && removed && clean(wechat) && clean(music),
+            "an app with a Chinese name can be added, takes a pack's art for that name and leaves again: \(added) \(given) \(names) \(kept) \(own?.icons.keys.sorted() ?? []) \(own?.beyondApps.sorted() ?? []) \(removed)")
+        // The pack helper finds the same art for each app: it is told their keys, which nothing on the way changes, as macOS does
+        // the letters of a name. A stand-in writes down what it gets.
+        let stage = root.appendingPathComponent("Stand-in.app/Contents"), helper = stage.appendingPathComponent("Helpers/packstore")
+        try folder(stage, [
+            "Helpers/packstore": Data("#!/bin/sh\nmkdir -p \"$2\" && printf %s \"$BETTERICON_CUSTOM_APPS\" > \"$2/told\" && echo '[]'\n".utf8),
+            "Resources/Catalog/ProjectFileTypes.json": Data(contentsOf: resources.appendingPathComponent("Catalog/ProjectFileTypes.json")),
+        ])
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
+        Craft.useCustom(["Notepad++", "Notepad", "Caf\u{E9}", "\u{30AC}"])
+        let state = root.appendingPathComponent("Stand-in state")
+        _ = try PublishedPacks(resources: stage.appendingPathComponent("Resources"), state: state).list()
+        let told = contents(state.appendingPathComponent("pack-cache/told")).map { String(decoding: $0, as: UTF8.self) } ?? "nothing"
+        let keys = Craft.custom.map(\.key)
+        try check(
+            told == "notepad\nnotepadalso2\ncaf\nu30ac" && keys.map { Craft.customKey($0) ?? "none" } == keys,
+            "the pack helper is told the keys that packs' art goes by, whatever the names: \(told)")
+    }
+    /// The command line with apps beyond ArtCraft's: two with one name need their keys, a Restore also covers what BetterIcon
+    /// changed and does not know as its own, and records follow renamed apps there too.
+    @MainActor static func commandAppChecks(resources: URL, root: URL) throws {
+        defer { Craft.useCustom([]) }
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let red = try paint(root.appendingPathComponent("red.png"), .systemRed), teal = try paint(root.appendingPathComponent("teal.png"), .systemTeal)
+        let bench = try Bench(resources, root, "command"), redArt = digest(try Data(contentsOf: red))
+        let mine = try bench.app("Applications/Discord", "discord"), other = try bench.app("Shared/Discord", "discordptb"), pad = try bench.app("Applications/Notepad", "pad")
+        try bench.theme(red, pad, as: "notepad")
+        try Choices.update(bench.install.state) {
+            $0.customApps = ["Discord", "Discord"]
+            $0.addedApps = [(mine, "discord", "discord"), (other, "discordalso2", "discordptb")].map { app, key, id in
+                AddedApp(key: key, name: "Discord", copies: [AddedApp.Copy(bundleID: "local.bettericon.bench." + id, path: app.path, file: fileID(app.path))])
+            }
+        }
+        Craft.useKnown(state: bench.install.state, catalog: nil)
+        let pack = try PackLibrary(bench.install.state.appendingPathComponent("Packs")).store(name: "Two", author: "", files: ["discord": teal, "discordalso2": red])
+        let folders = [mine, other].map { ($0.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath }
+        let both = try command(resources, bench.folder, ["--apply", pack, "--scope", "all", "--app", "Discord", "--yes"])
+        try check(
+            both.status == 1 && clean(mine) && clean(other)
+                && both.errors.contains("Several of your apps are named Discord. Use a key for one of them: discord is Discord (\(folders[0])), discordalso2 is Discord (\(folders[1]))."),
+            "--app with a name that two added apps have is refused and names their keys: \(both.status) \(both.errors)")
+        let one = try command(resources, bench.folder, ["--apply", pack, "--scope", "all", "--app", "discordalso2", "--yes"])
+        let applied = one.status == 0 && clean(mine) && bench.art(other) == redArt
+        let late = try bench.move(other, "Shared/Chat")
+        let restore = try command(resources, bench.folder, ["--restore", "--scope", "all", "--yes"])
+        try check(
+            applied && restore.status == 0 && clean(late) && clean(pad) && AppIcons(bench.store).recorded().isEmpty,
+            "a key names one of them, and --restore covers an app that was renamed since and one that is none of BetterIcon's: \(one.errors) \(applied) \(restore.out) \(restore.errors)")
+    }
+    /// One tile for the copies of one app. Two programs with one name keep a tile each, which says where its app is, and which can be
+    /// hidden, shown and arranged alone.
+    @MainActor static func tilePairChecks(resources: URL, root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let red = try paint(root.appendingPathComponent("red.png"), .systemRed), redArt = digest(try Data(contentsOf: red))
+        let bench = try Bench(resources, root, "pairs")
+        ModalStub.install()
+        defer {
+            ModalStub.remove()
+            ModalStub.answer = { _, _ in nil }
+            Craft.useCustom([])
+            retire([bench.host].compactMap { $0 })
+        }
+        let mine = try bench.app("Applications/Discord", "discord"), other = try bench.app("Shared/Discord", "discordptb")
+        let films = try ["Applications", "Shared"].map { try bench.app($0 + "/FilmCraft", "film") }
+        _ = try bench.app("Applications/GridCraft", "grid")
+        try await bench.start()
+        let one = await bench.add(mine), two = await bench.add(other)
+        func keys() async -> [String] { (await js(bench.host, "model.apps.map((app) => app.key)") as? [String] ?? []).map(bench.short) }
+        func launchList() -> [String] {
+            var shown: NSMenu?
+            bench.host.statusMenu { menu, _ in shown = menu }
+            return (shown?.items.first { $0.title == "Open an app" }?.submenu?.items ?? []).map(\.title)
+        }
+        func hidden() -> [String] { (storedPrefs(bench.install)?.hiddenApps ?? []).map(bench.short) }
+        let all = ["Discord:discord:Applications", "Discord:discordalso2:Shared", "FilmCraft:FilmCraft", "GridCraft:GridCraft"]
+        let shown = await bench.shows(all), named = await keys(), listed = launchList()
+        let label = await js(bench.host, "[...el('apps').children].map((tile) => tile.getAttribute('aria-label')).join('|')") as? String ?? ""
+        let rows = await js(bench.host, "model.settings.beyond.apps.map((app) => app.name)") as? [String] ?? []
+        let folders = [mine, other].map { "Discord (" + ($0.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath + ")" }
+        try check(
+            one && two && shown && named == ["at:Applications/Discord.app", "at:Shared/Discord.app", "FilmCraft", "GridCraft"]
+                && label == "Discord, Applications|Discord, Shared|FilmCraft|GridCraft"
+                && listed == ["Discord (Applications)", "Discord (Shared)", "FilmCraft", "GridCraft"] && rows == folders,
+            "copies of one app share a tile, and two programs with one name have one each, told apart by their folders: \(await bench.tiles()) \(named) \(label) \(listed) \(rows)")
+        ModalStub.answer = { _, buttons in buttons.first }
+        let given = await bench.give(red, "FilmCraft", "FilmCraft now has the icon you chose, on 2 copies.")
+        let both = films.allSatisfy { bench.art($0) == redArt }
+        let restored = await bench.send("'review', {restore: true, only: 'FilmCraft'}", "FilmCraft has its own icon back."), asked = ModalStub.alerts.last
+        let copies = ModalStub.lines.map { [$0.name, $0.what] + $0.tip.split(separator: "\n").map { String($0.suffix(20)) } }
+        try check(
+            given && both && restored && films.allSatisfy(clean) && asked?.title == "Restore FilmCraft’s icon?" && asked?.info == "FilmCraft gets its own icon back."
+                && asked?.buttons == ["Restore", "Cancel"] && ModalStub.asksShared && copies == [["FilmCraft", "Gets its own icon back", "ations/FilmCraft.app", "Shared/FilmCraft.app"]],
+            "an icon chosen on a tile that copies share goes onto each of them, and a Restore takes it off each and names the app once: \(given) \(both) \(restored) \(copies)")
+
+        // One of the pair alone.
+        let hid = await bench.send("'hideApp', {key: 'at:\(other.path)'}", "Discord (Shared) is hidden from the Launcher. The eye beside Settings still shows it.")
+        let onlyMine = ["Discord:discord:Applications", "Discord:discordalso2:Shared:hidden", "FilmCraft:FilmCraft", "GridCraft:GridCraft"]
+        let hiddenOne = await bench.shows(onlyMine), saved = hidden(), menu = launchList()
+        let back = await bench.send("'showApp', {key: 'at:\(other.path)'}", "Discord (Shared) is back in the Launcher.")
+        let shownAgain = await bench.shows(all)
+        try check(
+            hid && hiddenOne && saved == ["at:Shared/Discord.app"] && menu == ["Discord (Applications)", "FilmCraft", "GridCraft"] && back && shownAgain && hidden().isEmpty,
+            "one of two tiles with one name can be hidden and shown alone: \(hid) \(saved) \(menu) \(back) \(hidden())")
+        // A name saved before there were two, or by an earlier version, hides both until one is shown.
+        bench.host.prefs.hiddenApps = ["discord", "GridCraft"]
+        await refreshApps(bench.host)
+        let names = await bench.shows(all.enumerated().map { $0.offset == 2 ? $0.element : $0.element + ":hidden" })
+        let first = await bench.send("'showApp', {key: 'at:\(mine.path)'}", "Discord (Applications) is back in the Launcher.")
+        let apart = await bench.shows(onlyMine.map { $0.hasPrefix("Grid") ? $0 + ":hidden" : $0 }), left = hidden()
+        _ = await bench.send("'showApp', {key: 'GridCraft'}", "GridCraft is back in the Launcher.")
+        try check(
+            names && first && apart && left == ["GridCraft", "at:Shared/Discord.app"],
+            "a name that hides both keeps the other one hidden when one is shown: \(names) \(first) \(left)")
+        // In the user's order, each at its own place; a name stands for both there too.
+        _ = await bench.send("'showApp', {key: 'at:\(other.path)'}", "Discord (Shared) is back in the Launcher.")
+        let order = ["at:\(other.path)", "GridCraft", "at:\(mine.path)", "FilmCraft"].map { "'\($0)'" }.joined(separator: ", ")
+        _ = await js(bench.host, "send('orderApps', {keys: [\(order)]}); true")
+        let ordered = await bench.shows(["Discord:discordalso2:Shared", "GridCraft:GridCraft", "Discord:discord:Applications", "FilmCraft:FilmCraft"]), menuOrder = launchList()
+        // The other one is uninstalled: the name is this one's alone again, and it keeps its place.
+        try fm.removeItem(at: other)
+        await refreshApps(bench.host)
+        let single = await bench.shows(["GridCraft:GridCraft", "Discord:discord", "FilmCraft:FilmCraft"]), key = await keys()
+        _ = await bench.send("'hideApp', {key: 'Discord'}", "Discord is hidden from the Launcher.")
+        let lone = hidden()
+        bench.host.prefs.appOrder = ["FilmCraft", "Discord"]
+        _ = try bench.app("Shared/Discord", "discordptb")
+        bench.host.prefs.hiddenApps = []
+        await refreshApps(bench.host)
+        let returned = await bench.shows(["FilmCraft:FilmCraft", "Discord:discord:Applications", "Discord:discordalso2:Shared", "GridCraft:GridCraft"])
+        try check(
+            ordered && menuOrder == ["Discord (Shared)", "GridCraft", "Discord (Applications)", "FilmCraft"] && single && key == ["GridCraft", "Discord", "FilmCraft"]
+                && lone == ["Discord"] && returned,
+            "each of the two keeps a place of its own in the user's order, also when the other one comes or goes: \(ordered) \(menuOrder) \(key) \(lone) \(await bench.tiles())")
+
+        // A click opens the version whose tile it is.
+        let next = try bench.app("Applications/FilmCraft 2", "film")
+        await refreshApps(bench.host)
+        var opened = [String]()
+        bench.host.openApp = { app, exact, _ in opened.append(bench.short(app.path) + (exact ? " exactly" : "")) }
+        for app in [films[0], next, mine] { _ = await js(bench.host, "send('launch', {id: '\(app.path)'}); true") }
+        let clicked = await waitUntil(10) { opened.count == 3 }
+        try check(
+            clicked && opened == ["Applications/FilmCraft.app exactly", "Applications/FilmCraft 2.app exactly", "Applications/Discord.app"],
+            "a tile opens its own version of an app, also while another one runs: \(opened)")
+    }
+    /// Apply offers the pack's art for other apps on this Mac as a list with check boxes: one row for each program, as many as there is
+    /// room for, and none again for those that were left out.
+    @MainActor static func offerListChecks(resources: URL, root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let png = try Data(contentsOf: paint(root.appendingPathComponent("red.png"), .systemRed)), title = "Icons for more of your apps"
+        var benches = [Bench]()
+        ModalStub.install()
+        defer {
+            ModalStub.remove()
+            ModalStub.answer = { _, _ in nil }
+            ModalStub.press = { _, _ in }
+            Craft.useCustom([])
+            retire(benches.compactMap(\.host))
+        }
+        /// BetterIcon with these apps on its Mac and a pack with art for them, and what Apply asks then.
+        func bench(_ name: String, _ apps: [(String, String)], added: [String] = []) async throws -> Bench {
+            let bench = try Bench(resources, root, name)
+            benches.append(bench)
+            for (place, id) in apps { _ = try bench.app(place, id) }
+            if !added.isEmpty { try Choices.update(bench.install.state) { $0.customApps = added } }
+            var art = ["FilmCraft.png": png]
+            for (place, _) in apps where !place.hasSuffix("FilmCraft") {
+                if let key = Craft.customKey((place as NSString).lastPathComponent) { art["Beyond/" + key + ".png"] = png }
+            }
+            try await bench.start()
+            let id = try bench.host.library.importPack(folder(root.appendingPathComponent(name + " pack"), art))
+            _ = await js(bench.host, "send('select', {id: '\(id)', group: 'apps'}); true")
+            _ = await jsUntil(bench.host, "model.pack.id === '\(id)' && !working")
+            return bench
+        }
+        func apply(_ bench: Bench, _ wait: Int) async -> [(title: String, info: String, buttons: [String])] {
+            let before = ModalStub.alerts.count
+            ModalStub.boxes = []
+            _ = await settled(bench.host)
+            _ = await js(bench.host, "send('review', {restore: false}); true")
+            _ = await waitUntil(30) { ModalStub.alerts.count >= before + wait }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            _ = await settled(bench.host)
+            return Array(ModalStub.alerts.dropFirst(before))
+        }
+        // Two programs called Discord, two whose names have the same letters, and two copies of Krita.
+        let mac = try await bench("programs", [
+            ("Applications/FilmCraft", "film"), ("Applications/Krita", "krita"), ("Shared/Krita", "krita"), ("Applications/Discord", "discord"),
+            ("Shared/Discord", "discordptb"), ("Applications/Notepad", "pad"), ("Applications/Notepad++", "plus"), ("Applications/Uninstall Krita", "gone"),
+        ])
+        var states = [String]()
+        ModalStub.press = { alert, boxes in
+            func note() { states.append((alert.buttons.first?.title ?? "") + (alert.buttons.first?.isEnabled == true ? "" : " (off)")) }
+            for box in boxes { box.performClick(nil) }
+            note()
+            for box in boxes where box.toolTip?.hasSuffix("/Shared") != true && box.title != "Krita" {
+                box.performClick(nil)
+                note()
+            }
+        }
+        // The added apps stay when the icon changes are cancelled, which the line says.
+        ModalStub.answer = { asked, buttons in asked == title ? buttons.first : "Cancel" }
+        let asked = await apply(mac, 2), rows = ModalStub.boxes.map { mac.short($0.tip).replacingOccurrences(of: "\n", with: " in ") }, line = await statusText(mac.host)
+        let ends = ModalStub.boxes.prefix(2).map { ($0.title as NSString).lastPathComponent }
+        try check(
+            asked.map { $0.title } == [title, "Apply programs pack?"] && rows == ["Discord in Applications", "Discord in Shared", "Krita", "Notepad", "Notepad++"]
+                && asked.first?.info == "programs pack also has icons for these apps on this Mac.\n\nAdd them to BetterIcon, so that they get their icons too? They stay added if you cancel the icon changes. You can remove any of them again in Settings, under Beyond ArtCraft.\n\nWhere names have the same letters, the pack has one icon for them: the first app you check gets it."
+                && states == ["Add 0 apps (off)", "Add 1 app", "Add 2 apps", "Add 3 apps"] && asked.first?.buttons == ["Add 3 apps", "Not now"] && ends == ["Applications", "Shared"]
+                && line == "Added 3 apps. No icons changed.",
+            "the offer has a row for each program, with its folder where two have one name, and its button follows the checks: \(rows) \(ends) \(states) \(asked.first?.buttons ?? []) \(asked.first?.info ?? "") \(line)")
+        let font = NSFont.systemFont(ofSize: 11), fitted = [60, 100, 1000].map { AppChecklist.fitted("~/Tools/Drawing/Discord.app", $0, font) }
+        try check(
+            fitted == ["~/…/Discord.app", "~/…/Discord.app", "~/Tools/Drawing/Discord.app"] && AppChecklist.fitted("/Applications", 10, font) == "/Applications",
+            "a path too long for its row keeps its end, which tells two of them apart: \(fitted)")
+        let added = await mac.shows(["Discord:discord", "FilmCraft:FilmCraft", "Notepad:notepad", "Notepad++:notepadalso2"])
+        ModalStub.press = { _, _ in }
+        ModalStub.answer = { _, buttons in buttons.first }
+        let again = await apply(mac, 1)
+        let given = ["Applications/Discord", "Applications/Notepad", "Applications/FilmCraft"].map { !clean(mac.folder.appendingPathComponent($0 + ".app")) }
+        let spared = ["Shared/Discord", "Applications/Notepad++", "Applications/Krita", "Shared/Krita"].map { clean(mac.folder.appendingPathComponent($0 + ".app")) }
+        try check(
+            added && mac.choices?.customApps == ["Discord", "Notepad", "Notepad++"]
+                && mac.known == ["discord: Applications/Discord.app", "notepad: Applications/Notepad.app", "notepadalso2: Applications/Notepad++.app"]
+                && again.map { $0.title } == ["Apply programs pack?"] && !given.contains(false) && !spared.contains(false),
+            "the checked apps are added, also when the icon changes are cancelled, and the others are not offered again: \(await mac.tiles()) \(mac.known) \(again.map { $0.title }) \(given) \(spared)")
+
+        // Room for two more.
+        let full = try await bench("full", ["Krita", "Inkpad", "Otter", "Whale"].map { ("Applications/" + $0, $0.lowercased()) }, added: (1...62).map { "Tool \($0)" })
+        states = []
+        ModalStub.press = { alert, boxes in
+            func note() { states.append(boxes.map { ($0.state == .on ? "on" : "off") + ($0.isEnabled ? "" : " (waits)") }.joined(separator: ", ")) }
+            boxes[2].performClick(nil)
+            note()
+            boxes[0].performClick(nil)
+            note()
+            boxes[3].performClick(nil)
+            note()
+        }
+        let limited = await apply(full, 2)
+        try check(
+            limited.first?.info.hasSuffix("\n\nBetterIcon keeps up to 64 added apps, so there is room for 2 of these 4.") == true && limited.first?.buttons == ["Add 2 apps", "Not now"]
+                && ModalStub.boxes.map(\.on) == [true, true, false, false] && ModalStub.boxes.map(\.enabled) == [true, true, false, false]
+                && states == ["on, on, off (waits), off (waits)", "off, on, off, off", "off (waits), on, off (waits), on"]
+                && full.choices?.customApps?.suffix(2) == ["Krita", "Whale"] && full.choices?.customApps?.count == 64,
+            "no more apps can be checked than there is room for, and the offer says how many that is: \(states) \(limited.first?.buttons ?? []) \(full.choices?.customApps?.suffix(3) ?? []) \(limited.first?.info ?? "")")
+    }
+    /// Manage Icons on a bench: importing and choosing packs, and pressing its buttons.
+    @MainActor final class PackBench {
+        let bench: Bench, root: URL
+        init(_ resources: URL, _ root: URL, _ name: String) throws {
+            bench = try Bench(resources, root, name)
+            self.root = root
+        }
+        var host: Application { bench.host }
+        /// Import a folder with these files through the window: what the status line says then.
+        func bring(_ name: String, _ files: [String: Data]) async throws -> String {
+            ModalStub.urls = [try folder(root.appendingPathComponent(name), files)]
+            ModalStub.response = .OK
+            _ = await bench.send("'import', {zip: false}", ".")
+            return await statusText(host)
+        }
+        func id(_ name: String) -> String { host.library.visible([]).first { $0.name == name }?.id ?? "none" }
+        /// The packs that are chosen, in the window and in the preferences, for apps and for files.
+        func chosen() async -> [String] {
+            let shown = await js(host, "[model.pack.title, model.filePack.title]") as? [String] ?? [], stored = storedPrefs(bench.install)
+            let kept = [stored?.selected, stored?.fileSelected].map { id in host.library.visible([]).first { $0.id == id }?.title ?? "none" }
+            return shown == kept ? shown : shown + kept
+        }
+        func choose(_ name: String, files: Bool = false) async -> Bool {
+            let pack = id(name)
+            _ = await settled(host)
+            _ = await js(host, "send('select', {id: '\(pack)', group: '\(files ? "files" : "apps")'}); true")
+            return await jsUntil(host, "model.\(files ? "filePack" : "pack").id === '\(pack)' && !working")
+        }
+        /// What Manage Icons shows of the chosen app icon pack: the count line, whether Apply icons is on, and the preview or the
+        /// sentence in its place.
+        func shown() async -> [String] {
+            await js(host, """
+                [el('detail').textContent, el('apply').disabled ? 'off' : 'on', el('preview').hidden && !el('previewNote').hidden ? el('previewNote').textContent
+                  : !el('preview').hidden && el('previewNote').hidden ? model.preview.map((item) => item.name).join() : 'both or neither']
+                """) as? [String] ?? []
+        }
+        func files() async -> [String] {
+            await js(host, "[el('fileDetail').textContent, el('applyFiles').disabled ? 'off' : 'on', el('applyFiles').textContent]") as? [String] ?? []
+        }
+        /// Press a button, and what BetterIcon asks and tells then. `wait`: how many alerts there are to be.
+        func press(_ button: String, _ wait: Int) async -> [(title: String, info: String, buttons: [String])] {
+            await alerts(wait) { _ = await js(self.host, "el('status').textContent = ''; el('\(button)').click(); true") }
+        }
+        func alerts(_ wait: Int, _ action: () async -> Void) async -> [(title: String, info: String, buttons: [String])] {
+            _ = await settled(host)
+            let before = ModalStub.alerts.count
+            await action()
+            _ = await waitUntil(20) { ModalStub.alerts.count >= before + wait }
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            _ = await settled(host)
+            return Array(ModalStub.alerts.dropFirst(before))
+        }
+    }
+    /// Packs with icons only for apps that are not added here. They are in the list, an import of one changes no choice, the preview's
+    /// place says which apps it is for and what can be done, and Apply offers to add them. With nothing to offer it is off.
+    @MainActor static func otherAppPackChecks(resources: URL, root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let red = try Data(contentsOf: paint(root.appendingPathComponent("red.png"), .systemRed))
+        let teal = try Data(contentsOf: paint(root.appendingPathComponent("teal.png"), .systemTeal))
+        let packs = try PackBench(resources, root, "others"), bench = packs.bench, interval = Application.sweepInterval
+        ModalStub.install()
+        defer {
+            ModalStub.remove()
+            ModalStub.answer = { _, _ in nil }
+            ModalStub.response = .cancel
+            Application.sweepInterval = interval
+            Craft.useCustom([])
+            retire([bench.host].compactMap { $0 })
+        }
+        let film = try bench.app("Applications/FilmCraft", "film"), blender = try bench.app("Applications/Blender", "blender")
+        _ = try bench.app("Shared/Krita", "krita")
+        try await bench.start()
+        let base = try await packs.bring("Base", ["FilmCraft.png": red, "FileTypes/pcraft.png": teal])
+        _ = await packs.choose("Base", files: true)
+        let first = await packs.chosen()
+        let solo = try await packs.bring("Solo", ["Beyond/Blender.png": red]), afterSolo = await packs.chosen()
+        let art = try await packs.bring("Art", ["FileTypes/Blender-files.png": teal]), afterArt = await packs.chosen()
+        let far = try await packs.bring("Far", ["Beyond/Gimp.png": red, "Beyond/Inkscape.png": red]), afterFar = await packs.chosen()
+        let several = try await packs.bring("Several", ["Beyond/Blender.png": red, "Beyond/Krita.png": red, "Beyond/Gimp.png": red]), afterSeveral = await packs.chosen()
+        let both = try await packs.bring("Both", ["Beyond/Blender.png": red, "FileTypes/pcraft.png": red, "Krita.png": red]), afterBoth = await packs.chosen()
+        let kept = ["Base (personal)", "Base (personal)"]
+        let missing = "which BetterIcon didn’t find on this Mac. If one is in another folder, add it in Settings, under Beyond ArtCraft."
+        try check(
+            base == "Icon pack imported." && first == kept && afterSolo == kept && afterArt == kept && afterFar == kept && afterSeveral == kept
+                && solo == "Saved Solo. It has an icon for Blender, which isn’t one of your apps yet. Choose the pack and Apply icons to add it."
+                && art == "Saved Art. It has artwork for the files of Blender, which isn’t one of your apps yet. Choose the pack and Apply file icons to add it."
+                && far == "Saved Far. It has icons for gimp and inkscape, " + missing
+                && several == "Saved Several. It has icons for Blender and Krita, which aren’t among your apps yet. Choose the pack and Apply icons to add them.",
+            "an import with nothing for the apps here leaves both choices alone and says what the pack has and what to do: \(base) \(afterSolo) \(solo) \(art) \(far) \(several)")
+        try check(
+            afterBoth == ["Base (personal)", "Both (personal)"]
+                && both == "Icon pack imported. It also has an icon for Blender, which isn’t one of your apps yet. Choose the pack and Apply icons to add it. "
+                    + "Not used: Krita.png. Icons for other apps go in a folder named Beyond.",
+            "an import with file types alone for this Mac is the choice for files, and what else it has and has no use for is told: \(afterBoth) \(both)")
+        let rows = await js(packs.host, """
+            model.packs.filter((pack) => pack.personal)
+              .map((pack) => [pack.title.split(' ')[0], pack.canApps, pack.canFiles, pack.beyond, pack.hasPreview, pack.hasFilePreview].join(' ')).sort()
+            """) as? [String] ?? []
+        let strips = try ["Solo", "Art"].map { name -> CGFloat? in
+            guard let pack = packs.host.library.visible([]).first(where: { $0.name == name }) else { return nil }
+            return try packs.host.published.preview(pack, files: name == "Art").flatMap { NSImage(contentsOf: $0) }?.size.width
+        }
+        try check(
+            rows == [
+                "Art false true 0 false true", "Base true true 0 true true", "Both true true 1 true true", "Far true false 2 true false",
+                "Several true false 3 true false", "Solo true false 1 true false",
+            ] && strips == [64, 64],
+            "a pack is in the list for apps when it has an icon for any app and in the one for files when it has art for any files, with a preview of what it has: \(rows) \(strips)")
+
+        // Saving an edit or a copy is about the list it began in, also for a pack that has art only for other apps there.
+        func save(_ mode: String, _ group: String, as name: String) async -> [String] {
+            _ = await js(packs.host, "send('editor', {mode: '\(mode)', group: '\(group)'}); true")
+            _ = await jsUntil(packs.host, "el('editor').open", 10)
+            _ = await js(packs.host, "el('packName').value = '\(name)'; el('savePack').click(); true")
+            _ = await jsUntil(packs.host, "!el('editor').open && !working", 20)
+            return await packs.chosen()
+        }
+        _ = try await packs.bring("Kit", ["FilmCraft.png": teal, "FileTypes/Blender-files.png": teal])
+        _ = await packs.choose("Base", files: true)
+        _ = await packs.choose("Both")
+        let fromApps = await save("edit", "apps", as: "Both")
+        _ = await packs.choose("Kit", files: true)
+        _ = await packs.choose("Base")
+        let fromFiles = await save("edit", "files", as: "Kit")
+        _ = await packs.choose("Solo")
+        let copied = await save("customize", "apps", as: "Solo copy")
+        _ = await packs.choose("Both", files: true)
+        try check(
+            fromApps == ["Both (personal)", "Base (personal)"] && fromFiles == ["Base (personal)", "Kit (personal)"] && copied == ["Solo copy (personal)", "Kit (personal)"],
+            "an edited pack stays the choice in its list and a copy becomes it, and the other list keeps its choice: \(fromApps) \(fromFiles) \(copied)")
+
+        // Chosen, it says what it is for, and Apply offers the app. Not now ends there, without a word.
+        let title = "Icons for more of your apps", again = "It stays added if you cancel the icon changes. You can remove it again in Settings, under Beyond ArtCraft."
+        _ = await packs.choose("Both")
+        let mixed = await packs.shown()
+        _ = await packs.choose("Solo")
+        let offering = await packs.shown()
+        ModalStub.answer = { _, _ in "Not now" }
+        let refused = await packs.press("apply", 1), line = await statusText(packs.host), afterwards = await packs.shown()
+        let offered = "It has an icon for Blender, which isn’t one of your apps yet. Apply icons to add it."
+        try check(
+            offering == ["", "on", offered] && mixed == offering && refused.map { $0.title } == [title] && refused.first?.buttons == ["Add it", "Not now"]
+                && refused.first?.info == "Solo has an icon for Blender, which is on this Mac.\n\nAdd Blender to BetterIcon, so that it gets its icon? " + again
+                && line == "" && clean(blender) && clean(film)
+                && afterwards == ["", "off", "It has an icon for Blender, which you chose not to add. You can still add it in Settings, under Beyond ArtCraft."],
+            "a pack for an app that is not added says so in the preview's place, and Apply icons offers the app and nothing else: \(offering) "
+                + "\(refused.map { $0.title }) \(refused.first?.info ?? "") \(line) \(afterwards)")
+        // The next start offers it again. The review that follows is about this pack, which stays the choice.
+        try await bench.start()
+        let restarted = await packs.shown()
+        ModalStub.answer = { _, buttons in buttons.first }
+        let accepted = await packs.press("apply", 2), applied = await statusUntil(packs.host, "Blender has Solo’s icon.")
+        _ = await settled(packs.host)
+        let now = await packs.shown(), choice = await packs.chosen()
+        try check(
+            restarted == offering && accepted.map { $0.title } == [title, "Apply Solo?"] && applied && bench.art(blender) == digest(red) && clean(film)
+                && now == ["An icon for 1 of your 2 apps", "on", "Blender"] && choice == ["Solo (personal)", "Both (personal)"]
+                && storedPrefs(bench.install)?.appliedPack == packs.id("Solo") && bench.choices?.customApps == ["Blender"],
+            "a yes adds the app, and that pack's icon goes onto it: \(restarted) \(accepted.map { $0.title }) \(now) \(choice)")
+        // The app leaves again, and the switch goes off and on: the pack stays the choice.
+        let removed = await bench.send("'removeApp', {key: 'blender'}", "Removed Blender from BetterIcon.")
+        let without = await packs.shown()
+        _ = await bench.send("'beyond', {value: false}", "BetterIcon changes only ArtCraft apps again.")
+        let off = await packs.shown()
+        // A request that was on its way as the button went off.
+        let late = await packs.alerts(1) { _ = await js(packs.host, "send('review', {restore: false}); true") }
+        _ = await bench.send("'beyond', {value: true}", "BetterIcon can now change the icons of other apps.")
+        let on = await packs.shown(), stays = await packs.chosen()
+        let turnOn = "has an icon for Blender. To use it, turn on “Customize icons beyond ArtCraft?” in Settings."
+        try check(
+            removed && clean(blender) && without == offering && off == ["", "off", "It " + turnOn]
+                && late.map { $0.title } == ["BetterIcon"] && late.first?.info == "Solo " + turnOn && on == offering && stays == choice,
+            "while icons beyond ArtCraft are off the pack stays the choice and says what turns them on, and so does Apply: \(without) \(off) \(late.map { $0.info }) \(on) \(stays)")
+        // More than one, some of them on this Mac.
+        _ = await packs.choose("Several")
+        let many = await packs.shown()
+        ModalStub.answer = { _, _ in "Not now" }
+        let asked = await packs.press("apply", 1)
+        try check(
+            many == ["", "on", "It has icons for Blender and Krita, which aren’t among your apps yet. Apply icons to add them."]
+                && asked.map { $0.title } == [title] && asked.first?.buttons == ["Add 2 apps", "Not now"]
+                && asked.first?.info == "Several has icons for these apps on this Mac.\n\nAdd them to BetterIcon, so that they get their icons? "
+                    + "They stay added if you cancel the icon changes. You can remove any of them again in Settings, under Beyond ArtCraft.",
+            "a pack for several other apps names those that are on this Mac and offers them as a list: \(many) \(asked.first?.buttons ?? []) \(asked.first?.info ?? "")")
+
+        // None of the pack's apps is here, until one is installed: BetterIcon looks for apps again by itself.
+        Application.sweepInterval = 2
+        try await bench.start()
+        Application.sweepInterval = interval
+        _ = await packs.choose("Far")
+        let absent = await packs.shown()
+        _ = try bench.app("Applications/Gimp", "gimp")
+        let arrived = await jsUntil(packs.host, "model.previewNote === 'It has an icon for Gimp, which isn’t one of your apps yet. Apply icons to add it.' && !el('apply').disabled", 30)
+        try check(
+            absent == ["", "off", "It has icons for gimp and inkscape, " + missing] && arrived,
+            "with none of its apps on this Mac the pack says so and Apply is off, until one of them is found: \(absent) \(await packs.shown())")
+        // The longest of these sentences, in the smallest window that Manage Icons has, under the offer of a new installation.
+        _ = try await packs.bring("Long", [
+            "Beyond/Affinity Designer.png": red, "Beyond/Affinity Photo.png": red, "Beyond/Affinity Publisher.png": red, "Beyond/Clip Studio Paint.png": red,
+        ])
+        _ = await packs.choose("Long")
+        packs.host.show(tab: .manage)
+        _ = await jsUntil(packs.host, "document.body.dataset.page === 'manage'", 10)
+        packs.host.window.setContentSize(PopupTab.manage.minimum)
+        let small = await jsUntil(packs.host, "innerWidth === \(Int(PopupTab.manage.minimum.width)) && innerHeight === \(Int(PopupTab.manage.minimum.height))", 10)
+        let strip = await js(packs.host, """
+            (() => { const size = {count: 9, bytes: 9e7, known: true}, note = el('previewNote');
+              update({...model, downloadOffer: {apps: size, files: size, both: size}});
+              return ['offer', 'previewNote'].map((id) => el(id).getClientRects().length).concat(
+                note.scrollHeight <= note.clientHeight, note.getBoundingClientRect().bottom <= el('manage').querySelector('.display').getBoundingClientRect().top).join(); })()
+            """) as? String ?? ""
+        packs.host.window.orderOut(nil)
+        try check(
+            small && strip == "1,1,true,true",
+            "in the smallest window that sentence is there whole and leaves the row below it free: \(small) \(strip)")
+        // No room for another app.
+        _ = await packs.choose("Far")
+        try Choices.update(bench.install.state) { $0.customApps = (1...64).map { "Tool \($0)" } }
+        try await bench.start()
+        let full = await packs.shown()
+        try Choices.update(bench.install.state) {
+            $0.customApps = nil
+            $0.addedApps = nil
+        }
+        try check(
+            full == ["", "off", "It has an icon for Gimp. BetterIcon keeps up to 64 added apps. Remove one in Settings to make room."],
+            "with 64 apps added the pack says that there is no room: \(full)")
+
+        // The count line: for how many of the user's apps the pack has an icon. What it has in all is in its tooltip. File art counts
+        // among the files.
+        func counted() async -> String { await js(packs.host, "[el('detail').textContent, el('detail').title].join(' | ')") as? String ?? "" }
+        try await bench.start()
+        _ = try await packs.bring("Counted", [
+            "PhotoCraft.png": red, "FilmCraft.png": red, "Beyond/Blender.png": red, "Beyond/Krita.png": red, "FileTypes/Krita-files.png": teal, "FileTypes/Gimp-files.png": teal,
+        ])
+        var counts = [await counted()]
+        for name in ["Applications/Blender", "Shared/Krita", "Applications/Gimp"] {
+            _ = await bench.add(bench.folder.appendingPathComponent(name + ".app", isDirectory: true))
+            counts.append(await counted())
+        }
+        _ = await packs.choose("Base")
+        counts.append(await counted())
+        let whole = "The pack has 2 icons for ArtCraft's apps and 2 for other apps."
+        try check(
+            counts == [
+                "An icon for your app | " + whole, "Icons for all 2 of your apps | " + whole, "Icons for all 3 of your apps | " + whole,
+                "Icons for 3 of your 4 apps | " + whole, "An icon for 1 of your 4 apps | The pack has 1 icon for ArtCraft's apps.",
+            ],
+            "the line under the list counts the user's apps that the pack has an icon for, also as apps are added, and its tooltip what the pack has in all: \(counts)")
+    }
+    /// The same for the files other apps open: Apply file icons offers the apps before it asks for the files. And an export, which names
+    /// the images a pack has lost for apps that are not added.
+    @MainActor static func otherAppFileChecks(resources: URL, root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let red = try Data(contentsOf: paint(root.appendingPathComponent("red.png"), .systemRed))
+        let teal = try Data(contentsOf: paint(root.appendingPathComponent("teal.png"), .systemTeal))
+        let packs = try PackBench(resources, root, "files"), bench = packs.bench, lookup = FileOpeners.lookup
+        ModalStub.install()
+        defer {
+            ModalStub.remove()
+            ModalStub.answer = { _, _ in nil }
+            ModalStub.response = .cancel
+            ModalStub.saveTo = nil
+            FileOpeners.lookup = lookup
+            Craft.useCustom([])
+            retire([bench.host].compactMap { $0 })
+        }
+        let blender = try bench.app("Applications/Blender", "blender")
+        _ = try bench.app("Applications/Krita", "krita")
+        let table = OpenerTable()
+        table.open("blend", with: blender)
+        FileOpeners.lookup = { table.opener($0) }
+        let scene = try folder(root.appendingPathComponent("Scenes"), ["a.blend": Data("a".utf8)]).appendingPathComponent("a.blend")
+        try await bench.start()
+        _ = try await packs.bring("Art", ["FileTypes/Blender-files.png": teal])
+        _ = await packs.choose("Art", files: true)
+        let title = "Icons for more of your files", listed = await packs.files(), panels = ModalStub.panels.count
+        ModalStub.answer = { _, _ in "Not now" }
+        let refused = await packs.press("applyFiles", 1), line = await statusText(packs.host)
+        let again = await packs.press("applyFiles", 1)
+        try check(
+            listed == ["Icons for files of 1 other app", "on", "Apply file icons…"] && refused.map { $0.title } == [title]
+                && refused.first?.info == "Art has artwork for the files of Blender, which is on this Mac.\n\nAdd Blender to BetterIcon, so that its files get "
+                    + "their icons? It stays added if you cancel the icon changes. You can remove it again in Settings, under Beyond ArtCraft."
+                && line == "" && again.map { $0.title } == ["BetterIcon"]
+                && again.first?.info == "Art has artwork for the files of Blender, which you chose not to add. You can still add it in Settings, under Beyond ArtCraft."
+                && ModalStub.panels.count == panels,
+            "a pack with art only for another app's files offers that app before it asks for files, and says why when there is nothing to offer: "
+                + "\(listed) \(refused.first?.info ?? "") \(line) \(again.map { $0.info })")
+        try await bench.start()
+        ModalStub.urls = [scene]
+        ModalStub.response = .OK
+        ModalStub.answer = { _, buttons in buttons.first }
+        let accepted = await packs.press("applyFiles", 2), applied = await statusUntil(packs.host, "1 file has Art’s icon.")
+        _ = await settled(packs.host)
+        let now = await packs.files(), choice = await packs.chosen()
+        try check(
+            accepted.map { $0.title } == [title, "Apply Art?"] && applied && (try? customFlag(scene)) == true && bench.choices?.customApps == ["Blender"]
+                && clean(blender) && now == ["Icons for other Blender files", "on", "Apply file icons…"] && choice[1] == "Art (personal)",
+            "a yes adds the app, the files are asked for next and get that pack's art, and the pack stays the choice for files: \(accepted.map { $0.title }) \(now) \(choice)")
+        // With the setting off its files have their own icons again, and the pack waits, also through a restart.
+        _ = await bench.send("'beyond', {value: false}", "BetterIcon changes only ArtCraft apps again.")
+        let off = await packs.files()
+        try await bench.start()
+        let restarted = await packs.files(), told = await packs.press("applyFiles", 1), kept = await packs.chosen()
+        try check(
+            off == listed && restarted == listed && (try? customFlag(scene)) != true && kept[1] == "Art (personal)"
+                && told.map { $0.info } == ["Art has artwork for the files of Blender. To use it, turn on “Customize icons beyond ArtCraft?” in Settings."],
+            "while icons beyond ArtCraft are off that pack stays the choice for files, and Apply file icons says what turns them on: "
+                + "\(off) \(restarted) \(kept) \(told.map { $0.info })")
+        _ = await bench.send("'beyond', {value: true}", "Your added apps are back in BetterIcon.")
+        let elsewhere = "has artwork for the files of inkscape, which BetterIcon didn’t find on this Mac. If it is in another folder, add it in Settings, under Beyond ArtCraft."
+        let brought = try await packs.bring("Far", ["FileTypes/Inkscape-files.png": teal]), asks = ModalStub.panels.count
+        _ = await packs.choose("Far", files: true)
+        let away = await packs.press("applyFiles", 1)
+        try check(
+            brought == "Saved Far. It " + elsewhere && away.map { $0.info } == ["Far " + elsewhere] && ModalStub.panels.count == asks,
+            "with none of its apps on this Mac Apply file icons says so, and asks for no files: \(brought) \(away.map { $0.info })")
+        // A pack that has file types of its own goes on with them after a Not now.
+        _ = try await packs.bring("Mixed", ["FileTypes/pcraft.png": red, "FileTypes/Krita-files.png": teal])
+        let project = try folder(root.appendingPathComponent("Scenes"), ["b.pcraft": Data("b".utf8)]).appendingPathComponent("b.pcraft"), before = ModalStub.panels.count
+        ModalStub.urls = [project]
+        ModalStub.answer = { asked, buttons in asked == title ? "Not now" : buttons.first }
+        let mixed = await packs.press("applyFiles", 2), done = await statusUntil(packs.host, "1 file has Mixed’s icon.")
+        try check(
+            mixed.map { $0.title } == [title, "Apply Mixed?"] && done && (try? customFlag(project)) == true && ModalStub.panels.count == before + 1
+                && mixed.first?.info == "Mixed also has artwork for the files of Krita, which is on this Mac.\n\nAdd Krita to BetterIcon, so that its files get "
+                    + "their icons too? It stays added if you cancel the icon changes. You can remove it again in Settings, under Beyond ArtCraft."
+                && bench.choices?.customApps == ["Blender"],
+            "a pack that also has file types of its own goes on with them when the app is not wanted: \(mixed.map { $0.title }) \(mixed.first?.info ?? "")")
+        // One that has lost its own has nothing to go on with, and says so.
+        _ = try await packs.bring("Holes", ["FileTypes/pcraft.png": red, "FileTypes/Krita-files.png": teal])
+        guard let hole = packs.host.library.visible([]).first(where: { $0.name == "Holes" })?.documents[".pcraft"] else { throw Problem("the pack is incomplete") }
+        try fm.removeItem(at: hole)
+        _ = await packs.choose("Mixed", files: true)
+        _ = await packs.choose("Holes", files: true)
+        ModalStub.answer = { _, buttons in buttons.first }
+        let left = await packs.files(), chosen = ModalStub.panels.count, why = await packs.press("applyFiles", 1)
+        _ = await bench.send("'beyond', {value: false}", "BetterIcon changes only ArtCraft apps again.")
+        let whyOff = await packs.press("applyFiles", 1)
+        _ = await bench.send("'beyond', {value: true}", "Your added apps are back in BetterIcon.")
+        try check(
+            left == ["Icons for files of 1 other app", "on", "Apply file icons…"] && ModalStub.panels.count == chosen
+                && why.map { $0.info } == ["Holes has artwork for the files of Krita, which you chose not to add. You can still add it in Settings, under Beyond ArtCraft."]
+                && whyOff.map { $0.info } == ["Holes has artwork for the files of Krita. To use it, turn on “Customize icons beyond ArtCraft?” in Settings."],
+            "a pack that has lost its own file types says why nothing follows Apply file icons: \(left) \(why.map { $0.info }) \(whyOff.map { $0.info })")
+
+        // Images that go missing after the pack was looked at. The ZIP has the others, and the status line names these.
+        _ = try await packs.bring("Kit", ["FilmCraft.png": red, "GridCraft.png": red, "Beyond/Krita.png": red, "Beyond/Gimp.png": red, "FileTypes/Krita-files.png": teal])
+        guard let kit = packs.host.library.visible([]).first(where: { $0.name == "Kit" }), let krita = kit.beyondIcons["krita"], let files = kit.beyondFiles["krita"],
+            let grid = kit.icons["GridCraft"]
+        else { throw Problem("the pack is incomplete") }
+        let zip = root.appendingPathComponent("Kit.zip")
+        func send(_ removing: URL...) async throws -> String {
+            for file in removing { try fm.removeItem(at: file) }
+            ModalStub.saveTo = zip
+            _ = await bench.send("'export', {group: 'apps'}", "Exported Kit.zip.")
+            return await statusText(packs.host)
+        }
+        let whole = try await send(), all = try zipNames(zip), one = try await send(krita)
+        try Data(contentsOf: files).prefix(100).write(to: files)
+        let two = try await send(grid), rest = try zipNames(zip)
+        try check(
+            whole == "Exported Kit.zip." && all == ["Beyond/gimp.png", "Beyond/krita.png", "FileTypes/krita-files.png", "FilmCraft.png", "GridCraft.png", "bettericon-pack.json"]
+                && one == "Exported Kit.zip. Left out, for an app that isn’t added here: Krita. The image is missing or can’t be read."
+                && two == "Exported Kit.zip. Left out: GridCraft. The image is missing or can’t be read. Edit the pack to choose it again. "
+                    + "Left out, for an app that isn’t added here: Krita and Krita files. The images are missing or can’t be read."
+                && rest == ["Beyond/gimp.png", "FilmCraft.png", "bettericon-pack.json"],
+            "an export names every image the pack has lost, also those for apps that are not added here: \(whole) \(one) \(two) \(rest)")
+        // With none left there is nothing to send, and the ZIP that is there stays.
+        for file in fm.enumerator(at: grid.deletingLastPathComponent(), includingPropertiesForKeys: nil)?.compactMap({ $0 as? URL }) ?? [] where file.pathExtension == "png" {
+            try fm.removeItem(at: file)
+        }
+        let earlier = contents(zip), nothing = await packs.alerts(1) { _ = await js(packs.host, "send('export', {group: 'apps'}); true") }
+        try check(
+            nothing.map { $0.info } == ["None of the pack’s images can be read, so nothing was exported."] && contents(zip) == earlier,
+            "a pack that has lost every image is not exported, and an earlier ZIP stays as it is: \(nothing.map { $0.info })")
+    }
+    /// An app of ArtCraft's that is renamed while BetterIcon runs keeps its icon and its original one. Restore also finds an app that
+    /// has BetterIcon's icon and is none of its apps, as an earlier version left them.
+    @MainActor static func renamedInUseChecks(resources: URL, root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let red = try paint(root.appendingPathComponent("red.png"), .systemRed), redPNG = try Data(contentsOf: red), redArt = digest(redPNG)
+        let bench = try Bench(resources, root, "in use"), icon = resources.appendingPathComponent("BetterIcon.icns"), registered = AppCatalog.registered
+        ModalStub.install()
+        AppCatalog.registered = { _ in [] }
+        defer {
+            ModalStub.remove()
+            ModalStub.answer = { _, _ in nil }
+            AppCatalog.registered = registered
+            Craft.useCustom([])
+            retire([bench.host].compactMap { $0 })
+        }
+        let photo = try bench.app("Applications/PhotoCraft", "photo"), grid = try bench.app("Shared/GridCraft", "grid"), pad = try bench.app("Applications/Notepad", "pad")
+        try bench.theme(red, pad, as: "notepad")
+        try Choices.update(bench.install.state) { $0.beyondArtCraft = false }
+        try await bench.start()
+        let id = try bench.host.library.importPack(folder(root.appendingPathComponent("Pack"), ["PhotoCraft.png": redPNG, "GridCraft.png": redPNG]))
+        _ = await js(bench.host, "send('select', {id: '\(id)', group: 'apps'}); true")
+        _ = await jsUntil(bench.host, "model.pack.id === '\(id)' && !working")
+        ModalStub.answer = { _, buttons in buttons.first }
+        let applied = await bench.send("'review', {restore: false}", "2 apps have Pack’s icons.")
+        // Finder renames it, while the window shows it.
+        let late = bench.folder.appendingPathComponent("Applications/PhotoCraft 2.app", isDirectory: true)
+        guard try await runAside("/bin/mv", [photo.path, late.path]) == 0 else { throw Problem("the app could not be renamed") }
+        let followed = await waitUntil(30) { bench.host.icons.hasRecord(late.path) && !bench.host.icons.hasRecord(photo.path) }
+        let shown = await bench.shows(["GridCraft:GridCraft", "PhotoCraft 2:PhotoCraft"])
+        let art = bench.host.library.visible([]).first { $0.id == id }?.icons["PhotoCraft"].map(artLink) ?? ""
+        let drawn = await jsUntil(bench.host, "model.apps.find((app) => app.name === 'PhotoCraft 2').image === '\(art)'", 10)
+        let stored = storedPrefs(bench.install)
+        try check(
+            applied && followed && shown && drawn && bench.art(late) == redArt && stored?.defaultPaths.contains(late.path) == false && (stored?.restoredApps ?? []).isEmpty,
+            "an app that is renamed while BetterIcon runs keeps its icon as BetterIcon's: \(followed) \(await bench.tiles()) \(drawn) \(stored?.restoredApps?.map(\.path) ?? [])")
+        try launcherUpdate(late, with: release(root, "PhotoCraft 2", id: "local.bettericon.bench.photo", icon: icon, version: "2"))
+        let updated = await waitUntil(30) { bench.art(late) == redArt }
+        // Under this name it is nobody's app.
+        let tables = try bench.move(grid, "Shared/Tables")
+        await refreshApps(bench.host)
+        let nameless = await bench.shows(["PhotoCraft 2:PhotoCraft"])
+        let restored = await bench.send("'review', {restore: true}", "3 apps have their own icons back.")
+        try check(
+            updated && nameless && restored && clean(late) && clean(tables) && clean(pad) && bench.host.icons.recorded().isEmpty,
+            "Restore gives every app with BetterIcon's icon its own back, also those that are none of its apps by their names: \(updated) \(await statusText(bench.host)) \(bench.host.icons.recorded().map { bench.short($0.path) })")
+
+        // The user keeps the old version under another name, and installs the new one after that. Its icon was chosen on the tile, so
+        // no pack covers the folder.
+        let kept = try Bench(resources, root, "kept"), film = try kept.app("Applications/FilmCraft", "film")
+        try await kept.start()
+        defer { retire([kept.host]) }
+        let given = await kept.give(red, "FilmCraft"), old = kept.folder.appendingPathComponent("Applications/FilmCraft old.app", isDirectory: true)
+        guard try await runAside("/bin/mv", [film.path, old.path]) == 0 else { throw Problem("the app could not be renamed") }
+        let went = await waitUntil(30) { kept.host.icons.hasRecord(old.path) && !kept.host.icons.hasRecord(film.path) }
+        let new = try release(root, "FilmCraft", id: "local.bettericon.bench.film", icon: icon, version: "2")
+        guard try await runAside("/usr/bin/ditto", [new.path, film.path]) == 0 else { throw Problem("the new version could not be installed") }
+        let back = await waitUntil(20) { kept.art(film) == redArt }, both = await kept.shows(["FilmCraft:FilmCraft", "FilmCraft old:FilmCraft"])
+        try check(
+            given && went && back && both && kept.art(old) == redArt && storedPrefs(kept.install)?.appliedScopes == [],
+            "a new version has the icon of the old one, which the user keeps beside it under another name: \(given) \(went) \(back) \(await kept.tiles()) \(storedPrefs(kept.install)?.appliedScopes ?? ["none"])")
+    }
     /// The Launcher's eye: the hidden apps faintly at their places while it is open, Show in Launcher, and that a hidden app
     /// opens like any other. It changes only what the Launcher shows.
     @MainActor static func launcherEyeChecks(resources: URL, root: URL) async throws {
@@ -3658,7 +6854,7 @@ import WebKit
         func launchList() -> [String] {
             var shown: NSMenu?
             host.statusMenu { menu, _ in shown = menu }
-            return (shown?.items.first { $0.title == "Launch an ArtCraft app" }?.submenu?.items ?? []).map(\.title)
+            return (shown?.items.first { $0.title == "Open an app" }?.submenu?.items ?? []).map(\.title)
         }
         func menuOf(_ name: String) async -> [String] {
             _ = await js(host, """
@@ -3699,7 +6895,7 @@ import WebKit
         // A faint tile opens like any other: by a click, which also selects it for its menu, by Return and by a message.
         // Nothing is started here: the app that would open is noted, and the window stays.
         var launched = [String]()
-        host.openApp = { app, _ in launched.append(app.deletingPathExtension().lastPathComponent) }
+        host.openApp = { app, _, _ in launched.append(app.deletingPathExtension().lastPathComponent) }
         let faintTip = await js(host, "[...el('apps').children].find((tile) => tile.dataset.name === 'PhotoCraft').title") as? String ?? ""
         _ = await js(host, "[...el('apps').children].find((tile) => tile.dataset.name === 'PhotoCraft').click(); true")
         let chosen = await js(host, "selected.apps === model.apps.find((app) => app.key === 'PhotoCraft').id") as? Bool == true
@@ -3877,10 +7073,11 @@ import WebKit
         _ = await js(app, "el('manageTab').click(); true")
         let offered = await jsUntil(app, "!el('updateNote').hidden && document.body.dataset.page === 'manage'", 15)
         let note = await js(app, "[el('updateNote').title, el('updateNote').textContent, el('version').textContent]") as? [String] ?? []
-        let rows = await js(app, "[model.settings.updates.on, model.settings.updates.hint, model.settings.updates.version, model.settings.updates.versionHint]") as? [Any] ?? []
+        /// The row of Settings: the switch, how things stand, and the buttons that are there.
+        let row = "[el('checkUpdates').checked ? 'on' : 'off', el('updatesHint').textContent, ...['checkNow', 'whatsNew'].filter((id) => !el(id).hidden).map((id) => el(id).textContent + (el(id).disabled ? ' (off)' : ''))].join(' | ')"
+        let rows = await js(app, row) as? String ?? ""
         try check(ready && offered && note == ["BetterIcon 9.1.0 is available. Click to see what's new and to update.", "Update available", "Better Icon for ArtCraft version \(running)"]
-            && rows.count == 4 && rows[1] as? String == "Look for a newer version when BetterIcon starts and every few hours. Nothing is installed until you choose it. BetterIcon 9.1.0 is available."
-            && rows[2] as? String == "BetterIcon 9.1.0" && rows[3] as? String == "You have \(running). See what's new, and update when you like.",
+            && rows == "on | Version 9.1.0 is out. | What's new…",
             "a newer release puts Update available beside the version, and the Settings page offers it: \(note), \(rows)")
 
         func dialog() async -> [String: Any] {
@@ -3911,10 +7108,9 @@ import WebKit
         _ = await js(app, "el('updateSkip').click(); true")
         let skipped = await jsUntil(app, "!el('update').open && el('updateNote').hidden", 10)
         let skipStatus = await statusText(app)
-        let skipRows = await js(app, "[model.settings.updates.hint, model.settings.updates.versionHint]") as? [String] ?? []
+        let skipRows = await js(app, row) as? String ?? ""
         try check(skipped && storedPrefs(install)?.skippedUpdate == "9.1.0" && skipStatus == "Skipped BetterIcon 9.1.0. Settings still offers it."
-            && skipRows == ["Look for a newer version when BetterIcon starts and every few hours. Nothing is installed until you choose it. You skipped BetterIcon 9.1.0.",
-                "You skipped this one. See what's new, and update when you like."],
+            && skipRows == "on | You skipped version 9.1.0. | What's new…",
             "Skip this update hides Update available, is saved, and Settings still offers the version: \(skipStatus), \(skipRows)")
         _ = await js(app, "el('whatsNew').click(); true")
         _ = await jsUntil(app, "el('update').open", 10)
@@ -3923,6 +7119,28 @@ import WebKit
         let unskipped = await jsUntil(app, "!el('update').open && !el('updateNote').hidden", 10)
         try check(again["skip"] as? String == "Stop skipping" && again["later"] as? String == "Close" && unskipped && storedPrefs(install)?.skippedUpdate == nil,
             "the version that was skipped opens from Settings with Stop skipping, which offers it again: \(again["skip"] ?? ""), \(again["later"] ?? "")")
+        // The dialog asks GitHub again as it opens. Here the answer comes as the page has closed it, by the user or by the app, before
+        // the page's word of that is there.
+        _ = await js(app, """
+            (() => { const handler = window.heldHandler = window.webkit.messageHandlers.betterIcon, real = handler.postMessage.bind(handler);
+              Object.defineProperty(handler, 'postMessage', {configurable: true, value: (m) => setTimeout(() => real(m), m.action === 'dialogClosed' ? 500 : 0)});
+              return true; })()
+            """)
+        var crossed = [String]()
+        for (way, button) in [("updateNote", "updateLater"), ("updateNote", "updateSkip"), ("whatsNew", "updateSkip")] {
+            fake.holds = true
+            _ = await js(app, "el('\(way)').click(); true")
+            let opens = await jsUntil(app, "el('update').open", 10), asks = await waitUntil(10) { fake.held != nil }
+            _ = await js(app, "el('\(button)').click(); true")
+            let shut = await jsUntil(app, "!el('update').open", 10)
+            fake.answer()
+            try await Task.sleep(nanoseconds: 1_200_000_000)
+            crossed.append([opens, asks, shut, await js(app, "!el('update').open") as? Bool == true].map { $0 ? "yes" : "no" }.joined(separator: " "))
+        }
+        _ = await js(app, "delete window.webkit.messageHandlers.betterIcon.postMessage; true")
+        try check(
+            crossed == Array(repeating: "yes yes yes yes", count: 3) && storedPrefs(install)?.skippedUpdate == nil,
+            "an answer of GitHub's that comes just as the dialog is closed, by the user or by the app, doesn't open it again: \(crossed)")
 
         // Update now: the download, then the new version takes this one's place (the checks' own way here).
         let bytes = Data("the disk image".utf8)
@@ -3986,32 +7204,47 @@ import WebKit
         fake.latestTag = "9.3.0"
         _ = await js(app, "send('checkUpdates', {value: false}); true")
         let offStatus = await statusText(app)
-        let offRows = await js(app, "[el('checkUpdates').checked, el('updatesHint').textContent, el('updateNote').hidden]") as? [Any] ?? []
+        let offRows = await js(app, row + " + ' | ' + el('updateNote').hidden") as? String ?? ""
         _ = await js(app, "send('checkUpdates', {value: true}); true")
-        let notReady = await jsUntil(app, "el('updatesHint').textContent.endsWith(' BetterIcon 9.3.0 is out, but can\\'t be installed yet.')", 15)
+        let notReady = await jsUntil(app, row + " === 'on | Version 9.3.0 is out, but can\\'t be installed yet. | Check now'", 15)
         let stillHidden = await js(app, "el('updateNote').hidden") as? Bool == true
-        try check(storedPrefs(install)?.checkForUpdates == true && offStatus == "BetterIcon no longer checks for its own updates." && offRows.first as? Bool == false
-            && offRows[1] as? String == "Look for a newer version when BetterIcon starts and every few hours. Nothing is installed until you choose it." && notReady && stillHidden,
+        try check(storedPrefs(install)?.checkForUpdates == true && offStatus == "BetterIcon no longer checks for its own updates."
+            && offRows == "off |  | Check now (off) | true" && notReady && stillHidden,
             "the switch turns the checks off and on, and a release whose files are not all up is not offered: \(offStatus), \(offRows)")
 
-        // Check now, under the switch: GitHub is asked at once, and the status line says what it found.
-        let nowRow = await js(app, "[el('checkNowRow').hidden, el('checkNow').disabled, el('checkNow').textContent, el('checkNowHint').textContent, el('checkNowRow').previousElementSibling.id]") as? [Any] ?? []
+        // Check now, beside the switch: GitHub is asked at once, and the status line says what it found, as the row does.
         fake.latestTag = "\(running)"
         _ = await js(app, "el('checkNow').click(); true")
         let latestSaid = await statusUntil(app, "You have the latest version.", 15)
+        var nowRows = [await js(app, row) as? String ?? ""]
         fake.failLatest = Unreachable(message: "no answer")
         _ = await js(app, "el('checkNow').click(); true")
         let silentSaid = await statusUntil(app, "GitHub didn't answer. Check your connection and try again.", 15)
+        nowRows.append(await js(app, row) as? String ?? "")
         fake.failLatest = nil
         fake.latestTag = "9.1.0"
         _ = await js(app, "el('checkNow').click(); true")
-        let foundSaid = await statusUntil(app, "BetterIcon 9.1.0 is available.", 15)
+        let foundSaid = await statusUntil(app, "Version 9.1.0 is out.", 15)
         let nowNoted = await jsUntil(app, "!el('updateNote').hidden", 10)
-        try check(nowRow.count == 5 && nowRow[0] as? Bool == false && nowRow[1] as? Bool == false && nowRow[2] as? String == "Check now"
-            && nowRow[3] as? String == "Ask GitHub now instead of waiting for the next check." && nowRow[4] as? String == "updatesRow"
-            && latestSaid && silentSaid && foundSaid && nowNoted,
-            "Check now, under the switch, asks GitHub at once and says on the status line what it found: \(nowRow)")
-        // While it asks it says so, and another press asks nothing more. With the checks off it can't be pressed, and says why.
+        nowRows.append(await js(app, row) as? String ?? "")
+        try check(
+            latestSaid && silentSaid && foundSaid && nowNoted
+                && nowRows == ["on | You have the latest version. | Check now", "on | Couldn't reach GitHub. | Check now", "on | Version 9.1.0 is out. | What's new…"],
+            "Check now, beside the switch, asks GitHub at once and says on the status line what it found, as the row does: \(nowRows)")
+        // A later check that gets no answer: the version is on offer all the same.
+        fake.failLatest = Unreachable(message: "no answer")
+        _ = await js(app, "send('checkNow'); true")
+        let silentLater = await statusUntil(app, "GitHub didn't answer. Check your connection and try again.", 15)
+        let stillOffered = await js(app, "\(row) + ' | ' + !el('updateNote').hidden") as? String ?? ""
+        fake.failLatest = nil
+        try check(
+            silentLater && stillOffered == "on | Version 9.1.0 is out. | What's new… | true",
+            "a version on offer stays named when a later check gets no answer: \(silentLater) \(stillOffered)")
+        // While it asks it says so, and another press asks nothing more. With the checks off it can't be pressed.
+        fake.latestTag = "\(running)"
+        _ = await js(app, "send('checkNow'); true")
+        _ = await jsUntil(app, "!el('checkNow').hidden && el('checkNow').textContent === 'Check now'", 15)
+        fake.latestTag = "9.1.0"
         fake.latestDelay = 3_000_000_000
         fake.asked = 0
         _ = await js(app, "el('checkNow').click(); true")
@@ -4021,11 +7254,11 @@ import WebKit
         let questions = fake.asked
         fake.latestDelay = 0
         _ = await js(app, "send('checkUpdates', {value: false}); true")
-        let offNow = await jsUntil(app, "el('checkNow').disabled && el('checkNowHint').textContent === 'Turn on Check for BetterIcon updates to use this.'", 10)
+        let offNow = await jsUntil(app, "el('checkNow').disabled && el('updatesHint').textContent === ''", 10)
         _ = await js(app, "send('checkUpdates', {value: true}); true")
         _ = await jsUntil(app, "!el('updateNote').hidden", 15)
         try check(nowWaits && nowDone && questions == 1 && offNow,
-            "while Check now asks it says Checking… and the status line says so, a second press asks nothing more, and with the checks off it can't be pressed and says why: \(questions)")
+            "while Check now asks it says Checking… and the status line says so, a second press asks nothing more, and with the checks off it can't be pressed: \(questions)")
         // Help beside each gear and at the right of the Settings page's foot: as large as the gears, and it opens the guide.
         let helpPlaced = await js(app, """
             el('launcherSettings').previousElementSibling.id === 'launcherHelp' && el('manageSettings').previousElementSibling.id === 'manageHelp'
@@ -4311,7 +7544,7 @@ import WebKit
         func launchList() -> [String] {
             var shown: NSMenu?
             host.statusMenu { menu, _ in shown = menu }
-            return (shown?.items.first { $0.title == "Launch an ArtCraft app" }?.submenu?.items ?? []).map(\.title)
+            return (shown?.items.first { $0.title == "Open an app" }?.submenu?.items ?? []).map(\.title)
         }
         func menuOf(_ grid: String, _ index: Int) async -> [String] {
             _ = await js(host, """
@@ -4345,7 +7578,7 @@ import WebKit
         let hidden = await tilesBecome(["FilmCraft", "GridCraft"])
         let hiddenStatus = await statusText(host)
         try check(
-            labels == ["Choose icon…", "Restore ArtCraft default", "Hide from Launcher"] && hidden && storedPrefs(install)?.hiddenApps == ["PhotoCraft"]
+            labels == ["Change icon now…", "Restore ArtCraft default…", "Hide from Launcher"] && hidden && storedPrefs(install)?.hiddenApps == ["PhotoCraft"]
                 && launchList() == ["FilmCraft", "GridCraft"] && hiddenStatus == "PhotoCraft is hidden from the Launcher. The eye beside Settings still shows it.",
             "Hide from Launcher in an app's menu takes it off the Launcher and the menu's launch list, and is saved: \(labels), \(launchList()), \(hiddenStatus)")
         _ = await js(host, "el('manageTab').click(); true")
@@ -4353,13 +7586,13 @@ import WebKit
         let preview = await menuOf("preview", 0)
         _ = await js(host, "el('menu').hidden = true; el('launcherTab').click(); true")
         let backAtLauncher = await at("launcher")
-        try check(atManage && !preview.isEmpty && !preview.contains("Hide from Launcher") && backAtLauncher,
-            "the menu of an icon in a pack's preview does not offer to hide the app: \(preview)")
+        try check(atManage && preview == ["Edit icon in pack…", "Restore ArtCraft default…"] && backAtLauncher,
+            "the menu of an icon in a pack's preview edits the pack, and does not offer to hide the app: \(preview)")
 
         _ = await js(host, "el('launcherSettings').click(); true")
         let onPage = await at("settings")
         let noList = await js(host, """
-            !el('launcherSettingsGroup').hidden && el('devBuildsRow').hidden && !el('orderRow').hidden
+            el('launcherSettingsGroup').hidden && el('devBuildsRow').hidden
               && ['hiddenRow', 'hiddenApps', 'showAllApps', 'hiddenHint'].every((id) => document.getElementById(id) === null)
             """) as? Bool == true
         try check(onPage && noList, "the Settings page has no row or list of hidden apps: the Launcher's eye shows them")
@@ -4369,7 +7602,7 @@ import WebKit
         let pageStays = await js(host, "document.body.dataset.page === 'settings'") as? Bool == true
         try check(back && pageStays && backStatus == "PhotoCraft is back in the Launcher." && storedPrefs(install)?.hiddenApps == [] && launchList() == usual,
             "showing the app puts it back at its usual place, with the Settings page still open: \(backStatus)")
-        let usualOrder = await js(host, "el('resetOrder').disabled && el('orderHint').textContent === 'Drag an app in the Launcher to put the apps in your own order.'") as? Bool == true
+        let usualOrder = await js(host, "el('orderRow').hidden") as? Bool == true
         _ = await js(host, "el('settingsBack').click(); true")
         _ = await at("launcher")
 
@@ -4385,7 +7618,7 @@ import WebKit
         // An order that names only some of the apps, as one saved before an app was installed. The page always sends
         // every app it shows, so the order is set here, and the apps are read again.
         host.prefs.appOrder = ["GridCraft"]
-        _ = await js(host, "send('refreshApps'); true")
+        await refreshApps(host)
         let partial = await tilesBecome(["GridCraft", "FilmCraft", "PhotoCraft"])
         try check(partial, "an app the order does not name follows those it names, in its usual place")
         _ = await js(host, "send('orderApps', {keys: ['PhotoCraft', 'FilmCraft', 'GridCraft']}); true")
@@ -4400,10 +7633,10 @@ import WebKit
             "while a typed filter narrows the Launcher its apps cannot be arranged: \(unmoved)")
         _ = await js(host, "el('launcherSettings').click(); true")
         _ = await at("settings")
-        let yours = await js(host, "!el('resetOrder').disabled && el('orderHint').textContent === 'The Launcher shows the apps in the order you gave them.'") as? Bool == true
+        let yours = await js(host, "!el('orderRow').hidden && !el('launcherSettingsGroup').hidden && el('orderHint').textContent === 'You arranged the apps yourself.'") as? Bool == true
         _ = await js(host, "el('resetOrder').click(); true")
         let reset = await tilesBecome(usual)
-        let resetTold = await js(host, "el('resetOrder').disabled && el('settingsStatus').textContent === \"The Launcher's apps are back in their usual order.\"") as? Bool == true
+        let resetTold = await js(host, "el('orderRow').hidden && el('settingsStatus').textContent === \"The Launcher's apps are back in their usual order.\"") as? Bool == true
         try check(usualOrder && yours && reset && resetTold && storedPrefs(install)?.appOrder == [] && launchList() == usual,
             "Reset on the Settings page puts the apps back in their usual order, and is offered only while they are in the user's")
         _ = await js(host, "el('settingsBack').click(); true")
@@ -4507,7 +7740,7 @@ import WebKit
               return [prefix, el('filter').textContent, getComputedStyle(el('filter').lastChild).display, el('launcherShortcut').hidden, Math.abs(f.left - a.left) < 1 && f.right <= g.left && f.bottom <= innerHeight && f.height > 10].join('|'); })()
             """)
         try check(
-            foot == "ph|Apps starting with ‘ph’ · Escape shows all|none|true|true",
+            foot == "ph|Apps matching ‘ph’ · Escape shows all|none|true|true",
             "the Launcher's foot shows the letters that were typed in the shortcut's place, and how to clear them where there is room: \(foot)")
         _ = await js(host, "asked.length = 0; el('offerSlimLater').focus(); true")
         await press(host, "\r", returnKey)
@@ -4546,7 +7779,7 @@ import WebKit
         let byPointer = await menu()
         _ = await js(host, "closeMenu(); true")
         try check(
-            byKey == ["Choose icon…", "Restore ArtCraft default", "Hide from Launcher"] && byPointer == byKey && back == "true|apps|ph",
+            byKey == ["Change icon now…", "Restore ArtCraft default…", "Hide from Launcher"] && byPointer == byKey && back == "true|apps|ph",
             "the keyboard's menu on an app offers what a right-click offers, and Escape gives the keys back to the Launcher: \(byKey), \(byPointer), \(back)")
         // What macOS does for Control-Return, from macOS 15.
         try? await Task.sleep(nanoseconds: 600_000_000)
@@ -4590,9 +7823,13 @@ import WebKit
         // The pack editor, in an installation that has a pack of one icon.
         install = try emptyFixture(resources, root, "editor")
         let art = try paint(root.appendingPathComponent("PhotoCraft art.png"), .systemTeal)
-        let base = try PackLibrary(install.state.appendingPathComponent("Packs")).store(
-            name: "Base", author: "Somebody", files: ["PhotoCraft": art])
-        _ = try updatePreferences(install.state) { $0.selected = base }
+        let own = try PackLibrary(install.state.appendingPathComponent("Packs"))
+        own.formats = try PublishedPacks(resources: resources, state: install.state).formats
+        let base = try own.store(name: "Base", author: "Somebody", files: ["PhotoCraft": art, ".pcraft": art])
+        _ = try updatePreferences(install.state) {
+            $0.selected = base
+            $0.fileSelected = base
+        }
         host = try startHost(install, acquire: { _ in throw Problem("no download expected") })
         _ = await settled(host)
         host.show(tab: .manage)
@@ -4661,7 +7898,7 @@ import WebKit
         try check(
             closed && saves == "savePack,dialogClosed" && packs == "Base / Somebody (personal), Saved by Return / Somebody (personal)",
             "Return in Pack name saves the pack once and closes the editor: \(saves), \(packs)")
-        try check(single == "1 icon / Personal pack", "a pack with one icon says so in the singular: \(single)")
+        try check(single == "1 icon", "a pack with one icon says so in the singular, also where no app is found: \(single)")
         _ = await js(host, "send('editor', {mode: 'edit', group: 'apps'}); true")
         _ = await jsUntil(host, "el('editor').open", 10)
         _ = await js(host, "el('packName').value = 'Not this'; el('packName').focus(); asked.length = 0; true")
@@ -4719,7 +7956,7 @@ import WebKit
         _ = await js(host, "dialogFrom = el('launcherShortcut'); el('packs').focus(); busy('Downloading…'); tab('launcher'); true")
         try await Task.sleep(nanoseconds: 300_000_000)
         let inLauncher = await text("(() => { busy(''); return document.activeElement.id || 'nothing'; })()")
-        _ = await js(host, "tab('manage'); dialogFrom = el('new'); el('remove').disabled = false; el('remove').focus(); busy('Removing…'); el('remove').disabled = true; true")
+        _ = await js(host, "tab('manage'); dialogFrom = el('packMenu'); el('applyFiles').hidden = false; el('applyFiles').focus(); busy('Restoring…'); el('applyFiles').hidden = true; true")
         try await Task.sleep(nanoseconds: 300_000_000)
         let afterRemoval = await text("(() => { busy(''); return document.activeElement.id || 'nothing'; })()")
         try check(
@@ -4738,6 +7975,2109 @@ import WebKit
         try check(
             errors == "" && earlier == "" && alerts + host.alertsShown == 0,
             "none of these keys raised an error on the page or an alert: \(earlier), \(errors), \(alerts + host.alertsShown)")
+    }
+    /// Makes a window that is kept off the screen count as the one with the keys. WebKit shows what has the focus only there.
+    enum KeyWindow {
+        private static weak var window: NSWindow?
+        private static var ready = false
+        static func set(_ next: NSWindow?) {
+            let selector = #selector(getter: NSWindow.isKeyWindow)
+            if !ready, let method = class_getInstanceMethod(NSWindow.self, selector) {
+                ready = true
+                typealias Answer = @convention(c) (AnyObject, Selector) -> Bool
+                let usual = unsafeBitCast(method_getImplementation(method), to: Answer.self)
+                let answer: @convention(block) (AnyObject) -> Bool = { $0 === window || usual($0, selector) }
+                class_addMethod(PopupWindow.self, selector, imp_implementationWithBlock(answer), method_getTypeEncoding(method))
+            }
+            let before = window
+            window = next
+            if let before { NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: before) }
+            if let next { NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: next) }
+        }
+    }
+    static let letterKeys: [Character: UInt16] = [
+        "a": 0, "b": 11, "c": 8, "d": 2, "e": 14, "f": 3, "g": 5, "h": 4, "i": 34, "j": 38, "k": 40, "l": 37, "m": 46, "n": 45, "o": 31, "p": 35, "q": 12,
+        "r": 15, "s": 1, "t": 17, "u": 32, "v": 9, "w": 13, "x": 7, "y": 16, "z": 6, "9": 25, " ": 49, ".": 47,
+    ]
+    static let returnKey: UInt16 = 36, escapeKey: UInt16 = 53, tabKey: UInt16 = 48
+    /// Type letters, or press one of these keys, in an app's window as AppKit delivers them.
+    @MainActor static func typeKeys(_ host: Application, _ letters: String) async {
+        for letter in letters { await press(host, String(letter), letterKeys[letter] ?? 0) }
+    }
+    @MainActor static func escape(_ host: Application) async { await press(host, "\u{1B}", escapeKey) }
+    @MainActor static func enter(_ host: Application) async { await press(host, "\r", returnKey) }
+    /// Tab with Option goes to every control, whatever the Mac's own setting for that is.
+    @MainActor static func tab(_ host: Application, back: Bool = false) async {
+        await press(host, back ? "\u{19}" : "\t", tabKey, back ? [.option, .shift] : [.option])
+    }
+    @MainActor static func text(_ host: Application, _ source: String) async -> String { await js(host, source) as? String ?? "?" }
+    @MainActor static func texts(_ host: Application, _ source: String) async -> [String] { await js(host, source) as? [String] ?? [] }
+    /// Keep a copy of every message the page sends, as `sent`, and of each error in it.
+    @MainActor static func listen(_ host: Application) async {
+        _ = await js(host, """
+            (() => { if (window.sent) return true;
+              const handler = window.heldHandler = window.webkit.messageHandlers.betterIcon, real = handler.postMessage.bind(handler);
+              window.sent = []; window.pageErrors = []; addEventListener('error', (e) => pageErrors.push(e.message));
+              Object.defineProperty(handler, 'postMessage', {value: (m) => { sent.push(m.action + (m.value === undefined ? '' : ' ' + m.value)); real(m); }});
+              return true; })()
+            """)
+    }
+    @MainActor static func sent(_ host: Application) async -> [String] { await texts(host, "sent.splice(0)") }
+    static let focused = "(document.activeElement.id || document.activeElement.getAttribute('aria-label') || document.activeElement.tagName)"
+    /// The page as it is drawn, for a look at the colors of single points of it, which are given in the page's own measures.
+    @MainActor static func drawing(_ host: Application) async throws -> (Double, Double) -> [Int] {
+        let snapshot = try await host.web.takeSnapshot(configuration: nil)
+        guard let picture = snapshot.cgImage(forProposedRect: nil, context: nil, hints: nil), let colors = CGColorSpace(name: CGColorSpace.sRGB),
+            let canvas = CGContext(
+                data: nil, width: picture.width, height: picture.height, bitsPerComponent: 8, bytesPerRow: 4 * picture.width, space: colors,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { throw Problem("the page could not be drawn") }
+        canvas.draw(picture, in: CGRect(x: 0, y: 0, width: picture.width, height: picture.height))
+        guard let bytes = canvas.data else { throw Problem("the page could not be drawn") }
+        let width = picture.width, height = picture.height, scale = Double(width) / Double(host.web.bounds.width)
+        let pixels = [UInt8](Data(bytes: bytes, count: 4 * width * height))
+        return { x, y in
+            let column = Int(x * scale), row = Int(y * scale)
+            guard (0..<width).contains(column), (0..<height).contains(row) else { return [] }
+            return pixels[(4 * (row * width + column))..<(4 * (row * width + column) + 3)].map(Int.init)
+        }
+    }
+    /// Which of these colors, each by its name in the page's styles, a point of the drawing is closest to.
+    @MainActor static func color(_ host: Application, _ point: [Int], among names: [String]) async -> String {
+        let hexes = await texts(host, "\(names).map((name) => getComputedStyle(document.documentElement).getPropertyValue('--' + name).trim())")
+        guard hexes.count == names.count, point.count == 3 else { return "?" }
+        func apart(_ hex: String) -> Int {
+            let value = Int(hex.dropFirst(), radix: 16) ?? 0
+            return zip(point, [value >> 16 & 255, value >> 8 & 255, value & 255]).map { ($0 - $1) * ($0 - $1) }.reduce(0, +)
+        }
+        return zip(names, hexes).min { apart($0.1) < apart($1.1) }?.0 ?? "?"
+    }
+
+    /// What is typed in the Launcher is looked for anywhere in an app's name, and Return opens the first that is found.
+    @MainActor static func typedNameChecks(resources: URL, root: URL) async throws {
+        let bench = try Bench(resources, root, "typed")
+        defer {
+            Craft.useCustom([])
+            retire([bench.host].compactMap { $0 })
+        }
+        for (place, id) in [
+            ("Applications/FilmCraft", "film"), ("Applications/PhotoCraft", "photo"), ("Shared/Adobe Creative Cloud", "cloud"), ("Applications/Crafty", "crafty"),
+            ("Applications/Discord", "discord"), ("Applications/Zoom", "zoom"),
+        ] { try bench.app(place, id) }
+        try Choices.update(bench.install.state) { $0.customApps = ["Adobe Creative Cloud", "Crafty", "Discord", "Zoom"] }
+        try await bench.start()
+        let host = bench.host!
+        host.show()
+        _ = await jsUntil(host, "document.body.dataset.page === 'launcher'", 10)
+        await listen(host)
+        var opened = [String]()
+        host.openApp = { app, _, _ in opened.append(app.deletingPathExtension().lastPathComponent) }
+        func shown() async -> [String] { await texts(host, "[...el('apps').children].map((tile) => tile.querySelector('span').textContent)") }
+        func opens(_ name: String) async -> Bool {
+            opened = []
+            await enter(host)
+            return await waitUntil(10) { !opened.isEmpty } && opened == [name]
+        }
+        let all = await shown()
+        await typeKeys(host, "c")
+        let one = await shown()
+        await typeKeys(host, "raft")
+        let craft = await shown(), foot = await text(host, "el('filter').textContent + '|' + el('launcherShortcut').hidden")
+        await press(host, "\u{F703}", 124, .function)
+        let second = await opens("FilmCraft")
+        await escape(host)
+        await typeKeys(host, "cord")
+        let middle = await shown(), found = await opens("Discord")
+        await escape(host)
+        let back = await shown(), shortcut = await text(host, "el('filter').textContent + '|' + el('launcherShortcut').hidden")
+        try check(
+            all == ["Adobe Creative Cloud", "Crafty", "Discord", "FilmCraft", "PhotoCraft", "Zoom"]
+                && one == ["Crafty", "Adobe Creative Cloud", "FilmCraft", "PhotoCraft", "Discord"] && craft == ["Crafty", "FilmCraft", "PhotoCraft"]
+                && middle == ["Discord"] && found && second && back == all && foot == "Apps matching ‘craft’ · Escape shows all|true" && shortcut == "|false",
+            "typing finds any part of an app's name: names that begin with it come first, then words that do, then the rest, and Return opens the one it is on: "
+                + "\(all) \(one) \(craft) \(second) \(middle) \(found) \(foot) \(back) \(shortcut)")
+        await typeKeys(host, "cloud ad")
+        let words = await shown()
+        await escape(host)
+        await typeKeys(host, "otoc ")
+        let ending = await shown()
+        await press(host, "\u{7F}", 51)
+        await typeKeys(host, "x")
+        let none = await shown(), told = await text(host, "el('empty').textContent")
+        await press(host, "\u{7F}", 51)
+        let again = await shown(), photo = await opens("PhotoCraft")
+        await escape(host)
+        let errors = await texts(host, "pageErrors")
+        try check(
+            words == ["Adobe Creative Cloud"] && ending == ["PhotoCraft"] && none.isEmpty && told == "No apps match ‘otocx’. Backspace edits the filter. Escape clears it."
+                && again == ["PhotoCraft"] && photo && errors.isEmpty,
+            "several words are each looked for, a space at the end doesn't count, and with nothing found the Launcher says so: "
+                + "\(words) \(ending) \(none) \(told) \(again) \(errors)")
+        // Where a name has what is typed: the table that the other systems' Launchers follow too.
+        struct Names: Decodable {
+            struct Row: Decodable { let name, typed: String, place: Int }
+            let names: [Row]
+        }
+        let table = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Shared/packstore/testdata/launcher-names.json")
+            .standardizedFileURL
+        let names = try JSONDecoder().decode(Names.self, from: Data(contentsOf: table)).names
+        let places = try await host.web.callAsyncJavaScript(
+            "return names.map((one, at) => matchPlace(one, typed[at]))", arguments: ["names": names.map(\.name), "typed": names.map(\.typed)], contentWorld: .page) as? [Int] ?? []
+        let wrong = zip(names, places).filter { $0.place != $1 }.map { "\($0.name) ‘\($0.typed)’ \($1) instead of \($0.place)" }
+        try check(
+            names.count >= 60 && places.count == names.count && wrong.isEmpty,
+            "each name of the shared table has what was typed where the table says: \(places.count) of \(names.count), \(wrong)")
+        // The arrow keys and Return go to one place, wherever the keys were.
+        let gear = "selected.apps = ''; grids(); el('launcherSettings').focus(); true"
+        _ = await js(host, gear)
+        await press(host, "\u{F703}", 124, .function)
+        let taken = await text(host, focused), lit = await opens("Adobe Creative Cloud")
+        _ = await js(host, gear)
+        await enter(host)
+        let settings = await jsUntil(host, "document.body.dataset.page === 'settings'", 10)
+        try check(
+            taken == "apps" && lit && settings && opened.count == 1,
+            "an arrow key takes the keys from another control to the apps, and Return opens the one that is lit; on the gear it opens Settings: \(taken) \(lit) \(settings) \(opened)")
+    }
+    /// Escape takes back a size that is being chosen, and stays where it is. With nothing to take back it leaves the page.
+    @MainActor static func sizeEscapeChecks(resources: URL, root: URL) async throws {
+        let bench = try Bench(resources, root, "sizes")
+        defer { retire([bench.host].compactMap { $0 }) }
+        try bench.app("Applications/FilmCraft", "film")
+        try await bench.start()
+        let host = bench.host!
+        await listen(host)
+        func manage() async {
+            host.show(tab: .manage)
+            _ = await jsUntil(host, "document.body.dataset.page === 'manage' && !working", 10)
+            _ = await sent(host)
+        }
+        /// The size of the page, its slider and its box, the page itself, and the size that is saved.
+        func now() async -> String {
+            await text(host, "[model.prefs.size, el('slider').value, el('exact').value, document.body.dataset.page].join(' ')") + " \(storedPrefs(bench.install)?.size ?? 0)"
+        }
+        func saved(_ size: Int) async -> Bool { await waitUntil(10) { storedPrefs(bench.install)?.size == size } }
+        let slider = "el('slider')", start = "24 / (model.maxSize - 24)"
+        await manage()
+        await mouse(host, .leftMouseDown, slider, along: start)
+        for step in [10.0, 30, 60] { await mouse(host, .leftMouseDragged, slider, along: start, by: step) }
+        let dragged = await js(host, "model.prefs.size") as? Int ?? 0
+        await escape(host)
+        let dropped = await now()
+        for step in [80.0, 100] { await mouse(host, .leftMouseDragged, slider, along: start, by: step) }
+        let after = await now()
+        await mouse(host, .leftMouseUp, slider, along: start, by: 100)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let released = await now(), nothing = await sent(host)
+        try check(
+            dragged > 60 && dropped == "48 48 48 manage 48" && after == dropped && released == dropped && nothing.isEmpty,
+            "Escape while the slider is dragged brings the size from before it back, and the rest of the drag counts for nothing: \(dragged) \(dropped) \(after) \(released) \(nothing)")
+        await mouse(host, .leftMouseDown, slider, along: start)
+        for step in [10.0, 30, 60] { await mouse(host, .leftMouseDragged, slider, along: start, by: step) }
+        await mouse(host, .leftMouseUp, slider, along: start, by: 60)
+        let chosen = await waitUntil(10) { (storedPrefs(bench.install)?.size ?? 0) > 60 }
+        _ = await settled(host)
+        await escape(host)
+        let undone = await saved(48), stays = await now()
+        await escape(host)
+        let left = await jsUntil(host, "document.body.dataset.page === 'launcher'", 10)
+        try check(
+            chosen && undone && stays == "48 48 48 manage 48" && left && storedPrefs(bench.install)?.size == 48,
+            "after the slider is let go Escape still goes back to the size from before, and only the next one leaves the page: \(chosen) \(stays) \(left)")
+        await manage()
+        // Two drags, one after the other.
+        await mouse(host, .leftMouseDown, slider, along: start)
+        for step in [10.0, 30] { await mouse(host, .leftMouseDragged, slider, along: start, by: step) }
+        await mouse(host, .leftMouseUp, slider, along: start, by: 30)
+        _ = await waitUntil(10) { (storedPrefs(bench.install)?.size ?? 0) > 60 }
+        _ = await settled(host)
+        let one = storedPrefs(bench.install)?.size ?? 0, there = "\(one) \(one) \(one) manage \(one)", from = "(\(one) - 24) / (model.maxSize - 24)"
+        _ = await sent(host)
+        await mouse(host, .leftMouseDown, slider, along: from)
+        for step in [10.0, 40] { await mouse(host, .leftMouseDragged, slider, along: from, by: step) }
+        let further = await js(host, "model.prefs.size") as? Int ?? 0
+        await escape(host)
+        await mouse(host, .leftMouseUp, slider, along: from, by: 40)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let midway = await now(), unasked = await sent(host)
+        await escape(host)
+        let all = await saved(48), begin = await now()
+        try check(
+            one > 60 && further > one && midway == there && unasked.isEmpty && all && begin == "48 48 48 manage 48",
+            "Escape in a second drag goes back to where that one began, and the next one to the size from before both: \(one) \(further) \(midway) \(unasked) \(begin)")
+        _ = await js(host, "el('slider').focus(); true")
+        for _ in 0..<3 { await press(host, "\u{F703}", 124, .function) }
+        let stepped = await saved(51)
+        _ = await settled(host)
+        await escape(host)
+        let first = await saved(48), kept = await now() + " " + text(host, focused)
+        await press(host, "\u{F703}", 124, .function)
+        let next = await saved(49)
+        _ = await settled(host)
+        _ = await js(host, "el('names').focus(); true")
+        await escape(host)
+        let done = await jsUntil(host, "document.body.dataset.page === 'launcher'", 10)
+        try check(
+            stepped && first && kept == "48 48 48 manage 48 slider" && next && done && storedPrefs(bench.install)?.size == 49,
+            "with the arrow keys Escape goes back to the size from before the first of them, until another control is used: "
+                + "\(stepped) \(kept) \(next) \(done) \(storedPrefs(bench.install)?.size ?? 0)")
+        await manage()
+        _ = await js(host, "el('exact').focus(); true")
+        await typeKeys(host, "99")
+        let typed = await text(host, "el('exact').value")
+        await escape(host)
+        let cleared = await now() + " " + text(host, focused), unsent = await sent(host)
+        await escape(host)
+        let gone = await jsUntil(host, "document.body.dataset.page === 'launcher'", 10)
+        await manage()
+        _ = await js(host, "el('exact').focus(); true")
+        await typeKeys(host, "99")
+        await enter(host)
+        let taken = await saved(99)
+        _ = await settled(host)
+        await escape(host)
+        let final = await jsUntil(host, "document.body.dataset.page === 'launcher'", 10)
+        try check(
+            typed == "99" && cleared == "49 49 49 manage 49 exact" && unsent.isEmpty && gone && taken && final && storedPrefs(bench.install)?.size == 99,
+            "in the number box Escape takes back what was typed and keeps the box, and a size that Return confirmed stays: \(typed) \(cleared) \(unsent) \(gone) \(taken) \(final)")
+        await manage()
+        _ = await js(host, "el('reset').click(); true")
+        let reset = await saved(48)
+        _ = await settled(host)
+        await escape(host)
+        let restored = await saved(99)
+        try check(reset && restored, "Escape takes Reset back: \(reset) \(restored)")
+        // The wheel with Control, over the Launcher. The size is saved once the wheel has stopped.
+        host.show(tab: .launcher)
+        _ = await jsUntil(host, "document.body.dataset.page === 'launcher' && !working", 10)
+        _ = await sent(host)
+        let wheel = await js(host, """
+            (() => { el('launcher').dispatchEvent(new WheelEvent('wheel', {deltaY: -120, ctrlKey: true, bubbles: true, cancelable: true}));
+              const larger = model.prefs.size; document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true}));
+              return [larger, model.prefs.size]; })()
+            """) as? [Int] ?? []
+        try await Task.sleep(nanoseconds: 500_000_000)
+        let silent = await sent(host), errors = await texts(host, "pageErrors")
+        try check(
+            wheel == [107, 99] && silent.isEmpty && storedPrefs(bench.install)?.size == 99 && errors.isEmpty,
+            "Escape takes back a size from the wheel before it is saved, and the Launcher stays: \(wheel) \(silent) \(errors)")
+    }
+    /// Where the keys are is seen, and stays where it is while the page is drawn again. A menu gives them back to its button.
+    @MainActor static func pageFocusChecks(resources: URL, root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let bench = try Bench(resources, root, "focus"), art = try paint(root.appendingPathComponent("red.png"), .systemRed)
+        ModalStub.install()
+        defer {
+            KeyWindow.set(nil)
+            ModalStub.remove()
+            ModalStub.answer = { _, _ in nil }
+            Craft.useCustom([])
+            retire([bench.host].compactMap { $0 })
+        }
+        for (place, id) in [("Applications/FilmCraft", "film"), ("Applications/Blender", "blender"), ("Applications/Krita", "krita"), ("Shared/Zoom", "zoom")] {
+            try bench.app(place, id)
+        }
+        try Choices.update(bench.install.state) { $0.customApps = ["Blender", "Krita", "Zoom"] }
+        let pack = try PackLibrary(bench.install.state.appendingPathComponent("Packs")).store(name: "Red", author: "", files: ["FilmCraft": art])
+        _ = try updatePreferences(bench.install.state) {
+            $0.selected = pack
+            $0.appliedPack = Pack.defaults.id
+        }
+        try await bench.start()
+        let host = bench.host!
+        await listen(host)
+        host.show()
+        _ = await jsUntil(host, "document.body.dataset.page === 'launcher'", 10)
+        host.window.makeFirstResponder(host.web)
+        KeyWindow.set(host.window)
+        let key = await jsUntil(host, "document.hasFocus()", 5), ring = "getComputedStyle(el('apps')).outlineStyle + ' ' + " + focused
+        let opened = await text(host, ring)
+        await tab(host)
+        let moved = await text(host, focused)
+        await tab(host, back: true)
+        let tabbed = await text(host, ring)
+        try check(
+            key && opened == "none apps" && moved != "apps" && tabbed == "solid apps",
+            "the Launcher's apps have the keys from the start and show a ring only once Tab is used: \(key) \(opened) \(moved) \(tabbed)")
+
+        // Apply icons is filled with the accent. Its ring has the color of its words, in each of the 20 color schemes.
+        host.show(tab: .manage)
+        _ = await jsUntil(host, "document.body.dataset.page === 'manage' && !working && !el('apply').disabled", 10)
+        _ = await js(host, "el('exact').focus(); true")
+        await tab(host)
+        let there = await text(host, focused)
+        let schemes = try String(contentsOf: resources.appendingPathComponent("Catalog/themes.json"), encoding: .utf8)
+        let rings = await js(host, """
+            (() => {
+              const light = (color) => color.match(/[\\d.]+/g).slice(0, 3).map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+                .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+              const seen = [];
+              for (const [name, modes] of Object.entries(\(schemes))) for (const [mode, theme] of Object.entries(modes)) {
+                applyTheme(theme);
+                const look = getComputedStyle(el('apply')), [a, b] = [light(look.outlineColor), light(look.backgroundColor)];
+                if (look.outlineStyle !== 'solid' || parseFloat(look.outlineWidth) < 2 || look.outlineColor !== look.color || parseFloat(look.outlineOffset) > -4
+                  || (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) < 3)
+                  seen.push(name + ' ' + mode + ': ' + look.outlineStyle + ' ' + look.outlineColor + ' on ' + look.backgroundColor);
+              }
+              applyTheme(model.theme);
+              return [String(Object.keys(\(schemes)).length), ...seen];
+            })()
+            """) as? [String] ?? []
+        let box = await js(host, "(() => { const r = el('apply').getBoundingClientRect(); return [r.left, r.top + r.height / 2]; })()") as? [Double] ?? [0, 0]
+        let points = try await drawing(host), edge = await color(host, points(box[0] + 1, box[1]), among: ["accent", "accent-ink"])
+        let inside = await color(host, points(box[0] + 3, box[1]), among: ["accent", "accent-ink"])
+        try check(
+            there == "apply" && rings == ["10"] && edge == "accent" && inside == "accent-ink",
+            "with the keys on Apply icons its ring stands out in every color scheme: \(there) \(rings) \(edge) \(inside)")
+
+        // The menu of BetterIcon's icon opens on the one in use, which it marks. Tab leaves it and goes on from its button.
+        _ = await js(host, "send('brand', {color: 'contrast', variant: 'light'}); true")
+        _ = await jsUntil(host, "model.prefs.color === 'contrast' && !working", 10)
+        _ = await js(host, "el('appearance').focus(); true")
+        await tab(host)
+        let button = await text(host, focused)
+        await press(host, " ", 49)
+        let menu = await texts(host, """
+            (() => { const menu = el('menu'), item = document.activeElement, r = item.getBoundingClientRect(), s = menu.getBoundingClientRect(),
+              marked = [...menu.children].filter((one) => one.getAttribute('aria-checked') === 'true');
+              return [String(!menu.hidden && menu.contains(item)), String(marked.length === 1 && marked[0] === item), item.getAttribute('role'), item.textContent,
+                String(r.top >= s.top - 1 && r.bottom <= s.bottom + 1), String([...menu.children].every((one) => one.getAttribute('role') === 'menuitemradio' && one.title))]; })()
+            """)
+        await tab(host)
+        let leaves = await text(host, "el('menu').hidden + ' ' + " + focused)
+        try check(
+            button == "brand" && menu == ["true", "true", "menuitemradio", "High contrast Light", "true", "true"] && leaves == "true manageHelp",
+            "the menu of BetterIcon's icon starts at the one in use, and Tab closes it and goes on from its button: \(button) \(menu) \(leaves)")
+
+        // An open pack list says at once that a pack has arrived, and keeps its rows, the choice and its place.
+        _ = await js(host, "el('packs').focus(); true")
+        await press(host, "\u{F701}", 125, .function)
+        _ = await jsUntil(host, "!el('packOptions').hidden", 10)
+        await press(host, "\u{F72B}", 119, .function)
+        let row = "[last.lastElementChild.textContent, last === el('packOptions').lastElementChild, last.classList.contains('choice'), el('packOptions').scrollTop > 0].join(' ')"
+        let waiting = await text(host, "window.last = el('packOptions').lastElementChild; " + row)
+        _ = await js(host, "update({...model, packs: model.packs.map((pack) => pack.default ? pack : {...pack, status: 'Downloaded'})}); true")
+        let here = await text(host, row)
+        await escape(host)
+        let shut = await text(host, "el('packOptions').hidden + ' ' + " + focused)
+        try check(
+            waiting == "Download true true true" && here == "Downloaded true true true" && shut == "true packs",
+            "a pack that arrives while the pack list is open says so there, and the list stays as it is: \(waiting), \(here), \(shut)")
+
+        // The rows of the added apps in Settings. The real app draws the page again, and then removes one.
+        _ = await js(host, "showSettings('manage'); el('showAdded').click(); true")
+        _ = await js(host, """
+            (() => { window.krita = el('addedApps').querySelector('[data-key=krita]'); krita.querySelector('button').focus(); window.moves = 0;
+              document.addEventListener('focusin', () => moves++); return true; })()
+            """)
+        for shown in [false, true] {
+            _ = await js(host, "send('names', {value: \(shown)}); true")
+            _ = await jsUntil(host, "model.prefs.names === \(shown) && !working", 10)
+        }
+        await refreshApps(host)
+        let stays = await text(host, "[document.activeElement === krita.querySelector('button'), krita.isConnected, moves].join(' ')")
+        ModalStub.answer = { _, buttons in buttons.first }
+        await enter(host)
+        let removed = await statusUntil(host, "Removed Krita from BetterIcon.")
+        _ = await settled(host)
+        let after = await text(host, "[...el('addedApps').children].map((one) => one.dataset.key).join() + ' ' + " + focused)
+        await enter(host)
+        _ = await statusUntil(host, "Removed Zoom from BetterIcon.")
+        _ = await settled(host)
+        let last = await text(host, focused)
+        await enter(host)
+        _ = await statusUntil(host, "Removed Blender from BetterIcon.")
+        _ = await settled(host)
+        let empty = await text(host, "el('addedApps').children.length + ' ' + " + focused), errors = await texts(host, "pageErrors")
+        try check(
+            stays == "true true 0" && removed && after == "blender,zoom Remove Zoom from BetterIcon" && last == "Remove Blender from BetterIcon"
+                && empty == "0 addApp" && errors.isEmpty,
+            "the keys stay on an added app's Remove… while the page is drawn again, go to the next row once it is removed, and to Add app… after the last: "
+                + "\(stays) \(removed) \(after) \(last) \(empty) \(errors)")
+    }
+    /// The pack editor's list: what is typed above it and the box beside that narrow it, its buttons say whose they are, and it is one
+    /// stop for Tab, with the arrow keys going through it.
+    @MainActor static func editorFindChecks(resources: URL, root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let bench = try Bench(resources, root, "editor"), art = try paint(root.appendingPathComponent("red.png"), .systemRed)
+        defer {
+            Craft.useCustom([])
+            retire([bench.host].compactMap { $0 })
+        }
+        try bench.app("Applications/FilmCraft", "film")
+        try bench.app("Applications/Blender", "blender")
+        try Choices.update(bench.install.state) { $0.customApps = ["Blender"] }
+        let library = try PackLibrary(bench.install.state.appendingPathComponent("Packs"))
+        library.formats = try PublishedPacks(resources: resources, state: bench.install.state).formats
+        let pack = try library.store(name: "Mine", author: "", files: ["FilmCraft": art, ".psb": art])
+        _ = try updatePreferences(bench.install.state) { $0.selected = pack }
+        try await bench.start()
+        let host = bench.host!
+        await listen(host)
+        host.show(tab: .manage)
+        _ = await jsUntil(host, "document.body.dataset.page === 'manage'", 10)
+        func open() async -> Bool {
+            _ = await settled(host)
+            _ = await js(host, "send('editor', {mode: 'edit', group: 'apps'}); true")
+            let there = await jsUntil(host, "el('editor').open", 10)
+            _ = await sent(host)
+            return there
+        }
+        func rows() async -> [String] { await texts(host, "rowsShown().map((row) => row.firstElementChild.textContent)") }
+        let opened = await open(), all = await rows(), first = await text(host, focused)
+        // Each button of the list by what assistive technology says of it.
+        let names = await texts(host, "[...el('assignments').querySelectorAll('button')].map((button) => button.getAttribute('aria-label') + (button.disabled ? ' (off)' : ''))")
+        let film = all.firstIndex(of: "FilmCraft") ?? 0
+        let stops = await js(host, "[...el('assignments').querySelectorAll('button')].filter((button) => button.tabIndex === 0).length") as? Int ?? 0
+        try check(
+            opened && first == "packName" && all.count == 130 && Set(names).count == 2 * all.count && stops == 1
+                && names[(2 * film)...(2 * film + 1)] == ["Choose artwork for FilmCraft", "Clear artwork for FilmCraft"]
+                && names.contains("Choose artwork for .psb (PhotoCraft)") && names.contains("Clear artwork for Blender (off)"),
+            "each button of the editor says which app or file type it is for, and the list is one stop for Tab: "
+                + "\(opened) \(first) \(all.count) \(Set(names).count) \(stops) \(names.prefix(4))")
+        _ = await js(host, "el('findItem').focus(); true")
+        await typeKeys(host, "psb")
+        let found = await rows()
+        await enter(host)
+        let onRow = await text(host, focused), unsent = await sent(host)
+        await press(host, "\u{F703}", 124, .function)
+        let onClear = await text(host, focused)
+        await enter(host)
+        let cleared = await text(host, "[" + focused + ", el('file-.psb').textContent].join('|')"), asked = await sent(host)
+        try check(
+            found == [".psb (PhotoCraft)"] && onRow == "Choose artwork for .psb (PhotoCraft)" && unsent.isEmpty && onClear == "Clear artwork for .psb (PhotoCraft)"
+                && cleared == "Choose artwork for .psb (PhotoCraft)|Not assigned" && asked == ["clearAssignment"],
+            "typing in the editor's field leaves the rows that fit, Return goes to the first and saves nothing, and Clear hands the keys to Choose…: "
+                + "\(found) \(onRow) \(unsent) \(onClear) \(cleared) \(asked)")
+        _ = await js(host, "el('findItem').focus(); true")
+        await escape(host)
+        let emptied = await text(host, "[el('findItem').value, el('editor').open, " + focused + ", rowsShown().length].join('|')")
+        await typeKeys(host, "zzz")
+        let nothing = await text(host, "[el('noItems').textContent, el('assignments').hidden].join('|')")
+        await escape(host)
+        _ = await js(host, "el('assignedOnly').click(); true")
+        let assigned = await rows()
+        _ = await js(host, "el('assignedOnly').click(); true")
+        _ = await js(host, "el('findItem').focus(); true")
+        await press(host, "\u{F701}", 125, .function)
+        let top = await text(host, focused)
+        await press(host, "\u{F72B}", 119, .function)
+        let bottom = await text(host, focused)
+        await press(host, "\u{F700}", 126, .function)
+        let above = await text(host, focused)
+        await tab(host)
+        let beyond = await text(host, "document.activeElement.textContent")
+        await tab(host, back: true)
+        let same = await text(host, focused)
+        try check(
+            emptied == "|true|findItem|130" && nothing == "No app or file type fits.|true" && assigned == ["FilmCraft"] && top == names[0] && bottom == names[2 * all.count - 2]
+                && above == names[2 * all.count - 4] && beyond == "Cancel" && same == above,
+            "Escape empties the field and leaves the editor open, Assigned only shows what has artwork, and the arrow keys go through the rows: "
+                + "\(emptied) \(nothing) \(assigned) \(top) \(bottom) \(above) \(beyond) \(same)")
+        _ = await js(host, "el('packName').focus(); true")
+        await enter(host)
+        let saved = await jsUntil(host, "!el('editor').open && !working", 20)
+        let kept = host.library.visible([]).first { $0.id == pack }, errors = await texts(host, "pageErrors")
+        try check(
+            saved && kept?.icons.keys.sorted() == ["FilmCraft"] && kept?.documents.isEmpty == true && errors.isEmpty,
+            "Return in the name still saves, with what was cleared left out: \(saved) \(kept?.icons.keys.sorted() ?? []) \(kept?.documents.keys.sorted() ?? []) \(errors)")
+    }
+    /// Artwork that can't be read for a moment, or at all: a tile keeps the picture it has, a new one asks a second time, and one that
+    /// gets none shows an empty frame.
+    @MainActor static func failedPictureChecks(resources: URL, root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let bench = try Bench(resources, root, "pictures"), art = try paint(root.appendingPathComponent("red.png"), .systemRed)
+        defer { retire([bench.host].compactMap { $0 }) }
+        for name in ["FilmCraft", "PhotoCraft"] { try bench.app("Applications/" + name, name.lowercased()) }
+        let id = try PackLibrary(bench.install.state.appendingPathComponent("Packs")).store(name: "Red", author: "", files: ["FilmCraft": art, "PhotoCraft": art])
+        _ = try updatePreferences(bench.install.state) { $0.selected = id }
+        try await bench.start()
+        let host = bench.host!
+        host.show(tab: .manage)
+        _ = await jsUntil(host, "document.body.dataset.page === 'manage'", 10)
+        await listen(host)
+        guard let film = host.library.visible([]).first(where: { $0.id == id })?.icons["FilmCraft"] else { throw Problem("the pack has no icon") }
+        let aside = film.appendingPathExtension("aside")
+        /// Each tile of the preview: its app, the pixels its picture was asked for, whether it is drawn, and whether it has the frame.
+        func tiles() async -> [String] {
+            await texts(host, """
+                [...el('preview').children].map((tile) => { const img = tile.querySelector('img');
+                  return [tile.dataset.craft, img.src.split('size=')[1], img.complete && img.naturalWidth > 0, tile.classList.contains('noArt')].join(' '); })
+                """)
+        }
+        func become(_ wanted: [String], _ seconds: Double = 8) async -> Bool {
+            let end = Date().addingTimeInterval(seconds)
+            while Date() < end {
+                if await tiles() == wanted { return true }
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            return false
+        }
+        /// The size in pixels. Each one is of another picture, which nothing has kept so far.
+        func size(_ pixels: Int) async { _ = await js(host, "send('size', {value: \(pixels) / devicePixelRatio}); true") }
+        await size(96)
+        let whole = await become(["FilmCraft 96 true false", "PhotoCraft 96 true false"])
+        try fm.moveItem(at: film, to: aside)
+        await size(512)
+        let other = await become(["FilmCraft 96 true false", "PhotoCraft 512 true false"])
+        // Past the second time it is asked for.
+        try await Task.sleep(nanoseconds: 2_500_000_000)
+        let kept = await tiles()
+        try fm.moveItem(at: aside, to: film)
+        await size(1024)
+        let caughtUp = await become(["FilmCraft 1024 true false", "PhotoCraft 1024 true false"])
+        try check(
+            whole && other && kept == ["FilmCraft 96 true false", "PhotoCraft 512 true false"] && caughtUp,
+            "a tile keeps the picture it has while its artwork can't be read at a new size, and takes the next one that can: \(whole) \(other) \(kept) \(caughtUp) \(await tiles())")
+        // New tiles, whose artwork is there again by the second time.
+        try fm.moveItem(at: film, to: aside)
+        _ = await js(host, "el('preview').replaceChildren(); true")
+        await size(128)
+        let waiting = await become(["FilmCraft 128 false false", "PhotoCraft 128 true false"], 4)
+        try fm.moveItem(at: aside, to: film)
+        let second = await become(["FilmCraft 128 true false", "PhotoCraft 128 true false"])
+        // And one that doesn't come.
+        try fm.moveItem(at: film, to: aside)
+        _ = await js(host, "el('preview').replaceChildren(); true")
+        await size(256)
+        let framed = await become(["FilmCraft 256 false true", "PhotoCraft 256 true false"])
+        let side = 256 / (await js(host, "devicePixelRatio") as? Double ?? 1), look = "\(Int(side))px \(Int(side))px"
+        let frame = await text(host, """
+            (() => { const [tile, other] = el('preview').children, look = getComputedStyle(tile, '::before'), none = getComputedStyle(other, '::before').content;
+              return [look.width, look.height, look.borderTopStyle, look.top, getComputedStyle(tile.firstElementChild).visibility, ['none', 'normal'].includes(none)].join(' '); })()
+            """)
+        let box = await js(host, "(() => { const r = el('preview').children[0].getBoundingClientRect(); return [r.left + r.width / 2, r.top + 7 + \(side / 2)]; })()") as? [Double] ?? [0, 0]
+        let points = try await drawing(host), middle = await color(host, points(box[0], box[1]), among: ["surface", "muted"])
+        // Along the frame's upper edge there are dashes and gaps, both.
+        var edge = Set<String>()
+        for step in stride(from: -20.0, through: 20, by: 1) { edge.insert(await color(host, points(box[0] + step, box[1] + 0.4 - side / 2), among: ["surface", "muted"])) }
+        try check(
+            waiting && second && framed && frame == look + " dashed 7px hidden true" && middle == "surface" && edge == ["surface", "muted"],
+            "artwork that isn't there at first is asked for again, and a tile that gets none has a dashed frame of its size: "
+                + "\(waiting) \(second) \(framed) \(frame) \(middle) \(edge.sorted()) \(await tiles())")
+        try fm.moveItem(at: aside, to: film)
+        await size(64)
+        let back = await become(["FilmCraft 64 true false", "PhotoCraft 64 true false"]), errors = await texts(host, "pageErrors")
+        try check(back && errors.isEmpty, "the frame gives way to the artwork once it can be read: \(await tiles()) \(errors)")
+    }
+    /// Every progress bar has round ends, the bar and what is filled of it or moves in it, and so has the size slider: as the page draws
+    /// them, in a dark and a light color scheme.
+    @MainActor static func barEndChecks(resources: URL, root: URL) async throws {
+        let bench = try Bench(resources, root, "bars")
+        defer { retire([bench.host].compactMap { $0 }) }
+        try bench.app("Applications/FilmCraft", "film")
+        try await bench.start()
+        let host = bench.host!
+        host.show(tab: .manage)
+        _ = await jsUntil(host, "document.body.dataset.page === 'manage'", 10)
+        var wrong = [String](), looks = 0
+        /// Both ends of a part of a bar, or with 0 and 1 of the whole of it. The colors are those of what is behind the bar, of the
+        /// bar and of what is filled of it or moves in it.
+        func look(_ bar: String, _ what: String, from: Double, to: Double, on: String, track: String, part: String) async throws {
+            guard let r = await js(host, "(() => { const r = \(bar).getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })()") as? [Double],
+                r[2] > 60, r[3] >= 4
+            else { return wrong.append(what + ": no bar") }
+            let points = try await drawing(host), left = r[0] + r[2] * from, right = r[0] + r[2] * to, half = r[3] / 2
+            let names = Array(Set([on, track, part]))
+            /// The colors at an end: in its two corners, and in the middle of its round end.
+            func end(_ x: Double, _ inwards: Double) async -> [String] {
+                var seen = [String]()
+                for (dx, y) in [(0.25, 0.25), (0.25, r[3] - 0.25), (half, half)] { seen.append(await color(host, points(x + inwards * dx, r[1] + y), among: names)) }
+                return seen
+            }
+            let ends = [await end(left, 1), await end(right, -1)]
+            looks += 1
+            // Outside the round ends of the whole bar is what is behind it, and of a part of it the rest of the bar.
+            let wanted = [[from == 0 ? on : track, from == 0 ? on : track, part], [to == 1 ? on : track, to == 1 ? on : track, to == 1 ? track : part]]
+            if ends != wanted { wrong.append("\(what): \(ends)") }
+        }
+        // What moves is held still in the middle, also where the Mac has Reduce Motion on.
+        let still = "animation: none !important; background-position: 50% 0 !important; background-size: 25% 100% !important; opacity: 1 !important"
+        _ = await js(host, "document.head.append(make('style', 'progress {\(still)}')); true")
+        for (name, mode) in [("sage", "dark"), ("copper", "light")] {
+            let scheme = name + " " + mode
+            _ = await js(host, "send('brand', {color: '\(name)', variant: '\(mode)'}); true")
+            _ = await jsUntil(host, "model.prefs.color === '\(name)' && model.dark === \(mode == "dark") && !working", 10)
+            // The update's bar, half full, and then without a value.
+            _ = await js(host, """
+                updateDialog({heading: 'BetterIcon 9', since: 'New', notes: [], notesState: 'None', later: 'Later', step: {text: 'Downloading', done: 500, stoppable: true}}); true
+                """)
+            _ = await jsUntil(host, "el('update').open && el('updateBar').value === 500", 5)
+            try await look("el('updateBar')", "half an update in \(scheme)", from: 0, to: 0.5, on: "background", track: "control-face", part: "accent")
+            try await look("el('updateBar')", "the end of the update's bar in \(scheme)", from: 0, to: 1, on: "background", track: "control-face", part: "accent")
+            _ = await js(host, "updateDialog({...updateState, step: {text: 'Checking', done: -1, stoppable: true}}); true")
+            _ = await jsUntil(host, "!el('updateBar').hasAttribute('value')", 5)
+            try await look("el('updateBar')", "the update's moving bar in \(scheme)", from: 0.375, to: 0.625, on: "background", track: "control-face", part: "accent")
+            _ = await js(host, "updateDialog(null); true")
+            _ = await settled(host)
+            // The bar of any other work.
+            _ = await js(host, "el('busy').hidden = false; true")
+            try await look("el('busy').querySelector('progress')", "the loading bar in \(scheme)", from: 0.375, to: 0.625, on: "surface", track: "control-face", part: "accent")
+            _ = await js(host, "el('busy').hidden = true; true")
+            // The size slider in the middle: its line is filled up to the thumb, which is as wide as it is high.
+            _ = await js(host, "el('slider').value = (24 + model.maxSize) / 2; el('slider').style.setProperty('--fraction', '50%'); true")
+            try await look("el('slider')", "the slider in \(scheme)", from: 0, to: 1, on: "surface", track: "border", part: "accent")
+            let r = await js(host, "(() => { const r = el('slider').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()") as? [Double] ?? [0, 0]
+            let points = try await drawing(host), names = ["surface", "accent"]
+            var thumb = [await color(host, points(r[0], r[1]), among: names)]
+            for (x, y) in [(-6.75, -6.75), (6.75, -6.75), (-6.75, 6.75), (6.75, 6.75), (0, -6.75), (0, 6.75)] {
+                thumb.append(await color(host, points(r[0] + x, r[1] + y), among: names))
+            }
+            if thumb != ["accent", "surface", "surface", "surface", "surface", "accent", "accent"] { wrong.append("the slider's thumb in \(scheme): \(thumb)") }
+        }
+        let round = await texts(host, """
+            [...document.querySelectorAll('progress')].map((bar) => { const look = getComputedStyle(bar);
+              return [bar.id || bar.parentElement.id, parseFloat(look.borderTopLeftRadius) * 2 >= parseFloat(look.height), look.overflowX].join(' '); })
+            """)
+        try check(
+            wrong.isEmpty && looks == 10 && round == ["offerBar true hidden", "busy true hidden", "updateBar true hidden"],
+            "every progress bar is drawn with round ends, and so are the part of it that is filled or moves and the size slider: \(wrong) \(looks) \(round)")
+    }
+    /// What was begun on the Launcher ends there: its result is in the foot for nine seconds, or until something is typed. Other news
+    /// stays in Manage Icons, and so does the progress of downloads.
+    @MainActor static func launcherResultChecks(resources: URL, root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let bench = try Bench(resources, root, "results"), art = try paint(root.appendingPathComponent("red.png"), .systemRed)
+        ModalStub.install()
+        defer {
+            KeyWindow.set(nil)
+            ModalStub.remove()
+            ModalStub.answer = { _, _ in nil }
+            ModalStub.response = .cancel
+            Craft.useCustom([])
+            retire([bench.host].compactMap { $0 })
+        }
+        for (place, id) in [("FilmCraft", "film"), ("GridCraft", "grid"), ("PhotoCraft", "photo"), ("Blender", "blender")] { try bench.app("Applications/" + place, id) }
+        try Choices.update(bench.install.state) { $0.customApps = ["Blender"] }
+        try await bench.start()
+        let host = bench.host!
+        await listen(host)
+        host.show()
+        KeyWindow.set(host.window)
+        host.window.makeFirstResponder(host.web)
+        _ = await jsUntil(host, "document.body.dataset.page === 'launcher' && document.hasFocus()", 10)
+        let foot = "[el('filter').textContent, el('launcherShortcut').hidden, el('filter').title].join('|')"
+        /// An item of an app's menu, which this opens.
+        func item(_ name: String, of app: String) -> String {
+            """
+            (() => { const tile = [...el('apps').children].find((one) => one.querySelector('span').textContent === '\(app)'), box = tile.getBoundingClientRect();
+              tile.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX: box.left + 8, clientY: box.top + 8}));
+              return [...el('menu').children].find((one) => one.textContent === '\(name)'); })()
+            """
+        }
+        func pick(_ name: String, of app: String, on host: Application) async { _ = await js(host, item(name, of: app) + ".click(); true") }
+        /// Choose an item of an app's menu. What the foot says when that is done, and what the status line of Manage Icons does.
+        func choose(_ item: String, of app: String) async -> (foot: String, status: String) {
+            _ = await settled(host)
+            await pick(item, of: app, on: host)
+            _ = await jsUntil(host, "!working && !!launcherResult", 20)
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            _ = await settled(host)
+            let seen = await texts(host, "[\(foot), el('status').textContent]")
+            return seen.count == 2 ? (seen[0], seen[1]) : ("?", "?")
+        }
+        func result(_ line: String) -> String { [line, "true", line].joined(separator: "|") }
+        let shortcut = await text(host, foot)
+        let hidden = await choose("Hide from Launcher", of: "PhotoCraft")
+        await typeKeys(host, "f")
+        let typed = await text(host, foot)
+        await escape(host)
+        let cleared = await text(host, foot)
+        try check(
+            shortcut == "|false|" && hidden.foot == result("PhotoCraft is hidden from the Launcher. The eye beside Settings still shows it.") && hidden.foot == result(hidden.status)
+                && typed == "Apps matching ‘f’ · Escape shows all|true|" && cleared == shortcut,
+            "what was begun on a tile of the Launcher says there how it went, until something is typed: \(shortcut) \(hidden) \(typed) \(cleared)")
+        ModalStub.urls = [art]
+        ModalStub.response = .OK
+        ModalStub.answer = { _, buttons in buttons.first }
+        let chosen = await choose("Change icon now…", of: "FilmCraft")
+        await typeKeys(host, "g")
+        let filtered = await text(host, foot), over = await choose("Change icon now…", of: "GridCraft")
+        await typeKeys(host, "r")
+        let further = await text(host, foot)
+        await escape(host)
+        try check(
+            filtered == "Apps matching ‘g’ · Escape shows all|true|" && over.foot == result("GridCraft now has the icon you chose.")
+                && further == "Apps matching ‘gr’ · Escape shows all|true|",
+            "a result stands before letters that were typed, and the next letter takes it away: \(filtered) \(over) \(further)")
+        let back = "Restore ArtCraft default…", offers = "((one) => one.disabled ? 'off' : 'on')(" + item(back, of: "FilmCraft") + ")"
+        let offered = await text(host, offers), restored = await choose(back, of: "FilmCraft"), closed = await text(host, offers)
+        _ = await js(host, "closeMenu(); true")
+        try check(
+            offered == "on" && restored.foot == result("FilmCraft has its own icon back.") && closed == "off",
+            "an app's menu restores its icon while BetterIcon has changed it, and no longer: \(offered) \(restored) \(closed)")
+        // Two that were on their way as the app had its own icon back.
+        let asked = ModalStub.alerts.count
+        var again = [String]()
+        for _ in 0..<2 {
+            _ = await js(host, "forgetResult(); askLauncher('review', {restore: true, only: 'FilmCraft'}); true")
+            _ = await jsUntil(host, "!working && !!launcherResult", 20)
+            again.append(await text(host, foot))
+        }
+        let grid = await choose(back, of: "GridCraft")
+        try check(
+            again == Array(repeating: result("FilmCraft has its own icon already."), count: 2) && grid.foot == result("GridCraft has its own icon back.")
+                && ModalStub.alerts.count == asked + 1,
+            "a second Restore of an app asks nothing and says that it has its own icon already, and a third one says so again: \(again) \(grid)")
+        let began = Date(), left = await choose("Remove from BetterIcon…", of: "Blender")
+        try check(
+            chosen.foot == result(chosen.status) && chosen.status.contains("FilmCraft now has the icon you chose") && restored.foot == result(restored.status)
+                && left.foot == result(left.status) && left.status.contains("Removed Blender from BetterIcon."),
+            "so do an icon that is chosen or restored there and an app that is removed: \(chosen) \(restored) \(left)")
+        let goes = await jsUntil(host, "!el('launcherShortcut').hidden && el('filter').textContent === ''", 20), lasted = Date().timeIntervalSince(began)
+        // News that nobody asked for on the Launcher.
+        _ = await js(host, "send('showApp', {key: 'PhotoCraft'}); true")
+        let other = await statusUntil(host, "PhotoCraft is back in the Launcher.", 10)
+        _ = await settled(host)
+        let quiet = await text(host, foot), errors = await texts(host, "pageErrors")
+        try check(
+            goes && lasted >= 9 && other && quiet == shortcut && errors.isEmpty,
+            "the result gives way to the shortcut after nine seconds, and other news stays in Manage Icons: \(goes) \(lasted) \(other) \(quiet) \(errors)")
+        // While another program is in front nobody has read the result. It leaves once this window has been back for as long. The nine
+        // seconds are one here.
+        _ = await js(host, "window.usual = setTimeout; setTimeout = (then, after, ...more) => usual(then, after === resultStays ? 1000 : after, ...more); true")
+        KeyWindow.set(nil)
+        _ = await jsUntil(host, "!document.hasFocus()", 5)
+        let unread = await choose("Hide from Launcher", of: "PhotoCraft")
+        try await Task.sleep(nanoseconds: 2_500_000_000)
+        let waits = await text(host, foot)
+        KeyWindow.set(host.window)
+        let seenThen = await jsUntil(host, "document.hasFocus()", 5), stillThere = await text(host, foot)
+        let leaves = await jsUntil(host, "!el('launcherShortcut').hidden && el('filter').textContent === ''", 5)
+        _ = await js(host, "setTimeout = usual; true")
+        try check(
+            unread.foot.hasPrefix("PhotoCraft is hidden from the Launcher.") && waits == unread.foot && seenThen && stillThere == unread.foot && leaves,
+            "a result stays while the window is not in front, and goes once it has been back for as long: \(unread) \(waits) \(seenThen) \(stillThere) \(leaves)")
+
+        // What goes wrong is told there too, and in no window beside it.
+        let told = ModalStub.alerts.count
+        ModalStub.urls = [bench.folder.appendingPathComponent("Applications/FilmCraft.app")]
+        _ = await js(host, "askLauncher('addApp'); true")
+        _ = await jsUntil(host, "!!launcherResult", 10)
+        let refused = await text(host, foot)
+        chmod(bench.install.state.path, 0o555)
+        let unsaved = await choose("Hide from Launcher", of: "GridCraft")
+        chmod(bench.install.state.path, 0o755)
+        let opens = host.openApp, cannot = "The application “FilmCraft” can’t be opened."
+        host.openApp = { _, _, done in done(Problem(cannot)) }
+        defer { host.openApp = opens }
+        _ = await js(host, "forgetResult(); [...el('apps').children].find((one) => one.querySelector('span').textContent === 'FilmCraft').click(); true")
+        _ = await jsUntil(host, "!!launcherResult", 10)
+        let unopened = await text(host, foot), window = host.window.isVisible
+        try check(
+            refused == result("FilmCraft is one of ArtCraft’s apps, which BetterIcon already changes.") && unsaved.status.hasPrefix("Could not save preferences: ")
+                && unsaved.foot == result(unsaved.status) && unopened == result(cannot) && window && ModalStub.alerts.count == told,
+            "what goes wrong with something begun on the Launcher is told there, too, and in no other window: \(refused) \(unsaved) \(unopened) \(ModalStub.alerts.count - told)")
+        // Begun in the menu bar it is told on the status line while Manage Icons is there to read it on, and otherwise in a window.
+        func fromMenu() {
+            host.statusMenu { menu, _ in
+                guard let apps = menu.items.first(where: { $0.title == "Open an app" })?.submenu else { return }
+                apps.performActionForItem(at: apps.indexOfItem(withTitle: "FilmCraft"))
+            }
+        }
+        var places = [String]()
+        for place in ["Launcher", "Manage Icons", "closed"] {
+            if place == "closed" { host.window.orderOut(nil) } else { host.show(tab: place == "Launcher" ? .launcher : .manage) }
+            _ = await jsUntil(host, "document.body.dataset.page === '\(place == "Launcher" ? "launcher" : "manage")'", 10)
+            _ = await js(host, "el('status').textContent = ''; true")
+            let before = ModalStub.alerts.count
+            fromMenu()
+            _ = await waitUntil(10) { ModalStub.alerts.count > before || place == "Manage Icons" }
+            if place == "Manage Icons" { _ = await statusUntil(host, cannot, 10) }
+            let alerts = ModalStub.alerts.dropFirst(before), line = await statusText(host)
+            places.append(place + ": " + (alerts.map { $0.title + " " + $0.info + " " + $0.buttons.joined() } + (alerts.isEmpty ? [line] : [])).joined(separator: " / "))
+        }
+        try check(
+            places == ["Launcher: BetterIcon \(cannot) OK", "Manage Icons: \(cannot)", "closed: BetterIcon \(cannot) OK"],
+            "an error is told once: on the status line where it can be read, and in a window where nothing else shows it: \(places)")
+        host.show(tab: .launcher)
+
+        // Icon packs download while an icon is put on an app, and while its result stands: one every 0.4 seconds.
+        let everyPack = try PublishedPacks(resources: resources, state: root.appendingPathComponent("cache")).list(), lock = NSLock()
+        let pace = DispatchSemaphore(value: 0)
+        var arrived = Set<String>()
+        func count() -> Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return arrived.count
+        }
+        let fresh = try emptyFixture(resources, root, "downloads")
+        _ = try fixtureApp(root.appendingPathComponent("downloads/Applications"), "FilmCraft", id: "local.bettericon.bench.film", icon: resources.appendingPathComponent("BetterIcon.icns"))
+        let loader = try startHost(fresh, acquire: { id in
+            _ = pace.wait(timeout: .now() + 0.4)
+            lock.lock()
+            defer { lock.unlock() }
+            arrived.insert(id)
+            return everyPack.map { pack in
+                var copy = pack
+                if arrived.contains(pack.id) { copy.status = "Downloaded" }
+                return copy
+            }
+        }), write = loader.icons.writeIcon
+        defer { retire([loader]) }
+        loader.icons.writeIcon = { image, path in
+            let before = count()
+            for _ in 0..<200 where count() < before + 3 { Thread.sleep(forTimeInterval: 0.05) }
+            return write(image, path)
+        }
+        _ = await jsUntil(loader, "!el('offer').hidden && !working && " + searched)
+        loader.show()
+        KeyWindow.set(loader.window)
+        loader.window.makeFirstResponder(loader.web)
+        _ = await jsUntil(loader, "document.body.dataset.page === 'launcher' && document.hasFocus()", 10)
+        _ = await js(loader, "send('downloadPacks', {apps: true, files: true}); true")
+        _ = await waitUntil(10) { count() > 0 }
+        ModalStub.urls = [art]
+        await pick("Change icon now…", of: "FilmCraft", on: loader)
+        var seen = [String](), lines = ""
+        let end = Date().addingTimeInterval(40)
+        while seen.count < 3, Date() < end {
+            let now = await text(loader, foot)
+            if seen.last != now { seen.append(now) }
+            if seen.count == 2, lines.isEmpty { lines = await text(loader, "[model.statusLine, model.status].join('|')") }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let loading = await js(loader, "!!model.downloads && !model.downloads.done") as? Bool == true
+        for _ in everyPack { pace.signal() }
+        _ = await jsUntil(loader, "!!model.downloads && model.downloads.done", 20)
+        let line = "FilmCraft now has the icon you chose."
+        try check(
+            seen == [shortcut, result(line), shortcut] && loading && lines.hasPrefix(line + "|" + line + " Downloading icon pack "),
+            "icon packs that arrive meanwhile are no result, and neither keep one there nor stand beside it: \(seen) \(loading) \(lines)")
+    }
+    /// The words of an Apply and a Restore: for one app and for many, with copies, aliases and two programs of one name, and for what
+    /// stays as it is.
+    static func changeWordChecks() throws {
+        func app(_ name: String, _ place: String = "Mine", id: String? = nil, opens: AppEntry? = nil) -> AppEntry {
+            let url = URL(fileURLWithPath: "/Fixture/\(place)/\(name)" + (opens == nil ? ".app" : ""))
+            return AppEntry(
+                name: name, craft: name, url: url, launchURL: opens?.url ?? url, bundleID: opens?.bundleID ?? id ?? "local.words." + name,
+                scope: place == "All" ? .shared : .personal)
+        }
+        func row(_ app: AppEntry, _ stays: Stays? = nil, record: String = "") -> ReviewRow {
+            ReviewRow(app: app, message: "", record: record, change: stays == nil, stays: stays)
+        }
+        func listed(_ changes: IconChanges, shared: Bool = true) -> [String] { changes.lines(shared: shared).map { $0.name + ": " + $0.what } }
+        let ink = Pack(id: "Checks/Ink", name: "Ink", author: "Checks", icons: [:]), allow = " " + IconChanges.allow
+        let photo = app("PhotoCraft"), photoAll = app("PhotoCraft", "All"), link = app("Photo link", opens: photo), film = app("FilmCraft", "All")
+        let old = app("Blender", id: "org.blender.old"), new = app("Blender", "All", id: "org.blender.new"), grid = app("GridCraft"), word = app("WordCraft")
+        let mac = [link, photoAll, photo, film, old, new, grid, word], families = AppCatalog.families(mac)
+        let places = families.map { $0.map { String($0.url.path.dropFirst(9)) } }
+        try check(
+            places == [
+                ["Mine/PhotoCraft.app", "Mine/Photo link", "All/PhotoCraft.app"], ["All/FilmCraft.app"], ["Mine/Blender.app"], ["All/Blender.app"],
+                ["Mine/GridCraft.app"], ["Mine/WordCraft.app"],
+            ] && AppCatalog.launchEntries(mac) == families.map { $0[0] },
+            "the copies and aliases of an app go with the entry that has its tile, which comes first: \(places)")
+
+        let outside = Stays.because("changed outside BetterIcon")
+        var all = IconChanges(
+            [row(link), row(photoAll), row(photo), row(film), row(old), row(new, .noIcon), row(grid, .noAccess), row(word, outside)], pack: ink)
+        let closed = " You can put the original ones back at any time. GridCraft stays as it is, because this account needs write access to it."
+        let sentences = [all.sentence(shared: true), all.sentence(shared: false)]
+        try check(
+            all.heading == "Apply Ink?" && all.any && all.asks
+                && sentences == ["3 of your apps get its icons." + closed, "2 of your apps get its icons." + closed],
+            "the window of an Apply counts each app once, with and without those all users share, and names what stays for want of a right: \(sentences)")
+        let locked = IconChanges([row(photo), row(film), row(app("SoundCraft", "All"), .noAccess), row(grid, .noAccess)], pack: ink)
+        let needs = [locked.sentence(shared: true), locked.sentence(shared: false)]
+        try check(
+            needs == [
+                "2 of your apps get its icons. You can put the original ones back at any time. 2 apps stay as they are, because this account needs write access to them.",
+                "PhotoCraft gets its icon. You can put the original one back at any time. GridCraft stays as it is, because this account needs write access to it.",
+            ],
+            "without the shared apps nothing is said of a right to change them: \(needs)")
+        let stay = ["GridCraft: Stays: this account needs write access", "WordCraft: Stays: changed outside BetterIcon"], bare = "Blender (All): Stays: the pack has no icon for it"
+        let both = listed(all), mine = listed(all, shared: false), tip = all.lines(shared: false).first { $0.name == "PhotoCraft" }?.tip ?? ""
+        try check(
+            both == ["Blender (Mine): Gets the pack’s icon", "FilmCraft: Gets the pack’s icon", "PhotoCraft: Gets the pack’s icon", bare] + stay
+                && mine == ["Blender (Mine): Gets the pack’s icon", "PhotoCraft: Gets the pack’s icon, but 1 copy stays", bare, "FilmCraft: Stays: all users share it"] + stay
+                && tip == "/Fixture/Mine/PhotoCraft.app\n/Fixture/Mine/Photo link\n/Fixture/All/PhotoCraft.app · all users share it",
+            "its list has a row for each app, first those that change, and two programs of one name with their folders; where the copies are is in the tooltip: \(both) \(mine) \(tip)")
+        all.note([film.url.path: .refused])
+        try check(
+            all.outcome == "2 apps have Ink’s icons. 3 apps were left as they are: FilmCraft (macOS didn’t allow it), GridCraft (this account needs write access), "
+                + "WordCraft (changed outside BetterIcon)." + allow,
+            "the line after it says how many have the icons and what was left, and why, but nothing of apps the pack has no icon for: \(all.outcome)")
+
+        var one = IconChanges([row(photo, record: "r"), row(photoAll, record: "r")], pack: nil, only: "PhotoCraft")
+        let asked = [one.heading, one.sentence(shared: true)] + listed(one)
+        one.note([photoAll.url.path: .because("being updated right now")])
+        try check(
+            asked == ["Restore PhotoCraft’s icon?", "PhotoCraft gets its own icon back.", "PhotoCraft: Gets its own icon back"]
+                && one.outcome == "PhotoCraft has its own icon back. 1 copy was left as it is: PhotoCraft (being updated right now).",
+            "a Restore of one app names it, and its copies only where they differ: \(asked) \(one.outcome)")
+        // Two copies stay for different reasons, and an app that was to change is told of before one that was to stay.
+        var twice = IconChanges([row(photo, outside), row(photoAll), row(film, outside)], pack: ink)
+        twice.note([photoAll.url.path: .refused])
+        try check(
+            twice.outcome == "No icons changed. 2 apps were left as they are: FilmCraft (changed outside BetterIcon), PhotoCraft (macOS didn’t allow it)." + allow,
+            "why an icon that was to change did not goes before why another copy was to stay anyway: \(twice.outcome)")
+        // Only BetterIcon's own changes are a Restore's business, and an app has the name of its tile where only an alias is concerned.
+        let foreign = Stays.because("it has an icon that BetterIcon didn’t give it")
+        var every = IconChanges(
+            [ReviewRow(app: photo, message: "", alreadyDefault: true), row(link, record: "r"), row(film, foreign), row(grid, .unread), row(word, outside, record: "r")], pack: nil)
+        let told = [every.heading, every.sentence(shared: true)] + listed(every)
+        every.note([:])
+        try check(
+            told == [
+                "Restore the original icons?", "PhotoCraft gets its own icon back.", "PhotoCraft: Gets its own icon back", "GridCraft: Stays: its record can’t be read",
+                "WordCraft: Stays: changed outside BetterIcon",
+            ] && every.outcome == "PhotoCraft has its own icon back. 2 apps were left as they are: GridCraft (its record can’t be read), WordCraft (changed outside BetterIcon).",
+            "a Restore of every app leaves out those BetterIcon never changed: \(told) \(every.outcome)")
+
+        var own = IconChanges([row(photo), row(photoAll), row(film)], pack: ink), noted = IconChanges([row(photo), row(film)], pack: ink)
+        own.leaveOutShared()
+        noted.note([film.url.path: .refused], told: [film.url.path])
+        var barred = IconChanges([row(photo), row(film, .noIcon)], pack: ink)
+        barred.note([photo.url.path: .refused], told: [photo.url.path])
+        let names = ["AniCraft", "CADCraft", "FilmCraft", "GridCraft", "SoundCraft"].map { app($0) }
+        let many = IconChanges(names.map { row($0, outside) }, pack: ink), root = Pack(id: "Craft-Icons-Ann/Root", name: "Root", author: "Ann", icons: [:])
+        let lines = [
+            own.outcome, noted.outcome, many.outcome, IconChanges([], pack: ink).outcome, IconChanges([row(film, .noIcon)], pack: ink).outcome,
+            IconChanges([row(photo)], pack: root).outcome, IconChanges.of("Squares"), IconChanges([row(photo)], pack: ink).sentence(shared: true), barred.outcome,
+        ]
+        try check(
+            lines == [
+                "PhotoCraft has Ink’s icon.", "PhotoCraft has Ink’s icon.",
+                "No icons changed. 5 apps were left as they are: AniCraft, CADCraft, FilmCraft and 2 more (changed outside BetterIcon).",
+                "No icons changed. BetterIcon found no apps.", "No icons changed. This pack has no icon for your apps.", "PhotoCraft has Ann’s icon.", "Squares’",
+                "PhotoCraft gets its icon. You can put the original one back at any time.", "No icons changed.",
+            ],
+            "the line is short where there is little to say, and says when nothing changed: \(lines)")
+        let phrases = ["The app was moved.", "BetterIcon’s copy of the original icon is damaged.", "macOS declined.", "You don’t have permission."].map(Stays.phrase)
+        try check(
+            phrases == ["the app was moved", "BetterIcon’s copy of the original icon is damaged", "macOS declined", "you don’t have permission"],
+            "what an error says goes on in the middle of a sentence: \(phrases)")
+    }
+    /// The same for files and folders that the user chose. A folder can hold very many files, so it has one line with their number.
+    static func fileWordChecks() throws {
+        /// What the window and the line say of these files and folders. `done`: what became of them.
+        func said(_ pack: String?, _ items: [FileChanges.Item], _ done: FolderIconResult? = nil) -> [String] {
+            let changes = FileChanges(pack: pack, items: items)
+            return [changes.sentence(shared: true)] + changes.lines(shared: true).map { $0.name + ": " + $0.what } + [changes.outcome(done ?? changes.total)]
+        }
+        func file(_ name: String, _ result: FolderIconResult) -> FileChanges.Item { .init(url: URL(fileURLWithPath: "/Fixture/" + name), result: result) }
+        func folder(_ name: String, _ result: FolderIconResult) -> FileChanges.Item { .init(url: URL(fileURLWithPath: "/Fixture/" + name), folder: true, result: result) }
+        let own = { (count: Int) in (1...count).map { (name: "own\($0).psd", why: Stays.ownIcon) } }, locked = [(name: "c.psd", why: Stays.because("macOS didn’t allow it"))]
+        let headings = [FileChanges(pack: "Ink").heading, FileChanges(pack: nil).heading]
+        let few = said("Ink", [file("a.psd", .init(changed: 1)), file("b.psd", .init(left: [("b.psd", .noIcon)]))])
+        let many = said(
+            "Ink", (1...39).map { file("\($0).psd", .init(changed: $0 % 2, current: 1 - $0 % 2)) } + [file("c.psd", .init(changed: 1))],
+            .init(changed: 20, current: 19, left: locked))
+        let covered = said("Ink", [folder("Projects", .init(changed: 147, restored: 5, left: own(5)))])
+        let empty = said("Ink", [folder("Projects", .init()), folder("Drafts", .init())]), one = said("Ink", [folder("Projects", .init(current: 1))])
+        let lost = said("Ink", [file("a.xyz", .init(restored: 1))]), nothing = said("Ink", [file("b.psd", .init(left: [("b.psd", .noIcon)]))])
+        try check(
+            headings == ["Apply Ink?", "Restore the original file icons?"]
+                && few == [
+                    "1 file gets its icon. You can put the original one back at any time.", "a.psd: Gets the pack’s icon",
+                    "b.psd: Stays: the pack has no icon for it", "1 file has Ink’s icon. 1 file was left as it is: b.psd (the pack has no icon for it).",
+                ] && many.first == "40 files get its icons. You can put the original ones back at any time." && many.count == 42
+                && many.last == "39 files have Ink’s icons. 1 file was left as it is: c.psd (macOS didn’t allow it).",
+            "files are told like apps, each by its name, and the line says what was left and why: \(headings) \(few) \(many.first ?? "") \(many.last ?? "")")
+        try check(
+            covered == [
+                "147 files get its icons. You can put the original ones back at any time. New files in this folder get them too while BetterIcon runs. "
+                    + "5 files get their own icons back, because no app this pack has artwork for opens them now.",
+                "Projects: 147 files get the pack’s icon, 5 files get their own icons back, 5 stay",
+                "147 files have Ink’s icons. 5 files have their own icons back. 5 files were left as they are: own1.psd, own2.psd, own3.psd and 2 more "
+                    + "(it has an icon that BetterIcon didn’t give it).",
+            ] && empty == [
+                "New files in these folders get its icons while BetterIcon runs.", "Projects: No file for this pack yet", "Drafts: No file for this pack yet",
+                "New files in Projects and Drafts get Ink’s icons.",
+            ] && one[0] == "1 file gets its icon. You can put the original one back at any time. New files in this folder get it too while BetterIcon runs.",
+            "a folder has one line with how many of its files change, and new files in it are told of: \(covered) \(empty) \(one)")
+        try check(
+            lost == [
+                "1 file gets its own icon back, because no app this pack has artwork for opens it now.", "a.xyz: Gets its own icon back", "1 file has its own icon back.",
+            ] && nothing.last == "No icons changed. 1 file was left as it is: b.psd (the pack has no icon for it).",
+            "an Apply that only takes icons off says so, and one that has nothing to do as well: \(lost) \(nothing)")
+        let back = said(nil, [file("a.psd", .init(restored: 1)), file("b.psd", .init())]), all = said(nil, [folder("Projects", .init(restored: 40, left: own(1)))])
+        let already = [[file("b.psd", .init())], [file("a.psd", .init()), file("b.psd", .init())], [folder("Projects", .init())]].map { said(nil, $0).last ?? "" }
+        let kept = said(nil, [file("own1.psd", .init(left: own(1)))]).last
+        try check(
+            back == ["1 file gets its own icon back.", "a.psd: Gets its own icon back", "b.psd: Has its own icon already", "1 file has its own icon back."]
+                && all == [
+                    "40 files get their own icons back. New files in this folder keep theirs.", "Projects: 40 files get their own icons back, 1 stays",
+                    "40 files have their own icons back. 1 file was left as it is: own1.psd (it has an icon that BetterIcon didn’t give it).",
+                ] && already == ["b.psd has its own icon already.", "The files you chose have their own icons already.", "The files in Projects have their own icons already."]
+                && kept == "No icons changed. 1 file was left as it is: own1.psd (it has an icon that BetterIcon didn’t give it).",
+            "a Restore of files says how many have their own icons back, and what is true where there was nothing to do: \(back) \(all) \(already) \(kept ?? "")")
+    }
+    /// An Apply and a Restore in the app: the one window before, the line after it, and no other alert.
+    @MainActor static func oneWindowChecks(resources: URL, root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let teal = try paint(root.appendingPathComponent("teal.png"), .systemTeal), red = try Data(contentsOf: paint(root.appendingPathComponent("red.png"), .systemRed))
+        let packs = try PackBench(resources, root, "window"), bench = packs.bench
+        let photo = try bench.app("Applications/PhotoCraft", "photo"), film = try bench.app("Applications/FilmCraft", "film")
+        let filmAll = try bench.app("Shared/FilmCraft", "film"), grid = try bench.app("Shared/GridCraft", "grid")
+        try bench.app("Shared/SoundCraft", "sound")
+        let link = try bench.alias("Shared/Photo shortcut", of: photo)
+        ModalStub.install()
+        defer {
+            ModalStub.remove()
+            ModalStub.answer = { _, _ in nil }
+            ModalStub.response = .cancel
+            ModalStub.ownOnly = false
+            chmod(grid.path, 0o755)
+            retire([bench.host].compactMap { $0 })
+        }
+        try await bench.start()
+        _ = try await packs.bring("Bare", ["WordCraft.png": red])
+        _ = try await packs.bring("Ink", ["PhotoCraft.png": red, "FilmCraft.png": red, "GridCraft.png": red])
+        _ = await packs.choose("Ink")
+        struct Seen {
+            let title, info, line: String, buttons: [String], count: Int, box: Bool, rows: [String]
+        }
+        /// Run an Apply or a Restore until the line has this, or without a word of it until the window was answered: what was asked, and
+        /// the line.
+        func go(_ restore: Bool, _ until: String? = nil, only: String? = nil) async -> Seen {
+            let before = ModalStub.alerts.count, message = "'review', {restore: \(restore)" + (only.map { ", only: '\($0)'" } ?? "") + "}"
+            (ModalStub.lines, ModalStub.asksShared) = ([], false)
+            if let until { _ = await bench.send(message, until) } else { _ = await packs.alerts(1) { _ = await js(packs.host, "send(\(message)); true") } }
+            let asked = ModalStub.alerts.dropFirst(before), last = asked.last
+            return Seen(
+                title: last?.title ?? "", info: last?.info ?? "", line: await statusText(packs.host), buttons: last?.buttons ?? [], count: asked.count,
+                box: ModalStub.asksShared, rows: ModalStub.lines.map { $0.name + ": " + $0.what })
+        }
+        func themed() -> [Bool] { [photo, film, filmAll, grid].map { !clean($0) } + [(try? customFlag(link)) == true] }
+
+        // GridCraft can't be written to.
+        chmod(grid.path, 0o555)
+        ModalStub.answer = { _, buttons in buttons.first }
+        let first = await go(false, "2 apps have Ink’s icons."), tips = ModalStub.lines.prefix(2).map { bench.short($0.tip) }
+        try check(
+            first.count == 1 && first.title == "Apply Ink?" && first.buttons == ["Apply", "Cancel"] && first.box
+                && first.info == "2 of your apps get its icons. You can put the original ones back at any time. GridCraft stays as it is, because this account needs write access to it."
+                && first.rows == [
+                    "FilmCraft: Gets the pack’s icon", "PhotoCraft: Gets the pack’s icon", "GridCraft: Stays: this account needs write access",
+                    "SoundCraft: Stays: the pack has no icon for it",
+                ] && tips == ["Applications/FilmCraft.app\nShared/FilmCraft.app", "Applications/PhotoCraft.app\nShared/Photo shortcut"],
+            "an Apply is one window, which names the apps that change and those that stay, each once: \(first) \(tips)")
+        try check(
+            first.line == "2 apps have Ink’s icons. 1 app was left as it is: GridCraft (this account needs write access)." && themed() == [true, true, true, false, true],
+            "and the line after it says what became of them: \(first.line) \(themed())")
+        ModalStub.ownOnly = true
+        let own = await go(true, "their own icons back.")
+        ModalStub.ownOnly = false
+        let kept = storedPrefs(bench.install)?.appliedPack, half = themed(), rest = await go(true, "their own icons back.")
+        chmod(grid.path, 0o755)
+        try check(
+            own.count == 1 && own.title == "Restore the original icons?" && own.buttons == ["Restore", "Cancel"] && own.info == "2 apps get their own icons back."
+                && own.rows == ["FilmCraft: Gets its own icon back, but 1 copy stays", "PhotoCraft: Gets its own icon back, but 1 alias stays"]
+                && own.line == "2 apps have their own icons back." && half == [false, false, true, false, true] && kept == packs.id("Ink"),
+            "a Restore without the shared apps leaves these the pack, and says nothing of them: \(own) \(half)")
+        try check(
+            rest.count == 1 && !rest.box && rest.rows == ["FilmCraft: Gets its own icon back", "PhotoCraft: Gets its own icon back"]
+                && rest.line == "2 apps have their own icons back." && themed() == Array(repeating: false, count: 5) && storedPrefs(bench.install)?.appliedPack == Pack.defaults.id,
+            "the next one puts back what was left, under the names of the tiles: \(rest) \(themed())")
+
+        // Cancelled, and an app that changes while the window is open.
+        ModalStub.answer = { _, _ in "Cancel" }
+        let cancelled = await go(false), untouched = themed()
+        ModalStub.answer = { title, buttons in
+            if title.hasPrefix("Apply") { try? setIconElsewhere(teal, grid) } else { try? setIconElsewhere(teal, film) }
+            return buttons.first
+        }
+        let overtaken = await go(false, "Your apps changed"), still = themed()
+        ModalStub.answer = { _, buttons in buttons.first }
+        let after = await go(false, "3 apps have Ink’s icons.")
+        ModalStub.answer = { title, buttons in
+            try? setIconElsewhere(teal, film)
+            return buttons.first
+        }
+        let one = await go(true, "Your apps changed", only: "FilmCraft")
+        let words = "Your apps changed while this window was open. No icons changed. Choose "
+        try check(
+            cancelled.count == 1 && cancelled.line == rest.line && untouched == Array(repeating: false, count: 5)
+                && overtaken.count == 1 && overtaken.line == words + "Apply icons again." && still == [false, false, false, true, false]
+                && after.count == 1 && after.line == "3 apps have Ink’s icons."
+                && one.count == 1 && one.title == "Restore FilmCraft’s icon?" && one.line == words + "Restore ArtCraft default again.",
+            "Cancel changes nothing and says nothing. Nor does an Apply or a Restore change anything whose apps changed while the window was open, and the line says what to do: "
+                + "\(cancelled.line) \(untouched) \(overtaken.line) \(still) \(after.line) \(one.line)")
+
+        // FilmCraft has another icon now, which stays. GridCraft had one before, which a Restore brings back, but macOS says no first.
+        ModalStub.answer = { _, buttons in buttons.first }
+        let write = packs.host.icons.writeIcon
+        packs.host.icons.writeIcon = { image, path in path == grid.path ? false : write(image, path) }
+        let refused = await go(true, "own icon")
+        packs.host.icons.writeIcon = write
+        let back = await go(true, "GridCraft has its own icon back.")
+        try check(
+            refused.count == 1 && refused.rows == [
+                "FilmCraft: Gets its own icon back, but 1 copy stays", "GridCraft: Gets its own icon back", "PhotoCraft: Gets its own icon back",
+            ] && refused.line == "2 apps have their own icons back. 1 app was left as it is: GridCraft (macOS didn’t allow it). " + IconChanges.allow
+                && back.line == "GridCraft has its own icon back. 1 app was left as it is: FilmCraft (changed outside BetterIcon).",
+            "what macOS did not allow and what was changed outside BetterIcon is told with the reason: \(refused) \(back)")
+
+        // macOS says no to an Apply: the app stands in the line until it has its icon, and the next window says so before.
+        try setIconElsewhere(nil, grid)
+        packs.host.icons.writeIcon = { image, path in path == grid.path ? false : write(image, path) }
+        let declined = await go(false, "Ink’s icon")
+        ModalStub.answer = { _, _ in "Cancel" }
+        let warned = await go(false)
+        packs.host.icons.writeIcon = write
+        ModalStub.answer = { _, buttons in buttons.first }
+        let given = await go(false, "3 apps have Ink’s icons.")
+        let note = " GridCraft still has its original icon, because macOS didn’t let BetterIcon change it. " + IconChanges.allow
+        try check(
+            declined.count == 1 && declined.line == "2 apps have Ink’s icons. 1 copy was left as it is: FilmCraft (changed outside BetterIcon)." + note,
+            "an app that macOS did not let BetterIcon change is named with what to do: \(declined)")
+        try check(
+            warned.info.hasSuffix(" macOS didn’t let BetterIcon change GridCraft before. " + IconChanges.allow) && warned.line == declined.line
+                && !given.line.contains("macOS"),
+            "the next window says so before, and nothing does once it has its icon: \(warned) \(given)")
+
+        // Every app has the pack's icon already: there is nothing to ask and nothing to write, and the pack is in use from now on. The
+        // window counts all of them as soon as one has lost it.
+        var writes = 0
+        packs.host.icons.writeIcon = { image, path in
+            writes += 1
+            return write(image, path)
+        }
+        let same = await go(false, "3 apps have Ink’s icons.")
+        _ = try await packs.bring("Twin", ["PhotoCraft.png": red, "FilmCraft.png": red, "GridCraft.png": red])
+        _ = await packs.choose("Twin")
+        let twin = await go(false, "3 apps have Twin’s icons."), quiet = writes, used = storedPrefs(bench.install)
+        try setIconElsewhere(nil, grid)
+        await refreshApps(packs.host)
+        let lacking = await go(false, "3 apps have Twin’s icons.")
+        packs.host.icons.writeIcon = write
+        try check(
+            same.count == 0 && same.line == given.line && twin.count == 0 && twin.line == given.line.replacingOccurrences(of: "Ink", with: "Twin") && quiet == 0
+                && used?.appliedPack == packs.id("Twin") && used?.appliedArt?.keys.sorted() == ["FilmCraft", "GridCraft", "PhotoCraft"],
+            "an Apply whose icons are all there opens no window and writes none, and says so with the pack in use: \(same) \(twin) \(quiet) \(used?.appliedPack ?? "none")")
+        try check(
+            lacking.count == 1 && lacking.info.hasPrefix("3 of your apps get its icons.") && lacking.line == twin.line && themed()[3],
+            "and once one app has lost its icon the window comes up and counts them all: \(lacking)")
+
+        // Nothing to do: no window.
+        _ = await packs.choose("Bare")
+        let nothing = await go(false, "No icons changed.")
+        try check(
+            nothing.count == 0 && nothing.line == "No icons changed. This pack has no icon for your apps.",
+            "a pack without an icon for any of the apps opens no window: \(nothing)")
+
+        // macOS lets BetterIcon change nothing at all, as long as it has no permission.
+        try setIconElsewhere(nil, film)
+        _ = try await packs.bring("Wide", ["PhotoCraft.png": red, "FilmCraft.png": red, "GridCraft.png": red, "SoundCraft.png": red])
+        _ = await packs.choose("Wide")
+        _ = await go(true, "own icons back.")
+        packs.host.icons.writeIcon = { _, _ in false }
+        let barred = await go(false, "No icons changed.")
+        ModalStub.answer = { _, _ in "Cancel" }
+        let next = await go(false)
+        packs.host.icons.writeIcon = write
+        let names = "FilmCraft, GridCraft, PhotoCraft and 1 more"
+        try check(
+            barred.count == 1 && themed() == Array(repeating: false, count: 5)
+                && barred.line == "No icons changed. \(names) still have their original icons, because macOS didn’t let BetterIcon change them. " + IconChanges.allow
+                && next.info.hasSuffix(" macOS didn’t let BetterIcon change \(names) before. " + IconChanges.allow),
+            "without the permission of macOS the line says so of the first few apps, each once by the name of its tile, and how many more there are, and nothing else: \(barred) \(next.info)")
+    }
+    /// The same for files: one window that names each file and each folder, none where nothing would change, and the line after it.
+    @MainActor static func fileWindowChecks(resources: URL, root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let red = try Data(contentsOf: paint(root.appendingPathComponent("red.png"), .systemRed)), teal = try Data(contentsOf: paint(root.appendingPathComponent("teal.png"), .systemTeal))
+        let packs = try PackBench(resources, root, "files"), bench = packs.bench
+        ModalStub.install()
+        defer {
+            ModalStub.remove()
+            ModalStub.answer = { _, _ in nil }
+            ModalStub.response = .cancel
+            retire([bench.host].compactMap { $0 })
+        }
+        try await bench.start()
+        _ = try await packs.bring("Ink", ["FileTypes/pcraft.png": red])
+        _ = try await packs.bring("Twin", ["FileTypes/pcraft.png": red])
+        _ = await packs.choose("Ink", files: true)
+        let files = try folder(bench.folder.appendingPathComponent("Files"), Dictionary(uniqueKeysWithValues: ["a.pcraft", "b.pcraft", "c.psd", "d.pcraft"].map { ($0, Data($0.utf8)) }))
+        let drafts = try folder(bench.folder.appendingPathComponent("Drafts"), ["note.txt": Data("n".utf8)])
+        let (a, b, c, d) = (files.appendingPathComponent("a.pcraft"), files.appendingPathComponent("b.pcraft"), files.appendingPathComponent("c.psd"), files.appendingPathComponent("d.pcraft"))
+        struct Seen {
+            /// The window's title, its sentence and its rows, or nothing where none came up, and the line afterwards.
+            let window: [String], line: String, message: String
+        }
+        /// Choose these in the panel of Apply file icons, or of their Restore, and press this button in the window after it.
+        func go(_ restore: Bool, _ chosen: [URL], _ button: String? = nil) async -> Seen {
+            _ = await settled(packs.host)
+            let before = (ModalStub.alerts.count, ModalStub.panels.count), count = await js(packs.host, "model.statusCount") as? Int ?? 0
+            (ModalStub.urls, ModalStub.response, ModalStub.lines) = (chosen, .OK, [])
+            ModalStub.answer = { _, buttons in button ?? buttons.first }
+            _ = await js(packs.host, "send('reviewFiles', {restore: \(restore)}); true")
+            _ = await waitUntil(20) { ModalStub.panels.count > before.1 }
+            _ = await jsUntil(packs.host, (button == "Cancel" ? "" : "model.statusCount > \(count) && ") + "!working", 20)
+            _ = await waitUntil(button == "Cancel" ? 10 : 0) { ModalStub.alerts.count > before.0 }
+            _ = await settled(packs.host)
+            let asked = ModalStub.alerts.dropFirst(before.0)
+            return Seen(
+                window: asked.flatMap { [$0.title, $0.info] } + ModalStub.lines.map { $0.name + ": " + $0.what } + (asked.isEmpty ? [] : ModalStub.tips),
+                line: await statusText(packs.host), message: ModalStub.messages.last ?? "")
+        }
+        func times(_ files: URL...) -> [String] {
+            files.map { file in
+                var st = stat()
+                return lstat(file.path, &st) == 0 ? "\(st.st_ctimespec.tv_sec).\(st.st_ctimespec.tv_nsec)" : "missing"
+            }
+        }
+        let tips = ["Change these icons now. BetterIcon keeps the original ones.", "Close without changing any icons."], lacks = " 1 file was left as it is: c.psd (the pack has no icon for it)."
+        let kept = { storedPrefs(bench.install)?.fileFolders?.keys.map(bench.short) ?? [] }, used = { storedPrefs(bench.install)?.appliedFiles }
+
+        let first = await go(false, [a, c, b])
+        try check(
+            first.window == [
+                "Apply Ink?", "2 files get its icons. You can put the original ones back at any time.", "a.pcraft: Gets the pack’s icon", "b.pcraft: Gets the pack’s icon",
+                "c.psd: Stays: the pack has no icon for it",
+            ] + tips && first.line == "2 files have Ink’s icons." + lacks && [a, b].allSatisfy { (try? customFlag($0)) == true } && (try? customFlag(c)) == false
+                && first.message == "macOS keeps a custom icon on each file. Choose files, or a folder to cover every file in it, now and as new ones appear.",
+            "file icons are asked about in the window that apps have, and the line after it says how many have the pack's icons and what was left: \(first)")
+        // Nothing would change: no window and no write, and the pack is in use from then on, whichever drew these icons.
+        let then = times(a, b), again = await go(false, [a, c, b])
+        _ = await packs.choose("Twin", files: true)
+        let twin = await go(false, [a, b]), now = times(a, b), inUse = used(), none = await go(false, [c]), still = used()
+        try check(
+            again.window.isEmpty && again.line == first.line && twin.window.isEmpty && twin.line == "2 files have Twin’s icons." && now == then && inUse == packs.id("Twin")
+                && none.window.isEmpty && none.line == "No icons changed." + lacks && still == inUse,
+            "files that have the icons already bring no window and are not written to, and the line is as true as after a change: \(again) \(twin) \(now == then) \(inUse ?? "") \(none)")
+        let cancelled = await go(false, [d], "Cancel")
+        try check(
+            cancelled.window.first == "Apply Twin?" && cancelled.line == none.line && (try? customFlag(d)) == false,
+            "Cancel changes nothing and says nothing: \(cancelled)")
+
+        // A folder without a file for the pack is kept up to date all the same, which is worth asking about once.
+        let empty = await go(false, [drafts]), keeps = kept()
+        let late = drafts.appendingPathComponent("late.pcraft")
+        try Data("l".utf8).write(to: late)
+        let follows = await waitUntil(20) { marked(late) }, covered = await go(false, [drafts])
+        try check(
+            empty.window == ["Apply Twin?", "New files in this folder get its icons while BetterIcon runs.", "Drafts: No file for this pack yet"] + tips
+                && empty.line == "New files in Drafts get Twin’s icons." && keeps == ["Drafts"] && follows && covered.window.isEmpty && covered.line == "1 file has Twin’s icon.",
+            "a folder is kept up to date from its first Apply on, and the next one with the same pack asks nothing: \(empty) \(keeps) \(follows) \(covered)")
+        // The same folder with no icon of BetterIcon's left in it.
+        try fm.removeItem(at: late)
+        let bare = await go(true, [drafts]), dropped = kept()
+        try check(
+            bare.window.isEmpty && bare.line == "The files in Drafts have their own icons already." && dropped.isEmpty
+                && bare.message == "Choose the files that get their own icons back, or a folder for every file in it.",
+            "a Restore of a folder without such icons asks nothing, says so, and keeps the folder no more: \(bare) \(dropped)")
+
+        // A Restore lets go of its folder before the first icon goes back, so a start after it was cut off does not undo it.
+        let many = try folder(bench.folder.appendingPathComponent("Many"), Dictionary(uniqueKeysWithValues: (0..<80).map { ("\($0).pcraft", Data("\($0)".utf8)) }))
+        let each = (0..<80).map { many.appendingPathComponent("\($0).pcraft") }
+        _ = await go(false, [many])
+        let held = kept(), watch = Task.detached { () -> [String]? in
+            for _ in 0..<20000 {
+                if each.contains(where: { !marked($0) }) { return storedPrefs(bench.install)?.fileFolders?.keys.sorted() ?? [] }
+                usleep(500)
+            }
+            return nil
+        }
+        _ = await go(true, [many])
+        let atFirst = await watch.value
+        try check(
+            held == ["Many"] && atFirst == [] && !each.contains(where: marked),
+            "a folder is no longer kept up to date when a Restore puts the first icon back: \(held) \(atFirst ?? ["never"])")
+
+        // A Restore names what gets its own icon back, and of a file that has it already it says so.
+        let one = await go(true, [a]), twice = await go(true, [a]), rest = await go(true, [a, b])
+        let restoring = ["Put the original icons back now.", "Close without changing any icons."]
+        try check(
+            one.window == ["Restore the original file icons?", "1 file gets its own icon back.", "a.pcraft: Gets its own icon back"] + restoring && one.line == "1 file has its own icon back."
+                && twice.window.isEmpty && twice.line == "a.pcraft has its own icon already."
+                && rest.window == ["Restore the original file icons?", "1 file gets its own icon back.", "b.pcraft: Gets its own icon back", "a.pcraft: Has its own icon already"] + restoring
+                && rest.line == one.line && (try? customFlag(b)) == false && used() == Pack.defaults.id,
+            "a Restore of files is told in the same way, and with nothing to put back it asks nothing: \(one) \(twice) \(rest)")
+
+        // A folder with a file that was chosen by itself before, and with one that has other data where an icon goes.
+        let mixed = try folder(bench.folder.appendingPathComponent("Mixed"), ["x.pcraft": Data("x".utf8), "y.pcraft": Data("y".utf8), "z.pcraft": Data("z".utf8)])
+        let (x, y, z) = (mixed.appendingPathComponent("x.pcraft"), mixed.appendingPathComponent("y.pcraft"), mixed.appendingPathComponent("z.pcraft"))
+        guard setxattr(z.path, resourceFork, "other", 5, 0, XATTR_NOFOLLOW) == 0 else { throw Problem("could not give a file other data") }
+        _ = await go(false, [x])
+        _ = try await packs.bring("Blot", ["FileTypes/pcraft.png": teal])
+        _ = await packs.choose("Blot", files: true)
+        let store = bench.install.state.appendingPathComponent("Project File Icons"), art = { record(store, x.path)?["art"] as? String }
+        let single = art(), both = await go(false, [mixed]), given = art(), stamped = [x, y, z].map(marked), same = await go(false, [mixed]), whole = await go(true, [mixed])
+        try check(
+            single == digest(red) && given == digest(teal) && stamped == [false, true, false]
+                && both.window == [
+                    "Apply Blot?", "2 files get its icons. You can put the original ones back at any time. New files in this folder get them too while BetterIcon runs.",
+                    "Mixed: 2 files get the pack’s icon, 1 stays",
+                ] + tips && both.line == "2 files have Blot’s icons. 1 file was left as it is: z.pcraft (an icon would replace other data in it)."
+                && same.window.isEmpty && same.line == both.line && whole.line == "2 files have their own icons back."
+                && art() == nil && ![x, y, z].contains { marked($0) || (try? customFlag($0)) == true } && (try? attribute(resourceFork, z)) == Data("other".utf8),
+            "an Apply on a folder also gives its icon to the files there that were chosen by themselves before, and says what is so of the others: \(both) \(same) \(whole)")
+    }
+    /// The questions before a pack goes, before other apps are left alone, and after an offer that added some: what they say, what their
+    /// buttons do, and that Cancel changes nothing and says no more than there is to know.
+    @MainActor static func questionChecks(resources: URL, root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let art = try paint(root.appendingPathComponent("red.png"), .systemRed), red = try Data(contentsOf: art)
+        let packs = try PackBench(resources, root, "asked"), bench = packs.bench
+        ModalStub.install()
+        defer {
+            ModalStub.remove()
+            ModalStub.answer = { _, _ in nil }
+            ModalStub.response = .cancel
+            Craft.useCustom([])
+            retire([bench.host].compactMap { $0 })
+        }
+        for name in ["FilmCraft", "Blender", "Gimp", "Inkscape", "Krita"] { try bench.app("Applications/" + name, name.lowercased()) }
+        let worn = "Craft-Icons-Checks/Worn", unnamed = "Craft-Icons-Ann/Root"
+        _ = try updatePreferences(bench.install.state) { $0.appliedPack = worn }
+        try await bench.start()
+        let mine = try packs.host.library.importPack(folder(bench.folder.appendingPathComponent("Mine"), ["FilmCraft.png": red, "FileTypes/pcraft.png": red]))
+        packs.host.builtins = [(worn, "Worn", "Checks"), (unnamed, "Root", "Ann")].map { Pack(id: $0.0, name: $0.1, author: $0.2, icons: ["FilmCraft": art], status: "Downloaded") }
+        /// What is asked of this pack before it goes: the question, and each button with its tip.
+        func remove(_ id: String) async -> [String] {
+            _ = await selectPack(packs.host, id)
+            ModalStub.answer = { _, _ in "Cancel" }
+            let asked = await packs.alerts(1) { _ = await js(packs.host, "send('remove', {group: 'apps'}); true") }
+            return asked.flatMap { [$0.title, $0.info] + zip($0.buttons, ModalStub.tips).map { $0 + ": " + $1 } }
+        }
+        let keep = "Cancel: Keep the pack as it is.", back = "Show again in Settings brings it back."
+        let own = await remove(mine), used = await remove(worn), published = await remove(unnamed), line = await statusText(packs.host)
+        try check(
+            own == [
+                "Remove Mine?", "Applied icons keep their artwork. Its images are deleted from this Mac once nothing uses them. Export the pack first if you want to keep it. "
+                    + "It leaves both the app and the file type list.", "Remove pack: Take the pack off the list. Icons you applied stay.", keep,
+            ] && used == [
+                "Remove Worn?", "Worn is in use. BetterIcon keeps its files to put your icons back after app updates and to keep file icons up to date, so its local copy can't be "
+                    + "cleared. Apply another pack or restore the original icons first. You can still take it off the list; its files stay.",
+                "Remove from list: Take the pack off the list and keep its files. " + back, keep,
+            ] && published.first == "Remove Ann?" && published.dropFirst(2) == [
+                "Clear local copy: Delete the pack's downloaded files from this Mac. It stays in the list and downloads again when you choose it.",
+                "Remove from list: Delete the pack's downloaded files and take it off the list. " + back, keep,
+            ] && line == "",
+            "Remove pack names the pack, says what becomes of its files, and Cancel says nothing: \(own) \(used) \(published) \(line)")
+
+        // A panel shows no title on a Mac: its message says what the file is for, and in which pack an icon is saved.
+        ModalStub.response = .cancel
+        var purposes = [String]()
+        func panel(_ message: String) async {
+            _ = await settled(packs.host)
+            let before = ModalStub.messages.count
+            _ = await js(packs.host, "send(\(message)); true")
+            purposes.append(await waitUntil(10) { ModalStub.messages.count > before } ? ModalStub.messages.last ?? "" : "no panel")
+        }
+        _ = await selectPack(packs.host, worn)
+        await panel("'chooseIcon', {craft: 'FilmCraft', now: true}")
+        await panel("'chooseIcon', {craft: 'FilmCraft'}")
+        _ = await selectPack(packs.host, mine)
+        await panel("'chooseIcon', {craft: 'FilmCraft'}")
+        await panel("'import', {zip: true}")
+        await panel("'import', {zip: false}")
+        _ = await js(packs.host, "send('editor', {mode: 'edit', group: 'apps'}); true")
+        _ = await jsUntil(packs.host, "el('editor').open", 10)
+        for item in ["FilmCraft", ".psd"] { await panel("'pickAssignment', {craft: '\(item)'}") }
+        _ = await js(packs.host, "el('editor').close(); true")
+        try check(
+            purposes == [
+                "Change FilmCraft’s icon now (saved in Worn custom)", "Edit FilmCraft’s icon in Worn custom", "Edit FilmCraft’s icon in Mine",
+                "Choose a ZIP file with an icon pack.", "Choose a folder with an icon pack.", "Choose artwork for FilmCraft", "Choose artwork for .psd (PhotoCraft)",
+            ],
+            "each panel that asks for a file says what it is for: \(purposes)")
+
+        // The switch for other apps: up to three added apps by name, and more by their number.
+        var switched = [String]()
+        for names in [["Blender", "Gimp", "Krita"], ["Blender", "Gimp", "Inkscape", "Krita"]] {
+            try Choices.update(bench.install.state) { $0.customApps = names }
+            try await bench.start()
+            ModalStub.answer = { _, _ in "Cancel" }
+            let asked = await packs.alerts(1) { _ = await js(packs.host, "send('beyond', {value: false}); true") }
+            switched.append(asked.map(\.info).joined() + " " + ModalStub.tips.joined(separator: " "))
+        }
+        let goes = ", and the files they open, their own icons back. Nothing is uninstalled, and BetterIcon remembers them for when you turn this on again. "
+            + "Give your added apps their own icons back and leave them alone. Close without changing anything."
+        try check(
+            switched == ["BetterIcon gives Blender, Gimp and Krita" + goes, "BetterIcon gives your 4 added apps" + goes],
+            "turning icons beyond ArtCraft off says for which apps, and stays short with many of them: \(switched)")
+
+        // An offer that added an app, and then no icon was changed: in the window for apps, and in the panel for files.
+        try Choices.update(bench.install.state) { $0.customApps = nil }
+        try await bench.start()
+        _ = try await packs.bring("Solo", ["FilmCraft.png": red, "Beyond/Blender.png": red, "FileTypes/pcraft.png": red, "FileTypes/Krita-files.png": red])
+        _ = await packs.choose("Solo")
+        _ = await packs.choose("Solo", files: true)
+        ModalStub.answer = { title, buttons in title.hasPrefix("Icons for more") ? buttons.first : "Cancel" }
+        let first = await packs.press("apply", 2), offerTips = ["BetterIcon gives this app a tile in the Launcher and can change its icon.", "Go on without adding any. BetterIcon asks again after its next start."]
+        let afterApps = await statusText(packs.host), panels = ModalStub.panels.count
+        ModalStub.response = .cancel
+        let second = await packs.press("applyFiles", 1), said = ModalStub.tips
+        _ = await statusUntil(packs.host, "Added Krita", 10)
+        _ = await settled(packs.host)
+        let afterFiles = await statusText(packs.host)
+        try check(
+            first.map(\.title) == ["Icons for more of your apps", "Apply Solo?"] && afterApps == "Added Blender. No icons changed." && second.map(\.title) == ["Icons for more of your files"]
+                && said == offerTips && ModalStub.panels.count == panels + 1 && afterFiles == "Added Krita. No icons changed." && bench.choices?.customApps == ["Blender", "Krita"],
+            "after an offer that added an app the line says so, also when no icon was changed then: \(first.map(\.title)) \(afterApps) \(second.map(\.title)) \(said) \(afterFiles)")
+    }
+    /// The packs in use, for apps and for files, and what the button under each list is.
+    @MainActor static func uses(_ host: Application) async -> [String] {
+        _ = await settled(host)
+        return await texts(host, """
+            [['apps', 'packs', 'apply'], ['files', 'filePacks', 'applyFiles']].map(([side, list, button]) => {
+              const id = model.applied[side], b = el(button);
+              return [id === null ? 'unknown' : model.packs.find((pack) => pack.id === id)?.title ?? id, el(list).textContent.endsWith('In use') ? 'shown' : '',
+                b.hidden ? 'no button' : b.textContent + (b.classList.contains('primary') ? ' !' : ''), model.canRestore[side]].join(' | '); })
+            """)
+    }
+    /// Which pack counts as in use, for apps and for files, and when the original icons can be chosen.
+    @MainActor static func inUseChecks(resources: URL, root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let teal = try paint(root.appendingPathComponent("teal.png"), .systemTeal), red = try Data(contentsOf: paint(root.appendingPathComponent("red.png"), .systemRed))
+        let packs = try PackBench(resources, root, "use"), bench = packs.bench
+        let photo = try bench.app("Applications/PhotoCraft", "photo"), film = try bench.app("Shared/FilmCraft", "film")
+        ModalStub.install()
+        defer {
+            ModalStub.remove()
+            ModalStub.answer = { _, _ in nil }
+            ModalStub.response = .cancel
+            retire([bench.host].compactMap { $0 })
+        }
+        ModalStub.answer = { _, buttons in buttons.first }
+        func use() async -> [String] { await uses(packs.host) }
+        func press(_ button: String, _ line: String) async -> (alerts: Int, panels: Int) {
+            let before = (ModalStub.alerts.count, ModalStub.panels.count)
+            _ = await settled(packs.host)
+            _ = await js(packs.host, "el('status').textContent = ''; el('\(button)').click(); true")
+            _ = await statusUntil(packs.host, line, 20)
+            _ = await settled(packs.host)
+            return (ModalStub.alerts.count - before.0, ModalStub.panels.count - before.1)
+        }
+        let plain = "ArtCraft default | shown | no button | false", plainFiles = "ArtCraft default | shown | no button | false"
+        try await bench.start()
+        let atFirst = await use()
+        _ = try await packs.bring("Ink", ["PhotoCraft.png": red, "FilmCraft.png": red, "GridCraft.png": red, "FileTypes/pcraft.png": red])
+        _ = await packs.choose("Ink")
+        _ = await packs.choose("Ink", files: true)
+        let chosen = await use()
+        _ = await press("apply", "2 apps have Ink’s icons.")
+        let applied = await use()
+        try check(
+            atFirst == [plain, plainFiles] && chosen == ["ArtCraft default |  | Apply icons… ! | false", "ArtCraft default |  | Apply file icons… ! | false"]
+                && applied == ["Ink (personal) | shown | Apply icons… | true", chosen[1]],
+            "the pack that was applied is in use, and its button is no longer the one to press: \(atFirst) \(chosen) \(applied)")
+
+        // Every app has its own icon back, one at a time: the pack is in use all the same, until the original icons are chosen.
+        let singles = await [bench.send("'review', {restore: true, only: 'PhotoCraft'}", "PhotoCraft has its own icon back."),
+            bench.send("'review', {restore: true, only: 'FilmCraft'}", "FilmCraft has its own icon back.")]
+        let single = await use(), scopes = storedPrefs(bench.install)?.appliedScopes ?? []
+        _ = await js(packs.host, "send('select', {id: '\(Pack.defaults.id)', group: 'apps'}); true")
+        _ = await jsUntil(packs.host, "model.pack.default && !working", 20)
+        let offered = await use(), quiet = await press("apply", "The original icons are in use."), ended = await use()
+        let none = storedPrefs(bench.install)
+        try check(
+            singles == [true, true] && single[0] == applied[0] && !scopes.isEmpty && offered[0] == "Ink (personal) |  | Restore ArtCraft defaults… | true",
+            "a pack stays in use while no app has its icon any more, and the original icons can still be chosen: \(single) \(offered)")
+        try check(
+            quiet == (0, 0) && ended[0] == plain && none?.appliedPack == Pack.defaults.id && none?.appliedScopes == [] && none?.appliedArt == nil,
+            "that opens no window and ends the use of the pack: \(quiet) \(ended) \(none?.appliedScopes ?? ["unknown"])")
+        // The apps are uninstalled with the pack's icons on them.
+        _ = await packs.choose("Ink")
+        _ = await press("apply", "2 apps have Ink’s icons.")
+        let aside = bench.folder.appendingPathComponent("Uninstalled")
+        try fm.createDirectory(at: aside, withIntermediateDirectories: true)
+        for app in [photo, film] { try fm.moveItem(at: app, to: aside.appendingPathComponent(app.lastPathComponent)) }
+        await refreshApps(packs.host)
+        _ = await js(packs.host, "send('select', {id: '\(Pack.defaults.id)', group: 'apps'}); true")
+        _ = await jsUntil(packs.host, "model.pack.default && !working", 20)
+        let empty = await use(), silent = await press("apply", "The original icons are in use."), over = await use()
+        for app in [photo, film] { try fm.moveItem(at: aside.appendingPathComponent(app.lastPathComponent), to: app) }
+        await refreshApps(packs.host)
+        let returned = await use()
+        try check(
+            empty[0] == offered[0] && silent == (0, 0) && over[0] == plain && storedPrefs(bench.install)?.appliedPack == Pack.defaults.id
+                && returned[0] == "unknown |  | Restore ArtCraft defaults… | true",
+            "so it is once the apps are uninstalled, and for one that comes back with the pack's icon the original one can be chosen again: \(empty) \(silent) \(over) \(returned)")
+
+        // BetterIcon is ended in the middle of a Restore of all apps, as by a forced quit: the settings are as they were at the second
+        // icon, which stays. At the next start what was restored counts as no new app, and neither does an app that comes then.
+        _ = await packs.choose("Ink")
+        _ = await press("apply", "2 apps have Ink’s icons.")
+        _ = await js(packs.host, "send('select', {id: '\(Pack.defaults.id)', group: 'apps'}); true")
+        _ = await jsUntil(packs.host, "model.pack.default && !working", 20)
+        let settings = bench.install.state.appendingPathComponent("preferences.json"), write = packs.host.icons.writeIcon
+        var midway: Data?, turns = 0
+        packs.host.icons.writeIcon = { image, path in
+            guard path == photo.path || path == film.path else { return write(image, path) }
+            turns += 1
+            if turns == 2 { midway = try? Data(contentsOf: settings) }
+            return turns == 2 ? false : write(image, path)
+        }
+        _ = await press("apply", "own icon back.")
+        packs.host.icons.writeIcon = write
+        let halfway = [photo, film].map { (try? customFlag($0)) == true }, noted = storedPrefs(bench.install)?.restoring
+        retire([packs.host])
+        try midway?.write(to: settings)
+        let cut = storedPrefs(bench.install)
+        try await bench.start()
+        let late = try bench.app("Applications/GridCraft", "grid")
+        await refreshApps(packs.host)
+        try await Task.sleep(nanoseconds: 3_000_000_000)
+        await refreshApps(packs.host)
+        let next = [photo, film].map { (try? customFlag($0)) == true }, plainGrid = (try? customFlag(late)) == false
+        try check(
+            halfway.filter { $0 }.count == 1 && noted == nil && cut?.restoring == ["personal", "shared"] && cut?.appliedPack == packs.id("Ink")
+                && next == halfway && plainGrid,
+            "what a Restore had put back when BetterIcon was ended stays so at the next start, and no app counts as a new one: \(halfway) \(cut?.restoring ?? []) \(next) \(plainGrid)")
+        // The next Restore ends it, and after the next Apply new apps get the pack again.
+        _ = await js(packs.host, "send('select', {id: '\(Pack.defaults.id)', group: 'apps'}); true")
+        _ = await jsUntil(packs.host, "model.pack.default && !working", 20)
+        _ = await press("apply", "The original icons are in use.")
+        let done = storedPrefs(bench.install)
+        try fm.removeItem(at: late)
+        await refreshApps(packs.host)
+        _ = await packs.choose("Ink")
+        _ = await press("apply", "2 apps have Ink’s icons.")
+        let covers = storedPrefs(bench.install)?.coveredScopes
+        try check(
+            done?.restoring == nil && done?.appliedPack == Pack.defaults.id && covers == [.personal, .shared],
+            "the next Restore ends it, and the next Apply covers new apps again: \(done?.restoring ?? []) \(done?.appliedPack ?? "none") \(covers ?? [])")
+
+        // Settings that no longer say which pack was applied, and icons that something else has changed since.
+        _ = await packs.choose("Ink")
+        _ = await press("apply", "2 apps have Ink’s icons.")
+        retire([packs.host])
+        _ = try updatePreferences(bench.install.state) { $0.useOriginals() }
+        try await bench.start()
+        let unknown = await use(), crafts = await text(packs.host, "model.canRestore.crafts.join()")
+        for app in [photo, film] { try setIconElsewhere(teal, app) }
+        await refreshApps(packs.host)
+        let foreign = await use()
+        try check(
+            unknown[0].hasPrefix("unknown |  | Apply icons…") && unknown[0].hasSuffix("| true") && foreign[0].hasPrefix("ArtCraft default |") && foreign[0].hasSuffix("| false")
+                && crafts == "FilmCraft,PhotoCraft",
+            "without a word of the pack its icons can still be taken off, also by the apps' own menus, but not those that something else put there since: \(unknown) \(crafts) \(foreign)")
+
+        // Files that are chosen one by one.
+        let files = try folder(bench.folder.appendingPathComponent("Files"), ["a.pcraft": Data("a".utf8), "b.pcraft": Data("b".utf8)])
+        let a = files.appendingPathComponent("a.pcraft"), b = files.appendingPathComponent("b.pcraft")
+        func original() async -> Bool {
+            _ = await js(packs.host, "send('select', {id: '\(Pack.defaults.id)', group: 'files'}); true")
+            return await jsUntil(packs.host, "model.filePack.default && !working", 20)
+        }
+        ModalStub.response = .OK
+        ModalStub.urls = [a, b]
+        _ = await press("applyFiles", "2 files have Ink’s icons.")
+        let worn = await use(), saved = storedPrefs(bench.install)?.appliedFiles
+        try await bench.start()
+        let restarted = await use()
+        _ = await original()
+        ModalStub.urls = [a]
+        let asked = await press("applyFiles", "1 file has its own icon back."), partly = await use()
+        try check(
+            worn[1] == "Ink (personal) | shown | Apply file icons… | true" && saved == packs.id("Ink") && restarted[1] == worn[1]
+                && asked == (1, 1) && partly[1] == "Ink (personal) |  | Restore original file icons… | true",
+            "the pack that file icons came from is in use, also after a restart and while one file still has its icon: \(worn) \(restarted) \(asked) \(partly)")
+        try fm.removeItem(at: b)
+        let deleted = await press("applyFiles", "The original file icons are in use."), finished = await use()
+        try check(
+            deleted == (0, 0) && finished[1] == plainFiles && storedPrefs(bench.install)?.appliedFiles == Pack.defaults.id,
+            "once the last such file is gone nothing is left to choose: \(deleted) \(finished)")
+
+        // A folder that is kept up to date, and is moved.
+        let kept = try folder(bench.folder.appendingPathComponent("Kept"), ["c.pcraft": Data("c".utf8)]), moved = bench.folder.appendingPathComponent("Moved")
+        _ = await packs.choose("Ink", files: true)
+        ModalStub.urls = [kept]
+        _ = await press("applyFiles", "1 file has Ink’s icon.")
+        let covered = await use()
+        guard Darwin.rename(kept.path, moved.path) == 0 else { throw Problem("could not move the folder") }
+        _ = await original()
+        ModalStub.urls = [moved]
+        let found = await press("applyFiles", "1 file has its own icon back."), undone = await use(), stored = storedPrefs(bench.install)
+        try check(
+            covered[1] == worn[1] && found == (1, 1) && undone[1] == "ArtCraft default | shown | Restore original file icons… | true"
+                && !marked(moved.appendingPathComponent("c.pcraft")) && stored?.fileFolders == nil && stored?.appliedFiles == Pack.defaults.id,
+            "the icons in a folder that was moved can still be taken off where it is now, and then no pack is in use. The way back stays, as one may have left the folder with its file: \(covered) \(found) \(undone) \(stored?.fileFolders ?? [:])")
+        // As an earlier version left it, which did not note the pack. It is the one of every folder, unless files that were chosen by
+        // themselves may have got another later.
+        _ = await packs.choose("Ink", files: true)
+        ModalStub.urls = [moved]
+        _ = await press("applyFiles", "1 file has Ink’s icon.")
+        var earlier = [String]()
+        for (records, more) in [(true, [:]), (false, [:]), (false, [files.path: "Checks/Another"])] as [(Bool, [String: String])] {
+            retire([packs.host])
+            if !records { try? fm.removeItem(at: bench.install.state.appendingPathComponent("Project File Icons")) }
+            _ = try updatePreferences(bench.install.state) {
+                ($0.appliedFiles, $0.filePlaces) = (nil, nil)
+                $0.fileFolders?.merge(more) { _, new in new }
+            }
+            try await bench.start()
+            earlier.append(await use()[1])
+        }
+        let unsure = "unknown |  | Apply file icons… ! | true"
+        try check(
+            earlier == [unsure, worn[1], unsure],
+            "folders that an earlier version kept up to date say which pack is in use where there can be no other, and can be restored: \(earlier)")
+    }
+    /// Apps that have to keep BetterIcon's icon for now, after which the original icons don't count as in use, and settings that never
+    /// said which pack was applied.
+    @MainActor static func appsLeftChecks(resources: URL, root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let red = try Data(contentsOf: paint(root.appendingPathComponent("red.png"), .systemRed))
+        let packs = try PackBench(resources, root, "stuck"), bench = packs.bench
+        let photo = try bench.app("Applications/PhotoCraft", "photo"), film = try bench.app("Applications/FilmCraft", "film")
+        var hosts = [Application]()
+        ModalStub.install()
+        defer {
+            ModalStub.remove()
+            ModalStub.answer = { _, _ in nil }
+            ModalStub.response = .cancel
+            chmod(photo.path, 0o755)
+            retire(hosts + [bench.host].compactMap { $0 })
+        }
+        ModalStub.answer = { _, buttons in buttons.first }
+        try await bench.start()
+        _ = try await packs.bring("Ink", ["PhotoCraft.png": red, "FilmCraft.png": red])
+        func applied() async -> Bool {
+            _ = await packs.choose("Ink")
+            return await bench.send("'review', {restore: false}", "2 apps have Ink’s icons.")
+        }
+        /// Choose the original icons: what the line says then, which pack is in use, and whether the button is still there.
+        func restored(_ line: String) async -> [String] {
+            _ = await js(packs.host, "send('select', {id: '\(Pack.defaults.id)', group: 'apps'}); true")
+            _ = await jsUntil(packs.host, "model.pack.default && !working", 20)
+            _ = await bench.send("'review', {restore: true}", line)
+            return [await statusText(packs.host), await uses(packs.host)[0]]
+        }
+        let first = await applied()
+        chmod(photo.path, 0o555)
+        let stuck = await restored("FilmCraft has")
+        chmod(photo.path, 0o755)
+        await refreshApps(packs.host)
+        let free = await uses(packs.host)[0], done = await restored("PhotoCraft has")
+        try check(
+            first && stuck == [
+                "FilmCraft has its own icon back. 1 app was left as it is: PhotoCraft (this account needs write access).", "unknown |  | no button | false",
+            ] && free == "unknown |  | Restore ArtCraft defaults… | true" && done == ["PhotoCraft has its own icon back.", "ArtCraft default | shown | no button | false"],
+            "while an app has to keep the pack's icon the original icons are not in use, and there is a button as soon as it can be changed: \(first) \(stuck) \(free) \(done)")
+
+        let again = await applied(), damaged = recordURL(bench.store, photo.path), record = contents(damaged)
+        try Data("{".utf8).write(to: damaged)
+        let half = await restored("FilmCraft has"), reason = " 1 app was left as it is: PhotoCraft (its record can’t be read)."
+        // The app's own menu still offers it, and says the same.
+        let offers = await text(packs.host, "model.canRestore.crafts.join()")
+        // Now PhotoCraft alone has the pack's icon.
+        let none = await restored("No icons")
+        try check(
+            again && half == ["FilmCraft has its own icon back." + reason, "unknown |  | no button | false"]
+                && none == ["No icons changed." + reason, "unknown |  | no button | false"] && !clean(photo) && clean(film) && offers == "PhotoCraft",
+            "nor are they while the record of an app is damaged, and no line says so: \(again) \(half) \(none) \(offers)")
+        try record?.write(to: damaged)
+
+        // The settings are gone, and the lock file says that BetterIcon ran here before. With them the pack that was applied is not known.
+        func forget(_ install: Installation) throws {
+            try? fm.removeItem(at: install.state.appendingPathComponent("preferences.json"))
+            _ = try folder(install.state, ["launcher.lock": Data()])
+        }
+        retire([packs.host])
+        try forget(bench.install)
+        try await bench.start()
+        let lost = await uses(packs.host)[0], other = try Bench(resources, root, "never")
+        try other.app("Applications/PhotoCraft", "photo")
+        try forget(other.install)
+        try await other.start()
+        hosts.append(other.host)
+        let never = await uses(other.host)[0]
+        try check(
+            lost.hasPrefix("unknown |  | ") && lost.hasSuffix(" | true") && never.hasPrefix("ArtCraft default |") && never.hasSuffix(" | false"),
+            "a pack that is only chosen never counts as in use: \(lost) \(never)")
+    }
+    /// What is left of icons on files after a Restore, and in folders that were renamed, moved, thrown away or are away: a pack stays in
+    /// use as long as BetterIcon knows of some, and where it can't tell, the original icons can still be chosen.
+    @MainActor static func filesLeftChecks(resources: URL, root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let red = try Data(contentsOf: paint(root.appendingPathComponent("red.png"), .systemRed)), teal = try Data(contentsOf: paint(root.appendingPathComponent("teal.png"), .systemTeal))
+        let packs = try PackBench(resources, root, "left"), bench = packs.bench, store = bench.install.state.appendingPathComponent("Project File Icons")
+        func at(_ path: String) -> URL { bench.folder.appendingPathComponent(path) }
+        func make(_ name: String, _ files: String...) throws -> URL { try folder(at(name), Dictionary(uniqueKeysWithValues: files.map { ($0 + ".pcraft", Data($0.utf8)) })) }
+        func move(_ from: String, _ to: String) throws {
+            try fm.createDirectory(at: at(to).deletingLastPathComponent(), withIntermediateDirectories: true)
+            guard Darwin.rename(at(from).path, at(to).path) == 0 else { throw Problem("could not move " + from) }
+        }
+        let locked = at("Work/locked.pcraft")
+        ModalStub.install()
+        defer {
+            ModalStub.remove()
+            ModalStub.answer = { _, _ in nil }
+            ModalStub.response = .cancel
+            try? fm.setAttributes([.immutable: false], ofItemAtPath: locked.path)
+            retire([bench.host].compactMap { $0 })
+        }
+        ModalStub.answer = { _, buttons in buttons.first { $0.hasPrefix("Start") } ?? buttons.first }
+        ModalStub.response = .OK
+        /// Apply file icons, or their Restore, with these chosen in the panel: what the line says then, and whether there was no panel.
+        func change(_ restore: Bool, _ chosen: [URL] = [], until line: String = " icon") async -> String {
+            _ = await settled(packs.host)
+            let before = ModalStub.panels.count
+            ModalStub.urls = chosen
+            _ = await js(packs.host, "el('status').textContent = ''; send('reviewFiles', {restore: \(restore)}); true")
+            _ = await statusUntil(packs.host, line, 20)
+            _ = await settled(packs.host)
+            return await statusText(packs.host) + (ModalStub.panels.count == before ? " No panel." : "")
+        }
+        /// The pack in use for files, and whether the original icons can be chosen.
+        func use() async -> String {
+            _ = await settled(packs.host)
+            return await text(packs.host, "(model.applied.files === null ? 'unknown' : model.packs.find((pack) => pack.id === model.applied.files).title) + (model.canRestore.files ? ' ↩' : '')")
+        }
+        func kept() -> [String] { (storedPrefs(bench.install)?.fileFolders ?? [:]).keys.map(bench.short).sorted() }
+        let ink = "Ink (personal) ↩", own = "ArtCraft default ↩", oneBack = "1 file has its own icon back."
+        /// What the window said before the last change: its sentence, and what becomes of each file.
+        func asked() -> String { ([ModalStub.alerts.last?.info ?? "none"] + ModalStub.lines.map { $0.name + ": " + $0.what }).joined(separator: " | ") }
+        try await bench.start()
+        _ = try await packs.bring("Ink", ["FileTypes/pcraft.png": red])
+        _ = try await packs.bring("Blot", ["FileTypes/pcraft.png": teal])
+        _ = await packs.choose("Ink", files: true)
+
+        // One file of the folder is locked as the folder is restored, one was chosen beside it, and one has left it.
+        let work = try make("Work", "a", "locked", "gone"), loose = try make("Beside", "loose").appendingPathComponent("loose.pcraft"), gone = at("Elsewhere/gone.pcraft")
+        let given = await change(false, [work, loose]), icons = packs.host.folderIcons.icons.count
+        try check(icons == 0, "the icons made for a folder are let go of once its files have them: \(icons)")
+        try move("Work/gone.pcraft", "Elsewhere/gone.pcraft")
+        try fm.setAttributes([.immutable: true], ofItemAtPath: locked.path)
+        let partly = await change(true, [work]), still = await use()
+        try await bench.start()
+        let restarted = await use()
+        try fm.setAttributes([.immutable: false], ofItemAtPath: locked.path)
+        let unlocked = await change(true, [locked]), beside = await use(), last = await change(true, [loose]), over = await use()
+        try check(
+            given == "4 files have Ink’s icons." && !marked(at("Work/a.pcraft"))
+                && partly == oneBack + " 1 file was left as it is: locked.pcraft (macOS didn’t allow it)." && still == ink && restarted == ink
+                && unlocked == oneBack && beside == ink && last == unlocked && over == own && ![locked, loose].contains(where: marked),
+            "a file that was locked, or chosen beside the folder, keeps the pack in use until it has its own icon back: "
+                + "\(given) \(partly) \(still) \(restarted) \(unlocked) \(beside) \(last) \(over)")
+        _ = await packs.choose("Blot", files: true)
+        let blotted = await change(false, [gone]), changes = asked(), blot = await use()
+        let back = await change(true, [gone]), ends = asked(), none = await use()
+        try check(
+            blotted == "1 file has Blot’s icon." && blot == "Blot (personal) ↩" && back == oneBack && none == own && !marked(gone)
+                && changes == "1 file gets its icon. You can put the original one back at any time. | gone.pcraft: Gets the pack’s icon"
+                && ends == "1 file gets its own icon back. | gone.pcraft: Gets its own icon back",
+            "a file that has left its folder takes the icon of another pack, and gets its own back: \(blotted) \(changes) \(blot) \(back) \(ends) \(none)")
+
+        // Files that were chosen by themselves: one that can't be written to for a while, and one that is in a folder that is restored.
+        _ = await packs.choose("Ink", files: true)
+        let singles = try make("Singles", "one", "two"), one = singles.appendingPathComponent("one.pcraft"), two = singles.appendingPathComponent("two.pcraft")
+        _ = await change(false, [one, two])
+        chmod(two.path, 0o444)
+        let first = await change(true, [one]), closed = await use()
+        chmod(two.path, 0o644)
+        let whole = await change(true, [singles]), ended = await use()
+        try check(
+            first == oneBack && closed == ink && whole == first && ended == own && (try? customFlag(two)) == false,
+            "so does a file that can't be written to, and a Restore of its folder covers it: \(first) \(closed) \(whole) \(ended)")
+        // A record that says nothing of its file, as versions up to 1.38.0 made them, and one of a file on a disk that is not plugged in.
+        for path in [nil, "/Volumes/BetterIcon check/x.pcraft"] as [String?] {
+            _ = await change(false, [two])
+            let record = recordURL(store, two.path), name = path.map { recordURL(store, $0) } ?? recordURL(store, "elsewhere")
+            guard var json = try JSONSerialization.jsonObject(with: Data(contentsOf: record)) as? [String: Any] else { throw Problem("no record of the file") }
+            json["path"] = path
+            try JSONSerialization.data(withJSONObject: json).write(to: name)
+            let line = await change(true, [two]), unsure = await use()
+            try fm.removeItem(at: name)
+            try check(
+                line == oneBack && unsure == "unknown ↩",
+                "where nobody knows whether \(path == nil ? "the file of an old record" : "a file that is away") still has its icon, no pack is said to be in use, and there is a way back: \(line) \(unsure)")
+        }
+
+        // Three folders and one on a disk that is not plugged in. One gets another name, or place, as something else is restored.
+        let away = "/Volumes/BetterIcon check/Work", drafts = try make("Drafts", "b"), sketches = try make("Sketches", "s"), id = packs.id("Ink")
+        let place = try JSONDecoder().decode(FilePlace.self, from: Data(#"{"path": "\#(away)", "file": 7, "disk": "Another"}"#.utf8))
+        _ = try make("Projects", "c")
+        retire([packs.host])
+        _ = try updatePreferences(bench.install.state) { ($0.fileFolders, $0.filePlaces) = ([away: id], [place]) }
+        try await bench.start()
+        let three = await change(false, [drafts, sketches, at("Projects")])
+        _ = await change(false, [one])
+        try move("Projects", "Projects 2026")
+        let drafted = await change(true, [drafts]), renamed = kept(), stays = await use()
+        _ = try make("Projects 2026", "new")
+        let follows = await waitUntil(15) { marked(at("Projects 2026/new.pcraft")) }
+        try move("Projects 2026", "Archive/Projects")
+        let alone = await change(true, [one]), moved = kept()
+        try check(
+            three == "3 files have Ink’s icons." && drafted == oneBack && renamed == [away, "Projects 2026", "Sketches"] && stays == ink && follows
+                && alone == drafted && moved == [away, "Archive/Projects", "Sketches"],
+            "a folder that is kept up to date stays so where it was renamed or moved to, or while its disk is away, whatever else is restored: "
+                + "\(three) \(drafted) \(renamed) \(stays) \(follows) \(alone) \(moved)")
+
+        // One is thrown away and one deleted, without the one that is away. The next time there is a panel, for a file BetterIcon knows
+        // nothing of.
+        retire([packs.host])
+        _ = try updatePreferences(bench.install.state) { stored in
+            stored.fileFolders?[away] = nil
+            stored.filePlaces?.removeAll { $0.path == away }
+        }
+        try move("Archive/Projects", ".Trash/Projects")
+        try fm.removeItem(at: sketches)
+        try await bench.start()
+        let trashed = await use(), quiet = await change(true, until: "in use"), empty = await use(), folders = kept()
+        ModalStub.response = .cancel
+        let panels = ModalStub.panels.count
+        _ = await js(packs.host, "send('reviewFiles', {restore: true}); true")
+        let asks = await waitUntil(5) { ModalStub.panels.count == panels + 1 }
+        ModalStub.response = .OK
+        try check(
+            trashed == ink && quiet == "The original file icons are in use. No panel." && empty == own && folders.isEmpty && asks,
+            "with the last such folders thrown away, choosing the original icons ends the use of the pack, and nothing is left to choose: \(trashed) \(quiet) \(empty) \(folders) \(asks)")
+        // An earlier version kept one up to date that has been gone for long.
+        retire([packs.host])
+        _ = try updatePreferences(bench.install.state) { ($0.appliedFiles, $0.filePlaces, $0.fileFolders) = (nil, nil, [at("Never").path: id]) }
+        try await bench.start()
+        let long = await use(), silent = await change(true, until: "in use"), finished = await use()
+        try check(
+            long == ink && silent == quiet && finished == own && kept().isEmpty,
+            "nor of a folder that was gone already as this version came: \(long) \(silent) \(finished)")
+
+        // The settings are damaged, and with them the list of the folders.
+        let left = try make("Left", "e"), right = try make("Right", "f")
+        _ = await packs.choose("Ink", files: true)
+        _ = await change(false, [left, right])
+        retire([packs.host])
+        try Data("{".utf8).write(to: bench.install.state.appendingPathComponent("preferences.json"))
+        try await bench.start()
+        let unknown = await use(), half = await change(true, [left]), open = await use(), other = await change(true, [right])
+        try check(
+            unknown == "unknown ↩" && half == oneBack && open == unknown && other == half && !marked(right.appendingPathComponent("f.pcraft")),
+            "after settings that were damaged each folder can still be restored: \(unknown) \(half) \(open) \(other)")
+    }
+    /// The lists of packs keep themselves up to date: what the regular check finds, when the window takes it in, what is marked as new
+    /// until a list was opened, and what Look now says.
+    @MainActor static func ownListChecks(resources: URL, root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let red = try Data(contentsOf: paint(root.appendingPathComponent("red.png"), .systemRed))
+        func pack(_ name: String, _ status: String = "Download", expanded: Bool = false, was: [String] = []) -> Pack {
+            var pack = Pack(id: "Craft-Icons-Checks/" + name, name: name, author: "Checks", icons: [:], status: status)
+            pack.expanded = expanded
+            pack.previousIDs = was
+            return pack
+        }
+        var hosts = [Application]()
+        ModalStub.install()
+        defer {
+            ModalStub.remove()
+            ModalStub.answer = { _, _ in nil }
+            retire(hosts)
+        }
+        ModalStub.answer = { _, buttons in buttons.first }
+        /// The app, whose regular check, the first to ask, waits for `go` and then finds the list in `next`.
+        final class Source {
+            let go = DispatchSemaphore(value: 0)
+            var next = [Pack](), asked = 0, reads = 0
+        }
+        func start(_ install: Installation, _ source: Source) async throws -> Application {
+            let host = try startHost(install, looks: true, refresh: {
+                let first = DispatchQueue.main.sync { () -> Bool in
+                    source.asked += 1
+                    return source.asked == 1
+                }
+                if first { source.go.wait() }
+                return DispatchQueue.main.sync {
+                    source.reads += 1
+                    return source.next
+                }
+            })
+            hosts.append(host)
+            _ = await settled(host)
+            _ = await js(host, """
+                window.busied = []; window.realBusy = betterIcon.busy; betterIcon.busy = (message) => { if (message) busied.push(message); realBusy(message); }; true
+                """)
+            return host
+        }
+        let has = "model.packs.some((pack) => pack.id === 'Craft-Icons-Checks/Fresh')", fresh = "model.packs.filter((pack) => pack.fresh).map((pack) => pack.name ?? pack.title).sort().join()"
+        /// The chosen packs, the status line, and what the busy bar has said.
+        let calm = "[model.pack.id, model.filePack.id, model.statusLine, busied.join()].join('|')"
+
+        // What is open in the window, or under way, keeps the new list out.
+        for (name, open, close) in [
+            ("a menu", "el('packMenu').click()", "closeMenu()"), ("a pack list", "el('filePacks').click()", "closePackPicker(true)"),
+            ("the pack editor", "send('editor', {mode: 'new'})", "el('editor').close()"), ("work", "", ""),
+        ] {
+            let packs = try PackBench(resources, root, name.replacingOccurrences(of: " ", with: "-")), install = packs.bench.install, source = Source()
+            try packs.bench.app("Applications/PhotoCraft", "photo")
+            let own = try PackLibrary(install.state.appendingPathComponent("Packs")).store(name: "Own", author: "", files: ["PhotoCraft": root.appendingPathComponent("red.png")])
+            _ = try updatePreferences(install.state) { $0.selected = own }
+            let host = try await start(install, source)
+            source.next = host.builtins + [pack("Fresh")]
+            host.show(tab: .manage)
+            _ = await jsUntil(host, "document.body.dataset.page === 'manage'", 10)
+            let entered = DispatchSemaphore(value: 0), proceed = DispatchSemaphore(value: 0), write = host.icons.writeIcon
+            if open.isEmpty {
+                host.icons.writeIcon = { image, path in
+                    entered.signal()
+                    proceed.wait()
+                    return write(image, path)
+                }
+                _ = await js(host, "send('review', {restore: false}); true")
+                _ = await waitUntil(20) { entered.wait(timeout: .now()) == .success }
+            } else {
+                _ = await js(host, open + "; true")
+            }
+            let there = await jsUntil(host, open.isEmpty ? "working" : "!el('menu').hidden || !el('packOptions').hidden || el('editor').open", 10)
+            source.go.signal()
+            _ = await waitUntil(10) { source.reads == 1 }
+            try await Task.sleep(nanoseconds: 1_300_000_000)
+            let early = await js(host, has) as? Bool == true
+            if open.isEmpty { proceed.signal() } else { _ = await js(host, close + "; true") }
+            let lands = await jsUntil(host, has + " && !working", 10), marked = await text(host, fresh), after = await text(host, calm)
+            let line = open.isEmpty ? "PhotoCraft has Own’s icon." : "", work = open.isEmpty ? "Looking at your apps…,Applying the icons…" : ""
+            try check(
+                there && source.reads == 1 && !early && lands && marked == "Fresh / Checks" && after == [own, Pack.defaults.id, line, work].joined(separator: "|"),
+                "a new list of packs waits while \(name) is open or under way, and then comes without a word, a wait or another choice: \(there) \(early) \(lands) \(marked) \(after)")
+        }
+
+        // A window that is closed has nothing open, whatever its page had as it was left.
+        let away = Source(), closed = try await start(emptyFixture(resources, root, "closed"), away)
+        away.next = closed.builtins + [pack("Fresh")]
+        closed.show(tab: .manage)
+        _ = await jsUntil(closed, "document.body.dataset.page === 'manage'", 10)
+        let left = await js(closed, "el('packMenu').click(); !el('menu').hidden") as? Bool == true
+        closed.window.orderOut(nil)
+        away.go.signal()
+        let comes = await jsUntil(closed, has, 10)
+        try check(left && comes, "a closed window takes a new list in, also when a menu was left open in it: \(left) \(comes)")
+
+        // A pack that is downloaded while the new list is read.
+        let small = "Craft-Icons-Checks/Small", art = [small + "/PhotoCraft.png": red]
+        downloads(from: try folder(root.appendingPathComponent("Source"), art))
+        defer { downloadsAsUsual() }
+        let late = try emptyFixture(smallCatalog(resources, root.appendingPathComponent("App"), art), root, "late")
+        let published = try PublishedPacks(resources: late.resources, state: late.state), read = DispatchSemaphore(value: 0), hand = DispatchSemaphore(value: 0)
+        let loader = try startHost(late, looks: true, refresh: {
+            let rows = try published.list()
+            read.signal()
+            hand.wait()
+            return rows
+        })
+        hosts.append(loader)
+        _ = await settled(loader)
+        let reading = await waitUntil(20) { read.wait(timeout: .now()) == .success }
+        _ = await js(loader, "send('select', {id: '\(small)', group: 'apps'}); true")
+        let chosen = await jsUntil(loader, "model.pack.id === '\(small)' && model.pack.status === 'Downloaded' && !working", 20)
+        hand.signal()
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        let keeps = await text(loader, "[model.pack.id, model.pack.status, model.packs.find((one) => one.id === model.pack.id).status, model.preview.length].join(' | ')")
+        try check(
+            reading && chosen && keeps == small + " | Downloaded | Downloaded | 1",
+            "a pack that was downloaded while the new list was read stays downloaded and chosen: \(reading) \(chosen) \(keeps)")
+
+        // Which packs count as new: none that the user took off the lists, none beyond ArtCraft while that is off, none that is offered no
+        // longer, and none that only got another name.
+        let install = try emptyFixture(resources, root, "marks"), source = Source(), first = try await start(install, source)
+        guard let taken = first.builtins.first(where: { !$0.expanded && $0.canApps }), let renamed = first.builtins.last(where: { !$0.expanded && $0.canApps }), taken.id != renamed.id,
+            let updated = first.builtins.first(where: { !$0.expanded && $0.canFiles && $0.id != taken.id && $0.id != renamed.id })
+        else { throw Problem("the list of packs is too short for this check") }
+        let atFirst = await text(first, fresh), noted = storedPrefs(install)?.seenPacks?.count
+        try first.library.remove(taken)
+        func with(_ id: String, _ status: String, in list: [Pack]) -> [Pack] {
+            list.map { one in
+                var one = one
+                if one.id == id { one.status = status }
+                return one
+            }
+        }
+        let known = first.builtins
+        source.next = with(taken.id, "Update available", in: known.filter { $0.id != renamed.id })
+            + [pack("Renamed", was: [renamed.id]), pack("Far", expanded: true), pack("Old", "No longer offered")]
+        source.go.signal()
+        let quiet = await jsUntil(first, "model.packs.some((pack) => pack.id === 'Craft-Icons-Checks/Renamed')", 10), unmarked = await text(first, fresh)
+        try check(
+            atFirst.isEmpty && noted == known.count && quiet && unmarked.isEmpty,
+            "packs off the lists, expanded ones while they are off, those offered no longer and a renamed one are not marked as new, nor is any in the first list: \(atFirst) \(quiet) \(unmarked)")
+        retire([first])
+
+        // What the user has not seen is new also after a restart, and with a release of BetterIcon that brings it. What they have seen is
+        // not, whichever list a release comes with.
+        let given = root.appendingPathComponent("releases"), one = small + "/PhotoCraft.png"
+        let older = try smallCatalog(resources, given.appendingPathComponent("Older"), [one: red])
+        let newer = try smallCatalog(resources, given.appendingPathComponent("Newer"), [one: red, "Craft-Icons-Checks/Brand New/PhotoCraft.png": red])
+        var marks = [String]()
+        for (number, made) in [older, newer, newer, older, newer].enumerated() {
+            let host = try startHost(emptyFixture(made, given, "fixture"))
+            hosts.append(host)
+            _ = await settled(host)
+            marks.append(await text(host, fresh + " + ' ' + el('packs').classList.contains('fresh')"))
+            if number == 2 {
+                _ = await js(host, "el('packs').click(); true")
+                _ = await jsUntil(host, "!el('packs').classList.contains('fresh')", 10)
+            }
+            retire([host])
+        }
+        try check(
+            marks == [" false", "Brand New / Checks true", "Brand New / Checks true", " false", " false"],
+            "a pack that comes with a release is marked until its list was opened, also after a restart, and never again after that: \(marks)")
+
+        // Look now: everything new in one sentence, then nothing, then no answer.
+        let bench = try Bench(resources, root, "look"), looks = Source()
+        try bench.app("Applications/PhotoCraft", "photo")
+        let looker = try await start(bench.install, looks), listed = looker.builtins, alerts = ModalStub.alerts.count
+        looks.next = with(updated.id, "Update available", in: with(taken.id, "Update available", in: listed)) + [pack("One"), pack("Two")]
+        try bench.app("Applications/FilmCraft", "film")
+        var said = [String]()
+        func look(_ line: String) async {
+            _ = await settled(looker)
+            _ = await js(looker, "el('status').textContent = ''; busied.length = 0; send('lookAgain'); true")
+            _ = await statusUntil(looker, line, 20)
+            _ = await settled(looker)
+            said.append(await text(looker, "el('status').textContent + '|' + busied.join()"))
+        }
+        await look("Found")
+        let news = await text(looker, "model.packs.filter((pack) => pack.fresh).length + ' ' + model.apps.length")
+        await look("No new apps or packs.")
+        looks.next = listed + [pack("One"), pack("Two"), pack("Three")]
+        await look("Found")
+        try check(
+            said == [
+                "Found 1 new app, 2 new packs and updates for 2 packs.|Looking for icon packs…", "No new apps or packs.|Looking for icon packs…",
+                "Found 1 new pack.|Looking for icon packs…",
+            ] && news == "4 2" && looks.reads == 3 && ModalStub.alerts.count == alerts,
+            "Look now says in one sentence which apps, packs and updates are new, and marks the packs: \(said) \(news)")
+
+        // A pack that nobody has seen yet gets another name, and one whose update the user has seen gets that and then the next.
+        var shown = [String]()
+        for (status, open) in [("Update available", false), ("Update available", true), ("Downloaded", false), ("Update available", false)] {
+            looks.next = with(updated.id, status, in: listed) + [pack("First", was: [pack("One").id])]
+            await look(" pack")
+            _ = await jsUntil(looker, "model.packs.find((pack) => pack.id === '\(updated.id)').status === '\(status)'", 10)
+            if open {
+                _ = await js(looker, "el('filePacks').click(); true")
+                _ = await jsUntil(looker, "!el('filePacks').classList.contains('fresh')", 10)
+                _ = await js(looker, "closePackPicker(true); true")
+            }
+            shown.append(await text(looker, fresh))
+        }
+        let both = ["First / Checks", updated.title].sorted().joined(separator: ",")
+        try check(
+            shown == [both, "First / Checks", "First / Checks", both],
+            "a pack nobody has seen stays marked under another name, and each update is until the list was opened: \(shown)")
+
+        // An app that main's list names from now on is found and told of. The apps that the first search has not come to yet are not new.
+        let named = try Bench(resources, root, "named"), lists = try PublishedPacks(resources: named.install.resources, state: named.install.state)
+        for app in ["PhotoCraft", "WidgetCraft"] { try named.app("Applications/" + app, app.lowercased()) }
+        defer { Craft.use([]) }
+        let namer = try startHost(named.install, refresh: {
+            try folder(Lists.folder(named.install.state), ["ArtCraftApps.json": Data(#"[{"Name": "WidgetCraft", "Id": "widgetcraft"}]"#.utf8)])
+            return try lists.list()
+        })
+        hosts.append(namer)
+        _ = await settled(namer)
+        let before = await appNames(namer)
+        _ = await js(namer, "send('lookAgain'); true")
+        let widget = await statusUntil(namer, "Found 1 new app.", 20), after = await appNames(namer)
+        let early = try Bench(resources, root, "early")
+        for app in ["PhotoCraft", "FilmCraft"] { try early.app("Applications/" + app, app.lowercased()) }
+        let starter = try startHost(early.install), gate = PlaceGate(starter.search, "Applications")
+        hosts.append(starter)
+        _ = await jsUntil(starter, "typeof model !== 'undefined' && !!model && !!model.emptyMessage", 20)
+        _ = await js(starter, "send('lookAgain'); true")
+        try await Task.sleep(nanoseconds: 500_000_000)
+        gate.open()
+        let calmly = await statusUntil(starter, "No new apps or packs.", 20), found = await appNames(starter)
+        try check(
+            before == ["PhotoCraft"] && widget && after == ["PhotoCraft", "WidgetCraft"] && calmly && found == ["FilmCraft", "PhotoCraft"],
+            "Look now tells of an app that a new list has just named, and calls none new that the first search finds: \(before) \(widget) \(after) \(calmly) \(found)")
     }
     static func launchEvent(reopen: Bool = false, as property: OSType? = nil) -> NSAppleEventDescriptor {
         let event = NSAppleEventDescriptor(
@@ -4765,11 +10105,11 @@ import WebKit
         let rowOn = await jsUntil(host, """
             !el('loginRow').hidden && el('openAtLogin').checked && el('openAtLogin').getAttribute('role') === 'switch'
               && el('settings').contains(el('loginRow')) && !el('manage').contains(el('openAtLogin'))
-              && el('loginHint').textContent.length > 0
+              && el('loginHint').textContent === ''
             """, 10)
         item.state = .requiresApproval
         let switchWaiting = await loginSwitch(host)
-        let rowWaiting = await jsUntil(host, "!el('loginRow').hidden && !el('openAtLogin').checked", 10)
+        let rowWaiting = await jsUntil(host, "!el('loginRow').hidden && !el('openAtLogin').checked && el('loginHint').textContent.startsWith('Waiting for you to allow BetterIcon in ')", 10)
         item.state = .enabled
         let switchBack = await loginSwitch(host)
         var loginItems = [String]()
@@ -4777,7 +10117,7 @@ import WebKit
         try check(
             switchOn == (true, true) && rowOn && switchWaiting == (true, false) && rowWaiting && switchBack == (true, true)
                 && item.registrations == 1 && loginItems.isEmpty,
-            "the Open at login switch, on the Settings page and no longer in the menu or in Manage Icons, is on only while macOS really opens BetterIcon at login")
+            "the Open at login switch, on the Settings page and no longer in the menu or in Manage Icons, is on only while macOS really opens BetterIcon at login, and has a line only while macOS waits for the user")
         _ = await loginSwitch(host, choose: true)
         let turnedOff = item.unregistrations == 1 && item.state == .off && loginChoice(first) == false
         let saidOff = await statusUntil(host, "BetterIcon no longer opens at login.", 10)
@@ -4920,7 +10260,7 @@ import WebKit
             return megabytes < 10 ? String(format: "%.1f MB", megabytes) : "\(Int(megabytes.rounded())) MB"
         }
         let apps = seed.filter(\.canApps), files = seed.filter(\.canFiles)
-        let appsText = "All app icon packs · \(apps.count) packs · " + size(apps)
+        let appsText = "Standard app icon packs · \(apps.count) packs · " + size(apps)
         let filesText = "All file type icon packs · \(files.count) packs · " + size(files)
         let lock = NSLock()
         var requested = [String]()
@@ -5213,7 +10553,8 @@ import WebKit
         let teal = try paint(root.appendingPathComponent("teal.png"), NSColor(srgbRed: 0.1, green: 0.6, blue: 0.6, alpha: 1))
         let orange = try paint(root.appendingPathComponent("orange.png"), NSColor(srgbRed: 0.95, green: 0.45, blue: 0.1, alpha: 1))
         let magenta = try paint(root.appendingPathComponent("magenta.png"), NSColor(srgbRed: 0.8, green: 0.1, blue: 0.6, alpha: 1))
-        let shared = try fixtureApp(all, "FilmCraft", id: "local.bettericon.grid.film", icon: icon)
+        // Under one name the two copies would share a tile.
+        let shared = try fixtureApp(all, "FilmCraft 2", id: "local.bettericon.grid.film", icon: icon)
         let personal = try fixtureApp(user, "FilmCraft", id: "local.bettericon.grid.film", icon: icon)
         let grid = try fixtureApp(all, "GridCraft", id: "local.bettericon.grid.grid", icon: icon)
         let install = try Installation(resources: resources, fixture: root)
@@ -5263,15 +10604,16 @@ import WebKit
             own = host.scheme.source(of: drawn).map { $0.app && $0.url.standardizedFileURL.path == grid.standardizedFileURL.path } == true
             if !own { try await Task.sleep(nanoseconds: 100_000_000) }
         }
+        let crafts = await text(host, "model.canRestore.crafts.join()")
         try check(
-            noticed && own && host.alertsShown == 0,
-            "an app on which BetterIcon gave way to the user's own icon shows that icon in the Launcher, not the pack")
+            noticed && own && host.alertsShown == 0 && crafts == "FilmCraft",
+            "an app on which BetterIcon gave way to the user's own icon shows that icon in the Launcher, not the pack, and its menu has nothing to restore: \(crafts)")
         retire([host])
     }
     /// Developer builds in the Launcher. The folder that stands in for ArtCraft Launcher's is the fixture's own, with
     /// small programs that write down how they were started.
     /// StencilCraft and FontCraft are apps, and so is a further app that ArtCraft Launcher's catalog names.
-    static func artcraftAppChecks(root: URL) throws {
+    static func artcraftAppChecks(resources: URL, root: URL) throws {
         defer { Craft.use([]) }
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         let cache = fm.urls(for: .cachesDirectory, in: .userDomainMask).first?.path ?? ""
@@ -5322,7 +10664,7 @@ import WebKit
         try check(Craft.furtherNames.count == Craft.moreApps, "no more than \(Craft.moreApps) further apps are taken")
         // BetterIcon's own apps are the names of the app's Catalog/ArtCraftApps.json. Main's lists of apps and file types,
         // as the pack helper keeps them, add what BetterIcon lacks and change nothing it has.
-        let appList = URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent("Contents/Resources/Catalog/ArtCraftApps.json")
+        let appList = resources.appendingPathComponent("Catalog/ArtCraftApps.json")
         let listed = Lists.appEntries(appList).compactMap { $0["Name"] as? String }.sorted()
         let listState = root.appendingPathComponent("lists-state"), lists = Lists.folder(root.appendingPathComponent("lists-state"))
         try fm.createDirectory(at: lists, withIntermediateDirectories: true)
@@ -5603,7 +10945,7 @@ import WebKit
         func launchItems() -> [NSMenuItem] {
             var shown: NSMenu?
             host.statusMenu { menu, _ in shown = menu }
-            return shown?.items.first { $0.title == "Launch an ArtCraft app" }?.submenu?.items ?? []
+            return shown?.items.first { $0.title == "Open an app" }?.submenu?.items ?? []
         }
         func choose(_ item: NSMenuItem?) { if let item, let action = item.action { NSApp.sendAction(action, to: item.target, from: item) } }
         func devSwitches() async -> String {
@@ -5763,7 +11105,7 @@ import WebKit
         let one = try setup("1-everywhere", shared: ["FilmCraft"], personal: ["PhotoCraft"], scope: nil)
         let sound = try arrive(one, one.all, "SoundCraft")
         let host = try startHost(one.install)
-        let atStart = await statusUntil(host, "Gave your Teal icon to the new app SoundCraft.")
+        let atStart = await statusUntil(host, "SoundCraft is new. BetterIcon gave it your pack’s icon.")
         let rec = record(one.store, path(sound))
         let original = (rec?["original"] as? String).map { one.store.appendingPathComponent("originals/\($0).plist").path }
         try check(
@@ -5783,7 +11125,7 @@ import WebKit
         let end = Date().addingTimeInterval(30)
         while Date() < end {
             let line = await statusText(host)
-            together = line.contains("Gave your Teal icons to") && line.contains("GridCraft") && line.contains("LightCraft")
+            together = line.contains("GridCraft") && line.contains("LightCraft") && line.contains(" are new. BetterIcon gave them your pack’s icons.")
             if together && !clean(light) { break }
             try await Task.sleep(nanoseconds: 100_000_000)
         }
@@ -5882,7 +11224,7 @@ import WebKit
         }
         let fiveWord = try arrive(five, five.all, "WordCraft")
         let fifth = try startHost(five.install)
-        let fiveNamed = await statusUntil(fifth, "to the new app WordCraft.")
+        let fiveNamed = await statusUntil(fifth, "WordCraft is new. BetterIcon gave it your pack’s icon.")
         try check(
             fiveNamed && !clean(fiveWord) && record(five.store, path(fiveWord))?["art"] != nil
                 && !fm.fileExists(atPath: fiveLost.path) && fifth.alertsShown == 0,
@@ -5962,11 +11304,17 @@ import WebKit
     @MainActor static func drawn(_ host: Application, _ id: String) async -> Bool {
         await js(host, "(() => { const e = el('\(id)'); return !!e && e.getClientRects().length > 0; })()") as? Bool == true
     }
-    /// The Settings page's Refresh of the installed apps, and the look for apps that it starts, until that has ended.
+    /// Look for the installed apps again, as after the command line changed icons, until that look has ended.
     @MainActor static func refreshApps(_ host: Application) async {
-        _ = await jsUntil(host, "!working", 30)
-        let before = await js(host, "(() => { const g = viewGeneration; el('refreshApps').click(); return g; })()") as? Int ?? 0
-        _ = await jsUntil(host, "viewGeneration > \(before) && !working", 60)
+        _ = await jsUntil(host, "!working && " + searched, 30)
+        let before = await js(host, "viewGeneration") as? Int ?? 0
+        _ = host.perform(
+            NSSelectorFromString("otherInstance:"), with: NSNotification(name: host.install.notificationName, object: "refresh"))
+        _ = await jsUntil(host, "viewGeneration > \(before) && !working && " + searched, 60)
+    }
+    /// A script that opens the menu of a pack list, or another menu, by its button and chooses this item.
+    static func menuItem(_ button: String, _ item: String) -> String {
+        "el('\(button)').click(); [...el('menu').querySelectorAll('button')].find((one) => one.textContent === '\(item)').click()"
     }
     /// Whether the Launcher draws an app with the icon the app carries now.
     @MainActor static func tileShowsApp(_ host: Application, _ app: URL) async -> Bool {
@@ -6188,7 +11536,7 @@ import WebKit
         let found = await jsUntil(host, "model.apps.some(a => a.name === 'GridCraft') && model.apps.some(a => a.name === 'LightCraft') && !working")
         try await Task.sleep(nanoseconds: 3_000_000_000)
         let quiet = await statusText(host)
-        let waited = untouched(one, [grid, light]) && !quiet.contains("Gave your")
+        let waited = untouched(one, [grid, light]) && !quiet.contains("BetterIcon gave")
         // The next Apply covers that folder: its apps take the pack, and an app installed there afterwards gets it too.
         try change(one, pack, scope: nil, extra: [work])
         await refreshApps(host)
@@ -6338,7 +11686,7 @@ import WebKit
         try await Task.sleep(nanoseconds: 2_000_000_000)
         let line = await statusText(eighth)
         try check(
-            saved && untouched(eight, [film]) && !line.contains("new app FilmCraft"),
+            saved && untouched(eight, [film]) && !line.contains("FilmCraft is new"),
             "an icon removed in Finder stays removed while a second look at the app is on its way")
         retire([eighth])
 
@@ -6524,10 +11872,10 @@ import WebKit
         _ = await js(newsHost, "el('offerDownload').click(); true")
         _ = await statusUntil(newsHost, "Downloading icon pack", 10)
         try launcherUpdate(film, with: release(folder, "FilmCraft", id: "local.bettericon.fix.news-film", icon: icon, version: "2"))
-        let both = await statusHolds(newsHost, ["Put your icon back on FilmCraft", "Downloading icon pack"], 20)
+        let both = await statusHolds(newsHost, ["FilmCraft was updated. BetterIcon put its icon back.", "Downloading icon pack"], 20)
         let ended = await statusUntil(newsHost, "Downloaded \(total) icon packs.", 60)
         try launcherUpdate(film, with: release(folder, "FilmCraft", id: "local.bettericon.fix.news-film", icon: icon, version: "3"))
-        let kept = await statusHolds(newsHost, ["Put your icon back on FilmCraft", "Downloaded \(total) icon packs."], 20)
+        let kept = await statusHolds(newsHost, ["FilmCraft was updated. BetterIcon put its icon back.", "Downloaded \(total) icon packs."], 20)
         _ = await js(newsHost, "el('offerClose').click(); true")
         let closed = await jsUntil(newsHost, "el('offer').hidden && !el('status').textContent.includes('Downloaded')", 10)
         try check(
@@ -6931,8 +12279,8 @@ import WebKit
         try check(
             light.map { $0.canFiles && !$0.canApps && $0.documents.isEmpty && $0.unlisted["LightCraft"] != nil } == true
                 && light.flatMap(published.fileSummary) == "Other LightCraft files"
-                && published.fileSummary(explicit) == "3 file types, plus other PhotoCraft files" && published.fileSummary(labelled) == nil,
-            "art for all of an app's files makes a file type pack even for an app without listed formats, and Manage Icons names the other files a pack draws")
+                && published.fileSummary(explicit) == nil && published.fileSummary(labelled) == nil,
+            "art for all of an app's files makes a file type pack even for an app without listed formats, and Manage Icons names the files of a pack that draws nothing else")
         // Edit, export and reimport keep the opt-in. Clearing the art opts out.
         var edit = published.storedFiles(explicit)
         edit[".pcraft"] = plum
@@ -7125,17 +12473,17 @@ import WebKit
         ])
         let s1 = chosen.appendingPathComponent("s1.xyzp")
         let plainS1 = try systemImage(s1)
-        func plans(_ restore: Bool, _ urls: [URL]) -> (plans: [FilePlan], skipped: [(name: String, reason: String)]) {
+        func plans(_ restore: Bool, _ urls: [URL]) -> (plans: [FilePlan], skipped: [FileChanges.Item]) {
             store.filePlans(urls, pack: explicit, artwork: artwork, formats: formats, restore: restore, unlisted: engine.unlisted, openers: FileOpeners())
         }
-        func perform(_ found: (plans: [FilePlan], skipped: [(name: String, reason: String)])) throws -> (changed: Int, released: Int) {
-            var changed = 0, released = 0
+        func perform(_ found: (plans: [FilePlan], skipped: [FileChanges.Item])) throws -> (changed: Int, restored: Int) {
+            var changed = 0, restored = 0
             for plan in found.plans {
                 let result = try store.perform(plan.review, apps: plan.apps, pack: plan.pack)
                 guard result.errors.isEmpty else { throw Problem(result.errors.joined(separator: " / ")) }
-                if plan.releasing { released += result.changed.count } else { changed += result.changed.count }
+                if plan.review.restore { restored += result.changed.count } else { changed += result.changed.count }
             }
-            return (changed, released)
+            return (changed, restored)
         }
         let urls = ["s1.xyzp", "s2.xyzw", "s3.psd", "s4"].map(chosen.appendingPathComponent)
         let firstPlans = plans(false, urls)
@@ -7148,7 +12496,7 @@ import WebKit
         try reopen(s1, otherApp)
         let restored = try perform(plans(true, [s1]))
         try check(
-            restored.changed == 1 && record(state.appendingPathComponent("Project File Icons"), s1.path) == nil
+            restored.restored == 1 && record(state.appendingPathComponent("Project File Icons"), s1.path) == nil
                 && eventually { try distance(systemImage(s1), plainS1) < 0.02 },
             "Restore of chosen files gives a file of an unlisted type its own icon back, whatever opens it now")
         try reopen(s1, nil)
@@ -7157,7 +12505,7 @@ import WebKit
         let releasing = plans(false, [s1])
         let released = try perform(releasing)
         try check(
-            releasing.plans.count == 1 && releasing.plans[0].releasing && released.released == 1
+            releasing.plans.count == 1 && releasing.plans[0].files.map(\.result.restored) == [1] && released.restored == 1
                 && eventually { try distance(systemImage(s1), plainS1) < 0.02 },
             "Apply on chosen files takes BetterIcon's icon off a file whose opener no longer gets art from the pack")
         // The app itself on a fixture: the catch-up at start, new files in a watched folder, an Open with change, and the
@@ -7185,7 +12533,7 @@ import WebKit
         let left = await waitUntil(30) { !marked(w1) }
         try check(left && eventually { try distance(systemImage(w1), plainW) < 0.02 }, "an Open with change on a watched file takes BetterIcon's icon off it while BetterIcon runs")
         let summary = await jsUntil(host, """
-            el('fileDetail').textContent === '3 file types, plus other PhotoCraft files / Personal pack · 1 folder kept up to date' &&
+            el('fileDetail').textContent === 'Icons for 3 file types · 1 folder kept up to date' &&
                 !el('applyFiles').disabled
             """)
         _ = await settled(host)
@@ -7412,12 +12760,12 @@ import WebKit
         let engine = FolderIcons(formats: formats)
         let storeRoot = state.appendingPathComponent("Project File Icons")
         let store = AppIcons(storeRoot)
-        func plans(_ urls: [URL], _ pack: Pack, restore: Bool) -> (plans: [FilePlan], skipped: [(name: String, reason: String)]) {
+        func plans(_ urls: [URL], _ pack: Pack, restore: Bool) -> (plans: [FilePlan], skipped: [FileChanges.Item]) {
             store.filePlans(
                 urls, pack: pack, artwork: published.fileArt(pack), formats: formats, restore: restore, unlisted: engine.unlisted,
                 openers: FileOpeners())
         }
-        func perform(_ found: (plans: [FilePlan], skipped: [(name: String, reason: String)])) throws -> (changed: Int, errors: [String]) {
+        func perform(_ found: (plans: [FilePlan], skipped: [FileChanges.Item])) throws -> (changed: Int, errors: [String]) {
             var changed = 0, errors = [String]()
             for plan in found.plans {
                 let result = try store.perform(plan.review, apps: plan.apps, pack: plan.pack)
@@ -7477,11 +12825,10 @@ import WebKit
         // As the app does once the user confirms, then the next pass over the folder, as the watcher runs it.
         let byStore = try perform(offered)
         let folderPass = engine.apply(keptDir, art: art, unlisted: pack.unlisted, openers: FileOpeners())
-        let reason = "Its icon comes from a folder BetterIcon keeps up to date"
+        let reason = "in a folder BetterIcon keeps up to date"
         try check(
-            byStore.changed == 0 && offered.skipped.map(\.name) == ["poster.xyzp", "sheet.pcraft"]
-                && offered.skipped.allSatisfy { $0.reason == reason } && marked(poster) && markedUnlisted(poster) && marked(sheet)
-                && folderPass.current == 2 && folderPass.kept == 0,
+            byStore.changed == 0 && offered.skipped.map(\.said) == ["poster.xyzp: " + reason, "sheet.pcraft: " + reason]
+                && marked(poster) && markedUnlisted(poster) && marked(sheet) && folderPass.current == 2 && folderPass.kept == 0,
             "Apply on chosen files leaves alone a file whose icon comes from a folder BetterIcon keeps up to date, with the reason, so the folder keeps its marks")
         // Every chosen file that gets nothing is named, with its reason.
         let assorted = try folder(root.appendingPathComponent("Assorted"), [
@@ -7490,14 +12837,13 @@ import WebKit
         ])
         try fm.createSymbolicLink(at: assorted.appendingPathComponent("link.xyzp"), withDestinationURL: assorted.appendingPathComponent("a.xyzp"))
         let offeredNames = ["plan.dwg", "README", "notes.qqq", "a.xyzp", "other.xyzo", "link.xyzp"]
-        let named = plans(offeredNames.map(assorted.appendingPathComponent), pack, restore: false).skipped.map { $0.name + ": " + $0.reason }
+        let named = plans(offeredNames.map(assorted.appendingPathComponent), pack, restore: false).skipped.map(\.said)
         try check(
             named == [
-                "plan.dwg: No artwork in this pack", "README: Files without an extension are left alone", "notes.qqq: No app opens it",
-                "other.xyzo: Opens with an app this pack has no art for",
-                "link.xyzp: Folders, packages, links, Finder aliases and apps are left alone",
+                "plan.dwg: the pack has no icon for it", "README: no extension", "notes.qqq: the pack has no icon for it",
+                "other.xyzo: the pack has no icon for it", "link.xyzp: a package, an app or a link",
             ],
-            "the confirmation of Apply file icons… names each chosen file that gets nothing, with its reason")
+            "the window of Apply file icons… names each chosen file that gets nothing, with its reason: \(named)")
         // The memory of a pass over a large folder of files of other types while no pack has art for them.
         let many = root.appendingPathComponent("Many")
         for group in 0..<150 {
@@ -7581,7 +12927,7 @@ import WebKit
             guard lstat(file.path, &st) == 0 else { return "missing" }
             return "\(st.st_ctimespec.tv_sec).\(st.st_ctimespec.tv_nsec)"
         }
-        /// Choose these items in the file panel of Apply file icons… or Restore file icons…, answer its confirmation with
+        /// Choose these items in the file panel of Apply file icons… or Restore file icons…, answer the window after it with
         /// `button`, and wait for the status line the work ends with.
         func choose(_ host: Application, _ urls: [URL], restore: Bool, button: String, until text: String) async -> Bool {
             ModalStub.urls = urls
@@ -7624,28 +12970,34 @@ import WebKit
         let panelsBefore = ModalStub.panels.count
         _ = await js(shelfHost, "send('reviewFiles', {restore: false}); true")
         _ = await waitUntil(10) { ModalStub.panels.count == panelsBefore + 1 }
+        // As long as no file was changed there is none to choose for a Restore.
         _ = await js(shelfHost, "send('reviewFiles', {restore: true}); true")
-        _ = await waitUntil(10) { ModalStub.panels.count == panelsBefore + 2 }
+        let unasked = await statusUntil(shelfHost, "The original file icons are in use.", 10)
+        let alertsBefore = ModalStub.alerts.count, noFile = "a package, an app or a link"
+        let chosePackages = await choose(shelfHost, [viewer, notes, sub], restore: false, button: "Apply", until: "1 file has Explicit’s icon.")
+        let asked = ModalStub.alerts.dropFirst(alertsBefore).map(\.info), told = await statusText(shelfHost), rows = ModalStub.lines.map { $0.name + ": " + $0.what }
+        let inside = ["Contents/Resources/badge.xyzp", "Contents/Resources/toolbar.pcraft"].map(viewer.appendingPathComponent)
+            + [notes.appendingPathComponent("inside.pcraft")]
+        let keptFolders = storedPrefs(shelfFixture.install)?.fileFolders ?? [:]
+        try check(
+            chosePackages && inside.allSatisfy { !marked($0) && !flagged($0) } && marked(sub.appendingPathComponent("x.pcraft"))
+                && asked == ["1 file gets its icon. You can put the original one back at any time. New files in this folder get it too while BetterIcon runs."]
+                && rows == ["Sub: 1 file gets the pack’s icon", "Viewer.app: Stays: " + noFile, "Notes.rtfd: Stays: " + noFile]
+                && told == "1 file has Explicit’s icon. 2 files were left as they are: Viewer.app and Notes.rtfd (\(noFile))."
+                && keptFolders.keys.map(realFolderPath) == [realFolderPath(sub.path)]
+                && (try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", viewer.path])) == 0,
+            "an app or a document package chosen with a folder is left alone and named: nothing inside it changes, the app's signature still checks out, and only the folder is kept up to date: \(asked) \(rows) \(told)")
+        ModalStub.response = .cancel
+        _ = await js(shelfHost, "send('reviewFiles', {restore: true}); true")
+        _ = await waitUntil(10) { ModalStub.panels.count == panelsBefore + 3 }
         let offered = Array(ModalStub.panels.dropFirst(panelsBefore))
         try check(
-            offered.count == 2
+            unasked && offered.count == 3
                 && offered.allSatisfy { types in
                     !admitted(viewer, by: types) && !admitted(notes, by: types) && admitted(shelf.appendingPathComponent("loose.xyzp"), by: types)
                         && admitted(sub, by: types)
                 },
             "the file panel of Apply file icons… and Restore file icons… offers folders and files but no app or document package, also when the pack draws other file types")
-        let alertsBefore = ModalStub.alerts.count
-        let chosePackages = await choose(shelfHost, [viewer, notes, sub], restore: false, button: "Apply", until: "applied.")
-        let asked = ModalStub.alerts.dropFirst(alertsBefore).map(\.info).joined(separator: "\n")
-        let inside = ["Contents/Resources/badge.xyzp", "Contents/Resources/toolbar.pcraft"].map(viewer.appendingPathComponent)
-            + [notes.appendingPathComponent("inside.pcraft")]
-        let keptFolders = storedPrefs(shelfFixture.install)?.fileFolders ?? [:]
-        try check(
-            chosePackages && asked.contains("Packages and apps are left alone: Viewer.app, Notes.rtfd.")
-                && inside.allSatisfy { !marked($0) && !flagged($0) } && marked(sub.appendingPathComponent("x.pcraft"))
-                && keptFolders.keys.map(realFolderPath) == [realFolderPath(sub.path)]
-                && (try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", viewer.path])) == 0,
-            "an app or a document package chosen with a folder is left alone and named: nothing inside it changes, the app's signature still checks out, and only the folder is kept up to date")
 
         // A chosen file with BetterIcon's icon for other types, after the file type pack changed to one without such art.
         let released = try fixture("released", [("Explicit", explicitFiles), ("Listed only", ["FileTypes/pcraft.png": plumPNG])])
@@ -7666,13 +13018,13 @@ import WebKit
         let releasedHost = try startHost(released.install)
         defer { retire([releasedHost]) }
         let panelsNow = ModalStub.panels.count
-        let releasedDone = await choose(
-            releasedHost, [poster], restore: false, button: "Apply", until: "removed from files that no app this pack has art for opens now.")
-        let releasedTypes = ModalStub.panels.count > panelsNow ? ModalStub.panels[panelsNow] : []
+        let releasedDone = await choose(releasedHost, [poster], restore: false, button: "Apply", until: "1 file has its own icon back.")
+        let releasedTypes = ModalStub.panels.count > panelsNow ? ModalStub.panels[panelsNow] : [], loses = ModalStub.alerts.last
         try check(
-            given && admitted(poster, by: releasedTypes) && releasedDone && !flagged(poster)
+            given && admitted(poster, by: releasedTypes) && releasedDone && !flagged(poster) && loses?.title == "Apply Listed only?"
+                && loses?.info == "1 file gets its own icon back, because no app this pack has artwork for opens it now."
                 && getxattr(poster.path, resourceFork, nil, 0, 0, XATTR_NOFOLLOW) < 0 && !fileStore.hasRecord(poster.path),
-            "after a change to a file type pack without art for other types, Apply file icons… still offers a chosen file of another type with BetterIcon's icon, and takes that icon off")
+            "after a change to a file type pack without art for other types, Apply file icons… still offers a chosen file of another type with BetterIcon's icon, and takes that icon off: \(loses?.info ?? "")")
 
         // Restore of a kept folder while the folder watcher runs.
         let race = try fixture("restore-race", [("Explicit", explicitFiles)])
@@ -7691,7 +13043,7 @@ import WebKit
         defer { retire([raceHost]) }
         let raceCaught = await waitUntil(180) { raceURLs.allSatisfy(marked) }
         try await Task.sleep(nanoseconds: 1_000_000_000)
-        let raceRestored = await choose(raceHost, [raceDir], restore: true, button: "Restore", until: "restored.")
+        let raceRestored = await choose(raceHost, [raceDir], restore: true, button: "Restore", until: "400 files have their own icons back.")
         try await Task.sleep(nanoseconds: 5_000_000_000)
         let raceLeft = raceURLs.filter { marked($0) || flagged($0) }
         if !raceLeft.isEmpty { FileHandle.standardError.write(Data("BetterIcon checks: \(raceLeft.count) files kept an icon after Restore\n".utf8)) }
@@ -7718,15 +13070,19 @@ import WebKit
         let switchCaught = await waitUntil(180) { (listedFiles + otherFiles).allSatisfy(marked) && otherFiles.allSatisfy(markedUnlisted) }
         _ = await settled(switchHost)
         _ = await js(switchHost, "send('select', {id: '\(switching.ids[1])', group: 'files'}); true")
-        let selected = await statusUntil(switchHost, "File type icon pack selected.")
+        let selected = await jsUntil(switchHost, "model.filePack.id === '\(switching.ids[1])' && !working")
         let switchAlerts = ModalStub.alerts.count
-        let switched = await choose(switchHost, [switchDir], restore: false, button: "Apply", until: "applied.")
+        let switched = await choose(switchHost, [switchDir], restore: false, button: "Apply", until: "150 files have Listed only’s icons."), after = await statusText(switchHost)
         try await Task.sleep(nanoseconds: 5_000_000_000)
-        let confirmation = ModalStub.alerts.dropFirst(switchAlerts).first
+        let confirmation = ModalStub.alerts.dropFirst(switchAlerts).first, row = ModalStub.lines.map(\.what)
         try check(
-            confirmation?.title == "Apply icons to 150 files?"
-                && confirmation?.info.contains("It also takes its icons off 150 files of other types that no app this pack has art for opens now.") == true,
-            "the confirmation of a folder Apply says how many files lose the icons BetterIcon gave them as files of other types")
+            confirmation?.title == "Apply Listed only?"
+                && confirmation?.info == "150 files get its icons. You can put the original ones back at any time. New files in this folder get them too while BetterIcon runs. "
+                    + "150 files get their own icons back, because no app this pack has artwork for opens them now."
+                && row == ["150 files get the pack’s icon, 150 files get their own icons back"]
+                // The watcher still gets to some of the others first, with the new pack's art.
+                && after.range(of: #"^150 files have Listed only’s icons\.( \d+ files? ha(s|ve) (its|their) own icons? back\.)?$"#, options: .regularExpression) != nil,
+            "the window of a folder Apply says how many files lose the icons BetterIcon gave them as files of other types, and so does the line after it: \(confirmation?.info ?? "") \(row) \(after)")
         let onNew = listedFiles.filter { mark($0) == Data(digest(plumPNG).utf8) }.count
         let stillOther = otherFiles.filter { marked($0) || markedUnlisted($0) || flagged($0) }.count
         if onNew != listedFiles.count || stillOther > 0 {
@@ -7752,7 +13108,7 @@ import WebKit
         defer { retire([catchHost]) }
         let begun = await waitUntil(60) { catchURLs.prefix(400).filter(marked).count >= 20 }
         let themedThen = catchURLs.filter(marked).count
-        let catchRestored = await choose(catchHost, [catchDir], restore: true, button: "Restore", until: "restored.")
+        let catchRestored = await choose(catchHost, [catchDir], restore: true, button: "Restore", until: "their own icons back.")
         var lastCount = -1
         for _ in 0..<60 {
             try await Task.sleep(nanoseconds: 1_000_000_000)
@@ -7856,15 +13212,20 @@ import WebKit
         defer { retire([leftOutHost]) }
         _ = await settled(leftOutHost)
         leftOutHost.builtins = listed
-        _ = await js(leftOutHost, "send('select', {id: 'Craft-Icons-Checks/Left out', group: 'apps'}); true")
-        let appsNote = await statusUntil(leftOutHost, "App icon pack selected. Left out: GridCraft. Animated WebP artwork is not supported.")
-        _ = await settled(leftOutHost)
-        _ = await js(leftOutHost, "send('select', {id: 'Craft-Icons-Checks/Left out', group: 'files'}); true")
-        let filesNote = await statusUntil(
-            leftOutHost, "File type icon pack selected. Left out: .pcraft. The file is named .webp but is not a WebP image.")
+        var left = [String]()
+        for (group, item) in [("apps", "GridCraft"), ("files", ".pcraft")] {
+            _ = await js(leftOutHost, "send('select', {id: 'Craft-Icons-Checks/Left out', group: '\(group)'}); true")
+            _ = await statusUntil(leftOutHost, item)
+            _ = await settled(leftOutHost)
+            left.append(await statusText(leftOutHost))
+        }
+        // The next pack has nothing to tell.
+        _ = await js(leftOutHost, "send('select', {id: '\(Pack.defaults.id)', group: 'files'}); true")
+        _ = await jsUntil(leftOutHost, "model.filePack.default && !working")
+        left.append(await statusText(leftOutHost))
         try check(
-            appsNote && filesNote,
-            "choosing a pack with items that cannot be used names them on the status line, in the app list and in the file type list")
+            left == ["Left out: GridCraft. Animated WebP artwork is not supported.", "Left out: .pcraft. The file is named .webp but is not a WebP image.", ""],
+            "choosing a pack with items that cannot be used names them on the status line, in the app list and in the file type list, and choosing another says nothing: \(left)")
 
         // A file type pack with art only for other file types.
         let lightFixture = try fixture("light-only", [("Light", ["FileTypes/LightCraft-files.png": plumPNG])])
@@ -7872,7 +13233,7 @@ import WebKit
         let lightHost = try startHost(lightFixture.install)
         defer { retire([lightHost]) }
         let lightShown = await jsUntil(
-            lightHost, "el('fileDetail').textContent === 'Other LightCraft files / Personal pack' && !el('applyFiles').disabled")
+            lightHost, "el('fileDetail').textContent === 'Icons for other LightCraft files' && !el('applyFiles').disabled")
         try check(lightShown, "with a file type pack that draws only other file types, Manage Icons names them and Apply file icons… stays available")
     }
     // MARK: Damaged files, unused artwork, locations, failed downloads, and packs others made
@@ -8074,6 +13435,36 @@ import WebKit
         app.waitUntilExit()
         try whole.write(to: preferences)
         try check(asks && waits, "the app itself, started hidden with damaged preferences, asks in a window instead of ending, and leaves the file as it is")
+    }
+    /// The command line has the packs the window lists: while the setting for icons beyond ArtCraft is off, the expanded ones are left
+    /// out, which it says beside the list, and asking for one by name says what turns them on.
+    static func commandPackChecks(resources: URL, root: URL) throws {
+        let s = try scene(root, "packs"), state = s.root.appendingPathComponent("State")
+        let film = try fixtureApp(s.all, "FilmCraft", id: "local.bettericon.command.film", icon: resources.appendingPathComponent("BetterIcon.icns"))
+        let all = try PublishedPacks(resources: resources, state: state).list(), expanded = all.filter(\.expanded)
+        guard expanded.count > 1, let one = expanded.first else { throw Problem("the catalog has no expanded packs") }
+        func listed(_ answer: (status: Int32, out: String, errors: String)) -> [String] {
+            answer.out.split(separator: "\n").map { String($0.split(separator: "\t")[0]) }
+        }
+        let turnOn = "Turn on “Customize icons beyond ArtCraft?” in BetterIcon’s Settings to use"
+        let off = try command(resources, s.root, ["--list-packs"])
+        let asked = try [one.id, one.title, one.name].map { try command(resources, s.root, ["--apply", $0, "--scope", "all", "--yes"]) }
+        let unknown = try command(resources, s.root, ["--apply", "No such pack", "--scope", "all", "--yes"])
+        let restored = try command(resources, s.root, ["--restore", "--scope", "all"])
+        try check(
+            off.status == 0 && Set(listed(off)) == Set(all.filter { !$0.expanded }.map(\.id) + [Pack.defaults.id])
+                && off.errors == "\(expanded.count) expanded icon packs are not listed. \(turnOn) them.\n"
+                && asked.allSatisfy { $0.status == 1 && $0.out.isEmpty && $0.errors == "BetterIcon: \(one.name) is an expanded icon pack. \(turnOn) it.\n" }
+                && unknown.errors == "BetterIcon: Specify a pack ID from --list-packs.\n" && restored.status == 0 && restored.errors.isEmpty && clean(film),
+            "while icons beyond ArtCraft are off, the command line leaves the expanded packs out and says what turns them on, also when one is asked for: "
+                + "\(off.status) \(off.errors) \(asked.map(\.errors)) \(unknown.errors) \(restored.errors)")
+        try Choices.update(state) { $0.beyondArtCraft = true }
+        let on = try command(resources, s.root, ["--list-packs"])
+        let chosen = try command(resources, s.root, ["--apply", one.id, "--scope", "all", "--yes"])
+        try check(
+            on.status == 0 && Set(listed(on)) == Set(all.map(\.id) + [Pack.defaults.id]) && on.errors.isEmpty
+                && chosen.errors == "BetterIcon: Select this pack in Manage Icons to download it first.\n",
+            "with them on it lists every pack, and an expanded one is taken like the others: \(on.status) \(on.errors) \(listed(on).count) \(chosen.errors)")
     }
     /// The list of personal packs made again from the packs' folders, a damaged file of choices, and a damaged record.
     static func savedDataChecks(resources: URL, root: URL) throws {
@@ -8579,6 +13970,258 @@ import WebKit
             again.about["ClearedFileTypes"] as? [String] == [".pcraft"] && ignored.allSatisfy { $0 },
             "a list of cleared file types of another shape is ignored, as are entries that are no listed file types, and a ZIP without one fills every type as before: \(ignored)")
     }
+    /// Whose artwork a pack's image is, by its name: the table every version of BetterIcon is checked with. Each name is imported in a
+    /// pack of its own, with no app added and with those whose names come closest. Packs then keep every image's owner on their way
+    /// through a ZIP to a Mac with other apps, and what an import has no use for is named.
+    static func artworkNameChecks(resources: URL, root: URL) throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { Craft.useCustom([]) }
+        struct Names: Decodable {
+            struct Row: Decodable { let path: String, owner: String?, all: Bool }
+            let added: [String], names: [Row]
+        }
+        struct Keys: Decodable {
+            struct Row: Decodable { let name: String, key: String? }
+            let keys: [Row]
+        }
+        let tables = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Shared/packstore/testdata").standardizedFileURL
+        let table = try JSONDecoder().decode(Names.self, from: Data(contentsOf: tables.appendingPathComponent("artwork-names.json")))
+        let keys = try JSONDecoder().decode(Keys.self, from: Data(contentsOf: tables.appendingPathComponent("app-keys.json"))).keys
+        let unlike = keys.filter { Craft.customKey($0.name) != $0.key }.map { "\($0.name): \(Craft.customKey($0.name) ?? "none")" }
+        try check(keys.count >= 26 && unlike.isEmpty, "an app's name has the key here that it has everywhere else: \(unlike)")
+
+        let published = try PublishedPacks(resources: resources, state: root.appendingPathComponent("State"))
+        let lib = try PackLibrary(root.appendingPathComponent("Packs"))
+        lib.formats = published.formats
+        /// Everything a pack stores, by what it is for, and each image by its checksum.
+        func stored(_ pack: Pack) -> [String: String] { published.storedFiles(pack).mapValues { contents($0).map(digest) ?? "unreadable" } }
+        func imported(_ source: URL) throws -> (pack: Pack, unused: [String]) {
+            var unused = [String]()
+            let id = try lib.importPack(source) { unused = $0 }
+            guard let pack = lib.visible([]).first(where: { $0.id == id }) else { throw Problem("the imported pack is missing") }
+            return (pack, unused)
+        }
+        func zipped(_ dir: URL) throws -> URL {
+            let zip = dir.appendingPathExtension("zip")
+            guard try run("/bin/sh", ["-c", "cd \"$0\" && /usr/bin/zip -q -X -D -r \"$1\" .", dir.path, zip.path]) == 0 else { throw Problem("zip failed") }
+            return zip
+        }
+        let teal = try Data(contentsOf: paint(root.appendingPathComponent("teal.png"), .systemTeal))
+        var wrong = [String](), packs = 0
+        for added in [[], table.added] {
+            Craft.useCustom(added)
+            guard Craft.custom.count == added.count else { throw Problem("the apps of the table can't be added") }
+            for row in table.names {
+                let owner = Craft.artworkOwner(row.path, formats: lib.projectKeys)
+                if owner?.item != row.owner || (owner?.all ?? false) != row.all { wrong.append("\(row.path) with \(added.count) apps: \(String(describing: owner))") }
+                // The same in a pack, from a folder and then from a ZIP. GridCraft's icon makes one of each row.
+                packs += 1
+                let dir = try folder(root.appendingPathComponent("Row \(packs)"), ["GridCraft.png": teal, row.path: teal])
+                let (pack, unused) = try imported(added.isEmpty ? dir : zipped(dir))
+                var wanted = Set(["GridCraft"] + [row.owner].compactMap { $0 })
+                if let app = row.owner.flatMap({ $0.hasPrefix("*") ? String($0.dropFirst()) : nil }) {
+                    wanted.formUnion(published.formats.filter { $0.Application == app && $0.Fallback == nil }.map(\.Key))
+                    if !row.all { wanted.remove("*" + app) }
+                }
+                let here = Set(pack.icons.keys).union(pack.documents.keys).union(pack.unlisted.keys.map { "*" + $0 })
+                let app = row.owner.map { $0.hasPrefix("*") ? String($0.dropFirst()) : $0 } ?? "", apart = Craft.isBeyondKey(app) && !Craft.isCustom(app)
+                if Set(stored(pack).keys) != wanted || here != (apart ? ["GridCraft"] : wanted) || unused != (row.owner == nil ? [row.path] : []) {
+                    wrong.append("the pack of \(row.path) with \(added.count) apps: \(stored(pack).keys.sorted()), here \(here.sorted()), unused \(unused)")
+                }
+                try lib.remove(pack)
+            }
+        }
+        try check(
+            table.names.count >= 31 && packs == 2 * table.names.count && wrong.isEmpty,
+            "each name of a pack's image has the same owner here as everywhere else, whichever apps are added, in a folder and in a ZIP: \(wrong)")
+
+        // Packs that go from one Mac to another, each with other apps added.
+        let painted = try ["Beyond/Blender", "Beyond/Blender Files", "Beyond/PhotoCraft with Roodini", "FileTypes/Blender-files", "FileTypes/Blender Files-files",
+            "FileTypes/PhotoCraft-files", "FileTypes/PhotoCraft Files-files", "FileTypes/PhotoCraft with Roodini-files", "FileTypes/psd"].enumerated().map { n, name in
+            (name + ".png", try Data(contentsOf: paint(root.appendingPathComponent("art-\(n).png"), NSColor(hue: CGFloat(n) / 9, saturation: 0.8, brightness: 0.8, alpha: 1))))
+        }
+        let art = painted.map { digest($0.1) }, source = try folder(root.appendingPathComponent("Sent"), Dictionary(uniqueKeysWithValues: painted))
+        let owners = [
+            "blender": art[0], "blenderfiles": art[1], "photocraftwithroodini": art[2], "*blender": art[3], "*blenderfiles": art[4], "*PhotoCraft": art[5],
+            ".pcraft": art[5], ".png": art[5], "*photocraftfiles": art[6], "*photocraftwithroodini": art[7], ".psd": art[8],
+        ]
+        let inside = [
+            "Beyond/blender.png", "Beyond/blenderfiles.png", "Beyond/photocraftwithroodini.png", "FileTypes/PhotoCraft-files.png", "FileTypes/blender-files.png",
+            "FileTypes/blenderfiles-files.png", "FileTypes/pcraft.png", "FileTypes/photocraftfiles-files.png", "FileTypes/photocraftwithroodini-files.png",
+            "FileTypes/png.png", "FileTypes/psd.png", "bettericon-pack.json",
+        ]
+        let macs = [[], ["Blender"], ["Blender Files", "Blender"], ["PhotoCraft Files", "PhotoCraft with Roodini"], table.added]
+        var lost = [String]()
+        for (n, sender) in macs.enumerated() {
+            Craft.useCustom(sender)
+            let first = try imported(source).pack, zip = root.appendingPathComponent("Sent \(n).zip")
+            if stored(first) != owners { lost.append("imported with \(sender): \(stored(first).keys.sorted())") }
+            try lib.export(first, to: zip)
+            try lib.remove(first)
+            if try zipNames(zip) != inside { lost.append("sent with \(sender): \(try zipNames(zip))") }
+            for recipient in macs {
+                Craft.useCustom(recipient)
+                let there = try imported(zip).pack, keys = Set(Craft.custom.map(\.key))
+                if stored(there) != owners || Set(there.icons.keys) != keys.intersection(["blender", "blenderfiles", "photocraftwithroodini"])
+                    || Set(there.unlisted.keys) != keys.union(["PhotoCraft"])
+                {
+                    let other = stored(there).filter { owners[$0.key] != $0.value }.keys.sorted()
+                    lost.append("from \(sender) to \(recipient): \(other) \(there.icons.keys.sorted()) \(there.unlisted.keys.sorted())")
+                }
+                try lib.remove(there)
+            }
+        }
+        try check(lost.isEmpty, "a pack that goes through a ZIP to a Mac with other apps keeps the owner of every image, its images and its file types: \(lost)")
+
+        // What an import has no use for.
+        Craft.useCustom(["Blender", "PhotoCraft with Roodini"])
+        let notes = [
+            [], ["Blender.png"], ["Mine/Krita.png", "Mine/Blender.png"], ["cover.png", "Mine/FileTypes/Blender.png", "a.png", "b/a.png", "Beyond/FilmCraft.png"],
+            ["Mine/filetypes/Blender.png"], ["Beyond/FilmCraft.png"], ["Mine/PhotoCraft Help.png"],
+        ].map { PackLibrary.unusedNote($0) ?? "none" }
+        let refused = failure { _ = try lib.importPack(folder(root.appendingPathComponent("Unused alone"), ["Blender.png": teal, "notes.txt": Data("a".utf8)])) }
+        let twice = failure {
+            _ = try lib.importPack(folder(root.appendingPathComponent("Two for one"), ["PhotoCraft with Roodini.png": teal, "PhotoCraft with Krita.png": teal]))
+        }
+        let two = failure {
+            _ = try lib.importPack(folder(root.appendingPathComponent("Two packs"), ["Dark/FileTypes/psd.png": teal, "Light/FileTypes/psd.png": teal]))
+        }
+        try check(
+            notes == [
+                "none", "Not used: Blender.png. Icons for other apps go in a folder named Beyond.",
+                "Not used: Blender.png and Krita.png. Icons for other apps go in a folder named Beyond.",
+                "Not used: Beyond/FilmCraft.png, FileTypes/Blender.png and 2 more. Icons for other apps go in a folder named Beyond.",
+                "Not used: filetypes/Blender.png. Artwork for the files of an app is named like Blender-files.png.", "Not used: Beyond/FilmCraft.png.",
+                "Not used: PhotoCraft Help.png.",
+            ] && refused == "The pack has no artwork BetterIcon can use. Not used: Blender.png. Icons for other apps go in a folder named Beyond."
+                && twice == "Multiple PNG files match PhotoCraft: PhotoCraft with Krita.png and PhotoCraft with Roodini.png. Import one pack at a time. "
+                    + "Icons for other apps go in a folder named Beyond."
+                && two == "Multiple PNG files match .psd: Dark/FileTypes/psd.png and Light/FileTypes/psd.png. Import one pack at a time."
+                && lib.visible([]).count == 1,
+            "an import names the images it has no use for, two at most, and one that is refused names the files that are in the way: \(notes) \(refused) \(twice) \(two)")
+        // Two images for one item: the one with the item's own name wins, whatever the formats, and the other is named. One image in
+        // several formats is one image.
+        let svg = Data(#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="red"/></svg>"#.utf8)
+        /// Import these: which image each item took, by its extension, the types of files as one, and what was not used.
+        func took(_ name: String, _ files: [String: Data]) throws -> String {
+            let (pack, unused) = try imported(folder(root.appendingPathComponent(name), files))
+            defer { try? lib.remove(pack) }
+            let art = Set(artwork(pack).map { ($0.key.hasPrefix(".") ? "files" : $0.key) + "." + URL(fileURLWithPath: $0.value).pathExtension })
+            return art.sorted().joined(separator: " ") + " | " + unused.sorted().joined(separator: ", ")
+        }
+        let own = [
+            try took("Own name", ["PhotoCraft.png": teal, "PhotoCraft with Roodini.svg": svg]), try took("One image", ["PhotoCraft.png": teal, "PhotoCraft.svg": svg]),
+            try took("Another name", ["PhotoCraft with Roodini.svg": svg, "PhotoCraft with Krita.png": teal]),
+            try took("Own name of files", ["FileTypes/PhotoCraft-files.png": teal, "FileTypes/PhotoCraft.svg": svg]),
+            try took("Two words", ["Craft Anything.png": teal, "Craft Anything with Roodini.svg": svg]),
+        ]
+        let damaged = failure {
+            _ = try lib.importPack(folder(root.appendingPathComponent("Damaged own"), ["PhotoCraft.png": Data("no picture".utf8), "PhotoCraft with Roodini.svg": svg]))
+        }
+        try check(
+            own == [
+                "PhotoCraft.png | PhotoCraft with Roodini.svg", "PhotoCraft.svg | ", "PhotoCraft.svg | PhotoCraft with Krita.png",
+                "files.png | FileTypes/PhotoCraft.svg", "CraftAnything.png | Craft Anything with Roodini.svg",
+            ] && damaged.contains("PhotoCraft") && !damaged.contains("Roodini"),
+            "of two images with different names the one with the item's own name wins, and the other is named as not used: \(own) \(damaged)")
+        // An image for all file types of an app, with no type left for it: LightCraft has none in the list, and here CADCraft's own has art.
+        let spare = try imported(folder(root.appendingPathComponent("No type"), [
+            "FileTypes/LightCraft.png": teal, "FileTypes/CADCraft.png": teal, "FileTypes/dxf.png": teal, "FileTypes/PhotoCraft.png": teal, "FileTypes/WordCraft-files.png": teal,
+        ])).unused
+        let light = failure { _ = try lib.importPack(folder(root.appendingPathComponent("No type alone"), ["FileTypes/LightCraft.png": teal])) }
+        try check(
+            spare.sorted() == ["FileTypes/CADCraft.png", "FileTypes/LightCraft.png"]
+                && light == "The pack has no artwork BetterIcon can use. Not used: FileTypes/LightCraft.png. Artwork for the files of an app is named like Blender-files.png.",
+            "so it does with an image for the file types of an app when no type is left for it: \(spare) \(light)")
+    }
+    /// Art in a personal pack for an app that ArtCraft has only brought out since: it is that app's from then on, the pack can still be
+    /// changed and exported, and an image it has lost stays named. Art for apps that are not added is named too when it is lost.
+    static func newArtCraftAppChecks(resources: URL, root: URL) throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { Craft.use([]) }
+        let art = try ["icon", "files", "own"].enumerated().map { n, name in
+            try Data(contentsOf: paint(root.appendingPathComponent(name + ".png"), NSColor(hue: CGFloat(n) / 3, saturation: 0.8, brightness: 0.8, alpha: 1)))
+        }
+        let state = root.appendingPathComponent("State"), packs = root.appendingPathComponent("Packs")
+        var published = try PublishedPacks(resources: resources, state: state)
+        func open() throws -> PackLibrary {
+            let lib = try PackLibrary(packs)
+            lib.formats = published.formats
+            return lib
+        }
+        func pack(_ lib: PackLibrary, _ id: String) throws -> Pack {
+            guard let pack = lib.visible([]).first(where: { $0.id == id }) else { throw Problem("the pack is missing") }
+            return pack
+        }
+        func shown(_ pack: Pack) -> [String: Data?] {
+            var found = pack.icons.merging(pack.documents) { icon, _ in icon }
+            for (app, file) in pack.unlisted { found["*" + app] = file }
+            for (app, file) in pack.beyondIcons { found["apart " + app] = file }
+            for (app, file) in pack.beyondFiles { found["apart *" + app] = file }
+            return found.mapValues(contents)
+        }
+        let before = try open()
+        let id = try before.importPack(folder(root.appendingPathComponent("Widgets"), [
+            "PhotoCraft.png": art[2], "Beyond/WidgetCraft.png": art[0], "FileTypes/WidgetCraft-files.png": art[1], "Beyond/Krita.png": art[2],
+        ]))
+        let early = try shown(pack(before, id))
+        // Main's lists name it and its file types, as the pack helper keeps them.
+        try folder(Lists.folder(state), [
+            "ArtCraftApps.json": Data(#"[{"Name": "WidgetCraft", "Id": "widgetcraft"}]"#.utf8),
+            "ProjectFileTypes.json": Data(#"[{"Key": ".widget", "Application": "WidgetCraft"}, {"Key": ".widgetset", "Application": "WidgetCraft", "Fallback": ".widget"}]"#.utf8),
+        ])
+        Craft.useKnown(state: state, catalog: nil)
+        published = try PublishedPacks(resources: resources, state: state)
+        let now = try pack(open(), id)
+        let whole: [String: Data?] = ["PhotoCraft": art[2], "WidgetCraft": art[0], "*WidgetCraft": art[1], ".widget": art[1], "apart krita": art[2]]
+        try check(
+            early == ["PhotoCraft": art[2], "apart widgetcraft": art[0], "apart *widgetcraft": art[1], "apart krita": art[2]] && shown(now) == whole
+                && published.fileArt(now, includeFallbacks: true)[".widgetset"].map(contents) == art[1] && now.beyondApps == ["krita"] && now.canFiles,
+            "once ArtCraft has an app of that name, a pack's icon and file art for it are that app's, its listed file types among them: \(early.keys.sorted()) \(shown(now).keys.sorted())")
+        // An image that is lost meanwhile. An edit of another row leaves it in the pack, and still named.
+        let library = packs.appendingPathComponent("library.json")
+        guard let list = contents(library), let icon = now.icons["WidgetCraft"], let bytes = contents(icon) else { throw Problem("the pack has no icon") }
+        try fm.removeItem(at: icon)
+        let missing = try pack(open(), id), other = root.appendingPathComponent("own.png")
+        var files = published.storedFiles(missing)
+        files["GridCraft"] = other
+        _ = try open().store(name: missing.name, author: "", files: files, editing: missing)
+        let still = try pack(open(), id)
+        try check(
+            missing.lost.icons == ["WidgetCraft"] && still.lost.icons == ["WidgetCraft"] && still.icons.keys.sorted() == ["GridCraft", "PhotoCraft"]
+                && still.leftOutNote(files: false) == "Left out: WidgetCraft. The image is missing or can’t be read. Edit the pack to choose it again."
+                && shown(still)["*WidgetCraft"] == art[1] && still.beyondIcons.keys.sorted() == ["krita"],
+            "when that icon is lost, an edit of another one keeps it in the pack, still named as lost: \(missing.lost.icons.sorted()) \(still.lost.icons.sorted()) \(still.icons.keys.sorted())")
+        // The pack as it was: it can be changed, which was refused before, and goes out under the app's own names.
+        try bytes.write(to: icon)
+        try list.write(to: library)
+        let again = try pack(open(), id)
+        files = published.storedFiles(again)
+        files["GridCraft"] = other
+        let problem = failure { _ = try open().store(name: again.name, author: "", files: files, editing: again) }
+        let edited = try pack(open(), id), zip = root.appendingPathComponent("Widgets.zip")
+        try open().export(edited, to: zip)
+        let index = try JSONSerialization.jsonObject(with: Data(contentsOf: library)) as? [String: Any], saved = (index?["personal"] as? [[String: Any]])?.first
+        let about = try JSONSerialization.jsonObject(with: Data(output("/usr/bin/unzip", ["-p", zip.path, "bettericon-pack.json"]).utf8)) as? [String: Any]
+        try check(
+            problem.isEmpty && shown(edited) == whole.merging(["GridCraft": art[2]]) { old, _ in old }
+                && (saved?["beyond"] as? [String: String])?.keys.sorted() == ["krita"] && (saved?["files"] as? [String: String])?["WidgetCraft"] == "WidgetCraft.png"
+                && zipNames(zip) == [
+                    "Beyond/krita.png", "FileTypes/WidgetCraft-files.png", "FileTypes/widget.png", "GridCraft.png", "PhotoCraft.png", "WidgetCraft.png", "bettericon-pack.json",
+                ] && about?["ClearedFileTypes"] == nil,
+            "such a pack can still be changed, and then stores and sends that art as the app's own: \(problem) \(shown(edited).keys.sorted()) \(try zipNames(zip))")
+        // The pack's own icon for the app comes before what it had for the name.
+        guard var json = try JSONSerialization.jsonObject(with: list) as? [String: Any], var entries = json["personal"] as? [[String: Any]], var entry = entries.first,
+            var own = entry["files"] as? [String: String]
+        else { throw Problem("unreadable library.json") }
+        own["WidgetCraft"] = own["PhotoCraft"]
+        entry["files"] = own
+        entries[0] = entry
+        json["personal"] = entries
+        try JSONSerialization.data(withJSONObject: json).write(to: library)
+        let both = try pack(open(), id)
+        try check(contents(both.icons["WidgetCraft"]) == art[2] && both.beyondIcons.keys.sorted() == ["krita"], "an icon a pack has for the app itself comes first")
+    }
     /// Apps and file types by the names people know them by, in the pack previews, the editor and the status line.
     @MainActor static func nameChecks(resources: URL, root: URL) async throws {
         let icon = resources.appendingPathComponent("BetterIcon.icns")
@@ -8751,10 +14394,14 @@ import WebKit
                 && contents(one.install.state.appendingPathComponent("preferences.damaged.json")) == damaged
                 && fresh?.size == 48 && fresh?.appliedPack == Pack.defaults.id && fresh?.fileFolders == nil,
             "Start with new settings starts BetterIcon with new ones, and keeps the damaged file under the name the status line gives: \(line)")
+        let use = await js(host, "((used, back) => JSON.stringify([used.apps, used.files, back.apps, back.files, back.crafts]))(model.applied, model.canRestore)") as? String ?? ""
         try check(
             [one.film, one.photo].map { try? forkBytes($0) } == icons && files(below: store) == records && filmTile == keptArt
                 && marked(one.kept.appendingPathComponent("a.pcraft")),
             "with new settings the icons on apps and files, their records and their backups stay, and the Launcher draws the icons the apps carry")
+        try check(
+            use == "[null,null,true,true,[\"FilmCraft\",\"PhotoCraft\"]]",
+            "no pack is known to be in use then, and the original icons can be chosen for apps and for files: \(use)")
         // The clean-up: the damaged file may name artwork that was there when it was written. Only an edit since goes.
         guard let other = host.library.visible([]).first(where: { $0.name == "Other" }) else { throw Problem("the fixture pack is missing") }
         for _ in 0..<2 { _ = try host.library.store(name: "Other", author: "", files: ["FilmCraft": teal], editing: other) }
@@ -8773,13 +14420,13 @@ import WebKit
         try check(
             clean(one.film) && clean(sound) && !marked(later) && !clean(one.photo),
             "with new settings BetterIcon gives no app and no file an icon by itself")
-        answers = ["Everywhere (3)", "Restore 1 icon"]
+        answers = ["Restore"]
         await refreshApps(host)
         _ = await js(host, "send('review', {restore: true}); true")
-        let restored = await statusUntil(host, "1 icon restored.", 30)
+        let restored = await statusUntil(host, "PhotoCraft has its own icon back.", 30)
         try check(
             restored && clean(one.photo) && record(store, one.photo.standardizedFileURL.path) == nil,
-            "with new settings Restore still brings back the original icons: \(driver.seen.suffix(2).map(\.buttons))")
+            "with new settings Restore still brings back the original icons: \(driver.seen.last?.text ?? "nothing asked")")
         retire([refused, stuck, host])
         let asks = driver.seen.count
         let next = try startHidden(one.install)
@@ -8812,7 +14459,7 @@ import WebKit
         _ = await settled(bareHost)
         let bareText = driver.seen.last?.text ?? "nothing asked"
         try check(
-            driver.seen.count == asks + 2 && bareText.contains("so the list starts without any. Built-in packs you took off the list are listed again.")
+            driver.seen.count == asks + 2 && bareText.contains("so the list starts without any. Packs you took off the list are listed again.")
                 && !bareText.contains("can be in it again"),
             "without personal packs the question says what comes back, the built-in packs: \(bareText)")
         retire([bareHost])
@@ -8913,7 +14560,7 @@ import WebKit
         let wearer = try startHost(applied)
         _ = await settled(wearer)
         _ = await js(wearer, "send('review', {restore: false}); true")
-        let put = await statusUntil(wearer, "1 icon applied.")
+        let put = await statusUntil(wearer, "FilmCraft has Worn’s icon.")
         let recorded = storedPrefs(applied)?.appliedArt ?? [:]
         // The editor is open on the pack while the clean-up after a start runs.
         _ = await js(wearer, "send('editor', {mode: 'edit', group: 'apps'}); true")
@@ -8939,7 +14586,7 @@ import WebKit
         _ = await settled(wearer)
         await refreshApps(wearer)
         _ = await js(wearer, "send('review', {restore: true}); true")
-        let off = await statusUntil(wearer, "2 icons restored.")
+        let off = await statusUntil(wearer, "2 apps have their own icons back.")
         try check(
             back && off && clean(film) && clean(sound),
             "after the applied pack is removed an updated app gets its icon back, a new app gets the pack, and Restore brings back the original icons")
@@ -9034,22 +14681,33 @@ import WebKit
         }
     }
 
-    /// Apply and Restore with apps in one location and in both: what is asked, and that the changes stay in the location the
-    /// review names.
+    /// Apply and Restore with apps in one location and in both, in the window as the user gets it: the box for the apps all users share
+    /// is there only where there is a choice, and what is left out there stays as it is.
     @MainActor static func locationChecks(resources: URL, root: URL) async throws {
         let icon = resources.appendingPathComponent("BetterIcon.icns")
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         let teal = try paint(root.appendingPathComponent("teal.png"), NSColor(srgbRed: 0.1, green: 0.6, blue: 0.6, alpha: 1))
-        // The button the user presses is the first one that starts with one of these. Other alerts are closed.
-        var picks = [String]()
+        struct Asked { let text: String, box: Bool, buttons: Set<String> }
+        // The button the user presses, and how they leave the box. What each window said then.
+        var pick = "", share = true, asked = [Asked]()
+        func box(_ view: NSView?) -> NSButton? {
+            if let button = view as? NSButton, button.title == IconChanges.sharedToo { return button }
+            return view?.subviews.lazy.compactMap(box).first
+        }
         let driver = AlertDriver { alert in
-            picks.lazy.compactMap { pick in alert.buttons.first { $0.hasPrefix(pick) } }.first ?? alert.buttons.last
+            let there = box(NSApp.modalWindow?.contentView)
+            if let there, (there.state == .on) != share {
+                there.performClick(nil)
+                return nil
+            }
+            asked.append(Asked(text: alert.text, box: there != nil, buttons: Set(alert.buttons.filter { $0 != IconChanges.sharedToo })))
+            return alert.buttons.contains(pick) ? pick : "Cancel"
         }
         defer { driver.stop() }
         /// The app on a fixture with these apps, `included` in another apps folder the user included, and a pack that draws them all.
         func start(
             _ name: String, shared: [String], personal: [String], included: [String] = []
-        ) async throws -> (host: Application, apps: [String: URL]) {
+        ) async throws -> (host: Application, apps: [String: URL], pack: String) {
             let install = try emptyFixture(resources, root, name)
             var apps = [String: URL]()
             for (dir, names) in [("Shared", shared), ("Applications", personal), ("Work/Apps", included)] {
@@ -9066,104 +14724,79 @@ import WebKit
             }
             let host = try startHost(install)
             _ = await settled(host)
-            return (host, apps)
+            return (host, apps, pack)
         }
-        /// Run one Apply or Restore, and return the alerts it showed and the apps that carry a custom icon afterwards.
+        /// Run one Apply or Restore until the status line says this, or without a word of it until its window was answered. Its windows,
+        /// the line, and the apps that carry a custom icon then.
         func go(
-            _ run: (host: Application, apps: [String: URL]), _ arguments: String, _ answers: [String], until status: String? = nil
-        ) async -> (alerts: [AlertDriver.Alert], themed: [String]) {
-            picks = answers
-            let before = driver.seen.count
+            _ run: (host: Application, apps: [String: URL], pack: String), _ arguments: String, _ button: String, shared: Bool = true,
+            until status: String? = nil
+        ) async -> (windows: [Asked], line: String, themed: [String]) {
+            (pick, share, asked) = (button, shared, [])
             _ = await js(run.host, "el('status').textContent = ''; send('review', {\(arguments)}); true")
-            if let status {
-                _ = await statusUntil(run.host, status)
-            } else {
-                _ = await waitUntil(20) { driver.seen.count > before && NSApp.modalWindow == nil }
-            }
+            if let status { _ = await statusUntil(run.host, status) } else { _ = await waitUntil(30) { !asked.isEmpty && NSApp.modalWindow == nil } }
             _ = await settled(run.host)
-            return (Array(driver.seen.dropFirst(before)), run.apps.filter { !clean($0.value) }.map(\.key).sorted())
+            return (asked, await statusText(run.host), run.apps.filter { !clean($0.value) }.map(\.key).sorted())
         }
-        let sharedOnly = "This covers the apps for all users, in /Applications."
-        let personalOnly = "This covers the apps for the current user, in your personal Applications folder."
-
-        let mine = try await start("personal", shared: [], personal: ["FilmCraft", "PhotoCraft"])
-        let mineOn = await go(mine, "restore: false", ["Apply"], until: "2 icons applied.")
-        let mineOff = await go(mine, "restore: true", ["Restore"], until: "2 icons restored.")
-        try check(
-            mineOn.alerts.count == 1 && mineOn.alerts[0].text.contains("Review Own (personal)") && mineOn.alerts[0].text.contains(personalOnly)
-                && Set(mineOn.alerts[0].buttons) == ["Apply 2 icons", "Cancel"] && mineOn.themed == ["FilmCraft", "PhotoCraft"]
-                && mineOff.alerts.count == 1 && mineOff.alerts[0].text.contains("Review original icons") && mineOff.alerts[0].text.contains(personalOnly)
-                && mineOff.themed.isEmpty,
-            "with personal apps alone, Apply and Restore ask for no location: the review comes at once and names it: \(mineOn.alerts.map(\.buttons)) \(mineOff.alerts.map(\.buttons))")
-        retire([mine.host])
-
-        let everyone = try await start("shared", shared: ["FilmCraft", "PhotoCraft"], personal: [])
-        let everyoneOn = await go(everyone, "restore: false", ["Apply"], until: "2 icons applied.")
-        let everyoneOff = await go(everyone, "restore: true", ["Restore"], until: "2 icons restored.")
-        try check(
-            everyoneOn.alerts.count == 1 && everyoneOn.alerts[0].text.contains(sharedOnly) && everyoneOn.themed == ["FilmCraft", "PhotoCraft"]
-                && everyoneOff.alerts.count == 1 && everyoneOff.alerts[0].text.contains(sharedOnly) && everyoneOff.themed.isEmpty,
-            "with apps for all users alone it is the same, and the review names that location: \(everyoneOn.alerts.map(\.buttons)) \(everyoneOff.alerts.map(\.buttons))")
-        retire([everyone.host])
+        let applyAll = "2 of your apps get its icons. You can put the original ones back at any time."
+        for (name, shared, personal) in [("personal", [], ["FilmCraft", "PhotoCraft"]), ("shared", ["FilmCraft", "PhotoCraft"], [])] as [(String, [String], [String])] {
+            let one = try await start(name, shared: shared, personal: personal)
+            let on = await go(one, "restore: false", "Apply", until: "2 apps have Own’s icons.")
+            let off = await go(one, "restore: true", "Restore", until: "2 apps have their own icons back.")
+            try check(
+                on.windows.count == 1 && on.windows[0].text.contains("Apply Own?") && on.windows[0].text.contains(applyAll) && !on.windows[0].box
+                    && on.windows[0].buttons == ["Apply", "Cancel"] && on.line == "2 apps have Own’s icons." && on.themed == ["FilmCraft", "PhotoCraft"]
+                    && off.windows.count == 1 && off.windows[0].text.contains("Restore the original icons?")
+                    && off.windows[0].text.contains("2 apps get their own icons back.") && !off.windows[0].box && off.windows[0].buttons == ["Restore", "Cancel"]
+                    && off.line == "2 apps have their own icons back." && off.themed.isEmpty,
+                "with \(name) apps alone, Apply and Restore are one window each, without a box: \(on) \(off)")
+            retire([one.host])
+        }
 
         let both = try await start("both", shared: ["FilmCraft", "GridCraft"], personal: ["PhotoCraft"])
-        let cancelled = await go(both, "restore: false", [])
+        let before = await statusText(both.host), cancelled = await go(both, "restore: false", "Cancel")
         try check(
-            cancelled.alerts.count == 1 && cancelled.alerts[0].text.contains("Apply icons in which location?")
-                && cancelled.alerts[0].text.contains("All users covers the apps in the main Applications folder and elsewhere outside your home folder. Current user covers the apps in your home folder, also on your Desktop.")
-                && cancelled.alerts[0].buttons == ["Everywhere (3)", "All users (2)", "Current user (1)", "Cancel"] && cancelled.themed.isEmpty,
-            "with apps in both locations BetterIcon asks, Everywhere first, and Cancel changes nothing: \(cancelled.alerts.map(\.buttons))")
-        let forAll = await go(both, "restore: false", ["All users", "Apply"], until: "2 icons applied.")
-        let forAllOff = await go(both, "restore: true", ["All users", "Restore"], until: "2 icons restored.")
-        let forMe = await go(both, "restore: false", ["Current user", "Apply"], until: "1 icon applied.")
+            cancelled.windows.count == 1 && cancelled.windows[0].box && cancelled.windows[0].text.contains("3 of your apps get its icons.")
+                && cancelled.windows[0].buttons == ["Apply", "Cancel"] && cancelled.line == before && cancelled.themed.isEmpty
+                && storedPrefs(both.host.install)?.appliedPack == nil,
+            "with apps in both locations the window has the box, on at first, and Cancel changes nothing and says nothing: \(cancelled)")
+        let forMe = await go(both, "restore: false", "Apply", shared: false, until: "PhotoCraft has Own’s icon.")
+        let mine = storedPrefs(both.host.install)
+        let everywhere = await go(both, "restore: false", "Apply", until: "3 apps have Own’s icons.")
         try check(
-            forAll.themed == ["FilmCraft", "GridCraft"] && forAll.alerts.count == 2 && forAll.alerts.last?.text.contains(sharedOnly) == true
-                && forAll.alerts.last?.text.contains("PhotoCraft.app") == false && forAllOff.themed.isEmpty
-                && forMe.themed == ["PhotoCraft"] && forMe.alerts.last?.text.contains(personalOnly) == true
-                && forMe.alerts.last?.text.contains("FilmCraft.app") == false,
-            "All users and Current user each change the apps of their own location, which the review names: \(forAll.themed) \(forMe.themed)")
-        let everywhere = await go(both, "restore: false", ["Everywhere", "Apply"], until: "icons applied.")
-        let one = await go(both, "restore: true, only: 'FilmCraft'", ["Restore"], until: "1 icon restored.")
-        let rest = await go(both, "restore: true", ["Everywhere", "Restore"], until: "2 icons restored.")
+            forMe.windows.count == 1 && forMe.windows[0].text.contains("PhotoCraft gets its icon. You can put the original one back at any time.")
+                && forMe.windows[0].text.contains("FilmCraft\nStays: all users share it") && forMe.line == "PhotoCraft has Own’s icon." && forMe.themed == ["PhotoCraft"]
+                && mine?.appliedPack == both.pack && mine?.appliedScopes == ["personal"]
+                && everywhere.windows.count == 1 && everywhere.windows[0].box && everywhere.themed == ["FilmCraft", "GridCraft", "PhotoCraft"]
+                && storedPrefs(both.host.install)?.appliedScopes.map(Set.init) == ["personal", "shared"],
+            "with the box off only the user's own apps change, now and as new ones come, and with it on all do: \(forMe) \(mine?.appliedScopes ?? []) \(everywhere)")
+        let part = await go(both, "restore: true", "Restore", shared: false, until: "PhotoCraft has its own icon back.")
+        let still = storedPrefs(both.host.install)
+        let one = await go(both, "restore: true, only: 'FilmCraft'", "Restore", until: "FilmCraft has its own icon back.")
+        let rest = await go(both, "restore: true", "Restore", until: "GridCraft has its own icon back.")
         try check(
-            everywhere.themed == ["FilmCraft", "GridCraft", "PhotoCraft"]
-                && everywhere.alerts.last?.text.contains("This covers the apps for all users and the current user.") == true
-                && one.alerts.count == 1 && one.alerts[0].text.contains("This covers FilmCraft for all users, in /Applications.") && one.themed == ["GridCraft", "PhotoCraft"] && rest.themed.isEmpty,
-            "Everywhere changes the apps of both locations, and one app's own Restore asks for no location when it is in one: \(everywhere.themed) \(one.themed)")
+            part.windows.count == 1 && part.windows[0].box && part.windows[0].text.contains("PhotoCraft gets its own icon back.")
+                && part.themed == ["FilmCraft", "GridCraft"] && still?.appliedPack == both.pack && still?.appliedScopes == ["shared"]
+                && one.windows.count == 1 && !one.windows[0].box && one.windows[0].text.contains("Restore FilmCraft’s icon?") && one.themed == ["GridCraft"]
+                && rest.windows.count == 1 && !rest.windows[0].box && rest.themed.isEmpty && storedPrefs(both.host.install)?.appliedPack == Pack.defaults.id,
+            "a Restore without the shared apps leaves them the pack, and one for a single app, or for apps of one location, has no box: \(part) \(still?.appliedScopes ?? []) \(one) \(rest)")
         retire([both.host])
 
-        // An app in a folder the user included: no folder is named that does not hold every app of the review.
-        let apart = try await start("included", shared: [], personal: [], included: ["FilmCraft"])
-        let apartOn = await go(apart, "restore: false", ["Apply"], until: "1 icon applied.")
-        let split = try await start("split", shared: ["PhotoCraft"], personal: [], included: ["FilmCraft"])
-        let splitOn = await go(split, "restore: false", [])
-        let alone = await go(split, "restore: false, only: 'PhotoCraft'", [])
+        // An app in a folder the user included, outside the home folder.
+        let apart = try await start("included", shared: [], personal: ["PhotoCraft"], included: ["FilmCraft"])
+        let apartOn = await go(apart, "restore: false", "Apply", shared: false, until: "PhotoCraft has Own’s icon.")
         try check(
-            apartOn.alerts.count == 1 && apartOn.themed == ["FilmCraft"]
-                && [apartOn, splitOn].allSatisfy { $0.alerts.last?.text.contains("This covers the apps for all users. macOS reads") == true }
-                && splitOn.alerts.last?.text.contains("Work/Apps/FilmCraft.app") == true
-                && alone.alerts.last?.text.contains("This covers PhotoCraft for all users, in /Applications.") == true,
-            "the review of an app in an included folder names the location and no folder the app is not in: \(apartOn.alerts.map(\.text))")
-        retire([apart.host, split.host])
-        // The same with the folders BetterIcon looks in outside a fixture.
-        let home = fm.homeDirectoryForCurrentUser.path
-        func place(_ scope: Scope, _ paths: String...) -> String {
-            Application.place(of: paths.map { URL(fileURLWithPath: $0) }, scope: scope, in: AppCatalog().locations)
-        }
-        let places = [
-            place(.personal, home + "/Applications/A.app", home + "/Applications/More/B.app"), place(.personal, home + "/Desktop/A"),
-            place(.personal, home + "/Applications/A.app", home + "/Desktop/B"), place(.personal, home + "/Tools/A.app"),
-            place(.shared, "/Applications/A.app"), place(.shared, "/Applications/A.app", "/Volumes/Work/B.app"), place(.shared, "/Applications Old/A.app"),
-        ]
-        try check(
-            places == [", in your personal Applications folder", ", on your Desktop", "", "", ", in /Applications", "", ""],
-            "the review names a folder only when it holds every app of the review: \(places)")
+            apartOn.windows.count == 1 && apartOn.windows[0].box && apartOn.themed == ["PhotoCraft"],
+            "an app in an included folder outside the home folder is one that all users share: \(apartOn)")
+        retire([apart.host])
 
         let none = try await start("none", shared: [], personal: [])
-        let nothing = await go(none, "restore: false", [])
+        let nothing = await go(none, "restore: false", "Apply", until: "No icons changed.")
+        let nothingBack = await go(none, "restore: true", "Restore", until: "The original icons are in use.")
         try check(
-            nothing.alerts.count == 1 && nothing.alerts[0].buttons == ["Done"] && nothing.alerts[0].text.contains("No matching ArtCraft apps found."),
-            "without any app the review says so: \(nothing.alerts.map(\.text))")
+            nothing.windows.isEmpty && nothing.line == "No icons changed. BetterIcon found no apps." && nothingBack.windows.isEmpty
+                && nothingBack.line == "The original icons are in use.",
+            "without any app there is nothing to ask, and the status line says so: \(nothing) \(nothingBack)")
         retire([none.host])
     }
 
@@ -9193,8 +14826,8 @@ import WebKit
     static func downloadsAsUsual() {
         for name in ["BETTERICON_PACK_SOURCE", "HTTPS_PROXY", "https_proxy"] { unsetenv(name) }
     }
-    /// A pack chosen and the lists refreshed without a connection: the alert and the status line say in plain words what
-    /// failed, why and what to do.
+    /// A pack chosen and new packs looked for without a connection: the status line, or an alert while the window is closed, says in
+    /// plain words what failed, why and what to do.
     @MainActor static func downloadWordChecks(resources: URL, root: URL) async throws {
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         let teal = try Data(contentsOf: paint(root.appendingPathComponent("teal.png"), NSColor(srgbRed: 0.1, green: 0.6, blue: 0.6, alpha: 1)))
@@ -9207,11 +14840,13 @@ import WebKit
         defer { downloadsAsUsual() }
         let driver = AlertDriver { $0.buttons.first }
         defer { driver.stop() }
-        let host = try startHost(install)
+        let published = try PublishedPacks(resources: install.resources, state: install.state)
+        let host = try startHost(install, refresh: { try published.list("refresh") })
         defer { retire([host]) }
         _ = await settled(host)
-        /// Do something that fails, then compare what the alert and the status line say with these words.
-        func told(_ action: String, _ words: String) async -> Bool {
+        host.show(tab: .manage)
+        /// Do something that fails, then compare what the status line, and the alert if there is to be one, say with these words.
+        func told(_ action: String, _ words: String, alert: Bool = false) async -> Bool {
             let packs = "JSON.stringify([model.packs.map(p => [p.id, p.title, p.status]), model.pack.id])"
             let before = driver.seen.count, list = await js(host, packs) as? String
             _ = await js(host, "el('status').textContent = ''; \(action); true")
@@ -9219,7 +14854,7 @@ import WebKit
             let after = await js(host, packs) as? String
             let alerts = Array(driver.seen.dropFirst(before)), shown = await statusText(host)
             let plain = !(alerts.map(\.text) + [shown]).contains { $0.range(of: "://|dial|proxy|[Gg]et \"|checksum differs", options: .regularExpression) != nil }
-            let right = line && free && alerts.count == 1 && alerts[0].text.contains(words) && alerts[0].buttons == ["OK"] && shown == words && plain
+            let right = line && free && alerts.count == (alert ? 1 : 0) && alerts.allSatisfy { $0.text.contains(words) && $0.buttons == ["OK"] } && shown == words && plain
                 && list != nil && after == list
             if !right {
                 print("  said: \(alerts.map(\.text)) \(alerts.map(\.buttons)) and \(shown), plain \(plain), idle \(free), list \(list ?? "") then \(after ?? "")")
@@ -9227,10 +14862,15 @@ import WebKit
             return right
         }
         let choose = "send('select', {id: '\(id)', group: 'apps'})"
-        let pack = await told(choose, "Couldn’t download Small / Checks: BetterIcon couldn’t reach GitHub. Check your internet connection, then choose the pack again.")
-        try check(pack, "a pack chosen without a connection: the alert and the status line say so in plain words, and the choice stays as it was")
-        let lists = await told("send('refreshPacks')", "Couldn’t refresh the icon packs: BetterIcon couldn’t reach GitHub. Check your internet connection, then refresh again.")
-        try check(lists, "a refresh without a connection says so in plain words, and the list stays as it was")
+        let away = "Couldn’t download Small / Checks: BetterIcon couldn’t reach GitHub. Check your internet connection, then choose the pack again."
+        let pack = await told(choose, away)
+        try check(pack, "a pack chosen without a connection: the status line alone says so in plain words, and the choice stays as it was")
+        host.window.orderOut(nil)
+        let unseen = await told(choose, away, alert: true)
+        host.show(tab: .manage)
+        try check(unseen, "while the window is closed an alert says it, as nobody sees the line")
+        let lists = await told("send('lookAgain')", "Couldn’t look for icon packs: BetterIcon couldn’t reach GitHub. Check your internet connection, then choose Look now again.")
+        try check(lists, "Look now without a connection says so in plain words on the status line, and the list stays as it was")
         // The source has other bytes than the pack list names.
         let source = root.appendingPathComponent("Source")
         try folder(source, files.mapValues { _ in Data("something else".utf8) })
@@ -9238,10 +14878,8 @@ import WebKit
         let other = await told(choose, "Couldn’t download Small / Checks: its artwork didn’t match the published checksum. Choose the pack again to retry.")
         try check(other, "a download that fails for another reason gives the reason in a few words, and what to do")
         try folder(source, files)
-        _ = await js(host, "\(choose); true")
-        let worked = await jsUntil(host, "model.pack.id === '\(id)' && model.preview.length === 2 && !working")
-        let line = await statusText(host)
-        try check(worked && line == "App icon pack selected.", "chosen again once its files can be had, the pack downloads and is chosen: \(line)")
+        let line = await selectPack(host, id), worked = await jsUntil(host, "model.pack.id === '\(id)' && model.preview.length === 2 && !working")
+        try check(worked && line == "", "chosen again once its files can be had, the pack downloads and is chosen, without another word: \(line)")
     }
 
     /// Artwork of a downloaded pack that was damaged since: what choosing the pack again does without and with a connection.
@@ -9288,12 +14926,6 @@ import WebKit
         let host = try startHost(install)
         defer { retire([host]) }
         _ = await settled(host)
-        func choose(_ group: String) async -> String {
-            _ = await js(host, "el('status').textContent = ''; send('select', {id: '\(id)', group: '\(group)'}); true")
-            _ = await statusUntil(host, "pack selected.")
-            _ = await settled(host)
-            return await statusText(host)
-        }
         func drawn() async -> [String: String] {
             await js(host, "Object.fromEntries(model.preview.map(p => [p.name, p.image]))") as? [String: String] ?? [:]
         }
@@ -9301,29 +14933,29 @@ import WebKit
         let hint = "Choose the pack again while online to repair it.", webpNote = "Left out: GridCraft and PhotoCraft. The WebP file is damaged or incomplete. "
         let toldAtStart = await statusUntil(host, webpNote), startLine = await statusText(host)
         let before = await drawn(), marks = await waitUntil(10) { marked(b) }
-        let offline = await choose("apps"), offlineFiles = await choose("files"), left = await drawn()
+        let offline = await selectPack(host, id), offlineFiles = await selectPack(host, id, "files"), left = await drawn()
         try check(
             status == "Downloaded" && toldAtStart && startLine.hasSuffix(". " + webpNote + hint) && Set(before.keys) == ["FilmCraft"]
-                && offline == "App icon pack selected. Left out: GridCraft and PhotoCraft. The WebP file is damaged or incomplete. " + hint
-                && offlineFiles == "File type icon pack selected. Left out: .pcraft. The PNG file is damaged or incomplete. " + hint
+                && offline == "Left out: GridCraft and PhotoCraft. The WebP file is damaged or incomplete. " + hint
+                && offlineFiles == "Left out: .pcraft. The PNG file is damaged or incomplete. " + hint
                 && Set(left.keys) == ["FilmCraft"] && host.alertsShown == 0,
             "a downloaded pack with damaged artwork is used without those items from the start, and chosen without a connection, and the status line says how to repair it: \(startLine) \(offline) \(offlineFiles)")
         // A repair that fails for another reason than the connection says why.
         try folder(source, published.mapValues { _ in Data("something else".utf8) })
         downloads(from: source)
-        let refused = await choose("files")
+        let refused = await selectPack(host, id, "files")
         try check(
-            refused == "File type icon pack selected. Left out: .pcraft. The PNG file is damaged or incomplete. "
+            refused == "Left out: .pcraft. The PNG file is damaged or incomplete. "
                 + "Couldn’t repair it: its artwork didn’t match the published checksum. Choose the pack again to retry." && host.alertsShown == 0,
             "when the damaged files cannot be downloaded again for another reason, the status line gives that reason and not the connection's: \(refused)")
         // The source has the damaged files alone, so a download of any other file would fail.
         try fm.removeItem(at: source)
         try folder(source, published.filter { !$0.key.hasSuffix("/FilmCraft.png") && !$0.key.hasSuffix("/psd.png") })
         downloads(from: source)
-        let online = await choose("apps"), after = await drawn(), onlineFiles = await choose("files")
+        let online = await selectPack(host, id), after = await drawn(), onlineFiles = await selectPack(host, id, "files")
         let loads = await jsUntil(host, "[...el('preview').querySelectorAll('img')].length === 3 && [...el('preview').querySelectorAll('img')].every(i => i.complete && i.naturalWidth > 0)", 15)
         try check(
-            online == "App icon pack selected." && onlineFiles == "File type icon pack selected." && files.allSatisfy { contents($0.value) == whole[$0.key] }
+            online == "" && onlineFiles == "" && files.allSatisfy { contents($0.value) == whole[$0.key] }
                 && film != 0 && number(files["FilmCraft"]) == film && Set(after.keys) == ["FilmCraft", "GridCraft", "PhotoCraft"]
                 && after["PhotoCraft"] != before["PhotoCraft"] && after["FilmCraft"] == before["FilmCraft"] && loads && host.alertsShown == 0,
             "chosen again with a connection, the pack fetches the damaged files alone and the window draws the repaired ones: \(online) \(onlineFiles)")
@@ -9333,8 +14965,8 @@ import WebKit
             "a folder kept up to date gets the file icon whose artwork was damaged once the pack is repaired")
         // Nothing is damaged now, so nothing is fetched.
         downloads(from: nil)
-        let again = await choose("apps")
-        try check(again == "App icon pack selected.", "a whole pack is chosen without a connection as before: \(again)")
+        let again = await selectPack(host, id)
+        try check(again == "" && host.alertsShown == 0, "a whole pack is chosen without a connection as before: \(again)")
         // With a connection at the first choice, the list names the same files before the repair and after it.
         try folder(source, published)
         let second = try start("direct", cutting: [".pcraft"])
@@ -9342,11 +14974,10 @@ import WebKit
         defer { retire([next]) }
         _ = await settled(next)
         let passed = await waitUntil(20) { marked(second.b) }, bare = !marked(second.a)
-        _ = await js(next, "el('status').textContent = ''; send('select', {id: '\(id)', group: 'files'}); true")
-        let chosen = await statusUntil(next, "File type icon pack selected.")
+        let chosen = await selectPack(next, id, "files")
         let reached = await waitUntil(20) { (try? attribute(FolderIcons.marker, second.a)) == Data(digest(orange).utf8) }
         try check(
-            passed && bare && chosen && reached && contents(second.files[".pcraft"]) == orange,
+            passed && bare && chosen == "" && reached && contents(second.files[".pcraft"]) == orange,
             "damaged artwork gives no file an icon, and a repair right after a start reaches the files of a folder kept up to date")
 
         // Files that show the pack's icons, and a download whose data was changed in place before a later start. Such a file is as
@@ -9377,13 +15008,10 @@ import WebKit
         defer { retire([withdrawn]) }
         _ = await settled(withdrawn)
         let still = await js(withdrawn, "model.packs.find(p => p.id === '\(id)').status") as? String
-        _ = await js(withdrawn, "el('status').textContent = ''; send('select', {id: '\(id)', group: 'apps'}); true")
-        _ = await statusUntil(withdrawn, "pack selected.")
-        _ = await settled(withdrawn)
-        let final = await statusText(withdrawn)
+        let final = await selectPack(withdrawn, id)
         try check(
             third.files.count == 5 && still == "Downloaded" && withdrawn.alertsShown == 0
-                && final == "App icon pack selected. Left out: PhotoCraft. The PNG file is damaged or incomplete. "
+                && final == "Left out: PhotoCraft. The PNG file is damaged or incomplete. "
                     + "Couldn’t repair it: this pack is no longer available to download.",
             "a damaged pack that is no longer published says so, and nothing that would not help: \(final)")
 
@@ -9424,11 +15052,9 @@ import WebKit
         /// Choose the pack after these files were cut short, and see what its folder's files show a little later.
         func choose(cutting files: [URL]) async throws -> (line: String, icons: [String: String]) {
             for file in files { try contents(file)?.dropLast(40).write(to: file) }
-            _ = await js(host, "el('status').textContent = ''; send('select', {id: '\(id)', group: 'files'}); true")
-            _ = await statusUntil(host, "pack selected.")
-            _ = await settled(host)
+            let line = await selectPack(host, id, "files")
             try await Task.sleep(nanoseconds: 2_500_000_000)
-            return (await statusText(host), fileIcons(kept))
+            return (line, fileIcons(kept))
         }
         downloads(from: nil)
         let hint = " The PNG file is damaged or incomplete. Choose the pack again while online to repair it."
@@ -9437,14 +15063,14 @@ import WebKit
         let hints = await js(host, "model.filePreview.map(tile => tile.name + ': ' + tile.hint.split('\\n').join(', ')).join('; ')") as? String ?? ""
         let both = try await choose(cutting: [others])
         try check(
-            given.changed == 3 && one.line == "File type icon pack selected. Left out: .pcraft." + hint && one.icons == before
+            given.changed == 3 && one.line == "Left out: .pcraft." + hint && one.icons == before
                 && hints.hasPrefix("PhotoCraft: PhotoCraft files, .psd, .psb, .png") && !hints.contains(".pcraft")
-                && both.line == "File type icon pack selected. Left out: PhotoCraft files and .pcraft." + hint && both.icons == before,
+                && both.line == "Left out: PhotoCraft files and .pcraft." + hint && both.icons == before,
             "damaged file artwork of a downloaded pack takes no icon off the files of a folder kept up to date, and no other design takes its place: \(both.line) \(hints.prefix(48)) \(one.icons == before) \(both.icons == before)")
         downloads(from: source)
         let repaired = try await choose(cutting: [])
         try check(
-            repaired.line == "File type icon pack selected." && repaired.icons == before && contents(others) == teal && contents(own) == orange,
+            repaired.line == "" && repaired.icons == before && contents(others) == teal && contents(own) == orange,
             "and once the pack is repaired they are as before: \(repaired.line)")
     }
     /// Images that cannot be drawn: they cost a pack no hover preview, and a personal pack that has lost some goes on with
@@ -9525,7 +15151,7 @@ import WebKit
         let folderErrors = FolderIcons(formats: published.formats).apply(photos, art: [".pcraft": half]).errors
         try check(
             late.map(\.message) == ["Its artwork in this pack is missing or can’t be read"] && late.allSatisfy { !$0.change }
-                && folderErrors == ["mine.pcraft — The pack’s image for it can’t be used. The PNG file is damaged or incomplete."],
+                && folderErrors == ["mine.pcraft: the pack’s image for it can’t be used. The PNG file is damaged or incomplete"],
             "artwork that was damaged since its pack was listed goes on no app, and for the files of a folder the pack's image is named as the cause: \(late.map(\.message)) \(folderErrors)")
 
         _ = try updatePreferences(install.state) { $0.selected = id }
@@ -9535,20 +15161,14 @@ import WebKit
         defer { retire([host]) }
         _ = await settled(host)
         let started = await statusText(host)
-        func choose() async -> String {
-            _ = await js(host, "el('status').textContent = ''; send('select', {id: '\(id)', group: 'apps'}); true")
-            _ = await statusUntil(host, "pack selected.")
-            _ = await settled(host)
-            return await statusText(host)
-        }
-        let chosen = await choose()
+        let chosen = await selectPack(host, id)
         let note = "Left out: ArtCraft Launcher, AniCraft, SoundCraft and 1 more. " + words
         // One image is put back by hand.
         try Data(contentsOf: teal).write(to: kept["AniCraft"]!)
-        let back = await choose()
+        let back = await selectPack(host, id)
         try check(
-            started == "Own (personal). " + note && chosen == "App icon pack selected. " + note
-                && back == "App icon pack selected. Left out: ArtCraft Launcher, SoundCraft and WordCraft. " + words && host.alertsShown == 0,
+            started == "Own (personal). " + note && chosen == note
+                && back == "Left out: ArtCraft Launcher, SoundCraft and WordCraft. " + words && host.alertsShown == 0,
             "the status line names the lost images as BetterIcon starts and when the pack is chosen, and looks at the files again then: \(started) \(chosen) \(back)")
         let sent = root.appendingPathComponent("Sent.zip")
         ModalStub.saveTo = sent
@@ -9592,14 +15212,14 @@ import WebKit
         ModalStub.response = .cancel
         let single = await statusText(host), stays = try pack(PackLibrary(packs)).lost.items, left = " Left out: SoundCraft and WordCraft. " + words
         try check(
-            gone.allSatisfy { first.rows[$0] == "Missing or damaged" } && first.rows["FilmCraft"] == "FilmCraft.png" && first.rows["CADCraft"] == "Unassigned"
+            gone.allSatisfy { first.rows[$0] == "Missing or damaged" } && first.rows["FilmCraft"] == "FilmCraft.png" && first.rows["CADCraft"] == "Not assigned"
                 && first.line == "Icon pack saved." + left && single == "GridCraft artwork saved. Apply icons to change the installed app. Left out: PhotoCraft, SoundCraft and WordCraft. " + words
                 && stays == ["PhotoCraft", "SoundCraft", "WordCraft", ".pcraft", "*PhotoCraft"] && host.alertsShown == 0,
             "the editor has a row for every item a pack has lost, and a change to another one leaves them in the pack: \(gone.map { first.rows[$0] ?? "no row" }) \(first.line) \(single) \(stays.sorted())")
         let second = await edit(choosing: ["PhotoCraft", "SoundCraft", "Other PhotoCraft files"], clearing: ["WordCraft", ".pcraft (PhotoCraft)"])
-        let repaired = await choose(), icons = await js(host, "model.preview.map(p => p.name)") as? [String] ?? [], end = try pack(PackLibrary(packs))
+        let repaired = await selectPack(host, id), icons = await js(host, "model.preview.map(p => p.name)") as? [String] ?? [], end = try pack(PackLibrary(packs))
         try check(
-            second.line == "Icon pack saved." && repaired == "App icon pack selected." && end.lost.items.isEmpty
+            second.line == "Icon pack saved." && repaired == "" && end.lost.items.isEmpty
                 && contents(end.unlisted["PhotoCraft"]) == contents(orange) && end.documents[".pcraft"] == nil
                 && icons == ["ArtCraft Launcher", "AniCraft", "FilmCraft", "GridCraft", "PhotoCraft", "SoundCraft"],
             "once each lost image is chosen again or cleared there is nothing left to name: \(second.line) \(repaired) \(icons)")
@@ -9611,7 +15231,7 @@ import WebKit
         _ = await js(host, "el('status').textContent = ''; el('savePack').click(); true")
         let copy = await statusUntil(host, "Icon pack saved."), copyLine = await statusText(host)
         try check(
-            copied == "Unassigned" && copy && copyLine == "Icon pack saved." && host.alertsShown == 0,
+            copied == "Not assigned" && copy && copyLine == "Icon pack saved." && host.alertsShown == 0,
             "a customized copy of a pack that has lost an image is saved with the others, and its editor offers the lost one: \(copied ?? "no row") \(copyLine)")
     }
 
@@ -9633,7 +15253,7 @@ import WebKit
         let host = try startHost(install)
         _ = await settled(host)
         _ = await js(host, "send('review', {restore: false}); true")
-        let applied = await statusUntil(host, "1 icon applied.")
+        let applied = await statusUntil(host, "PhotoCraft has Own’s icon.")
         retire([host])
         let recorded = storedPrefs(install)?.appliedArt ?? [:]
         for craft in ["FilmCraft", "SoundCraft"] {
@@ -9773,31 +15393,27 @@ import WebKit
             seen == [[:], [:]] && started == "Drawn (personal). " + note && arrived && mark("late.xyzp") == nil && mark("late.glb") == nil && changed().isEmpty,
             "over two starts with lost file artwork, the files it drew in a folder kept up to date keep their icons, and no other design takes its place: \(seen) \(started)")
 
-        /// Choose these items in Apply file icons…: the first alert that follows, once its first button was pressed.
-        func apply(_ urls: [URL], until text: String?) async -> (title: String, info: String) {
+        /// Choose these items in Apply file icons…, where there is nothing to change: what the line says then, and how many windows came up.
+        func apply(_ urls: [URL]) async -> String {
             ModalStub.urls = urls
             ModalStub.response = .OK
             ModalStub.answer = { _, buttons in buttons.first }
             let before = ModalStub.alerts.count
             _ = await settled(host)
             _ = await js(host, "el('status').textContent = ''; send('reviewFiles', {restore: false}); true")
-            _ = await waitUntil(30) { ModalStub.alerts.count > before }
-            if let text { _ = await statusUntil(host, text) }
+            _ = await statusUntil(host, " icon")
             _ = await settled(host)
             ModalStub.response = .cancel
-            let alert = ModalStub.alerts.dropFirst(before).first
-            return (alert?.title ?? "", alert?.info ?? "")
+            return "\(ModalStub.alerts.count - before) " + (await statusText(host))
         }
-        let folderAsked = await apply([kept], until: "applied.")
+        let folderSaid = await apply([kept])
         try await Task.sleep(nanoseconds: 1_000_000_000)
-        let afterFolder = changed()
-        let filesAsked = await apply(["e.xyzp", "f.glb"].map(chosen.appendingPathComponent), until: nil)
-        let reason = "Its artwork in this pack is missing or can’t be read"
+        let afterFolder = changed(), filesSaid = await apply(["e.xyzp", "f.glb"].map(chosen.appendingPathComponent))
         try check(
-            folderAsked.title == "Apply icons to 5 files?" && !folderAsked.info.contains("takes its icons off") && afterFolder.isEmpty
-                && filesAsked.info == "e.xyzp — \(reason)\nf.glb — \(reason)" && fileIcons(chosen) == chosenBefore
+            folderSaid == "0 5 files have Drawn’s icons." && afterFolder.isEmpty && fileIcons(chosen) == chosenBefore
+                && filesSaid == "0 No icons changed. 2 files were left as they are: e.xyzp and f.glb (its artwork in this pack is missing or can’t be read)."
                 && ["e.xyzp", "f.glb"].allSatisfy { store.hasRecord(chosen.appendingPathComponent($0).path) },
-            "Apply file icons… leaves such files as they are, in a folder and chosen one by one, where it says why: \(folderAsked) \(afterFolder) \(filesAsked.info)")
+            "Apply file icons… leaves such files as they are, in a folder and chosen one by one, where it says why, and asks nothing: \(folderSaid) \(afterFolder) \(filesSaid)")
 
         /// Open the pack in the editor, choose the plum image in these rows or clear them, and save: the rows as they were, and
         /// what the status line says then.
@@ -9811,7 +15427,7 @@ import WebKit
             for (row, button) in picked.map({ ($0, 2) }) + emptied.map({ ($0, 3) }) {
                 let find = "[...el('assignments').children].find(r => r.children[0].textContent === '\(row)').children"
                 _ = await js(host, find + "[\(button)].click(); true")
-                _ = await jsUntil(host, find + "[1].textContent === '\(button == 2 ? "plum.png" : "Unassigned")'", 10)
+                _ = await jsUntil(host, find + "[1].textContent === '\(button == 2 ? "plum.png" : "Not assigned")'", 10)
             }
             ModalStub.response = .cancel
             _ = await js(host, "el('status').textContent = ''; el('savePack').click(); true")
@@ -9844,8 +15460,7 @@ import WebKit
                 && last.lost.items.isEmpty && off && mark("b.glb") == Data(digest(plum).utf8),
             "a lost row that the user clears leaves the pack, and its icons come off: \(cleared.line)")
         let stayed = marked(j)
-        _ = await js(host, "send('select', {id: '\(alone)', group: 'files'}); true")
-        _ = await statusUntil(host, "pack selected.")
+        _ = await selectPack(host, alone, "files")
         let bare = await edit(clearing: ["Other PhotoCraft files"])
         let bareOff = await waitUntil(30) { !marked(j) }
         try check(
@@ -9857,6 +15472,8 @@ import WebKit
     /// the locations of an Apply.
     @MainActor static func savedDataApps(resources: URL, out: URL) async throws {
         try await part("command line") { try commandChecks(resources: resources, root: out.appendingPathComponent("command")) }
+        try await part("command line, expanded packs") { try commandPackChecks(resources: resources, root: out.appendingPathComponent("command-packs")) }
+        try await part("command line, added apps") { try commandAppChecks(resources: resources, root: out.appendingPathComponent("command-apps")) }
         try await part("saved data") { try savedDataChecks(resources: resources, root: out.appendingPathComponent("saved")) }
         try await part("pack files") { try packFileChecks(resources: resources, root: out.appendingPathComponent("pack-files")) }
         try await part("app names") { try await nameChecks(resources: resources, root: out.appendingPathComponent("names")) }
@@ -9898,22 +15515,65 @@ import WebKit
     @MainActor static func startupApps(resources: URL, out: URL) async throws {
         try await part("login item") { try await loginChecks(resources: resources, root: out.appendingPathComponent("login")) }
         try await part("settings page") { try await settingsChecks(resources: resources, root: out.appendingPathComponent("settings")) }
+        try await part("quit during a write") { try await writeGuardChecks(resources: resources, root: out.appendingPathComponent("write-guard")) }
+        try await part("search places") { try await placeChecks(resources: resources, root: out.appendingPathComponent("places")) }
+        try await part("search order") { try await searchOrder(root: out.appendingPathComponent("search-order")) }
+        try await part("search in the app") { try await searchChecks(resources: resources, root: out.appendingPathComponent("search")) }
+        try await part("quit during a search") { try await stuckQuitChecks(resources: resources, root: out.appendingPathComponent("search-quit")) }
         try await part("launcher choices") { try await launcherChoiceChecks(resources: resources, root: out.appendingPathComponent("choices")) }
         try await part("launcher eye") { try await launcherEyeChecks(resources: resources, root: out.appendingPathComponent("eye")) }
         try await part("beyond ArtCraft") { try await beyondChecks(resources: resources, root: out.appendingPathComponent("beyond")) }
+        try await part("which app is which") { try identityChecks() }
+        try await part("renamed apps") { try await followChecks(resources: resources, root: out.appendingPathComponent("follow")) }
+        try await part("same letters") { try await sameLetterChecks(resources: resources, root: out.appendingPathComponent("letters")) }
+        try await part("apps of earlier versions") { try await settlingChecks(resources: resources, root: out.appendingPathComponent("settling")) }
+        try await part("moved apps") { try await movedAppChecks(resources: resources, root: out.appendingPathComponent("moved")) }
+        try await part("replaced apps") { try await replacedAppChecks(resources: resources, root: out.appendingPathComponent("replaced")) }
+        try await part("names in other scripts") { try await otherScriptChecks(resources: resources, root: out.appendingPathComponent("scripts")) }
+        try await part("tiles with one name") { try await tilePairChecks(resources: resources, root: out.appendingPathComponent("tiles")) }
+        try await part("offered apps") { try await offerListChecks(resources: resources, root: out.appendingPathComponent("offered")) }
+        try await part("artwork names") { try artworkNameChecks(resources: resources, root: out.appendingPathComponent("artwork-names")) }
+        try await part("new ArtCraft app") { try newArtCraftAppChecks(resources: resources, root: out.appendingPathComponent("new-artcraft")) }
+        try await part("packs for other apps") { try await otherAppPackChecks(resources: resources, root: out.appendingPathComponent("other-packs")) }
+        try await part("art for other apps' files") { try await otherAppFileChecks(resources: resources, root: out.appendingPathComponent("other-files")) }
+        try await part("renamed in use") { try await renamedInUseChecks(resources: resources, root: out.appendingPathComponent("in-use")) }
         try await part("app updates") { try await appUpdateChecks(resources: resources, root: out.appendingPathComponent("updates")) }
         try await part("update in place") { try await updateInPlaceChecks(resources: resources, root: out.appendingPathComponent("in-place")) }
         try await part("update feed") { try await updateFeedChecks(resources: resources, root: out.appendingPathComponent("feed")) }
         try await part("page keys") { try await pageKeyChecks(resources: resources, root: out.appendingPathComponent("page-keys")) }
+        try await part("typed names") { try await typedNameChecks(resources: resources, root: out.appendingPathComponent("typed")) }
+        try await part("size and Escape") { try await sizeEscapeChecks(resources: resources, root: out.appendingPathComponent("sizes")) }
+        try await part("page focus") { try await pageFocusChecks(resources: resources, root: out.appendingPathComponent("focus")) }
+        try await part("editor list") { try await editorFindChecks(resources: resources, root: out.appendingPathComponent("editor-list")) }
+        try await part("failed pictures") { try await failedPictureChecks(resources: resources, root: out.appendingPathComponent("pictures")) }
+        try await part("round bars") { try await barEndChecks(resources: resources, root: out.appendingPathComponent("bars")) }
+        try await part("launcher results") { try await launcherResultChecks(resources: resources, root: out.appendingPathComponent("results")) }
+        try await part("change words") { try changeWordChecks() }
+        try await part("file words") { try fileWordChecks() }
+        try await part("one window") { try await oneWindowChecks(resources: resources, root: out.appendingPathComponent("one-window")) }
+        try await part("file window") { try await fileWindowChecks(resources: resources, root: out.appendingPathComponent("file-window")) }
+        try await part("questions") { try await questionChecks(resources: resources, root: out.appendingPathComponent("questions")) }
+        try await part("in use") { try await inUseChecks(resources: resources, root: out.appendingPathComponent("use")) }
+        try await part("apps left") { try await appsLeftChecks(resources: resources, root: out.appendingPathComponent("apps-left")) }
+        try await part("files left") { try await filesLeftChecks(resources: resources, root: out.appendingPathComponent("files-left")) }
+        try await part("lists by themselves") { try await ownListChecks(resources: resources, root: out.appendingPathComponent("own-lists")) }
         try await part("download offer") { try await offerChecks(resources: resources, root: out.appendingPathComponent("offer")) }
         try await part("superseded downloads") { try supersededChecks(resources: resources, root: out.appendingPathComponent("superseded")) }
         try await part("leftover downloads") { try await leftoverChecks(resources: resources, root: out.appendingPathComponent("leftover")) }
         try await part("launcher artwork") { try await gridChecks(resources: resources, root: out.appendingPathComponent("grid")) }
-        try await part("ArtCraft apps") { try artcraftAppChecks(root: out.appendingPathComponent("artcraft-apps")) }
+        try await part("ArtCraft apps") { try artcraftAppChecks(resources: resources, root: out.appendingPathComponent("artcraft-apps")) }
         try await part("developer builds") {
             try await developerBuildChecks(resources: resources, root: out.appendingPathComponent("dev-builds"))
         }
         try await part("new apps") { try await newAppChecks(resources: resources, root: out.appendingPathComponent("new-apps")) }
+        try await part("speed: icon data") { try iconDataChecks(resources: resources, root: out.appendingPathComponent("speed-icons")) }
+        try await part("speed: whole icons") { try wholeIconChecks(resources: resources, root: out.appendingPathComponent("speed-whole")) }
+        try await part("speed: once") { try onceChecks(root: out.appendingPathComponent("speed-once")) }
+        try await part("speed: pictures") { try await pictureChecks(root: out.appendingPathComponent("speed-pictures")) }
+        try await part("speed: start") { try await startWorkChecks(resources: resources, root: out.appendingPathComponent("speed-start")) }
+        try await part("speed: light work") { try await lightWorkChecks(resources: resources, root: out.appendingPathComponent("speed-light")) }
+        try await part("speed: light news") { try await lightNewsChecks(resources: resources, root: out.appendingPathComponent("speed-news")) }
+        try await part("speed: regular look") { try await regularLookChecks(resources: resources, root: out.appendingPathComponent("speed-look")) }
     }
     /// Run one group of checks. In soft mode a group that stops early is reported and the run goes on. With
     /// BETTERICON_TEST_ONLY set, only the groups whose name contains it run.
@@ -9951,6 +15611,9 @@ import WebKit
             try? await part("removal during an Apply") {
                 try await removalWaitsForReview(resources: resources, root: out.appendingPathComponent("removal-review"))
             }
+            try? await part("apply in the alert") { try await applyInPerson(resources: resources, root: out.appendingPathComponent("apply-alert")) }
+            try? await part("offer in the alert") { try await offerInPerson(resources: resources, root: out.appendingPathComponent("offer-alert")) }
+            try? await part("message in the alert") { try await messageInPerson(resources: resources, root: out.appendingPathComponent("message-alert")) }
             print("\(checks) checks passed, \(softFailures) failed.")
             exit(softFailures == 0 ? 0 : 1)
         }
@@ -10002,13 +15665,15 @@ import WebKit
     /// so AppKit can stop the main run loop, as when a modal session ends in it, and the asynchronous main's own loop then
     /// ends the whole process early. That happened in round M while someone used the Mac during a run. This loop runs again
     /// instead, until the checks end the run themselves, and CheckApplication notes what asked for the stop. The helper
-    /// processes some checks start (--set-icon, --quit-menu, --alerts and --data-alerts) run as before.
+    /// processes some checks start (--set-icon, those of quitModes, --alerts and --data-alerts) run as before.
     @MainActor static func main() async {
         _ = CheckApplication.shared
         // BetterIcon removes the downloads that earlier updates left behind half a minute after a start. The checks of
         // that shorten the delay themselves, so no other check has the pack cache change under it.
         Application.leftoverDelay = 3600
-        if CommandLine.arguments.count == 4, ["--set-icon", "--quit-menu", "--alerts", "--data-alerts"].contains(CommandLine.arguments[1]) {
+        if CommandLine.arguments.count == 4,
+            (["--set-icon", "--alerts", "--data-alerts"] + quitModes).contains(CommandLine.arguments[1])
+        {
             return await run()
         }
         Task { @MainActor in
@@ -10033,9 +15698,10 @@ import WebKit
                 guard art == "none" || image != nil else { exit(2) }
                 exit(NSWorkspace.shared.setIcon(image, forFile: CommandLine.arguments[3], options: []) ? 0 : 1)
             }
-            if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--quit-menu" {
+            if CommandLine.arguments.count == 4, quitModes.contains(CommandLine.arguments[1]) {
                 try runQuitMenuApp(resources: URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true),
-                    fixture: URL(fileURLWithPath: CommandLine.arguments[3], isDirectory: true))
+                    fixture: URL(fileURLWithPath: CommandLine.arguments[3], isDirectory: true),
+                    mode: CommandLine.arguments[1])
                 return
             }
             if CommandLine.arguments.count == 4, ["--alerts", "--data-alerts"].contains(CommandLine.arguments[1]) {
@@ -10262,6 +15928,45 @@ final class CheckApplication: NSApplication {
     }
 }
 
+/// Holds up the look into one place, as a folder does while macOS asks the user about it, and counts the threads in it. It is
+/// closed from the start. `after`: the look is done, and only its answer is held up.
+final class PlaceGate: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var closed = true, inside = 0, most = 0, entered = 0
+    init(_ search: AppSearch, _ name: String, after: Bool = false) {
+        let read = search.readPlace
+        search.readPlace = { [self] place, going in
+            guard place.name == name else { return read(place, going) }
+            let early = after ? read(place, going) : nil
+            condition.lock()
+            entered += 1
+            inside += 1
+            most = max(most, inside)
+            while closed { condition.wait() }
+            condition.unlock()
+            let found = early ?? read(place, going)
+            condition.lock()
+            inside -= 1
+            condition.unlock()
+            return found
+        }
+    }
+    func open() { set(false) }
+    func close() { set(true) }
+    private func set(_ value: Bool) {
+        condition.lock()
+        closed = value
+        condition.broadcast()
+        condition.unlock()
+    }
+    /// The threads in the place now, the most there were at once, and how many went in.
+    var threads: (inside: Int, most: Int, entered: Int) {
+        condition.lock()
+        defer { condition.unlock() }
+        return (inside, most, entered)
+    }
+}
+
 /// The pack IDs a stand-in for the helper's acquire was asked for, from any thread.
 final class Tally: @unchecked Sendable {
     private let lock = NSLock()
@@ -10321,14 +16026,28 @@ enum ModalStub {
     /// Where the panel that saves a file puts it, or nil when it is cancelled.
     static var saveTo: URL?
     static var panels = [[UTType]]()
+    /// What each panel said it is for.
+    static var messages = [String]()
     static var alerts = [(title: String, info: String, buttons: [String])]()
+    /// What the buttons of the last alert do, by their tooltips.
+    static var tips = [String]()
+    /// The check boxes of the last alert that had some, as they were when it came up, with the text of their tips. `press` gets
+    /// them before the answer, to press some as the user would, and `ready` tells whether the first button could be pressed then.
+    static var boxes = [(title: String, tip: String, on: Bool, enabled: Bool)](), ready = true
+    static var press: (NSAlert, [NSButton]) -> Void = { _, _ in }
     /// The title of the button to press, from the alert's title and buttons; nil presses the last one.
     static var answer: (String, [String]) -> String? = { _, _ in nil }
+    /// The apps that the last window of an Apply or a Restore named, and whether it asked about those all users share. With
+    /// `ownOnly` the user leaves these out there.
+    static var lines = [IconChanges.Line](), asksShared = false, ownOnly = false
     private static var replaced = [(cls: AnyClass, selector: Selector, original: IMP)]()
     static func install() {
         guard replaced.isEmpty else { return }
         let run: @convention(block) (AnyObject) -> Int = { object in
-            if let panel = object as? NSSavePanel { ModalStub.panels.append(panel.allowedContentTypes) }
+            if let panel = object as? NSSavePanel {
+                ModalStub.panels.append(panel.allowedContentTypes)
+                ModalStub.messages.append(panel.message ?? "")
+            }
             return ModalStub.response.rawValue
         }
         let chosen: @convention(block) (AnyObject) -> NSArray = { _ in ModalStub.urls.map { $0 as NSURL } as NSArray }
@@ -10336,7 +16055,19 @@ enum ModalStub {
         let alert: @convention(block) (AnyObject) -> Int = { object in
             let first = NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
             guard let alert = object as? NSAlert else { return first }
+            let boxes = (alert.accessoryView as? NSScrollView)?.documentView?.subviews.compactMap { $0 as? NSButton } ?? []
+            if !boxes.isEmpty {
+                ModalStub.boxes = boxes.map { ($0.title, $0.toolTip ?? "", $0.state == .on, $0.isEnabled) }
+                ModalStub.press(alert, boxes)
+            }
+            if let list = alert.accessoryView as? ChangeList {
+                if ModalStub.ownOnly { list.share?.performClick(nil) }
+                ModalStub.lines = list.lines
+                ModalStub.asksShared = list.share != nil
+            }
+            ModalStub.ready = alert.buttons.first?.isEnabled == true
             let buttons = alert.buttons.map(\.title)
+            ModalStub.tips = alert.buttons.map { $0.toolTip ?? "" }
             ModalStub.alerts.append((alert.messageText, alert.informativeText, buttons))
             let pick = ModalStub.answer(alert.messageText, buttons).flatMap { buttons.firstIndex(of: $0) } ?? max(0, buttons.count - 1)
             return first + pick
@@ -10378,6 +16109,18 @@ enum ModalStub {
         }
         replaced = []
     }
+}
+
+/// What a pass left alone, told apart as the checks name it: files with an icon or data of their own, and every other one with its
+/// reason.
+extension FolderIconResult {
+    private static let theirs = [Stays.ownIcon, .otherData]
+    var kept: Int { left.filter { Self.theirs.contains($0.why) }.count }
+    var errors: [String] { left.filter { !Self.theirs.contains($0.why) }.map { "\($0.name): \($0.why.words)" } }
+}
+extension FileChanges.Item {
+    /// Its name, and why it stays as it is.
+    var said: String { "\(name): \(result.left.map(\.why.words).joined(separator: " / "))" }
 }
 
 /// The largest footprint a sampler thread saw, and whether it should go on sampling.
@@ -10480,10 +16223,18 @@ final class FakeReleases: ReleaseSource {
     var image = Data("disk image".utf8), delay: UInt64 = 0, failDownload: Error?
     /// How long a question for the latest release takes, whether it fails, and how many there were.
     var latestDelay: UInt64 = 0, failLatest: Error?, asked = 0
+    /// With `holds` the next such question waits (`held`) until `answer` lets it go on.
+    var holds = false, held: CheckedContinuation<Void, Never>?
+    func answer() {
+        holds = false
+        held?.resume()
+        held = nil
+    }
     var releasesPage: URL { URL(string: "https://example.invalid/releases")! }
     func latest() async throws -> ReleaseVersion {
         asked += 1
         if latestDelay > 0 { try await Task.sleep(nanoseconds: latestDelay) }
+        if holds { await withCheckedContinuation { held = $0 } }
         if let failLatest { throw failLatest }
         return ReleaseVersion(latestTag)!
     }

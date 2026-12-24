@@ -1,6 +1,9 @@
 "use strict";
 
 let packAnchor, hoverRow, hoverTimer, hoverToken = 0;
+// The letters that were typed in the open list, and when the last one was. What follows it within a second goes on with them.
+let typed = "", typedAt = -1000;
+const typing = () => performance.now() - typedAt < 1000;
 // Where the pointer is in the open list while it makes the choice, where it rests while the keys do, where it last was
 // anywhere on the page, and when a key was last pressed.
 let pointerPosition, pointerRested, pointerLast, keyedAt = -1000;
@@ -13,20 +16,49 @@ const previewKey = row => row.dataset.group + "\n" + row.dataset.id;
 function packTitle(pack, group) {
   return group === "files" && pack.default ? "Original file icons" : pack.title;
 }
+// What a list says of a pack. In use is the one that was last applied. The closed list says only what matters for the pack
+// it shows. The open one also says which packs are on this computer and which are not, and which have come since it was last
+// open (fresh).
+function packState(pack, group, open = false) {
+  if (pack.status === "Update available" || pack.status === "No longer offered") return pack.status;
+  if (pack.status !== "Download" && model.applied?.[group] === pack.id) return "In use";
+  if (open && pack.fresh && pack.status === "Download") return "New";
+  return pack.status === "Download" || (open && pack.status === "Downloaded") ? pack.status : "";
+}
+const inList = (pack, group) => (group === "files" ? pack.canFiles : pack.canApps);
 function setPackButtons(state) {
   for (const [key, pack, group] of [["packs", state.pack, "apps"], ["filePacks", state.filePack, "files"]]) {
     const button = el(key), label = document.createElement("span"), status = document.createElement("span");
     button.value = pack.id;
     const row = state.packs.find(item => item.id === pack.id) || pack;
-    // A long name ends in an ellipsis. Whether the pack is here stays whole.
+    // A long name ends in an ellipsis. What is said of the pack stays whole.
+    const said = packState(row, group);
     label.textContent = packTitle(row, group);
-    status.textContent = row.status ? "  ·  " + row.status : "";
+    status.textContent = said ? "  ·  " + said : "";
     status.className = "pack-status";
     button.title = label.textContent + status.textContent + "\n" + (group === "files"
-      ? "The icons your files get from Apply file icons. Click to choose another pack; hover a name to see sample icons. Right-click for more."
-      : "The icons your apps get from Apply icons. Click to choose another pack; hover a name to see sample icons. Right-click for more.");
+      ? "The icons your files get from Apply file icons. Click to choose another pack; hover a name to see sample icons."
+      : "The icons your apps get from Apply icons. Click to choose another pack; hover a name to see sample icons.");
+    // A dot while the list has packs, or updates, that have come since it was last open.
+    const fresh = state.packs.some(item => item.fresh && inList(item, group));
+    button.classList.toggle("fresh", fresh);
+    if (fresh) button.setAttribute("aria-describedby", "freshPacks"); else button.removeAttribute("aria-describedby");
     // Made anew only when it says something else: a click on the name goes to what was pressed.
     if ([label, status].some((part, n) => button.children[n]?.textContent !== part.textContent)) button.replaceChildren(label, status);
+  }
+}
+// The states in an open list follow the app: a pack that has just arrived says so. The rows stay, and with them the choice
+// and the place the list is scrolled to.
+function refreshPackRows() {
+  const list = el("packOptions");
+  if (list.hidden) return;
+  for (const row of list.children) {
+    const pack = model.packs.find(item => item.id === row.dataset.id);
+    if (!pack) continue;
+    // What was new when the list opened stays so while it is open.
+    const said = packState({ ...pack, fresh: row.dataset.fresh === "true" }, row.dataset.group, true);
+    if (row.lastElementChild.textContent !== said) row.lastElementChild.textContent = said;
+    row.dataset.preview = String(row.dataset.group === "files" ? pack.hasFilePreview : pack.hasPreview);
   }
 }
 // keep leaves the shown strip in place, for one that will take its place at once.
@@ -37,7 +69,7 @@ function clearPackHover(keep = false) {
   if (keep) return;
   const image = el("hoverPreview");
   image.onload = null;
-  image.hidden = true;
+  el("packHover").hidden = true;
   image.removeAttribute("src");
 }
 // The one row Return takes: it alone is filled, and assistive technology is told of it.
@@ -46,6 +78,14 @@ function chooseRow(row) {
   list.querySelector(".choice")?.classList.remove("choice");
   row.classList.add("choice");
   list.setAttribute("aria-activedescendant", row.id);
+}
+// The row that a typed letter goes to: the next one whose name begins with it, and after the last one the first again. Letters that are
+// typed quickly are the beginning of one name.
+function typedRow(rows, at, letter) {
+  const next = (begin, from) => [...rows.slice(from), ...rows.slice(0, from)].find((row) => row.firstChild.data.toLowerCase().startsWith(begin));
+  typed = typing() ? typed + letter : letter;
+  typedAt = performance.now();
+  return (typed.length > 1 && next(typed, at)) || next((typed = letter), at + 1);
 }
 function closePackPicker(focus = false) {
   const list = document.getElementById("packOptions");
@@ -75,14 +115,16 @@ function requestPackPreview(row) {
 function packPreview(id, token, url) {
   if (token !== hoverToken || !hoverRow || hoverRow.dataset.id !== id || el("packOptions").hidden) return;
   previewURLs.set(previewKey(hoverRow), url);
-  const image = el("hoverPreview");
+  const image = el("hoverPreview"), card = el("packHover");
   image.onload = () => {
     if (token !== hoverToken || !hoverRow || !image.naturalWidth) return;
     previewShown = true;
     // A strip is at most 204 by 64. An app pack's square preview is 240 by 240, and the box takes its size.
-    const square = image.naturalHeight > 64;
-    image.classList.toggle("square", square);
-    const width = square ? 250 : 214, height = square ? 250 : 74;
+    card.classList.toggle("square", image.naturalHeight > 64);
+    const author = model.packs.find(item => item.id === id)?.author;
+    el("hoverCredit").textContent = author ? "Created by " + author : "";
+    card.hidden = false;
+    const width = card.offsetWidth, height = card.offsetHeight;
     const list = el("packOptions").getBoundingClientRect(), row = hoverRow.getBoundingClientRect();
     let left = list.right + 5, top = row.top;
     if (left + width > innerWidth) {
@@ -93,9 +135,8 @@ function packPreview(id, token, url) {
         if (top + height > innerHeight) top = row.top - height - 3;
       }
     }
-    image.style.left = Math.max(4, left) + "px";
-    image.style.top = Math.max(4, Math.min(top, innerHeight - height - 4)) + "px";
-    image.hidden = false;
+    card.style.left = Math.max(4, left) + "px";
+    card.style.top = Math.max(4, Math.min(top, innerHeight - height - 4)) + "px";
   };
   // The same address again raises no load event.
   if (image.getAttribute("src") === url && image.complete && image.naturalWidth) image.onload();
@@ -107,7 +148,7 @@ function openPackPicker(group) {
   closePackPicker();
   closeMenu();
   packAnchor = anchor;
-  const options = model.packs.filter(p => group === "files" ? p.canFiles : p.canApps);
+  const options = model.packs.filter(p => inList(p, group));
   list.replaceChildren(...options.map((pack, index) => {
     const row = document.createElement("div");
     row.id = "pack-option-" + index;
@@ -117,9 +158,10 @@ function openPackPicker(group) {
     // The file type list previews a pack's file artwork, not its app icons.
     row.dataset.group = group;
     row.dataset.preview = String(group === "files" ? pack.hasFilePreview : pack.hasPreview);
+    row.dataset.fresh = String(Boolean(pack.fresh));
     row.append(document.createTextNode(packTitle(pack, group)));
     const flag = document.createElement("span");
-    flag.textContent = pack.status;
+    flag.textContent = packState(pack, group, true);
     row.append(flag);
     row.onclick = () => {
       closePackPicker(true);
@@ -128,6 +170,7 @@ function openPackPicker(group) {
     return row;
   }));
   if (!list.children.length) return;
+  if (options.some(pack => pack.fresh)) send("packsSeen", { group });
   list.setAttribute("aria-label", group === "files" ? "File type icon packs" : "App icon packs");
   const pos = anchor.getBoundingClientRect();
   const below = innerHeight - pos.bottom - 8, above = pos.top - 8, up = below < 160 && above > below;
@@ -178,13 +221,14 @@ document.addEventListener("DOMContentLoaded", () => {
     let next;
     // WebKitGTK has no name for Tab with Shift.
     if (e.key === "Escape" || e.code === "Tab") { closePackPicker(true); if (e.code === "Tab") return; }
-    else if (e.key === "Enter" || e.key === " ") row?.click();
+    else if (e.key === "Enter" || (e.key === " " && !typing())) row?.click();
     else if (e.key === "Home") next = list.firstElementChild;
     else if (e.key === "End") next = list.lastElementChild;
     else if (e.key === "ArrowDown") next = row?.nextElementSibling || row;
     else if (e.key === "ArrowUp") next = row?.previousElementSibling || row;
     else if (e.key === "PageDown") next = rows[Math.min(at + screen, rows.length - 1)];
     else if (e.key === "PageUp") next = rows[Math.max(at - screen, 0)];
+    else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) next = typedRow(rows, at, e.key.toLowerCase());
     else return;
     e.preventDefault();
     e.stopPropagation();

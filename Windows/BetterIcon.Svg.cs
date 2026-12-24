@@ -37,7 +37,8 @@ namespace BetterIcon.Tray
             if (bytes == null || bytes.Length == 0 || bytes.Length > MaxBytes) throw new IOException("Each SVG must be between 1 byte and 16 MB.");
             if (size < 1 || size > 4096) throw new ArgumentOutOfRangeException("size");
             RegisterEmbeddedAssemblies();
-            try { return SvgRenderer.Render(ReadDocument(bytes), size); }
+            // SVG.NET keeps what it knows for the whole program, so it draws one image at a time.
+            try { XmlDocument document = ReadDocument(bytes); lock (Gate) return SvgRenderer.Render(document, size); }
             catch (IOException) { throw; }
             // The parser's own words quote the file. They stay with the inner error.
             catch (XmlException error) { throw new IOException(HasEntities(bytes) ? EditingData : BetterIcon.Windows.ArtworkFile.Damaged(".svg"), error); }

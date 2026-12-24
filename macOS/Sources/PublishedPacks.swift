@@ -21,11 +21,6 @@ struct FileTile {
     let art: URL
 }
 
-struct PackUpdateCheck: Decodable {
-    let revision, baseline: String
-    let count: Int
-}
-
 /// The download size of each published pack, from `Catalog/pack-sizes.tsv`. `macOS/pack-sizes.py` writes that table
 /// from the pack artwork for the installer's catalog, whose SHA-256 it records on its `#catalog` line. The helper's
 /// catalog has no sizes. A pack the table does not list has no known size.
@@ -126,6 +121,17 @@ struct DownloadFailure {
     }
 }
 
+extension Process {
+    /// Run a program until it has ended, and `read` meanwhile. waitUntilExit tells of the end up to 70 ms late.
+    func runToEnd(_ read: () -> Void = {}) throws {
+        let ended = DispatchSemaphore(value: 0)
+        terminationHandler = { _ in ended.signal() }
+        try run()
+        read()
+        ended.wait()
+    }
+}
+
 struct PublishedPacks {
     let resources: URL
     let state: URL
@@ -149,23 +155,24 @@ struct PublishedPacks {
         environment["BETTERICON_WEBP_READABLE"] = readsWebP ? "1" : "0"
         // The helper also gives icons to the further apps ArtCraft Launcher's catalog names.
         environment["BETTERICON_APPS"] = Craft.furtherNames.joined(separator: "\n")
-        // And to the apps the user added beyond ArtCraft's, each under the key of its name.
-        environment["BETTERICON_CUSTOM_APPS"] = Craft.custom.map(\.name).joined(separator: "\n")
-        // The update check counts expanded packs only while the lists show them.
-        environment["BETTERICON_EXPANDED"] = Craft.beyondOn ? "1" : "0"
+        // And to the apps the user added beyond ArtCraft's. They go by their keys, each of which is the key of itself as a name
+        // too: macOS takes the letters of a name apart on the way to another program, an é into an e and its accent, and packs
+        // have them whole.
+        environment["BETTERICON_CUSTOM_APPS"] = Craft.custom.map(\.key).joined(separator: "\n")
         process.environment = environment
         process.standardOutput = output
         process.standardError = errors
-        try process.run()
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        let message = errors.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        var data = Data(), message = Data()
+        try process.runToEnd {
+            data = output.fileHandleForReading.readDataToEndOfFile()
+            message = errors.fileHandleForReading.readDataToEndOfFile()
+        }
         guard process.terminationStatus == 0 else {
             throw Problem(String(decoding: message, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
         }
         return data
     }
-    private struct Entry: Decodable {
+    private struct Entry: Decodable, Hashable {
         let ID, Name, Author, Status: String
         let Icons, FileIcons, AppFileIcons: [String: String]
         let CanApps, CanFiles, HasPreview: Bool
@@ -194,53 +201,54 @@ struct PublishedPacks {
         }
         return packs
     }
-    /// The packs in the helper's list. The helper names each item's files best first: WebP, PNG, SVG, ICO. An item takes
-    /// the first one that can be used, so a damaged or animated WebP gives way to its PNG. An item with no usable file
-    /// is left out, with the reason. The apps that opt in to the file types outside the list take their resolved art for
-    /// all of their files as that art too.
+    /// The packs in the helper's list.
     static func packs(from data: Data) throws -> [Pack] {
         try JSONDecoder().decode([Entry].self, from: data).map { item in
-            var leftOut = [String: String]()
-            func resolve(_ files: [String: String], _ name: (String) -> String) -> [String: URL] {
-                var chosen = [String: URL]()
-                for (key, path) in files {
-                    var cause: String?
-                    for candidate in [path] + (item.Fallbacks?[path] ?? []) {
-                        let url = URL(fileURLWithPath: candidate)
-                        guard let problem = Artwork.problem(url) else {
-                            chosen[key] = url
-                            break
-                        }
-                        if cause == nil { cause = problem }
-                    }
-                    if chosen[key] == nil, let cause { leftOut[name(key)] = cause }
-                }
-                return chosen
-            }
-            let icons = resolve(item.Icons, Craft.displayName)
-            let documents = resolve(item.FileIcons) { $0 }
-            let appFiles = resolve(item.AppFileIcons) { Craft.displayName($0) + " files" }
-            // The helper may list an app while the pack is not on the computer. Only art that is here counts.
-            let opted = Set(item.UnlistedFileIconApps ?? [])
-            let lostAppFiles = Set(item.AppFileIcons.keys).subtracting(appFiles.keys)
-            var pack = Pack(id: item.ID, name: item.Name, author: item.Author, icons: icons, documents: documents,
-                 appFiles: appFiles, status: item.Status, canApps: item.CanApps, canFiles: item.CanFiles,
-                 hasPreview: item.HasPreview, hasFilePreview: item.HasFilePreview ?? false,
-                 previousIDs: item.PreviousIDs ?? [], unlisted: appFiles.filter { opted.contains($0.key) }, leftOut: leftOut,
-                 lost: Pack.Lost(
-                    icons: Set(item.Icons.keys).subtracting(icons.keys), documents: Set(item.FileIcons.keys).subtracting(documents.keys),
-                    appFiles: lostAppFiles, unlisted: lostAppFiles.intersection(opted)))
-            // Art for apps that are not added draws nothing. The pack names the apps, and keeps the art that is here for
-            // a personal copy.
-            func here(_ files: [String: String]?) -> [String: URL] {
-                (files ?? [:]).filter { !$0.value.isEmpty }.mapValues { URL(fileURLWithPath: $0) }.filter { Artwork.usable($0.value) }
-            }
-            pack.beyondIcons = here(item.BeyondIcons)
-            pack.beyondFiles = here(item.BeyondFileIcons)
-            pack.beyondApps = Set((item.BeyondIcons ?? [:]).keys).union((item.BeyondFileIcons ?? [:]).keys)
-            pack.expanded = item.Expanded == true
-            return pack
+            Pack(
+                id: item.ID, name: item.Name, author: item.Author, art: Later { art(item) }, status: item.Status, canApps: item.CanApps,
+                canFiles: item.CanFiles, hasPreview: item.HasPreview, hasFilePreview: item.HasFilePreview ?? false,
+                previousIDs: item.PreviousIDs ?? [], beyondIconApps: Set((item.BeyondIcons ?? [:]).keys),
+                beyondFileApps: Set((item.BeyondFileIcons ?? [:]).keys), expanded: item.Expanded == true, said: item.hashValue)
         }
+    }
+    /// A pack's art. The helper names each item's files best first: WebP, PNG, SVG, ICO. An item takes the first one that can be
+    /// used, so a damaged or animated WebP gives way to its PNG. An item with no usable file is left out, with the reason. The
+    /// apps that opt in to the file types outside the list take their resolved art for all of their files as that art too.
+    private static func art(_ item: Entry) -> PackArt {
+        var leftOut = [String: String]()
+        func resolve(_ files: [String: String], _ name: (String) -> String) -> [String: URL] {
+            var chosen = [String: URL]()
+            for (key, path) in files {
+                var cause: String?
+                for candidate in [path] + (item.Fallbacks?[path] ?? []) {
+                    let url = URL(fileURLWithPath: candidate)
+                    guard let problem = Artwork.problem(url) else {
+                        chosen[key] = url
+                        break
+                    }
+                    if cause == nil { cause = problem }
+                }
+                if chosen[key] == nil, let cause { leftOut[name(key)] = cause }
+            }
+            return chosen
+        }
+        let icons = resolve(item.Icons, Craft.displayName)
+        let documents = resolve(item.FileIcons) { $0 }
+        let appFiles = resolve(item.AppFileIcons) { Craft.displayName($0) + " files" }
+        // The helper may list an app while the pack is not on the computer. Only art that is here counts.
+        let opted = Set(item.UnlistedFileIconApps ?? [])
+        let lostAppFiles = Set(item.AppFileIcons.keys).subtracting(appFiles.keys)
+        // Art for apps that are not added draws nothing. The pack names the apps, and keeps the art that is here for
+        // a personal copy.
+        func here(_ files: [String: String]?) -> [String: URL] {
+            (files ?? [:]).filter { !$0.value.isEmpty }.mapValues { URL(fileURLWithPath: $0) }.filter { Artwork.usable($0.value) }
+        }
+        return PackArt(
+            icons: icons, documents: documents, appFiles: appFiles, unlisted: appFiles.filter { opted.contains($0.key) },
+            beyondIcons: here(item.BeyondIcons), beyondFiles: here(item.BeyondFileIcons), leftOut: leftOut,
+            lost: Pack.Lost(
+                icons: Set(item.Icons.keys).subtracting(icons.keys), documents: Set(item.FileIcons.keys).subtracting(documents.keys),
+                appFiles: lostAppFiles, unlisted: lostAppFiles.intersection(opted)))
     }
     /// Has the helper remove the earlier downloads of a pack, which the download now in use supersedes. An update is a new
     /// download beside the earlier one, and takes the files that did not change from it. The earlier one stays until the
@@ -264,19 +272,13 @@ struct PublishedPacks {
             let rows = text.split(separator: "\n").dropFirst().map { $0.components(separatedBy: "\t") }.filter { $0.count == 4 }
             // A download's folder is named by its files and their checksums, as the helper does.
             let folder = digest(Data(rows.map { $0[1] + "\t" + $0[0] }.sorted().joined(separator: "\n").utf8))
-            for row in rows {
+            found += together(rows) { row -> URL? in
                 let file = state.appendingPathComponent("downloads/" + folder + "/" + row[1])
-                guard !pack.leftOut.isEmpty || names.contains(file.path), let data = try? Data(contentsOf: file) else { continue }
-                let sum = Insecure.SHA1.hash(data: Data("blob \(data.count)\0".utf8) + data)
-                if sum.map({ String(format: "%02x", $0) }).joined() != row[0] { found.append(file) }
-            }
+                guard !pack.leftOut.isEmpty || names.contains(file.path), let data = try? Data(contentsOf: file) else { return nil }
+                return hexadecimal(Insecure.SHA1.hash(data: Data("blob \(data.count)\0".utf8) + data)) == row[0] ? nil : file
+            }.compactMap { $0 }
         }
         return found
-    }
-    func checkUpdates(_ previous: PackUpdateCheck?) throws -> PackUpdateCheck {
-        var args = ["check-updates"]
-        if let previous { args += [previous.revision, previous.baseline, String(previous.count)] }
-        return try JSONDecoder().decode(PackUpdateCheck.self, from: run(args))
     }
     /// The hover strip for a pack: its app icons, or in the file type list its file artwork.
     func preview(_ pack: Pack, files fileList: Bool = false) throws -> URL? {
@@ -294,11 +296,13 @@ struct PublishedPacks {
                     if pack.documents.isEmpty && pack.appFiles.isEmpty { throw error }
                 }
             }
-            files = fileTiles(pack).map(\.art)
+            // Art for apps that are not added here shows what a pack with nothing else holds.
+            let tiles = fileTiles(pack).map(\.art)
+            files = !tiles.isEmpty ? tiles : pack.beyondFiles.keys.sorted().compactMap { pack.beyondFiles[$0] }
         } else if pack.hasPreview {
             return try published([])
         } else {
-            let art = !pack.icons.isEmpty ? pack.icons : !pack.documents.isEmpty ? pack.documents : pack.appFiles
+            let art = [pack.icons, pack.beyondIcons, pack.documents, pack.appFiles].first { !$0.isEmpty } ?? [:]
             let keys = art.keys.sorted { ($0 == Pack.lead ? "" : $0) < ($1 == Pack.lead ? "" : $1) }
             files = keys.compactMap { art[$0] }
         }
@@ -345,15 +349,14 @@ struct PublishedPacks {
         for (app, art) in pack.beyondFiles { stored[sharedFileArt + app] = art }
         return stored
     }
-    /// The file type pack's count for Manage Icons when the pack also draws file types outside the list, such as
-    /// "27 file types, plus other PhotoCraft files", or nil when it draws none.
+    /// What a pack that draws no listed file type has, for its line in Manage Icons: "Other LightCraft files", or, when all of it is
+    /// for the files of apps that are not added here, which Apply file icons offers to add, "Files of 2 other apps". Nil for any
+    /// other pack: its line counts the file types.
     func fileSummary(_ pack: Pack) -> String? {
-        let apps = pack.unlisted.keys.map(Craft.displayName).sorted { $0.caseInsensitiveCompare($1) == .orderedAscending }
-        guard !apps.isEmpty else { return nil }
-        let others = apps.count > 2 ? "other files of \(apps.count) apps" : "other " + apps.joined(separator: " and ") + " files"
-        let count = fileArt(pack).count
-        if count == 0 { return others.prefix(1).uppercased() + others.dropFirst() }
-        return "\(count) file \(count == 1 ? "type" : "types"), plus " + others
+        guard fileArt(pack).isEmpty else { return nil }
+        let apps = pack.unlisted.keys.map(Craft.displayName).sorted { $0.caseInsensitiveCompare($1) == .orderedAscending }, beyond = pack.beyondFileApps.count
+        guard !apps.isEmpty else { return beyond == 0 ? nil : "Files of \(beyond) other \(beyond == 1 ? "app" : "apps")" }
+        return apps.count > 2 ? "Other files of \(apps.count) apps" : "Other " + apps.joined(separator: " and ") + " files"
     }
     /// The artwork a pack draws a listed format with: its own, then that of its fallback, then its app's for all of its
     /// files. `lost`: the pack has lost the first of these it has, and no other takes its place.

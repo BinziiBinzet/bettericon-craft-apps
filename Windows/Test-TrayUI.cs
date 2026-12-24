@@ -77,7 +77,7 @@ static class TrayTests
     static readonly string[] chosen = (Environment.GetEnvironmentVariable("BETTERICON_TRAYUI_GROUPS") ?? "").Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Select(name => name.Trim()).ToArray();
     static readonly List<object> groups = new List<object>();
     static string group = "";
-    static readonly string[] GroupNames = { "launcher", "context", "devbuilds", "startup", "scopes", "filetypes", "reapply", "login", "reapplyfix", "webp", "updates", "eye", "packlist", "saved", "beyond" };
+    static readonly string[] GroupNames = { "launcher", "context", "devbuilds", "startup", "scopes", "filetypes", "reapply", "login", "reapplyfix", "webp", "updates", "eye", "packlist", "saved", "beyond", "speed" };
     static bool Selected(string name)
     {
         if (chosen.Length > 0 && !chosen.Contains(name)) return false;
@@ -120,8 +120,35 @@ static class TrayTests
         Check(picked.Length == 1 && picked[0] == effectMenu, "An app's Start menu shortcut and its installer's desktop copy share one Launcher entry, and the Start menu's wins");
         picked = LaunchEntries.Pick(new[] { photoShared, photoMenu }, roots);
         Check(picked.Length == 1 && picked[0] == photoMenu, "Of two Start menu copies of a shortcut, the personal one is the Launcher's entry");
-        picked = LaunchEntries.Pick(new[] { photoMenu, photoVariant, photoArguments }, roots);
-        Check(picked.SequenceEqual(new[] { photoMenu, photoVariant, photoArguments }), "A differently named shortcut, or one with other arguments, keeps its own Launcher entry");
+        picked = LaunchEntries.Pick(new[] { photoArguments, photoMenu, photoVariant }, roots);
+        Check(picked.SequenceEqual(new[] { photoMenu, photoVariant }), "A differently named shortcut keeps its own Launcher entry, and one with the same name that passes the program an option shares its entry");
+        // The two shortcuts of Discord's older and newer installer, and one that starts it through its updater.
+        string discord = @"C:\Fixture\Local\Discord\Discord.exe";
+        AppEntry older = entry("discord", "Discord", menu + @"\Discord Inc\Discord.lnk", discord, "--processStart Discord.exe"), newer = entry("discord", "Discord", menu + @"\Discord.lnk", discord, "");
+        AppEntry updater = entry("discord", "Discord", menu + @"\Discord Update\Discord.lnk", @"C:\Fixture\Local\Discord\Update.exe", "--processStart Discord.exe"), sharedDiscord = entry("discord", "Discord", shared + @"\Discord.lnk", discord.ToLowerInvariant(), "");
+        AppEntry[][] pairs = { new[] { older, newer }, new[] { newer, older }, new[] { sharedDiscord, updater, older, newer }, new[] { updater, newer } };
+        Check(pairs.All(pair => LaunchEntries.Pick(pair, roots).SequenceEqual(new[] { newer })) && LaunchEntries.Pick(new[] { sharedDiscord, older }, roots).SequenceEqual(new[] { sharedDiscord }) &&
+            LaunchEntries.Groups(pairs[2], roots).Single().Length == 4, "Two shortcuts of one app that differ in an option are one Launcher entry, which opens the one without options, before a personal one that has some");
+        // Two programs of one name are two entries, and so are two web apps of one browser and two scripts of one Python.
+        AppEntry[] studios = { entry("studio", "Studio", menu + @"\One\Studio.lnk", @"C:\Fixture\Studio 1\studio.exe", ""), entry("studio", "Studio", menu + @"\Two\Studio.lnk", @"C:\Fixture\Studio 2\studio.exe", "") };
+        AppEntry[] mails = new[] { "abc", "xyz" }.Select(id => entry("mail", "Mail", menu + @"\" + id + @"\Mail.lnk", @"C:\Fixture\Browser\chrome_proxy.exe", "--profile-directory=Default --app-id=" + id)).ToArray();
+        AppEntry[] scripts = new[] { "a", "b" }.Select(name => entry("tool", "Tool", menu + @"\" + name + @"\Tool.lnk", @"C:\Fixture\Python\pythonw.exe", @"C:\Fixture\" + name + ".py")).ToArray();
+        Check(LaunchEntries.Pick(studios.Concat(mails).Concat(scripts), roots).SequenceEqual(studios.Concat(mails).Concat(scripts)) &&
+            LaunchEntries.Places(studios.Select(app => app.Target).ToArray(), studios.Select(app => app.Shortcut).ToArray()).SequenceEqual(new[] { "Studio 1", "Studio 2" }) &&
+            LaunchEntries.Places(new[] { @"C:\A\App\x.exe", @"C:\B\App\x.exe" }, new[] { "1", "2" }).SequenceEqual(new[] { @"C:\A\App", @"C:\B\App" }) &&
+            LaunchEntries.Places(mails.Select(app => app.Target).ToArray(), mails.Select(app => app.Shortcut).ToArray()).SequenceEqual(new[] { menu + @"\abc", menu + @"\xyz" }),
+            "Two programs with one name keep an entry each, told apart by the folder they are in");
+        // Which program a shortcut starts (ProgramIdentity). Test-Windows.ps1 asks the module the same.
+        string[][] same = {
+            new[] { discord, "", discord, "--processStart Discord.exe" }, new[] { discord, "", @"C:\Fixture\Local\Discord\Update.exe", "--processStart Discord.exe" },
+            new[] { @"C:\a.exe", "", @"""C:\A.EXE""", "--background" }, new[] { @"C:\brave.exe", "--source-shortcut-location=start-menu", @"C:\brave.exe", "--source-shortcut-location=taskbar" },
+            new[] { @"%windir%\system32\notepad.exe", "", Environment.ExpandEnvironmentVariables(@"%windir%\System32\NOTEPAD.EXE"), "" } };
+        string[][] different = {
+            new[] { @"C:\chrome_proxy.exe", "--app-id=abc", @"C:\chrome_proxy.exe", "--app-id=xyz" }, new[] { @"C:\brave.exe", "", @"C:\brave.exe", "--app-id=xyz" }, new[] { @"C:\pythonw.exe", "a.py", @"C:\pythonw.exe", "b.py" },
+            new[] { @"C:\notepad.exe", "", @"C:\notepad++.exe", "" }, new[] { discord, "", @"C:\Fixture\Local\Update.exe", "--processStart Discord.exe" }, new[] { @"C:\1\studio.exe", "", @"C:\2\studio.exe", "" } };
+        Func<string[], bool> alike = row => BetterIcon.Windows.ProgramIdentity.Of(row[0], row[1]) != null && BetterIcon.Windows.ProgramIdentity.Of(row[0], row[1]) == BetterIcon.Windows.ProgramIdentity.Of(row[2], row[3]);
+        Check(same.All(alike) && !different.Any(alike) && new[] { "", null, "photocraft.exe", "-1:", "http://example.test/x" }.All(target => BetterIcon.Windows.ProgramIdentity.Of(target, "") == null),
+            "A shortcut's program is its file, however it is spelled and whatever options it gets, except where those say what runs (" + String.Join("; ", same.Where(row => !alike(row)).Concat(different.Where(alike)).Select(row => String.Join(" ", row))) + ")");
         picked = LaunchEntries.Pick(new[] { noTarget1, noTarget2 }, roots);
         Check(picked.Length == 2, "Shortcuts with no known program each keep their own Launcher entry");
         picked = LaunchEntries.Pick(new[] { effectDesktop, effectMenu }, new string[0]);
@@ -748,43 +775,6 @@ static class TrayTests
         }
         return null;
     }
-    // The shared button rows, apart from any window.
-    static void CheckButtonRows()
-    {
-        Type type = typeof(LauncherForm).Assembly.GetType("BetterIcon.Tray.ButtonRow", true);
-        using (Font font = new Font("Segoe UI", 10F))
-        using (TableLayoutPanel table = new TableLayoutPanel { Font = font }) {
-            Button[] row = new[] { "Apply icons...", "Restore app defaults...", "Apply file icons...", "Restore file icons..." }
-                .Select(text => new Button { Text = text, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(10, 3, 10, 3), Margin = new Padding(4, 0, 4, 0) }).ToArray();
-            object rows = Activator.CreateInstance(type, new object[] { table, row, new[] { row[0], row[2], row[1], row[3] }, 2 });
-            Func<Button, int> needs = button => button.GetPreferredSize(Size.Empty).Width + button.Margin.Horizontal;
-            int widest = row.Max(needs), pair = Math.Max(needs(row[0]) + needs(row[1]), needs(row[2]) + needs(row[3]));
-            Action<int> arrange = width => type.GetMethod("Arrange").Invoke(rows, new object[] { width });
-            Func<Button, Point> cell = button => new Point(table.GetCellPosition(button).Column, table.GetCellPosition(button).Row);
-            Func<int, float> share = column => table.ColumnStyles[column].Width;
-            arrange(widest * 4);
-            Check(table.ColumnCount == 4 && table.RowCount == 1 && Enumerable.Range(0, 4).All(i => cell(row[i]) == new Point(i, 0) && Math.Abs(share(i) - 25) < 0.01),
-                "Four buttons share one row equally while every label fits");
-            arrange(pair * 2);
-            Check(table.ColumnCount == 4 && Enumerable.Range(0, 4).All(i => cell(row[i]) == new Point(i, 0)) && share(1) > share(0) + 1
-                && Math.Abs(share(0) + share(1) - 50) < 0.01 && Math.Abs(share(2) + share(3) - 50) < 0.01,
-                "A longer label takes a larger share of its half before the row wraps");
-            arrange(pair * 2 - 2);
-            Check(table.ColumnCount == 4 && table.RowCount == 1 && row.All(button => button.Padding.Left == 5 && button.Padding.Right == 5 && button.Padding.Top == 3),
-                "The buttons give up some padding before the row wraps");
-            // Each pair saves ten pixels a button with the smaller padding.
-            arrange((pair - 20) * 2 - 2);
-            Check(table.ColumnCount == 2 && table.RowCount == 2 && cell(row[0]) == new Point(0, 0) && cell(row[2]) == new Point(1, 0) && cell(row[1]) == new Point(0, 1) && cell(row[3]) == new Point(1, 1)
-                && row[1].Margin.Top > 0 && row[0].Margin.Top == 0 && row.All(button => button.Padding.Left == 10),
-                "Buttons take two rows of two before a label is cut off, each pair in its own column");
-            arrange(widest * 4);
-            Check(table.ColumnCount == 4 && table.RowCount == 1 && Enumerable.Range(0, 4).All(i => cell(row[i]) == new Point(i, 0) && row[i].Margin.Top == 0 && row[i].Padding.Left == 10), "The buttons return to one row when the width allows");
-            type.GetMethod("Show").Invoke(rows, new object[] { row[1], false }); arrange(widest * 4);
-            Check(table.GetColumnSpan(row[0]) == 2 && table.GetColumnSpan(row[2]) == 1 && table.GetColumnSpan(row[3]) == 1, "A button whose partner is hidden takes both places");
-            type.GetMethod("Show").Invoke(rows, new object[] { row[1], true }); arrange(widest * 4);
-            Check(table.GetColumnSpan(row[0]) == 1, "Showing the partner again returns each button to its own place");
-        }
-    }
     static bool SamePixels(Bitmap first, Bitmap second)
     {
         if (first.Size != second.Size) return false;
@@ -794,18 +784,44 @@ static class TrayTests
         return true;
     }
     static IntPtr GridImages(ListView grid) { return SendMessage(grid.Handle, 0x1002, IntPtr.Zero, IntPtr.Zero); }
+    // The size of a grid's icons as its tab shows them. The tab that isn't seen takes a new size as it opens.
     static Size GridImageSize(ListView grid)
     {
+        Control page = grid; while (!(page is TabPage)) page = page.Parent;
+        typeof(LauncherForm).GetMethod("ReadyPage", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(grid.FindForm(), new object[] { page });
         int width, height;
         if (!ImageList_GetIconSize(GridImages(grid), out width, out height)) throw new Exception("No native icon list attached.");
         return new Size(width, height);
     }
+    // The Launcher's icons at the size it draws them. Windows' own list has none of them.
+    static Bitmap[] LauncherIcons(ListView launcher) { return (Bitmap[])launcher.GetType().GetField("scaled", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(launcher); }
+    // The tray menu as it opens: it is made then.
+    internal static ContextMenuStrip TrayMenu(LauncherForm form)
+    {
+        typeof(LauncherForm).GetMethod("FillTrayMenu", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, null);
+        return (ContextMenuStrip)typeof(LauncherForm).GetField("trayMenu", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
+    }
+    // The icon size in the settings file. A new one is saved once it has stood for a moment.
+    internal static int SavedSize(LauncherForm form, string preferencesPath)
+    {
+        System.Windows.Forms.Timer kept = (System.Windows.Forms.Timer)typeof(LauncherForm).GetField("iconSizeKept", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
+        for (int wait = 0; kept.Enabled && wait < 200; wait++) { Application.DoEvents(); Thread.Sleep(10); }
+        return AppUpdateTests.Json.Deserialize<Preferences>(File.ReadAllText(preferencesPath)).IconSize;
+    }
+    // An icon as its grid draws it: the Launcher onto its background, and Windows, from the grid's list, here onto lime.
     static Bitmap GridImage(ListView grid, int index)
     {
-        IntPtr list = SendMessage(grid.Handle, 0x1002, IntPtr.Zero, IntPtr.Zero);
-        int width, height;
-        if (!ImageList_GetIconSize(list, out width, out height)) throw new Exception("No native icon list attached.");
+        Size size = GridImageSize(grid); int width = size.Width, height = size.Height;
+        IntPtr list = GridImages(grid);
         Bitmap output = new Bitmap(width, height);
+        if (grid.GetType().Name == "LauncherGridView") {
+            // At rest: at the top, and with no app in focus.
+            foreach (ListViewItem item in grid.Items) item.Selected = item.Focused = false;
+            grid.GetType().GetMethod("ClearHover").Invoke(grid, null); grid.GetType().GetProperty("ScrollTop").SetValue(grid, 0, null);
+            Rectangle icon = grid.GetItemRect(index, ItemBoundsPortion.Icon);
+            using (Bitmap painted = PaintGrid(grid)) using (Graphics canvas = Graphics.FromImage(output)) canvas.DrawImageUnscaled(painted, -icon.Left - (icon.Width - width) / 2, -icon.Top - (icon.Height - height) / 2);
+            return output;
+        }
         using (Graphics canvas = Graphics.FromImage(output)) {
             canvas.Clear(Color.Lime); IntPtr dc = canvas.GetHdc();
             try { if (!ImageList_Draw(list, index, dc, 0, 0, 1)) throw new Exception("Native icon drawing failed."); }
@@ -848,14 +864,14 @@ static class TrayTests
             Check(app.Size == new Size(1024, 1024) && pack.Size == app.Size && cached[0].Width == 1024,
                 "Zooming loads full-resolution artwork into both grids");
             Check(new[] { 258, 259, 610, 611 }.All(x => app.GetPixel(x, 200).ToArgb() == (x % 2 == 0 ? Color.Red : Color.Blue).ToArgb()
-                && pack.GetPixel(x, 200).ToArgb() == app.GetPixel(x, 200).ToArgb()) && app.GetPixel(0, 0).ToArgb() == Color.Lime.ToArgb(),
+                && pack.GetPixel(x, 200).ToArgb() == app.GetPixel(x, 200).ToArgb()) && app.GetPixel(0, 0).ToArgb() == launcher.BackColor.ToArgb() && pack.GetPixel(0, 0).ToArgb() == Color.Lime.ToArgb(),
                 "Native 1024-pixel rendering preserves one-pixel source detail and transparency instead of enlarging a small thumbnail");
         }
         IntPtr before = SendMessage(launcher.Handle, 0x1002, IntPtr.Zero, IntPtr.Zero);
         typeof(Control).GetMethod("RecreateHandle", instance).Invoke(launcher, null);
         using (Bitmap app = GridImage(launcher, 0)) Check(SendMessage(launcher.Handle, 0x1002, IntPtr.Zero, IntPtr.Zero) == before && app.Width == 1024,
             "Recreating a native grid handle retains ownership and full-size artwork");
-        Check(json.Deserialize<Preferences>(File.ReadAllText(preferencesPath)).IconSize == 1024, "Larger icon sizes persist without the former 128-pixel clamp");
+        Check(SavedSize(form, preferencesPath) == 1024, "Larger icon sizes persist without the former 128-pixel clamp");
         Bitmap[] sources = cached.ToArray(); slider.Value = 512; slider.Value = 520;
         Check(cached.SequenceEqual(sources), "Nearby zoom steps reuse the larger artwork cache");
         RequestIconMenu(launcher, launcher.Items[0]);
@@ -873,7 +889,7 @@ static class TrayTests
         Check(slider.Maximum == 1024 && slider.Value == 520 && GridImageSize(launcher) == new Size(520, 520),
             "Previewing smaller artwork keeps the range that the applied Launcher artwork needs");
         rememberApplied.Invoke(form, new object[] { themes.Items[0] }); renderAll.Invoke(form, null);
-        Check(slider.Maximum == 128 && slider.Value == 128 && json.Deserialize<Preferences>(File.ReadAllText(preferencesPath)).IconSize == 128 && GridImageSize(launcher) == new Size(128, 128) && GridImageSize(preview) == new Size(128, 128),
+        Check(slider.Maximum == 128 && slider.Value == 128 && SavedSize(form, preferencesPath) == 128 && GridImageSize(launcher) == new Size(128, 128) && GridImageSize(preview) == new Size(128, 128),
             "Switching to smaller artwork adjusts the range and replaces oversized artwork in both native grids");
         rememberApplied.Invoke(form, new object[] { high });
         typeof(LauncherForm).GetMethod("ReloadLibrary", instance).Invoke(form, new object[] { high.Id }); slider.Value = 512;
@@ -922,14 +938,14 @@ static class TrayTests
         };
         Func<int, bool> synchronized = size => slider.Value == size && editor.Text == size.ToString()
             && GridImageSize(launcher) == new Size(size, size) && GridImageSize(preview) == new Size(size, size)
-            && json.Deserialize<Preferences>(File.ReadAllText(preferencesPath)).IconSize == size;
+            && SavedSize(form, preferencesPath) == size;
         try {
             form.ShowManager(); pages.SelectedIndex = 1;
             IntPtr launcherImages = GridImages(launcher), previewImages = GridImages(preview);
             editor.Text = "83";
             Check(!editor.ReadOnly && editor.TabStop && slider.Value == previousIconSize
                 && GridImages(launcher) == launcherImages && GridImages(preview) == previewImages
-                && json.Deserialize<Preferences>(File.ReadAllText(preferencesPath)).IconSize == previousIconSize,
+                && SavedSize(form, preferencesPath) == previousIconSize,
                 "The size number is editable without resizing or saving incomplete typing");
             Check(command(Keys.Enter) && synchronized(83) && pages.SelectedIndex == 1 && form.Visible,
                 "Enter commits an exact pixel size to the slider, both native grids, and saved preferences");
@@ -969,8 +985,8 @@ static class TrayTests
             Check(slider.Maximum == 1024 && synchronized(1024), "Typed sizes use the available artwork limit and remain supported above 128 pixels");
             slider.Value = 83;
             Check(synchronized(83), "Moving the slider synchronizes the editable size number");
-            reset.PerformClick();
-            Check(synchronized(Preferences.DefaultIconSize), "Reset synchronizes the editable number and both icon grids");
+            bool offered = reset.Visible; reset.PerformClick();
+            Check(offered && synchronized(Preferences.DefaultIconSize) && !reset.Visible, "Reset is there while the size is not the default, synchronizes the editable number and both icon grids, and is gone then");
             pages.SelectedIndex = 0;
             SendMessage(launcher.Handle, 0x020A, new IntPtr((120 << 16) | 8), IntPtr.Zero);
             Check(synchronized(Preferences.DefaultIconSize + slider.SmallChange), "Ctrl+wheel synchronizes the editable size number with both grids");
@@ -1012,6 +1028,11 @@ static class TrayTests
                     "The native slider channel and thumb align with the label, editable number, px unit, and Reset in " + mode + " at " + window.Width + "x" + window.Height
                     + " (channel " + channelOffset + " px, thumb " + thumbOffset + " px)" + (layoutProblem == null ? "" : ": " + layoutProblem));
             }
+            // At the usual size there is no Reset: the unit's last letter ends the row, in line with the lists and buttons above and below it.
+            int here0 = slider.Value; slider.Value = Preferences.DefaultIconSize; form.PerformLayout(); content.PerformLayout(); Application.DoEvents(); Control edge = (Control)typeof(LauncherForm).GetField("fileMore", instance).GetValue(form); int wide, words;
+            using (Graphics canvas = unit.CreateGraphics()) words = TextRenderer.MeasureText(canvas, unit.Text, unit.Font, Size.Empty, TextFormatFlags.NoPadding).Width;
+            wide = unit.Width; int off = edge.PointToScreen(new Point(edge.Width, 0)).X - unit.PointToScreen(new Point(unit.Width, 0)).X; bool without = !reset.Visible; slider.Value = here0;
+            Check(without && Math.Abs(off) <= 1 && Math.Abs(wide - words) <= 1, "The unit after the number ends at the right edge that the lists and buttons share (" + without + ", " + off + " px from it, " + wide + " px wide for " + words + " px of text)");
             // The slider is placed from its own native channel and thumb, whatever this PC's DPI. Larger text in the row
             // stands in for a larger scale: the slider follows it too.
             float dpi;
@@ -1042,6 +1063,103 @@ static class TrayTests
             scroll.AutoScrollPosition = Point.Empty; form.PerformLayout();
         }
     }
+    // Escape while a size is being chosen goes back to the size from before and stays on the page. With nothing to take
+    // back it leaves the page, as it did.
+    static void CheckIconSizeEscape(LauncherForm form, string preferencesPath, JavaScriptSerializer json)
+    {
+        BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+        Func<string, object> field = name => typeof(LauncherForm).GetField(name, instance).GetValue(form);
+        TrackBar slider = (TrackBar)field("iconSizeSlider"); TextBox editor = (TextBox)field("iconSizeValue");
+        Button reset = (Button)field("resetIconSize"); CheckBox names = (CheckBox)field("showAppNames"); TabControl pages = (TabControl)field("pages");
+        ListView launcher = (ListView)field("apps");
+        MethodInfo popupKey = typeof(LauncherForm).GetMethod("HandlePopupKey", instance);
+        Func<Control, Keys, bool> press = (control, key) => {
+            byte[] previous = new byte[256], plain; GetKeyboardState(previous); plain = (byte[])previous.Clone();
+            foreach (int modifier in new[] { 0x10, 0x11, 0x12, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5 }) plain[modifier] = 0;
+            SetKeyboardState(plain);
+            try { Message message = Message.Create(control.Handle, 0x0100, new IntPtr((int)key), IntPtr.Zero); return control.PreProcessMessage(ref message); }
+            finally { SetKeyboardState(previous); }
+        };
+        Func<int> saved = () => { Application.DoEvents(); return SavedSize(form, preferencesPath); };
+        Func<int, bool> at = size => slider.Value == size && editor.Text == size.ToString() && GridImageSize(launcher) == new Size(size, size) && saved() == size;
+        Func<string> now = () => " (" + slider.Value + " px, " + saved() + " saved, page " + pages.SelectedIndex + ")";
+        // On Manage Icons, with this size, and the keyboard somewhere else than the size row.
+        Action<int> begin = size => { form.ShowManager(); pages.SelectedIndex = 1; names.Focus(); slider.Value = size; saved(); };
+        Action<int> arrows = times => { slider.Focus(); for (int i = 0; i < times; i++) { SendMessage(slider.Handle, 0x0100, new IntPtr((int)Keys.Right), new IntPtr(1)); SendMessage(slider.Handle, 0x0101, new IntPtr((int)Keys.Right), new IntPtr(1)); } };
+        int sizeBefore = slider.Value, pageBefore = pages.SelectedIndex;
+        try {
+            begin(88); arrows(3);
+            Check(slider.Focused && at(112), "The arrow keys change the icon size, a step at a time" + now());
+            Check(press(slider, Keys.Escape) && at(88) && pages.SelectedIndex == 1 && form.Visible, "Escape goes back to the icon size from before the first key, and stays on Manage Icons" + now());
+            Check(press(slider, Keys.Escape) && at(88) && pages.SelectedIndex == 0 && form.Visible, "With no size to take back, Escape leaves Manage Icons" + now());
+
+            begin(88); arrows(2); names.Focus();
+            Check(press(names, Keys.Escape) && at(104) && pages.SelectedIndex == 0, "Once something else was used, the chosen size stays and Escape leaves the page" + now());
+
+            begin(88); reset.Focus(); reset.PerformClick(); bool atDefault = at(Preferences.DefaultIconSize) && !reset.Visible && slider.Focused;
+            Check(atDefault && press(slider, Keys.Escape) && at(88) && reset.Visible && pages.SelectedIndex == 1, "Reset goes once it is used and leaves the keyboard on the slider, where Escape takes it back" + now());
+
+            begin(88); editor.Focus(); editor.Text = "120";
+            Check(press(editor, Keys.Escape) && editor.Focused && at(88) && pages.SelectedIndex == 1, "Escape in the size box puts what was typed back first, and the box keeps the keyboard" + now());
+            Check(press(editor, Keys.Escape) && at(88) && pages.SelectedIndex == 0, "With nothing typed in the size box, Escape leaves the page" + now());
+            begin(88); editor.Focus(); editor.Text = "120"; press(editor, Keys.Enter); bool entered = at(120);
+            Check(entered && press(editor, Keys.Escape) && at(120) && pages.SelectedIndex == 0, "Enter in the size box settles the size, and Escape then leaves the page" + now());
+
+            // A drag, made of the messages Windows sends. The thread's own key state says that the button is down.
+            begin(88);
+            byte[] keys = new byte[256], down; GetKeyboardState(keys); down = (byte[])keys.Clone(); down[1] = 0x80;
+            NativeRect thumb; SendMessageRect(slider.Handle, 0x0419, IntPtr.Zero, out thumb);
+            int x = (thumb.Left + thumb.Right) / 2, y = (thumb.Top + thumb.Bottom) / 2;
+            Action<int, int> mouse = (message, left) => SendMessage(slider.Handle, message, message == 0x0202 ? IntPtr.Zero : new IntPtr(1), new IntPtr((y << 16) | (left & 0xFFFF)));
+            SetKeyboardState(down);
+            try {
+                mouse(0x0201, x); mouse(0x0200, x + 20); mouse(0x0200, x + 40);
+                int dragged = slider.Value;
+                Check(dragged > 88 && slider.Capture && saved() == 88, "Dragging the slider shows the size, and saves it only when it is let go" + now());
+                bool back = (bool)popupKey.Invoke(form, new object[] { Keys.Escape });
+                Check(back && at(88) && pages.SelectedIndex == 1 && form.Visible, "Escape during a drag goes back to the size from before it, and stays on the page (from " + dragged + now() + ")");
+                mouse(0x0200, x + 60); mouse(0x0200, x + 80); mouse(0x0202, x + 80);
+                Check(at(88), "What the held button does after that counts for nothing" + now());
+                // The same drag, let go: Escape still goes back.
+                mouse(0x0201, x); mouse(0x0200, x + 40); mouse(0x0202, x + 40);
+                // A second one, given up while the button is held.
+                int first = slider.Value; SendMessageRect(slider.Handle, 0x0419, IntPtr.Zero, out thumb); int from = (thumb.Left + thumb.Right) / 2;
+                mouse(0x0201, from); mouse(0x0200, from + 20); mouse(0x0200, from + 40); int second = slider.Value;
+                bool undone = (bool)popupKey.Invoke(form, new object[] { Keys.Escape }), there = at(first); mouse(0x0202, from + 40);
+                Check(first > 88 && second > first && undone && there && at(first) && pages.SelectedIndex == 1, "Escape in a second drag goes back to where that one began, the size the first drag saved (from " + second + " to " + first + now() + ")");
+            }
+            finally { SetKeyboardState(keys); }
+            int kept = slider.Value;
+            Check(kept > 88 && at(kept) && press(slider, Keys.Escape) && at(88) && pages.SelectedIndex == 1, "Escape goes back to the size from before a drag also after it was let go (from " + kept + now() + ")");
+            Check(press(slider, Keys.Escape) && pages.SelectedIndex == 0 && at(88), "The next Escape leaves the page" + now());
+
+            // Reset comes and goes once the slider is let go: until then the slider keeps its length under the pointer.
+            Func<int, int, string> drag = (from, by) => {
+                begin(from); string before = reset.Visible + " " + slider.Width, during = null;
+                SendMessageRect(slider.Handle, 0x0419, IntPtr.Zero, out thumb); x = (thumb.Left + thumb.Right) / 2;
+                SetKeyboardState(down);
+                try { mouse(0x0201, x); mouse(0x0200, x + by); if (by < 0) slider.Value = Preferences.DefaultIconSize; during = (slider.Value != from) + " " + reset.Visible + " " + slider.Width; mouse(0x0202, x + by); }
+                finally { SetKeyboardState(keys); }
+                return before.Split(' ')[0] + ", " + during.Split(' ')[0] + " " + during.Split(' ')[1] + ", " + reset.Visible + ", " + (before.Split(' ')[1] == during.Split(' ')[2] ? "same length" : "other length");
+            };
+            string away = drag(Preferences.DefaultIconSize, 40), home = drag(88, -8);
+            Check(away == "False, True False, True, same length" && home == "True, True True, False, same length", "Reset comes, and goes, only after the slider is let go (" + away + "; " + home + ")");
+        }
+        finally { slider.Value = sizeBefore; pages.SelectedIndex = pageBefore; }
+        // A message with nothing to choose closes with Escape.
+        int waited = 0; bool pressed = false, seen = false;
+        using (System.Windows.Forms.Timer closing = new System.Windows.Forms.Timer { Interval = 25 }) {
+            closing.Tick += delegate {
+                Form dialog = form.OwnedForms.FirstOrDefault(other => other.Visible && other.Text == "Nothing to choose");
+                if (dialog == null) return;
+                if (!seen) { seen = true; pressed = press(dialog.ActiveControl ?? dialog, Keys.Escape); }
+                else if (++waited == 20) dialog.Close();
+            };
+            closing.Start();
+            AppAppearance.Message(form, "Nothing to choose", "The shortcut is gone.", (AppearancePalette)field("appearancePalette"));
+        }
+        Check(seen && pressed && waited < 20, "Escape closes a message that has only OK");
+    }
     static void CheckLargeStartup(string root, string source, HotkeySettings unavailable)
     {
         using (EventWaitHandle show = new EventWaitHandle(false, EventResetMode.AutoReset))
@@ -1058,8 +1176,9 @@ static class TrayTests
                     timer.Stop();
                     TrackBar slider = (TrackBar)typeof(LauncherForm).GetField("iconSizeSlider", instance).GetValue(form);
                     ListView launcher = (ListView)typeof(LauncherForm).GetField("apps", instance).GetValue(form), preview = (ListView)typeof(LauncherForm).GetField("packPreview", instance).GetValue(form);
-                    using (Bitmap app = GridImage(launcher, 0)) using (Bitmap pack = GridImage(preview, 0))
-                        Check(!form.Visible && slider.Value == 512 && slider.Maximum == 1024 && app.Width == 512 && pack.Width == 512, "Hidden startup restores large saved icons in both native grids without a 256-pixel initialization error");
+                    List<Bitmap> artwork = (List<Bitmap>)typeof(LauncherForm).GetField("appArtwork", instance).GetValue(form); int large = (LauncherIcons(launcher)[0] ?? artwork[0]).Width;
+                    using (Bitmap pack = GridImage(preview, 0))
+                        Check(!form.Visible && slider.Value == 512 && slider.Maximum == 1024 && GridImageSize(launcher).Width == 512 && large == 512 && pack.Width == 512, "Hidden startup restores large saved icons in both native grids without a 256-pixel initialization error");
                     Check(!((IconGridView)launcher).ShowAppNames && !((IconGridView)preview).ShowAppNames && !((CheckBox)typeof(LauncherForm).GetField("showAppNames", instance).GetValue(form)).Checked && HiddenLabels(launcher) && HiddenLabels(preview), "A fresh message-loop startup restores icon-only mode in both large-image grids and Settings");
                     LinkLabel shortcutLink = (LinkLabel)typeof(LauncherForm).GetField("launcherShortcut", instance).GetValue(form);
                     // In a window that has not been shown yet the text itself may be one of its short forms.
@@ -1086,19 +1205,20 @@ static class TrayTests
         form.Hide(); form.ShowManager();
         ThemeEntry previousTheme = (ThemeEntry)((ComboBox)field("themes")).SelectedItem;
         Check(json.Deserialize<Preferences>("{\"Theme\":\"Satin\"}").ShowAppNames && names.Checked && launcher.ShowAppNames && preview.ShowAppNames, "Existing preferences retain visible app names by default");
-        slider.Value = 48;
+        slider.Value = 48; GridImageSize(launcher); GridImageSize(preview);
         Size namedCell = launcher.GridCellSize;
         string[] titles = launcher.Items.Cast<ListViewItem>().Select(item => item.Text).ToArray();
         Check(titles.Length > 0, "The icon-only keyboard test starts with installed fixture apps");
         Bitmap[] artwork = ((List<Bitmap>)field("appArtwork")).ToArray();
         names.Checked = false;
-        Check(!launcher.ShowAppNames && !preview.ShowAppNames && HiddenLabels(launcher) && HiddenLabels(preview), "Show app names switches native visual labels off in both grids");
+        Check(names.Text == "Show names" && !launcher.ShowAppNames && !preview.ShowAppNames && HiddenLabels(launcher) && HiddenLabels(preview), "Show names switches native visual labels off in both grids");
         Check(launcher.GridCellSize.Width < namedCell.Width && launcher.GridCellSize.Height < namedCell.Height && launcher.GridCellSize == preview.GridCellSize, "Icon-only mode removes unused name space and packs both grids more tightly");
         Check(launcher.Items.Cast<ListViewItem>().Select(item => item.Text).SequenceEqual(titles) && launcher.Items.Cast<ListViewItem>().All(item => !String.IsNullOrWhiteSpace(item.ToolTipText)) && ((List<Bitmap>)field("appArtwork")).SequenceEqual(artwork), "Hiding labels retains accessible item names, hover tooltips and the existing artwork cache");
         Check(!json.Deserialize<Preferences>(File.ReadAllText(preferencesPath)).ShowAppNames, "The icon-only choice is saved for subsequent launches");
         string query = titles[0].Substring(0, Math.Min(2, titles[0].Length));
         PlainText(form, query);
-        Check(launcher.Items.Count > 0 && launcher.Items.Cast<ListViewItem>().All(item => item.Text.StartsWith(query, StringComparison.OrdinalIgnoreCase)), "Typing still filters real app names when their visual labels are hidden");
+        Check(launcher.Items.Count > 0 && launcher.Items.Count == titles.Count(title => title.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0) && launcher.Items[0].Text.StartsWith(query, StringComparison.OrdinalIgnoreCase) &&
+            launcher.Items.Cast<ListViewItem>().All(item => item.Text.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0), "Typing still filters real app names when their visual labels are hidden");
         typeof(LauncherForm).GetMethod("OnKeyDown", instance).Invoke(form, new object[] { new KeyEventArgs(Keys.Escape) });
         ListViewItem first = launcher.Items[0];
         RequestIconMenu(launcher, first);
@@ -1145,10 +1265,14 @@ static class TrayTests
             ListView grid = (ListView)field("apps"); RequestIconMenu(grid, grid.Items[0]);
             ToolStripMenuItem restore = (ToolStripMenuItem)field("restoreIconDefault");
             Check(restore.Enabled && ((AppEntry)field("iconMenuTarget")).Scope == "CurrentUser", "The launcher default action is available without a backup and targets its own locations");
-            ShortcutScopeTests.SelectScope(() => restore.PerformClick(), "CurrentUser"); ((ContextMenuStrip)field("iconMenu")).Close();
-            DateTime restoreDeadline = DateTime.UtcNow.AddSeconds(30);
-            while ((bool)field("busy") && DateTime.UtcNow < restoreDeadline) { Application.DoEvents(); System.Threading.Thread.Sleep(10); }
-            Check(artwork[0].GetPixel(64, 64).ToArgb() == Color.Red.ToArgb() && preferences.DefaultShortcuts.Contains(shortcut) && File.ReadAllBytes(shortcut).SequenceEqual(bytes) && ((Label)field("status")).Text.Contains("already at the default"), "Restoring an already-default launcher resets its preview and reports success without rewriting the shortcut");
+            // There is nothing to change on the disk, so no window asks.
+            int windows = ShortcutScopeTests.Answer(form, () => {
+                restore.PerformClick(); ((ContextMenuStrip)field("iconMenu")).Close();
+                DateTime restoreDeadline = DateTime.UtcNow.AddSeconds(30);
+                while ((bool)field("busy") && DateTime.UtcNow < restoreDeadline) { Application.DoEvents(); System.Threading.Thread.Sleep(10); }
+                return null;
+            }, dialog => dialog.DialogResult = DialogResult.Cancel);
+            Check(windows == 0 && artwork[0].GetPixel(64, 64).ToArgb() == Color.Red.ToArgb() && preferences.DefaultShortcuts.Contains(shortcut) && File.ReadAllBytes(shortcut).SequenceEqual(bytes) && ((Label)field("status")).Text == "ArtCraft Launcher has its own icon already.", "Restoring an already-default launcher resets its preview and says that it has its own icon already, without rewriting the shortcut (" + ((Label)field("status")).Text + ")");
             pages.SelectedIndex = 1;
             ListView preview = (ListView)field("packPreview"); RequestIconMenu(preview, preview.Items[0]);
             Check(restore.Enabled, "The Settings context menu also allows selecting a launcher's existing default without a backup");
@@ -1193,8 +1317,9 @@ static class TrayTests
         SendMessage(launcher.Handle, 0x007B, launcher.Handle, new IntPtr(unchecked((blank.Y << 16) | (blank.X & 0xffff))));
         Check(!menu.Visible && !choose.Enabled && field("iconMenuTarget") == null, "Right-clicking empty launcher space cannot edit or restore a stale selected app");
         RequestIconMenu(launcher, launcher.Items[2]);
-        Check(menu.Visible && choose.Enabled && !restore.Enabled && ((AppEntry)field("iconMenuTarget")).Application == "FilmCraft",
-            "An app without a restore backup still offers Choose icon in its context menu");
+        Check(menu.Visible && choose.Enabled && !restore.Enabled && restore.ToolTipText == "There is nothing to restore for this app." && ((AppEntry)field("iconMenuTarget")).Application == "FilmCraft",
+            "An app without a restore backup still offers an icon of its own in its context menu, and says that there is nothing to restore (" + restore.ToolTipText + ")");
+        string now = choose.Text + " / " + choose.ToolTipText;
         menu.Close();
         RequestIconMenu(launcher, launcher.Items[0]);
         menu.Close();
@@ -1210,6 +1335,10 @@ static class TrayTests
         RequestIconMenu(preview, preview.Items.Cast<ListViewItem>().First(item => item.Text == "FigCraft"));
         Check(menu.Visible && restore.Enabled && ((AppEntry)field("iconMenuTarget")).Application == "FigCraft",
             "Settings previews find shared restore backups before the operation's location choice");
+        string inPack = choose.Text + " / " + choose.ToolTipText;
+        Check(now == "Change icon now... / Pick an image of your own for this app. Its icon changes at once." &&
+            inPack == "Edit icon in pack... / Change this app's icon in the pack you are looking at. Your app keeps its icon until you apply the pack.",
+            "The menu says whether the icon goes onto the app at once or into the pack (" + now + " | " + inPack + ")");
         escape = new KeyEventArgs(Keys.Escape);
         typeof(LauncherForm).GetMethod("OnKeyDown", instance).Invoke(form, new object[] { escape });
         Check(!escape.Handled && pages.SelectedIndex == 1, "Escape in the icon menu stays in Settings");
@@ -1237,7 +1366,7 @@ static class TrayTests
         Preferences preferences = (Preferences)field("preferences");
         List<Bitmap> appArtwork = (List<Bitmap>)field("appArtwork"), packArtwork = (List<Bitmap>)field("packArtwork");
         ListView packPreview = (ListView)field("packPreview");
-        ContextMenuStrip menu = (ContextMenuStrip)field("managePackMenu");
+        ContextMenuStrip menu = (ContextMenuStrip)field("packMenu");
         PackLibrary library = (PackLibrary)field("library");
         ThemeEntry[] bundled = (ThemeEntry[])field("bundledThemes");
         ThemeEntry themed = themes.Items.Cast<ThemeEntry>().First(t => t.Id == "Craft-Icons-Zach/HyGel");
@@ -1268,26 +1397,26 @@ static class TrayTests
         call("ReloadLibrary", new object[] { null });
         Check(themes.SelectedIndex == 0 && ((ThemeEntry)themes.SelectedItem).IsDefault,
             "Refreshing the pack library preserves the default selection");
-        Check(new[] { "Customize...", "Edit pack...", "Export ZIP..." }.All(name => !menu.Items.Cast<ToolStripItem>().First(item => item.Text == name).Enabled)
-            && !((Button)field("removePackButton")).Enabled
-            && menu.Items.Cast<ToolStripItem>().First(item => item.Text == "Restore built-in packs").Enabled,
-            "The virtual default cannot be customized, edited, exported or removed");
+        call("BuildPackMenu", new object[] { false });
+        Check(menu.Items.Cast<ToolStripItem>().Select(item => item.Text).SequenceEqual(new[] { "New pack...", "Import..." }) && menu.Items.Cast<ToolStripItem>().All(item => item.Enabled),
+            "The virtual default cannot be customized, edited, exported or removed: its menu has a new pack and importing");
         ToolTip tipTool = (ToolTip)field("appearanceTips");
-        string[] untipped = new[] { "themes", "fileThemes", "refreshPacksButton", "removePackButton", "removeFilePackButton", "showAppNames",
-            "iconSizeSlider", "iconSizeValue", "resetIconSize", "apply", "restore", "applyFiles", "restoreFiles", "appIconButton", "appearanceModeButton", "launcherShortcut", "appVersion", "updateNote", "settingsUpdateNote" }
+        string[] untipped = new[] { "themes", "fileThemes", "appMore", "fileMore", "showAppNames",
+            "iconSizeSlider", "iconSizeValue", "resetIconSize", "apply", "applyFiles", "appIconButton", "appearanceModeButton", "launcherShortcut", "appVersion", "updateNote", "settingsUpdateNote" }
             .Where(name => String.IsNullOrEmpty(tipTool.GetToolTip((Control)field(name)))).ToArray();
         TabPage[] tabs = { (TabPage)field("launcherPage"), (TabPage)field("settingsPage") };
         Check(untipped.Length == 0 && tabs.All(tab => !String.IsNullOrEmpty(tab.ToolTipText)) && ((TabControl)field("pages")).ShowToolTips,
             "Every control in the window has a tooltip that says what it does" + (untipped.Length == 0 ? "" : ": none on " + String.Join(", ", untipped)));
         call("BuildTrayMenu", null);
-        string[] bare = ((ContextMenuStrip)field("trayMenu")).Items.OfType<ToolStripMenuItem>().Concat(menu.Items.OfType<ToolStripMenuItem>())
+        string[] bare = TrayMenu(form).Items.OfType<ToolStripMenuItem>().Concat(menu.Items.OfType<ToolStripMenuItem>())
             .Where(item => String.IsNullOrEmpty(item.ToolTipText)).Select(item => item.Text).ToArray();
-        Check(bare.Length == 0 && ((ContextMenuStrip)field("trayMenu")).ShowItemToolTips,
+        Check(bare.Length == 0 && TrayMenu(form).ShowItemToolTips,
             "Every tray menu and pack menu item has a tooltip that says what it does" + (bare.Length == 0 ? "" : ": none on " + String.Join(", ", bare)));
-        Check(apply.Enabled && apply.Text == "Restore ArtCraft defaults...", "Choosing the default presents the restore-all action");
+        Check(apply.Text == "Restore ArtCraft defaults..." && apply.Visible, "Choosing the default makes the button the way back to the original icons, which is there while a pack is in use");
         Check(appArtwork.Count == 4 && !appArtwork.Any(image => image.GetPixel(64, 64).ToArgb() == Color.Red.ToArgb()),
             "Choosing ArtCraft default leaves the Launcher on the applied pack");
-        markApplied(ThemeEntry.DefaultThemeId); call("RenderSelection", null);
+        markApplied(ThemeEntry.DefaultThemeId); call("RenderSelection", null); call("UpdatePackButtons", null);
+        Check(!apply.Visible, "It is gone once the original icons are in use and BetterIcon has changed nothing");
         Check(appArtwork.Count == 4 && appArtwork.All(image => image.GetPixel(64, 64).ToArgb() == Color.Red.ToArgb()),
             "Default launcher thumbnails use original artwork instead of current shortcut or pack artwork");
         Check(packPreview.Items.Count == 3 && packPreview.Items.Cast<ListViewItem>().Select(item => item.Text).SequenceEqual(new[] { "FigCraft", "FilmCraft", "PhotoCraft" })
@@ -1444,27 +1573,18 @@ static class TrayTests
                         ((ToolStripMenuItem)field("restoreIconDefault")).PerformClick();
                     }
                     else if (phase == 1) {
-                        ShortcutScopeDialog scope = Application.OpenForms.OfType<ShortcutScopeDialog>().FirstOrDefault();
-                        if (scope != null) {
-                            Check(scope.Text == "Restore icon locations", "Right-click restoration asks for current user or all users before reviewing the clicked app");
-                            scope.Controls.Find("CurrentUserChoice", true).OfType<Button>().Single().PerformClick();
-                            return;
-                        }
-                        Form review = Application.OpenForms.Cast<Form>().FirstOrDefault(dialog => dialog.Text == "Review restoration");
-                        if (review == null) return;
-                        ListView rows = review.Controls[0].Controls.OfType<ListView>().Single();
-                        Check(rows.Items.Count == 1 && rows.Items[0].SubItems[1].Text == photo,
-                            "Clicking Restore ArtCraft default reviews only the clicked app in its scope despite different Settings locations");
-                        phase = 2; review.DialogResult = DialogResult.OK;
+                        IconChangeDialog asked = Application.OpenForms.OfType<IconChangeDialog>().FirstOrDefault();
+                        if (asked == null) return;
+                        string words = ShortcutScopeTests.Words(asked), paths = ((ToolTip)typeof(IconChangeDialog).GetField("tips", instance).GetValue(asked)).GetToolTip(asked.Controls.Find("ChangeSentence", true).Single());
+                        Check(words == "Restore PhotoCraft's icon? | PhotoCraft gets its own icon back." && paths == photo,
+                            "Clicking Restore ArtCraft default asks in one window about only the clicked app, despite different Settings locations (" + words + "; " + paths + ")");
+                        phase = 2; asked.DialogResult = DialogResult.OK;
                     }
-                    else if (phase == 2) {
-                        Form results = Application.OpenForms.Cast<Form>().FirstOrDefault(dialog => dialog.Text == "Operation results");
-                        if (results == null) return;
-                        ListView rows = results.Controls[0].Controls.OfType<ListView>().Single();
-                        Check(rows.Items.Count == 1 && rows.Items[0].Text == "Restored", "The icon context action completes its reviewed restore successfully");
-                        phase = 3; results.DialogResult = DialogResult.OK;
+                    else if (phase == 2 && !(bool)field("busy")) {
+                        Check(((Label)field("status")).Text == "PhotoCraft has its own icon back." && !Application.OpenForms.OfType<IconChangeDialog>().Any() && !((LinkLabel)field("showLeft")).Visible, "The icon context action completes the restore and says so in the status line, with no further window (" + ((Label)field("status")).Text + ")");
+                        phase = 3;
                     }
-                    else if (phase == 3 && !(bool)field("busy")) {
+                    else if (phase == 3) {
                         Catalog updated = (Catalog)field("catalog");
                         Preferences preferences = json.Deserialize<Preferences>(File.ReadAllText(preferencesPath));
                         Check(File.ReadAllBytes(photo).SequenceEqual(originalPhoto) && File.ReadAllBytes(film).SequenceEqual(themedFilm) && !themedFilm.SequenceEqual(originalFilm),
@@ -1484,6 +1604,9 @@ static class TrayTests
     [STAThread]
     static int Main(string[] args)
     {
+        if (args[0] == "--disable") return CurlStandIn.Answer(args);
+        // No check asks GitHub, unless one names what there is.
+        BetterIcon.Windows.GitHub.Curl = CurlStandIn.Program;
         string failure = null, root = args[0];
         Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
@@ -1532,7 +1655,7 @@ static class TrayTests
                 int id = (int)typeof(GlobalHotkey).GetField("activeId", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(binding);
                 SendMessage(binding.Handle, 0x0312, new IntPtr(id), new IntPtr((first.Key << 16) | (int)first.Modifiers()));
                 Check(received == 1, "Registered WM_HOTKEY dispatches its callback");
-                Check(other.TrySet(second, out hotkeyError) && !binding.TrySet(second, out hotkeyError) && hotkeyError.Contains("already in use") && binding.Current.Key == first.Key, "A conflicting shortcut reports failure and preserves the previous binding");
+                Check(other.TrySet(second, out hotkeyError) && !binding.TrySet(second, out hotkeyError) && hotkeyError == "That shortcut is already in use. Choose another combination." && binding.Current.Key == first.Key, "A conflicting shortcut reports failure and preserves the previous binding");
                 HotkeySettings disabled = second.Copy(); disabled.Enabled = false;
                 Check(other.TrySet(disabled, out hotkeyError) && !other.IsRegistered && binding.TrySet(second, out hotkeyError), "Disabling releases the shortcut immediately for another registration");
                 SendMessage(binding.Handle, 0x0312, new IntPtr(id), new IntPtr((first.Key << 16) | (int)first.Modifiers()));
@@ -1549,7 +1672,7 @@ static class TrayTests
             File.WriteAllText(Path.Combine(workerState, "manifest.json"), "{\"Product\":\"BetterIcon-Craft Apps Windows\",\"SchemaVersion\":1,\"Version\":\"1.1.0\",\"Scope\":\"CurrentUser\",\"Entries\":[]}");
             WorkerClient client = new WorkerClient(args[1], new FixtureConfig { ShortcutDirectory = new[] { root }, StateDirectory = workerState });
             WorkerReply catalog = client.Run(new WorkerRequest { Action = "Catalog", Scope = "CurrentUser" }, false).GetAwaiter().GetResult();
-            Check(catalog.Success && catalog.Catalog.Themes.Length == 68 && catalog.Catalog.Themes.Count(theme => theme.Expanded) == 13 && catalog.Catalog.Apps.Length == 1 && catalog.Catalog.Apps[0].Application == "PhotoCraft", "Native process invokes the catalog worker with a real fixture shortcut");
+            Check(catalog.Success && catalog.Catalog.Themes.Length == 130 && catalog.Catalog.Themes.Count(theme => theme.Expanded) == 13 && catalog.Catalog.Apps.Length == 1 && catalog.Catalog.Apps[0].Application == "PhotoCraft", "Native process invokes the catalog worker with a real fixture shortcut");
             WorkerReply preview = client.Run(new WorkerRequest { Action = "RestorePreview", Scope = "CurrentUser" }, false).GetAwaiter().GetResult();
             Check(preview.Success && preview.StateHash.Length == 64 && preview.Results.Length == 0, "Native restore worker hashes an existing manifest with inherited module paths");
             PackTests.Run(root, args[1], catalog.Catalog, Check);
@@ -1638,7 +1761,7 @@ static class TrayTests
                         Check(pages.TabPages.Count == 2 && pages.TabPages[0].Text == "Launcher" && pages.TabPages[1].Text == "Manage Icons", "Launcher and Manage Icons occupy the left and right tabs");
                         TabPage launcherPage = pages.TabPages[0];
                         LinkLabel shortcutLink = Descendants(launcherPage).OfType<LinkLabel>().Single();
-                        LinkLabel versionLink = Descendants(pages.TabPages[1]).OfType<LinkLabel>().Single(link => !(link is UpdateTag));
+                        LinkLabel versionLink = Descendants(pages.TabPages[1]).OfType<LinkLabel>().Single(link => !(link is UpdateTag) && link.Name != "ShowLeft");
                         Rectangle linkBounds = launcherPage.RectangleToClient(shortcutLink.RectangleToScreen(shortcutLink.ClientRectangle));
                         // The shortcut shares its middle with the gear beside it, which is taller.
                         Check(!filter.Visible && shortcutLink.Visible && linkBounds.Left == list.Left && linkBounds.Top >= list.Bottom &&
@@ -1652,9 +1775,9 @@ static class TrayTests
                         Check(settingsGear.Visible && settingsGear.Image != null && gearBounds.Right == list.Right - 6 && gearBounds.Top >= list.Bottom && gearBounds.Left > linkBounds.Right &&
                             launcherPage.ClientSize.Height - gearBounds.Bottom <= launcherPage.Padding.Bottom + 2,
                             "The Settings gear sits at the lower right of the Launcher, as it does in Manage Icons");
-                        Check(shortcutLink.Text.EndsWith("Disabled") && shortcutLink.Enabled && shortcutLink.TabStop &&
+                        Check(shortcutLink.Text.EndsWith("Off") && shortcutLink.Enabled && shortcutLink.TabStop &&
                             versionLink.TabStop && shortcutLink.Font.Equals(versionLink.Font) && shortcutLink.LinkBehavior == LinkBehavior.HoverUnderline &&
-                            versionLink.LinkBehavior == shortcutLink.LinkBehavior, "The disabled shortcut remains editable and uses the version link's typography and hover style");
+                            versionLink.LinkBehavior == shortcutLink.LinkBehavior, "A shortcut that is off remains editable and uses the version link's typography and hover style");
                         TrackBar slider = (TrackBar)typeof(LauncherForm).GetField("iconSizeSlider", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
                         List<Bitmap> cached = (List<Bitmap>)typeof(LauncherForm).GetField("appArtwork", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
                         ListView previewGrid = (ListView)typeof(LauncherForm).GetField("packPreview", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
@@ -1673,10 +1796,12 @@ static class TrayTests
                         Check(list.View == View.LargeIcon && firstLabel.Top >= firstIcon.Bottom && list.Items[1].Bounds.Left > list.Items[0].Bounds.Left && list.Items[1].Bounds.Top == list.Items[0].Bounds.Top, "Native launcher lays out a compact row of icons with names underneath");
                         form.ShowManager(); pages.Focus();
                         type("f");
-                        Check(list.Items.Count == 2 && list.ContainsFocus && list.SelectedItems.Count == 1, "Typing from the launcher tab filters and focuses the highlighted result (matches=" + list.Items.Count + ", focused=" + list.ContainsFocus + ", visible=" + form.Visible + ")");
+                        // The f of PhotoCraft counts as well, after the names that begin with one.
+                        Func<string> matches = () => String.Join(", ", list.Items.Cast<ListViewItem>().Select(item => item.Text));
+                        Check(matches() == "FigCraft, FilmCraft, PhotoCraft" && list.ContainsFocus && list.SelectedItems.Count == 1 && list.SelectedItems[0].Text == "FigCraft", "Typing from the launcher tab filters and focuses the highlighted result (matches=" + matches() + ", focused=" + list.ContainsFocus + ", visible=" + form.Visible + ")");
                         form.ShowAtCursor(center);
-                        Check(list.Items.Count == 2 && list.AccessibleDescription.Contains("Filter: f.") && list.SelectedItems.Count == 1, "Hotkey repositioning preserves the visible popup's active filter and highlighted result");
-                        IntPtr typingImages = GridImages(list); int artworkCount = ImageList_GetImageCount(typingImages);
+                        Check(list.Items.Count == 3 && list.AccessibleDescription.Contains("Filter: f.") && list.SelectedItems.Count == 1, "Hotkey repositioning preserves the visible popup's active filter and highlighted result");
+                        IntPtr typingImages = GridImages(list); Bitmap[] typingIcons = LauncherIcons(list);
                         type("iL");
                         Check(list.Items.Count == 1 && list.Items[0].Text == "FilmCraft" && list.AccessibleDescription.Contains("fiL"), "Successive characters narrow results and expose the query accessibly");
                         key(Keys.Back);
@@ -1691,9 +1816,10 @@ static class TrayTests
                         Check(list.Items.Count == 1 && list.SelectedItems[0].Text == "PhotoCraft", "Typing a new query highlights its matching app");
                         key(Keys.Enter);
                         string[] launchReceipts = new string[0];
-                        for (int retry = 0; retry < 100 && launchReceipts.Length == 0; retry++) { Thread.Sleep(20); launchReceipts = Directory.GetFiles(root, "launches.txt.*.launched"); }
+                        // The app's window is looked for before the app is opened.
+                        for (int retry = 0; retry < 100 && launchReceipts.Length == 0; retry++) { Application.DoEvents(); Thread.Sleep(20); launchReceipts = Directory.GetFiles(root, "launches.txt.*.launched"); }
                         Check(launchReceipts.Length == 1 && File.ReadAllText(launchReceipts[0]) == "PhotoCraft", "Enter launches the highlighted original fixture shortcut exactly once");
-                        Check(GridImages(list) == typingImages && ImageList_GetImageCount(GridImages(list)) == artworkCount, "Typing reuses the loaded artwork instead of rebuilding image lists");
+                        Check(GridImages(list) == typingImages && LauncherIcons(list) == typingIcons && typingIcons.Length == 3, "Typing reuses the loaded artwork instead of rebuilding image lists");
                         form.Hide(); form.ShowManager();
                         Check(list.Items.Count == 3 && !filter.Visible && list.SelectedItems.Count == 0, "Reopening starts with all apps, no stale filter, and no selected icon");
                         CheckLauncherFeedback(list, root);
@@ -1703,15 +1829,15 @@ static class TrayTests
                         Bitmap[] sources = cached.ToArray(), previewSources = previewCached.ToArray();
                         previewGrid.Items[1].Selected = true;
                         foreach (int size in new[] { 24, 128, 32, 96 }) slider.Value = size;
-                        Check(GridImageSize(list) == new Size(96, 96) && ImageList_GetImageCount(GridImages(list)) == 3 && cached.SequenceEqual(sources) && list.GetItemRect(0, ItemBoundsPortion.Label).Top >= list.GetItemRect(0, ItemBoundsPortion.Icon).Bottom, "Resizing through compact sizes retains cached launcher artwork and labels below icons");
+                        Check(GridImageSize(list) == new Size(96, 96) && LauncherIcons(list).Length == 3 && LauncherIcons(list).All(icon => icon.Width == 96) && cached.SequenceEqual(sources) && list.GetItemRect(0, ItemBoundsPortion.Label).Top >= list.GetItemRect(0, ItemBoundsPortion.Icon).Bottom, "Resizing through compact sizes retains cached launcher artwork and labels below icons");
                         Check(GridImageSize(previewGrid) == GridImageSize(list) && ImageList_GetImageCount(GridImages(previewGrid)) == previewGrid.Items.Count && previewCached.SequenceEqual(previewSources) && previewGrid.SelectedItems.Count == 1 && previewGrid.SelectedItems[0].Index == 1 && previewGrid.GetItemRect(0, ItemBoundsPortion.Label).Top >= previewGrid.GetItemRect(0, ItemBoundsPortion.Icon).Bottom, "The Settings preview resizes immediately from cached artwork while retaining its selection and labels below icons");
-                        pages.SelectedIndex = 0; type("f"); list.Items[0].Selected = false; list.Items[1].Selected = true;
+                        pages.SelectedIndex = 0; type("fi"); list.Items[0].Selected = false; list.Items[1].Selected = true;
                         pages.SelectedIndex = 1; slider.Value = 64;
-                        Check(list.Items.Count == 2 && list.AccessibleDescription.Contains("Filter: f.") && list.SelectedItems.Count == 1 && list.SelectedItems[0].Text == "FilmCraft", "Icon resizing preserves the active filter and selected app");
-                        Preferences sized = json.Deserialize<Preferences>(File.ReadAllText(preferencesPath));
+                        Check(list.Items.Count == 2 && list.AccessibleDescription.Contains("Filter: fi.") && list.SelectedItems.Count == 1 && list.SelectedItems[0].Text == "FilmCraft", "Icon resizing preserves the active filter and selected app");
+                        SavedSize(form, preferencesPath); Preferences sized = json.Deserialize<Preferences>(File.ReadAllText(preferencesPath));
                         Check(sized.IconSize == 64 && sized.Theme == "Craft-Icons-Zach/HyGel" && sized.Scope == "CurrentUser" && !sized.Hotkey.Enabled, "Icon size persists without changing theme, scope, or hotkey preferences");
                         ((Button)typeof(LauncherForm).GetField("resetIconSize", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form)).PerformClick();
-                        Check(GridImageSize(list) == new Size(48, 48) && GridImageSize(previewGrid) == GridImageSize(list) && list.Items[1].Bounds.Left - list.Items[0].Bounds.Left < 200 && json.Deserialize<Preferences>(File.ReadAllText(preferencesPath)).IconSize == 48, "Reset restores and saves compact 48-pixel icons in both grids");
+                        Check(GridImageSize(list) == new Size(48, 48) && GridImageSize(previewGrid) == GridImageSize(list) && list.Items[1].Bounds.Left - list.Items[0].Bounds.Left < 200 && SavedSize(form, preferencesPath) == 48, "Reset restores and saves compact 48-pixel icons in both grids");
                         pages.SelectedIndex = 0;
                         // Between a new icon size and its next paint the native list asks for its items, straight to the
                         // window and with nothing erased. Artwork drawn then showed every icon twice while the size changed.
@@ -1733,7 +1859,7 @@ static class TrayTests
                         }
                         Action<int, bool> wheel = delegate(int delta, bool control) { SendMessage(list.Handle, 0x020A, new IntPtr((delta << 16) | (control ? 8 : 0)), IntPtr.Zero); };
                         wheel(120, true);
-                        Check(slider.Value == 56 && GridImageSize(list) == new Size(56, 56) && GridImageSize(previewGrid) == GridImageSize(list) && json.Deserialize<Preferences>(File.ReadAllText(preferencesPath)).IconSize == 56 && list.SelectedItems[0].Text == "FilmCraft" && list.AccessibleDescription.Contains("Filter: f."), "Native Ctrl+wheel enlarges both grids, updates the slider, saves the size, and retains filter/selection");
+                        Check(slider.Value == 56 && GridImageSize(list) == new Size(56, 56) && GridImageSize(previewGrid) == GridImageSize(list) && SavedSize(form, preferencesPath) == 56 && list.SelectedItems[0].Text == "FilmCraft" && list.AccessibleDescription.Contains("Filter: fi."), "Native Ctrl+wheel enlarges both grids, updates the slider, saves the size, and retains filter/selection");
                         wheel(-240, true); wheel(60, true);
                         Check(slider.Value == 40, "Ctrl+wheel zooms out and waits for a complete fine-resolution wheel step");
                         wheel(60, true); wheel(120, false);
@@ -1747,7 +1873,7 @@ static class TrayTests
                         // Manage Icons: over a preview list, and anywhere else on the page through the page's message filter.
                         pages.SelectedIndex = 1; slider.Value = 48;
                         SendMessage(previewGrid.Handle, 0x020A, new IntPtr((120 << 16) | 8), IntPtr.Zero);
-                        bool overPreview = slider.Value == 56 && GridImageSize(previewGrid) == new Size(56, 56) && GridImageSize(list) == GridImageSize(previewGrid) && json.Deserialize<Preferences>(File.ReadAllText(preferencesPath)).IconSize == 56;
+                        bool overPreview = slider.Value == 56 && GridImageSize(previewGrid) == new Size(56, 56) && GridImageSize(list) == GridImageSize(previewGrid) && SavedSize(form, preferencesPath) == 56;
                         MethodInfo manageWheel = typeof(LauncherForm).GetMethod("ManageIconSizeWheel", BindingFlags.Instance | BindingFlags.NonPublic);
                         bool onPage = (bool)manageWheel.Invoke(form, new object[] { slider.Handle, -120 }) && slider.Value == 48;
                         bool otherWindow = !(bool)manageWheel.Invoke(form, new object[] { IntPtr.Zero, 120 }) && !(bool)manageWheel.Invoke(form, new object[] { form.Handle, 120 }) && slider.Value == 48;
@@ -1758,15 +1884,13 @@ static class TrayTests
                         ComboBox themePicker = (ComboBox)typeof(LauncherForm).GetField("themes", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
                         Panel settingsScroll = (Panel)typeof(LauncherForm).GetField("settingsScroll", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
                         TableLayoutPanel settingsContent = (TableLayoutPanel)typeof(LauncherForm).GetField("settingsContent", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
-                        Button removePack = (Button)typeof(LauncherForm).GetField("removePackButton", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
-                        Button removeFilePack = (Button)typeof(LauncherForm).GetField("removeFilePackButton", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
-                        Button restoreApps = (Button)typeof(LauncherForm).GetField("restore", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
-                        Check(removePack.Visible && removePack.Text == "Remove app pack" && removePack.Enabled && removePack.ContextMenuStrip == null
-                            && removeFilePack.Visible && removeFilePack.Text == "Remove file pack" && !removeFilePack.Enabled
-                            && removePack.Parent == removeFilePack.Parent && removePack.Top == removeFilePack.Top && removePack.Right <= removeFilePack.Left
-                            && !Descendants(pages.TabPages[1]).OfType<Button>().Any(button => button.Text == "Remove pack" || button.Text == "Pack actions..." || button.Text == "Change hotkey..." || button.Text == "Exit" || button.Text == "Refresh apps"),
-                            "Manage Icons has one remove button for each pack list and no old pack-actions, hotkey or utility buttons");
-                        Check(restoreApps.Visible && restoreApps.Text == "Restore app defaults...", "The restore action beside Apply icons says that it restores app icons");
+                        Func<string, object> part = name => typeof(LauncherForm).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
+                        ComboBox filePicker = (ComboBox)part("fileThemes"); Button appMore = (Button)part("appMore"), fileMore = (Button)part("fileMore"), applyApps = (Button)part("apply"), applyTypes = (Button)part("applyFiles");
+                        Check(appMore.Visible && appMore.Enabled && fileMore.Visible && fileMore.Enabled && appMore.Parent == themePicker.Parent && fileMore.Parent == themePicker.Parent
+                            && appMore.Top == themePicker.Top && appMore.Height == themePicker.Height && fileMore.Height == filePicker.Height && themePicker.Right <= appMore.Left && appMore.Right < filePicker.Left && filePicker.Right <= fileMore.Left,
+                            "Manage Icons has a menu button at the end of each pack list, as high as the list");
+                        Check(applyApps.Visible && applyApps.Text == "Apply icons..." && Descendants(settingsContent).OfType<Button>().Where(button => button.Visible).All(button => new[] { appMore, fileMore, applyApps, applyTypes, (Button)part("resetIconSize") }.Contains(button)),
+                            "The page has one button under each list and no import, new, remove, restore or utility buttons beside them");
                         Control previewRow = previewGrid.Parent;
                         ListView filePreviewGrid = (ListView)typeof(LauncherForm).GetField("filePreview", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
                         Check(previewGrid.Dock == DockStyle.Fill && previewRow.Dock == DockStyle.Fill && previewRow.Parent == settingsContent && filePreviewGrid.Parent == previewRow,
@@ -1789,17 +1913,16 @@ static class TrayTests
                                 "Increasing window height gives the pack preview additional visible rows instead of adding empty space");
                         }
                         finally { form.Size = previousSize; slider.Value = previousIconSize; settingsScroll.AutoScrollPosition = Point.Empty; form.PerformLayout(); }
-                        ContextMenuStrip importMenu = (ContextMenuStrip)typeof(LauncherForm).GetField("importPackMenu", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
-                        ContextMenuStrip manageMenu = (ContextMenuStrip)typeof(LauncherForm).GetField("managePackMenu", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
-                        ContextMenuStrip trayCommands = (ContextMenuStrip)typeof(LauncherForm).GetField("trayMenu", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
-                        Check(new[] { "Customize...", "Edit pack...", "Export ZIP...", "Restore built-in packs" }.All(text => manageMenu.Items.Cast<ToolStripItem>().Any(item => item.Text == text)) && themePicker.ContextMenuStrip == manageMenu
-                            && !trayCommands.Items.OfType<ToolStripMenuItem>().Any(item => item.Text == "Pack actions"),
-                            "Pack editing, customization, ZIP sharing and built-in recovery are on the pack list's own menu, and no longer in the tray menu");
-                        ToolStripItem[] manageItems = manageMenu.Items.Cast<ToolStripItem>().ToArray();
-                        Check(new[] { "Edit pack...", "Export ZIP..." }.All(text => manageItems.Single(item => item.Text == text).Enabled == false) && manageItems.Single(item => item.Text == "Customize...").Enabled,
-                            "Built-in packs offer Customize while personal-only Edit and Export actions stay disabled");
+                        ContextMenuStrip packMenu = (ContextMenuStrip)part("packMenu"), trayCommands = TrayMenu(form);
+                        typeof(LauncherForm).GetMethod("BuildPackMenu", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, new object[] { false });
+                        ToolStripItem[] manageItems = packMenu.Items.Cast<ToolStripItem>().ToArray(); ToolStripMenuItem importItem = (ToolStripMenuItem)manageItems.Last();
+                        Check(manageItems.Select(item => item is ToolStripSeparator ? "-" : item.Text).SequenceEqual(new[] { "Customize...", "Restore app defaults...", "Remove pack...", "-", "New pack...", "Import..." }) && manageItems.All(item => item.Enabled)
+                            && importItem.DropDownItems.Cast<ToolStripItem>().Select(item => item.Text).SequenceEqual(new[] { "From ZIP...", "From folder..." }),
+                            "A published pack's menu offers to customize it, to go back to the original icons while a pack is in use, and to remove it, then a new pack and importing, and leaves out what only personal packs have");
+                        Check(!trayCommands.Items.OfType<ToolStripMenuItem>().Any(item => item.Text == "Pack actions") && !manageItems.Any(item => item.Text == "Restore built-in packs"),
+                            "What can be done with a pack is in its list's own menu and not in the tray menu, and bringing removed packs back is in Settings alone");
                         ThemeEntry beforeCustomize = (ThemeEntry)themePicker.SelectedItem;
-                        byte[] beforeCustomizePreferences = File.ReadAllBytes(preferencesPath);
+                        SavedSize(form, preferencesPath); byte[] beforeCustomizePreferences = File.ReadAllBytes(preferencesPath);
                         string[] beforeCustomizeThemes = themePicker.Items.Cast<ThemeEntry>().Select(theme => theme.Id).ToArray();
                         PackLibrary fixtureLibrary = (PackLibrary)typeof(LauncherForm).GetField("library", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
                         Func<string[]> libraryFiles = () => Directory.Exists(fixtureLibrary.Root) ? Directory.GetFileSystemEntries(fixtureLibrary.Root, "*", SearchOption.AllDirectories).OrderBy(path => path).ToArray() : new string[0];
@@ -1820,7 +1943,7 @@ static class TrayTests
                                 PackEditor editor = form.OwnedForms.OfType<PackEditor>().FirstOrDefault();
                                 if (editor == null) return;
                                 customizeSeen = true;
-                                customizeTrayDisabled = ((ContextMenuStrip)typeof(LauncherForm).GetField("trayMenu", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form)).Items.OfType<ToolStripMenuItem>()
+                                customizeTrayDisabled = TrayMenu(form).Items.OfType<ToolStripMenuItem>()
                                     .Where(item => item.Text == "Manage Icons..." || item.Text == "Settings..." || item.Text == "Exit BetterIcon").Count(item => !item.Enabled) == 3;
                                 customizeHasBasis = Descendants(editor).OfType<TextBox>().Single(box => box.AccessibleName == "Pack name").Text == beforeCustomize.Name + " custom";
                                 closeCustomize.Stop(); ((Button)editor.CancelButton).PerformClick();
@@ -1830,7 +1953,7 @@ static class TrayTests
                             closeCustomize.Stop();
                         }
                         if (customizeFailure != null) throw customizeFailure;
-                        trayCommands = (ContextMenuStrip)typeof(LauncherForm).GetField("trayMenu", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
+                        trayCommands = TrayMenu(form);
                         Check(customizeSeen && customizeHasBasis, "Customize opens the existing editor with the selected pack as its basis");
                         Check(customizeTrayDisabled && trayCommands.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "Exit BetterIcon").Enabled, "The pack editor pauses the tray menu's commands and restores them after cancellation");
                         Check(((ThemeEntry)themePicker.SelectedItem).Id == beforeCustomize.Id && themePicker.Items.Cast<ThemeEntry>().Select(theme => theme.Id).SequenceEqual(beforeCustomizeThemes)
@@ -1839,12 +1962,12 @@ static class TrayTests
                         pages.SelectedIndex = 0;
                         PropertyInfo canFilter = typeof(LauncherForm).GetProperty("CanFilter", BindingFlags.Instance | BindingFlags.NonPublic);
                         ContextMenuStrip brandingMenu = (ContextMenuStrip)typeof(LauncherForm).GetField("appIconMenu", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
-                        foreach (ContextMenuStrip menu in new[] { importMenu, manageMenu, brandingMenu }) {
+                        foreach (ContextMenuStrip menu in new[] { packMenu, brandingMenu }) {
                             try {
-                                menu.Show(list, new Point(8, 8));
+                                menu.Show(list, new Point(8, 8)); if (menu == packMenu) importItem.ShowDropDown();
                                 bool filteringBlocked = !(bool)canFilter.GetValue(form, null);
                                 type("zzz");
-                                Check(menu.Visible && filteringBlocked && list.Items.Count == 3, (menu == importMenu ? "Import" : menu == manageMenu ? "Pack actions" : "App icon") + " menu keeps keyboard input out of launcher filtering");
+                                Check(menu.Visible && filteringBlocked && list.Items.Count == 3, (menu == packMenu ? "Pack" : "App icon") + " menu keeps keyboard input out of launcher filtering");
                             }
                             finally { menu.Close(); }
                         }
@@ -1863,12 +1986,13 @@ static class TrayTests
                         Check(list.Items.Count == 3 && list.SelectedItems.Count == 0, "Ctrl+Backspace clears the entire filter and selection");
                         key(Keys.Escape); Check(!form.Visible, "Escape with no filter closes the popup");
                         form.ShowManager();
-                        bool hotkeyDialogSeen = false, hotkeyTrayDisabled = false;
+                        bool hotkeyDialogSeen = false, hotkeyTrayDisabled = false; string hotkeyWords = null;
                         using (System.Windows.Forms.Timer closeHotkey = new System.Windows.Forms.Timer { Interval = 25 }) {
                             closeHotkey.Tick += delegate {
                                 HotkeySettingsDialog dialog = form.OwnedForms.OfType<HotkeySettingsDialog>().FirstOrDefault();
                                 if (dialog == null) return;
                                 hotkeyDialogSeen = true; hotkeyTrayDisabled = !trayCommands.Enabled;
+                                hotkeyWords = dialog.Text + " | " + String.Join(" | ", Descendants(dialog).Where(child => child.Text.Length > 0 && !(child is ComboBox) && child != dialog).Select(child => child.Text)) + " | " + (ShortcutScopeTests.Trouble(dialog) ?? "whole");
                                 dialog.DialogResult = DialogResult.Cancel; dialog.Close();
                             };
                             closeHotkey.Start();
@@ -1878,6 +2002,7 @@ static class TrayTests
                             SettingsPage.Close(form);
                         }
                         Check(hotkeyDialogSeen, "Change on the Settings page opens the existing configuration and disable dialog");
+                        Check(hotkeyWords == "Launcher shortcut | Open the Launcher with a shortcut | Ctrl | Alt | Shift | Key | Off | Cancel | Save | whole", "That dialog speaks of the Launcher shortcut, as the Settings page does, and is whole (" + hotkeyWords + ")");
                         Check(hotkeyTrayDisabled && trayCommands.Enabled, "The hotkey dialog pauses tray commands and restores them after cancellation");
                         MethodInfo saveHotkey = typeof(LauncherForm).GetMethod("SaveHotkey", BindingFlags.Instance | BindingFlags.NonPublic);
                         string themeBefore = json.Deserialize<Preferences>(File.ReadAllText(preferencesPath)).Theme;
@@ -1886,7 +2011,7 @@ static class TrayTests
                                 HotkeySettingsDialog dialog = form.OwnedForms.OfType<HotkeySettingsDialog>().FirstOrDefault();
                                 if (dialog == null) return;
                                 editShortcut.Stop();
-                                Descendants(dialog).OfType<CheckBox>().Single(box => box.Text == "Enable system-wide hotkey").Checked = true;
+                                Descendants(dialog).OfType<CheckBox>().Single(box => box.Text == "Open the Launcher with a shortcut").Checked = true;
                                 ComboBox keys = Descendants(dialog).OfType<ComboBox>().Single();
                                 keys.SelectedIndex = keys.FindStringExact(HotkeySettings.KeyName(second.Key));
                                 ((Button)dialog.AcceptButton).PerformClick();
@@ -1908,11 +2033,12 @@ static class TrayTests
                         }
                         HotkeySettings off = second.Copy(); off.Enabled = false;
                         Check(saveHotkey.Invoke(form, new object[] { off }) == null && !json.Deserialize<Preferences>(File.ReadAllText(preferencesPath)).Hotkey.Enabled &&
-                            shortcutLink.Text.EndsWith("Disabled") && shortcutLink.Enabled, "Disabling the shortcut persists and leaves its footer available for editing");
+                            shortcutLink.Text.EndsWith("Off") && shortcutLink.Enabled, "Disabling the shortcut persists and leaves its footer available for editing");
                         CheckDefaultAndIndividualRestore(form, root, preferencesPath, json);
                         CheckAppIconEditing(form, root, preferencesPath, json);
                         CheckLargeArtwork(form, root, preferencesPath, json);
                         CheckIconSizeEditing(form, preferencesPath, json);
+                        CheckIconSizeEscape(form, preferencesPath, json);
                         CheckExistingLauncherDefault(form, root, json);
                         AppearanceTests.Run(form, preferencesPath, args[1], Check);
                         LoadingTests.Run(form, preferencesPath, Check);
@@ -1939,24 +2065,29 @@ static class TrayTests
                 DevBuildTests.Run(root, args[1], json, Check);
                 Check(!File.Exists(Path.Combine(root, "state", StartupCatalog.FileName)), "A fixture that does not ask for it keeps no apps and packs for its next start");
             });
-            Group("startup", () => StartupTests.Run(root, args[1], json, Check));
+            Group("startup", () => { StartupTests.Run(root, args[1], json, Check); StartupTests.Workers(root, args[1], json, Check); StartupTests.Held(root, args[1], json, Check); });
             Group("scopes", () => {
                 ShortcutScopeTests.Run(root, args[1], json, Check);
-                ShortcutScopeTests.Everywhere(root, args[1], json, Check);
+                ShortcutScopeTests.SharedShortcuts(root, args[1], json, Check);
                 ShortcutScopeTests.DamagedRecords(root, args[1], json, Check);
-                CheckButtonRows();
+                ShortcutScopeTests.Originals(root, args[1], json, Check);
+                ShortcutScopeTests.Away(root, args[1], json, Check);
+                ShortcutScopeTests.Workers(root, args[1], json, Check);
+                ShortcutScopeTests.OneReader(root, args[1], json, Check);
+                ShortcutScopeTests.Held(root, args[1], json, Check);
                 ReapplyTests.WithoutSwitch(root, Check);
             });
             Group("filetypes", () => { FileTypeTests.RunLists(root, Check); FileTypeTests.Run(root, args[1], json, Check); });
-            Group("reapply", () => ReapplyTests.Run(root, args[1], json, Check));
+            Group("reapply", () => { ReapplyTests.Run(root, args[1], json, Check); ReapplyTests.Quiet(root, args[1], json, Check); });
             Group("login", () => LoginItemTests.Run(root, args[1], json, Check));
             Group("reapplyfix", () => ReapplyFixTests.Run(root, args[1], json, Check));
             Group("webp", () => WebPTests.Run(root, args[1], json, Check));
             Group("updates", () => AppUpdateTests.Run(root, args[1], Check));
-            Group("eye", () => { LauncherEyeTests.Run(root, args[1], Check); LauncherEyeTests.Keyboard(root, args[1], Check); });
-            Group("packlist", () => PackListTests.Run(root, args[1], Check));
+            Group("eye", () => { LauncherEyeTests.Run(root, args[1], Check); LauncherEyeTests.Keyboard(root, args[1], Check); LauncherEyeTests.Typing(root, args[1], Check); LauncherEyeTests.Results(root, args[1], Check); LauncherEyeTests.Switching(root, args[1], Check); });
+            Group("packlist", () => { DownloadTests.Run(root, args[1], Check); PackListTests.Run(root, args[1], Check); PackListTests.Words(Check); ManageIconsTests.Run(root, args[1], Check); });
             Group("saved", () => SavedDataTests.Run(root, args[1], Check));
-            Group("beyond", () => BeyondTests.Run(root, args[1], Check));
+            Group("speed", () => SpeedTests.Run(root, args[1], Check));
+            Group("beyond", () => { BeyondTests.Run(root, args[1], Check); BeyondTests.Twins(root, args[1], Check); BeyondTests.Earlier(root, args[1], Check); BeyondTests.Moved(root, args[1], Check); BeyondTests.Places(root, args[1], Check); BeyondTests.Later(root, args[1], Check); BeyondTests.Made(root, args[1], Check); BeyondTests.Lists(root, args[1], Check); BeyondTests.Permission(root, args[1], Check); BeyondTests.Foot(root, args[1], Check); });
         }
         catch (Exception error) { failure = error.ToString(); Console.Error.WriteLine(failure); }
         finally { File.WriteAllText(Path.Combine(root, "results.json"), new JavaScriptSerializer().Serialize(new { Passed = failure == null, Error = failure, Checks = checks, Groups = groups, Chosen = chosen, ArtifactDirectory = root })); }

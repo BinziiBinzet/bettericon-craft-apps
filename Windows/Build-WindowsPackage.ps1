@@ -19,13 +19,13 @@ $files = @('install.ps1','uninstall.ps1','BetterIcon.Windows.psm1','BetterIcon.S
     'Build-AppInstaller.ps1','BetterIcon.Setup.iss','Test-AppInstaller.ps1','Test-InstallerLifecycle.ps1','Test-InstallerLifecycle.cs',
     'WINDOWS.md','CHANGELOG-Windows.md','WINDOWS-VALIDATION.md','BetterIcon.Tray.cs','BetterIcon.Taskbar.cs','Test-TaskbarPins.ps1','Test-TaskbarWindows.ps1','Test-TaskbarWindows.cs',
     'BetterIcon.TrayWorker.ps1','BetterIcon.Tray.manifest','Build-Tray.ps1','Start-Tray.ps1',
-    'Start-Tray.cmd','Stop-Tray.cmd','Create-StartMenuShortcut.cmd','Test-Tray.ps1','Test-TrayUI.ps1','Test-TrayUI.cs','BetterIcon.Hotkey.cs','BetterIcon.Packs.cs','BetterIcon.Packs.UI.cs','BetterIcon.Shortcuts.UI.cs','Test-Shortcuts.cs','Test-Packs.cs',
-    'BetterIcon.Appearance.cs','Test-Appearance.cs','BetterIcon.Loading.cs','BetterIcon.Window.cs','BetterIcon.Svg.cs','BetterIcon.NativeArtwork.cs','Test-Svg.cs','Test-IconRendering.cs','Restore-SvgDependencies.ps1','SvgDependencies.json','THIRD-PARTY-NOTICES.md','Licenses/SVG.NET.txt','Licenses/ExCSS.txt','Licenses/NET-Foundation.txt','Test-Loading.cs','Build-AppIcon.ps1','Assets/AppIcons/README.md')
+    'Start-Tray.cmd','Stop-Tray.cmd','Create-StartMenuShortcut.cmd','Test-Tray.ps1','Test-TrayUI.ps1','Test-TrayUI.cs','BetterIcon.Hotkey.cs','BetterIcon.Packs.cs','BetterIcon.Packs.UI.cs','BetterIcon.Shortcuts.UI.cs','Test-Shortcuts.cs','Test-Packs.cs','Test-Downloads.cs',
+    'BetterIcon.Appearance.cs','Test-Appearance.cs','BetterIcon.Loading.cs','BetterIcon.Window.cs','BetterIcon.Svg.cs','BetterIcon.NativeArtwork.cs','BetterIcon.ArtworkScale.cs','BetterIcon.Icons.cs','BetterIcon.Plan.cs','BetterIcon.PackList.cs','BetterIcon.PackDownloads.cs','Test-Svg.cs','Test-IconRendering.cs','Restore-SvgDependencies.ps1','SvgDependencies.json','THIRD-PARTY-NOTICES.md','Licenses/SVG.NET.txt','Licenses/ExCSS.txt','Licenses/NET-Foundation.txt','Test-Loading.cs','Build-AppIcon.ps1','Assets/AppIcons/README.md')
 $repository = Get-BetterIconRepository
-$files += @('BetterIcon.ProjectFiles.cs','BetterIcon.ProjectFiles.UI.cs','ProjectFileTypes.json','ArtCraftApps.json','BetterIcon.OnDemand.ps1','BetterIcon.Catalog.ps1','ArtworkRevision.txt',
+$files += @('BetterIcon.ProjectFiles.cs','BetterIcon.ProjectFiles.UI.cs','ProjectFileTypes.json','ArtCraftApps.json','BetterIcon.Catalog.ps1','ArtworkRevision.txt',
     'Test-ProjectFileIcons.ps1','Test-PackEditions.ps1','Test-PackEditions.cs','BetterIcon.PackPreviews.cs',
     'PreviewArtworkRevision.txt','Licenses/ImageSharp.txt','Licenses/ImageSharp-NOTICES.txt','Test-HoverPreviews.cs','Test-PackCatalog.ps1','Test-FileTypes.cs',
-    'BetterIcon.WebP.cs','BetterIcon.Downloads.UI.cs','LibWebP.ini','Test-WebP.cs','BetterIcon.DevBuilds.cs','Test-DevBuilds.cs','BetterIcon.Eye.cs','BetterIcon.Beyond.cs','BetterIcon.Updates.cs','BetterIcon.Updates.UI.cs','Test-AppUpdate.cs','Test-Eye.cs','Test-Beyond.cs')
+    'BetterIcon.WebP.cs','BetterIcon.Downloads.UI.cs','LibWebP.ini','Test-WebP.cs','BetterIcon.DevBuilds.cs','Test-DevBuilds.cs','BetterIcon.Eye.cs','BetterIcon.Beyond.cs','BetterIcon.OwnReading.cs','BetterIcon.Updates.cs','BetterIcon.Updates.UI.cs','Test-AppUpdate.cs','Test-Eye.cs','Test-Beyond.cs','Test-Speed.cs')
 $buildDirectory = Join-Path $output ('build-' + [guid]::NewGuid().ToString('N'))
 $build = & (Join-Path $PSScriptRoot 'Build-Tray.ps1') -OutputDirectory $buildDirectory
 $fileCount = 0; $appIconCount = 0
@@ -45,8 +45,11 @@ try {
             $previewFiles = @($prefix + 'catalog.tsv')
             foreach ($row in [IO.File]::ReadAllLines($previewCatalog)) {
                 $parts = $row.Split([char]9)
-                if ($parts.Count -ne 5 -or $parts[1] -cnotmatch '^[A-Za-z0-9-]+\.webp$' -or
-                    (Get-FileHash -LiteralPath (Join-Path $previewDir ($prefix + $parts[1]))).Hash -ine $parts[2]) { throw 'Invalid hover preview artwork.' }
+                if ($parts.Count -ne 5 -or $parts[1] -cnotmatch '^[A-Za-z0-9-]+\.webp$') { throw 'Invalid hover preview artwork.' }
+                # The index names the pictures that aren't in this checkout too: the program fetches each at its first rollover.
+                $picture = Join-Path $previewDir ($prefix + $parts[1])
+                if (-not [IO.File]::Exists($picture)) { continue }
+                if ((Get-FileHash -LiteralPath $picture).Hash -ine $parts[2]) { throw 'Invalid hover preview artwork.' }
                 $previewFiles += $prefix + $parts[1]
                 $previewCount++
             }
@@ -77,7 +80,7 @@ try {
             $artwork = Join-Path $repository $parts[2]
             if ((Get-FileHash -LiteralPath $artwork -Algorithm SHA256).Hash -ine $parts[3]) { throw "Artwork mismatch: $row" }
         }
-        # A download fetches one twin per icon (Get-PackDownloadAssets): the WebP where the PC reads WebP, else the PNG.
+        # A download fetches one twin per icon (PackStore.Wanted): the WebP where the PC reads WebP, else the PNG.
         $packSizes = & (Get-Module BetterIcon.Windows) {
             param($lines, $repository)
             # Read-PackSnapshot names each pack's download folder under a state folder; nothing is written there.
@@ -85,7 +88,7 @@ try {
             $ids = [string[]]@($packs | ForEach-Object Id); [Array]::Sort($ids, [StringComparer]::Ordinal)
             foreach ($id in $ids) {
                 $pack = $packs | Where-Object Id -ceq $id
-                $readable = @(Get-PackDownloadAssets $pack $true); $plain = @(Get-PackDownloadAssets $pack $false)
+                $readable = [BetterIcon.Windows.PackStore]::Wanted($pack, $true); $plain = [BetterIcon.Windows.PackStore]::Wanted($pack, $false)
                 $bytes = foreach ($set in @(,$readable) + @(,$plain)) { [long](@($set | ForEach-Object { ([IO.FileInfo]::new((Join-Path $repository $_.Source))).Length }) | Measure-Object -Sum).Sum }
                 $id + [char]9 + $bytes[0] + [char]9 + $readable.Count + [char]9 + $bytes[1]
             }

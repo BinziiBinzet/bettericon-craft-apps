@@ -7,6 +7,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -22,8 +23,10 @@ static class PackTests
         PackLibrary library = new PackLibrary(Path.Combine(state, "packs"));
         ThemeEntry[] omega = catalog.Themes.Where(t => t.Pack == "Craft-Icons-Zach").ToArray();
         check(omega.Length == 37 && omega.Count(t => t.Expanded) == 13 && omega.All(t => t.Author == "OmegaDarling" && t.ToString().Contains("OmegaDarling") && t.Id.StartsWith("Craft-Icons-Zach/")), "OmegaDarling credits are public while existing pack IDs stay stable");
+        check(omega.Any(t => t.FullTitle == "Skewd / OmegaDarling" && t.Name == "Skewd_filetypes") && !omega.Any(t => t.ToString().Contains("_filetypes")) && new ThemeEntry { Name = "My_filetypes", Managed = true }.PackTitle == "My_filetypes",
+            "A published file type pack goes by its name without the ending of its folder, and one of the user's own by the name they gave it");
         int icons = catalog.Themes.Where(t => !t.Expanded).Sum(t => t.IconCount), more = catalog.Themes.Where(t => t.Expanded).Sum(t => t.IconCount);
-        check(catalog.Themes.Length == 68 && icons == 626 && more == 312 && !catalog.Themes.Any(t => t.Name == "OilSlick"), "Thirteen OmegaDarling app packs are present in the 68-theme catalog with 626 app icons, and their expanded packs with 24 each (" + catalog.Themes.Length + " themes, " + icons + " and " + more + " icons)");
+        check(catalog.Themes.Length == 130 && icons == 1403 && more == 312 && !catalog.Themes.Any(t => t.Name == "OilSlick"), "Thirteen OmegaDarling app packs are present in the 130-theme catalog with 1403 app icons, and their expanded packs with 24 each (" + catalog.Themes.Length + " themes, " + icons + " and " + more + " icons)");
         ThemeEntry[] komplett = catalog.Themes.Where(t => t.Pack == "Craft-Icons-Komplett").ToArray(), mike = catalog.Themes.Where(t => t.Pack == "Craft-Icons-Mike22").ToArray();
         check(komplett.Length == 5 && komplett.All(t => t.IconCount == 0 && t.Icons.Length == 0 && t.FileIconCount == 14 && t.AppFileIcons.Count == 14 && t.AppFileIcons.Values.All(File.Exists)),
             "Komplett's document artwork is file type artwork for the apps it draws");
@@ -123,7 +126,10 @@ static class PackTests
         DamagedLists(state, check);
         LostImages(state, check);
         DamagedImports(state, check);
-        UnusedArtwork(state, check);
+        Together(state, check); UnusedArtwork(state, check);
+        try { ArtworkNames(state, source, check); FilesOnly(state, check); CountLines(check); WholeExports(state, check); SameNames(state, check); }
+        finally { ArtCraftApps.UseCustom(new string[0]); }
+        LargePacks(state, catalog, check);
         SvgTests.Run(root, source, check);
     }
     static string Refusal(Action action) { try { action(); return null; } catch (Exception error) { return error.Message; } }
@@ -293,7 +299,8 @@ static class PackTests
             left.SequenceEqual(new[] { ".pdf|File", "ArtCraft Launcher|App", "Craft Anything files|File", "Craft Anything|App", "PhotoCraft|App", "StencilCraft|App" }) && worn.LeftOut.All(item => item.Reason == PackLibrary.LostImage),
             "Images that are missing, empty, cut short or no pictures cost only their own items, which the pack names as lists name them (" + String.Join(", ", left) + ")");
         string zip = Path.Combine(state, "Worn.zip"), refusal = Refusal(() => library.Export(worn, zip));
-        check(refusal != null && worn.LeftOut.Any(item => refusal == item.Item + ": " + PackLibrary.LostImage) && !File.Exists(zip), "Export refuses a pack that lost an image and names the item (" + refusal + ")");
+        check(refusal == "Nothing was exported. Images of this pack are missing or can't be read. Edit the pack to choose them again: PhotoCraft, ArtCraft Launcher, Craft Anything, StencilCraft, .pdf, Craft Anything files." && !File.Exists(zip),
+            "Export refuses a pack that lost images and names every one of them (" + refusal + ")");
         // A change to something else. What is lost stays in the pack, with what is left of its files, and goes on being named.
         Func<ThemeEntry, string[]> missing = theme => theme.LeftOut.Select(item => item.Item + "|" + item.Kind).OrderBy(item => item, StringComparer.Ordinal).ToArray();
         Func<string, ThemeEntry> listed = name => library.VisibleThemes(new ThemeEntry[0]).Single(theme => theme.Name == name);
@@ -466,6 +473,25 @@ static class PackTests
             "Cleared file types that are no list of texts are ignored as a whole, and entries that are no file types one by one");
     }
     // The clean-up after a removal, an edit and a start, which is also the first one after an upgrade.
+    // Looking at a picture takes the longest part of an import, so some are looked at beside each other: never more than four, since a
+    // large one takes 64 MB. Each app has an ICO that is damaged. Whoever finds that waits a moment for a fifth one.
+    static void Together(string state, Action<bool, string> check)
+    {
+        string folder = Path.Combine(state, "Together"); Directory.CreateDirectory(folder); string[] apps = PackLibrary.Applications.Where(app => !ArtCraftApps.IsCustom(app)).Take(12).ToArray();
+        foreach (string app in apps) { File.WriteAllText(Path.Combine(folder, app + ".ico"), "damaged"); using (Bitmap image = new Bitmap(16, 16)) image.Save(Path.Combine(folder, app + ".png"), ImageFormat.Png); }
+        object gate = new object(); int inside = 0, most = 0, found = 0; bool fifth = false;
+        EventHandler<System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs> seen = (sender, e) => {
+            if (!(e.Exception is IOException) || e.Exception.Message != BetterIcon.Windows.ArtworkFile.Damaged(".ico")) return;
+            lock (gate) {
+                found++; most = Math.Max(most, ++inside); fifth |= inside > 4; System.Threading.Monitor.PulseAll(gate);
+                for (DateTime until = DateTime.UtcNow.AddMilliseconds(400); !fifth && DateTime.UtcNow < until; ) System.Threading.Monitor.Wait(gate, 50);
+                inside--;
+            }
+        };
+        ThemeEntry pack; AppDomain.CurrentDomain.FirstChanceException += seen;
+        try { pack = new PackLibrary(Path.Combine(state, "together")).Import(folder); } finally { AppDomain.CurrentDomain.FirstChanceException -= seen; }
+        check(found == apps.Length && most == 4 && pack.Icons.Length == apps.Length && pack.Icons.All(icon => icon.Path.EndsWith(".png", StringComparison.Ordinal)), "An import looks at four pictures at a time (" + most + "), and takes each app's next format where the first is damaged (" + found + " of " + apps.Length + ", " + pack.Icons.Length + " icons)");
+    }
     static void UnusedArtwork(string state, Action<bool, string> check)
     {
         string art = Path.Combine(state, "unused art");
@@ -587,8 +613,8 @@ static class PackTests
                 && PackLibrary.UnlistedFileArtName("StencilCraft-files", "StencilCraft") && !PackLibrary.UnlistedFileArtName("StencilCraft-files-v2", "StencilCraft")
                 && ArtCraftApps.DefaultCatalog() == Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ArtCraft Launcher", "launcher-catalog.json"),
                 "StencilCraft and FontCraft are apps without ArtCraft Launcher, whose catalog is looked for in the account's local app data");
-            ThemeEntry[] stencil = catalog.Themes.Where(t => t.Icons.Any(icon => icon.Application == "StencilCraft")).ToArray();
-            check(stencil.Count(t => !t.Expanded) == 13 && stencil.Count(t => t.Expanded) == 13 && stencil.All(t => t.Pack == "Craft-Icons-Zach") && catalog.Themes.Count(t => t.AppFileIcons != null && t.AppFileIcons.ContainsKey("StencilCraft")) == 2,
+            ThemeEntry[] stencil = catalog.Themes.Where(t => t.Pack == "Craft-Icons-Zach" && t.Icons.Any(icon => icon.Application == "StencilCraft")).ToArray();
+            check(stencil.Count(t => !t.Expanded) == 13 && stencil.Count(t => t.Expanded) == 13 && catalog.Themes.Count(t => t.AppFileIcons != null && t.AppFileIcons.ContainsKey("StencilCraft")) == 2,
                 "Thirteen OmegaDarling packs and their expanded packs give StencilCraft its icon, and two give it file type art");
             string toml = "[launcher]\nid = \"artcraft-launcher\"\nname = \"ArtCraft Launcher\"\n"
                 + "[[apps]]\nid = \"photocraft\"\nname = \"PhotoCraft\"\n[apps.releases.stable]\nname = \"Not an app\"\n"
@@ -693,8 +719,12 @@ static class PackTests
         byte[] before = File.Exists(manifest) ? File.ReadAllBytes(manifest) : null;
         string message = null;
         try { library.Import(lying); } catch (IOException error) { message = error.Message; }
-        check(message == "Import a single theme ZIP smaller than 128 MB when expanded." && (before == null ? !File.Exists(manifest) : File.ReadAllBytes(manifest).SequenceEqual(before)),
+        check(message == "This pack takes more than 128 MB. Import one pack at a time." && (before == null ? !File.Exists(manifest) : File.ReadAllBytes(manifest).SequenceEqual(before)),
             "A ZIP whose entries claim less than they hold stops once 128 MB has been read, and the library is unchanged");
+        string many = Path.Combine(state, "Many ZIP.zip"), text = Path.Combine(state, "No pack.txt"); File.WriteAllText(text, "No pack.");
+        using (ZipArchive archive = ZipFile.Open(many, ZipArchiveMode.Create)) for (int i = 0; i < 1025; i++) archive.CreateEntry("Pack/" + i + ".txt");
+        string[] refused = { Refusal(() => library.Import(many)), Refusal(() => library.Import(text)) };
+        check(refused.SequenceEqual(new[] { "This pack has more than 1024 files. Import one pack at a time.", "Choose a folder or a ZIP file with an icon pack." }), "An import says what is wrong with a file that is no pack, or more than one (" + String.Join(" | ", refused) + ")");
         GC.Collect();
     }
     // Rewrites a ZIP file in place: the uncompressed size each entry claims (claim >= 0), or the compressed data of one
@@ -896,6 +926,302 @@ static class PackTests
         File.WriteAllText(manifest, File.ReadAllText(manifest).Replace("\"Author\":\"OmegaDarling\",", ""));
         check(new PackLibrary(recipient.Root).VisibleThemes(new ThemeEntry[0]).Length == 1, "Existing personal libraries without author fields remain readable");
     }
+
+    // ---- Art for apps beyond ArtCraft's, which need not be added here -------------------------------------------------------
+    sealed class NameTable { public string[] Added { get; set; } public NameRow[] Names { get; set; } public KeyRow[] Keys { get; set; } }
+    sealed class NameRow { public string Path { get; set; } public string Owner { get; set; } public bool All { get; set; } }
+    sealed class KeyRow { public string Name { get; set; } public string Key { get; set; } }
+    static MethodInfo Inside(string name) { return typeof(PackLibrary).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic); }
+    static string Zipped(string path, params object[] entries)
+    {
+        if (File.Exists(path)) File.Delete(path);
+        using (ZipArchive archive = ZipFile.Open(path, ZipArchiveMode.Create))
+            for (int i = 0; i < entries.Length; i += 2) using (Stream output = archive.CreateEntry((string)entries[i]).Open()) { byte[] bytes = (byte[])entries[i + 1]; output.Write(bytes, 0, bytes.Length); }
+        return path;
+    }
+    static string[] Entries(string zip) { using (ZipArchive archive = ZipFile.OpenRead(zip)) return archive.Entries.Select(entry => entry.FullName).OrderBy(name => name, StringComparer.Ordinal).ToArray(); }
+    // Every item of a pack by its key, with its image's bytes, whether or not its app is added here.
+    static Dictionary<string, byte[]> Held(ThemeEntry pack)
+    {
+        return pack.Icons.ToDictionary(icon => icon.Application, icon => icon.Path).Concat(pack.BeyondIcons).Concat(pack.FileIcons).Concat(pack.UnlistedFileIcons.Concat(pack.BeyondFileIcons).ToDictionary(art => PackLibrary.UnlistedKey(art.Key), art => art.Value))
+            .ToDictionary(item => item.Key, item => File.ReadAllBytes(item.Value));
+    }
+    static bool Same(Dictionary<string, byte[]> held, Dictionary<string, string> files) { return held.Count == files.Count && held.All(item => files.ContainsKey(item.Key) && item.Value.SequenceEqual(File.ReadAllBytes(files[item.Key]))); }
+
+    // Whose art an image is follows from its path in the pack and ArtCraft's own apps, whichever apps are added.
+    static void ArtworkNames(string state, string source, Action<bool, string> check)
+    {
+        string tables = Path.Combine(source, "..", "Shared", "packstore", "testdata"), folder = Path.Combine(state, "Names pack"), chinese = "\u5FAE\u4FE1";
+        string[] added = { "Blender", "Blender Files", "PhotoCraft Files", "PhotoCraft with Roodini" };
+        if (File.Exists(Path.Combine(tables, "artwork-names.json"))) {
+            Func<string, NameTable> read = name => new JavaScriptSerializer().Deserialize<NameTable>(File.ReadAllText(Path.Combine(tables, name), Encoding.UTF8));
+            NameTable names = read("artwork-names.json"); KeyRow[] keys = read("app-keys.json").Keys; MethodInfo find = Inside("AppForFile");
+            string[] wrongKeys = keys.Where(row => ArtCraftApps.CustomKey(row.Name) != row.Key).Select(row => row.Name + " is " + ArtCraftApps.CustomKey(row.Name)).ToArray();
+            check(keys.Length >= 26 && wrongKeys.Length == 0 && ArtCraftApps.CustomKey("\u30AB\u3099") == "u30ac" && ArtCraftApps.CustomKey("\uD83C") == null,
+                "An app's key is its name's letters and digits, or its other characters when it has none of those, composed first; half a character names nothing (" + String.Join("; ", wrongKeys) + ")");
+            List<string> wrong = new List<string>();
+            foreach (string[] apps in new[] { new string[0], names.Added }) {
+                ArtCraftApps.UseCustom(apps);
+                foreach (NameRow row in names.Names) {
+                    object[] asked = { row.Path, false }; string owner = (string)find.Invoke(null, asked);
+                    if (owner != row.Owner || (bool)asked[1] != row.All) wrong.Add(row.Path + " is " + (owner ?? "nobody's") + " (" + asked[1] + ") with " + apps.Length + " added");
+                }
+            }
+            check(names.Names.Length >= 31 && names.Added.Length == 4 && ArtCraftApps.Custom.Length == 4 && wrong.Count == 0, "Whose art an image of a pack is follows from its path and ArtCraft's own apps, whichever apps are added (" + String.Join("; ", wrong) + ")");
+            added = names.Added;
+        }
+        else Console.WriteLine("SKIP The tables of names and keys (they are in the source alone)");
+
+        // A pack whose names come close to each other, imported with none of the apps added and with all of them.
+        string[] types = ProjectFormat.All.Where(format => format.Application == "PhotoCraft" && format.Fallback == null).Select(format => format.Key).ToArray();
+        var expected = new Dictionary<string, string> { { "PhotoCraft", "PhotoCraft.png" }, { "blender", "Beyond/Blender.png" }, { "photocraftwithroodini", "Beyond/PhotoCraft with Roodini.png" }, { "u5faeu4fe1", "Beyond/" + chinese + ".png" },
+            { "*PhotoCraft", "FileTypes/PhotoCraft-files.png" }, { "*photocraftwithroodini", "FileTypes/PhotoCraft with Roodini-files.png" }, { "*photocraftfiles", "FileTypes/PhotoCraft Files-files.png" },
+            { "*blender", "FileTypes/Blender-files.png" }, { "*blenderfiles", "FileTypes/Blender Files-files.png" }, { "*u5faeu4fe1", "FileTypes/" + chinese + "-files.png" } };
+        string[] files = expected.Values.Concat(new[] { "Blender.png", "FileTypes/Krita.png", "Beyond/FilmCraft.png", "__MACOSX/._PhotoCraft.png" }).ToArray();
+        for (int i = 0; i < files.Length; i++) Picture(Path.Combine(folder, files[i]), Color.FromArgb(20 + 15 * i, 90, 40));
+        foreach (string type in types) expected[type] = "FileTypes/PhotoCraft-files.png";
+        expected = expected.ToDictionary(item => item.Key, item => Path.Combine(folder, item.Value));
+        List<string> results = new List<string>(), here = new List<string>();
+        foreach (string[] apps in new[] { new string[0], added }) {
+            ArtCraftApps.UseCustom(apps);
+            PackLibrary names = new PackLibrary(Path.Combine(state, "names " + apps.Length)); ThemeEntry pack = names.Import(folder);
+            string zip = Path.Combine(state, "names " + apps.Length + ".zip"); names.Export(pack, zip);
+            results.Add((Same(Held(pack), expected) ? "right" : "wrong: " + String.Join(", ", Held(pack).Keys)) + "|" + String.Join("|", Entries(zip)) + "|" + PackLibrary.NotUsedText(pack.NotUsed));
+            here.Add(String.Join(" ", pack.Icons.Select(icon => icon.Application).Concat(pack.UnlistedFileIcons.Keys.Select(app => "*" + app)).OrderBy(key => key, StringComparer.Ordinal)));
+        }
+        string entries = String.Join("|", new[] { "Beyond/blender.png", "Beyond/photocraftwithroodini.png", "Beyond/u5faeu4fe1.png", "FileTypes/PhotoCraft-files.png", "FileTypes/blender-files.png", "FileTypes/blenderfiles-files.png", "FileTypes/photocraftfiles-files.png",
+            "FileTypes/photocraftwithroodini-files.png", "FileTypes/u5faeu4fe1-files.png", "PhotoCraft.png", "bettericon-pack.json" }.Concat(types.Select(type => "FileTypes/" + type.Substring(1) + ".png")).OrderBy(name => name, StringComparer.Ordinal));
+        check(results[0] == "right|" + entries + "|Not used: Blender.png, FileTypes/Krita.png and 1 more. Icons for other apps go in a folder named Beyond." && results[1] == results[0] && here[0] == "*PhotoCraft PhotoCraft" &&
+            here[1] == "*PhotoCraft *blender *blenderfiles *photocraftfiles *photocraftwithroodini PhotoCraft blender photocraftwithroodini",
+            "A pack imports, names what it did not use and exports the same with an app added or not, and an added app has its art (" + String.Join(" || ", results) + "; " + String.Join(" || ", here) + ")");
+
+        // What an import says of artwork it can't use, by the place of the first.
+        Func<string, string> unused = list => PackLibrary.NotUsedText(list.Split('|'));
+        string[] said = { unused("Blender.png"), unused("b/Krita.png|a/Blender.png"), unused("Pack/FileTypes/Blender.png"), unused("Beyond/FilmCraft.png|Beyond/!!!.png"), unused("Beyond/!!!.png"), unused("pdf.png"), unused("Blender-files.png"), unused(new string('x', 60) + ".png"),
+            unused("Beyond/FilmCraft.png"), unused("Beyond/Krita.png"), unused("PhotoCraft Help.png"), unused("PhotoCraft with Roodini.png"), PackLibrary.NotUsedText(new string[0]) ?? "nothing", PackLibrary.NotUsedText(null) ?? "nothing" };
+        check(said.SequenceEqual(new[] { "Not used: Blender.png. Icons for other apps go in a folder named Beyond.", "Not used: Blender.png and Krita.png. Icons for other apps go in a folder named Beyond.",
+            "Not used: FileTypes/Blender.png. Artwork for the files of an app is named like Blender-files.png.", "Not used: Beyond/!!!.png and Beyond/FilmCraft.png.", "Not used: Beyond/!!!.png.",
+            "Not used: pdf.png. File type artwork goes in a folder named FileTypes.", "Not used: Blender-files.png. File type artwork goes in a folder named FileTypes.", "Not used: " + new string('x', 47) + "\u2026.png. Icons for other apps go in a folder named Beyond.",
+            "Not used: Beyond/FilmCraft.png. Icons for ArtCraft's apps go beside that folder, not in it.", "Not used: Beyond/Krita.png.", "Not used: PhotoCraft Help.png. Icons for ArtCraft's apps are named like PhotoCraft.png.", "Not used: PhotoCraft with Roodini.png. Icons for other apps go in a folder named Beyond.", "nothing", "nothing" }),
+            "Artwork an import does not use is named, two at most, with where it belongs (" + String.Join(" | ", said) + ")");
+        PackLibrary library = new PackLibrary(Path.Combine(state, "names refused")); byte[] png = File.ReadAllBytes(Path.Combine(folder, "PhotoCraft.png")); string refused = Path.Combine(state, "Refused names.zip");
+        string[] refusals = { Refusal(() => library.Import(Zipped(refused, "PhotoCraft.png", png, "PhotoCraft with Roodini.png", png))), Refusal(() => library.Import(Zipped(refused, "FileTypes/PhotoCraft-PSD.png", png, "FileTypes/PhotoCraft-PNG.png", png))),
+            Refusal(() => library.Import(Zipped(refused, "Blender.png", png, "readme.txt", png))), Refusal(() => library.Import(Zipped(refused, "readme.txt", png))) };
+        check(refusals.SequenceEqual(new[] { "Several icons match PhotoCraft: PhotoCraft.png and PhotoCraft with Roodini.png. Import one pack at a time. Icons for other apps go in a folder named Beyond.",
+            "Several icons match PhotoCraft: FileTypes/PhotoCraft-PSD.png and FileTypes/PhotoCraft-PNG.png. Import one pack at a time.",
+            "No matching icons found. Use app names, or put file type artwork in FileTypes, such as FileTypes/pdf.png. Not used: Blender.png. Icons for other apps go in a folder named Beyond.",
+            "No matching icons found. Use app names, or put file type artwork in FileTypes, such as FileTypes/pdf.png." }) && !File.Exists(Path.Combine(library.Root, "library.json")),
+            "An import that stops names the files it stops at (" + String.Join(" | ", refusals) + ")");
+        // One item's images in two formats. Under two names, the one that is called what the item is called is its own, and the other is named.
+        PackLibrary pairs = new PackLibrary(Path.Combine(state, "names in pairs")); int number = 0; byte[] vector = Encoding.UTF8.GetBytes("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 8 8\"><rect width=\"8\" height=\"8\"/></svg>");
+        Func<string, string, string> pair = (bitmap, drawing) => {
+            ThemeEntry pack = pairs.Import(Zipped(Path.Combine(state, "Pair " + ++number + ".zip"), bitmap + ".png", png, drawing + ".svg", vector));
+            return String.Join(", ", Held(pack).Select(item => item.Key + " has " + (item.Value.SequenceEqual(png) ? bitmap + ".png" : item.Value.SequenceEqual(vector) ? drawing + ".svg" : "another image"))) + ". " + (PackLibrary.NotUsedText(pack.NotUsed) ?? "All used.");
+        };
+        string[] used = { pair("PhotoCraft", "PhotoCraft with Roodini"), pair("PhotoCraft with Roodini", "PhotoCraft"), pair("Beyond/Notepad", "Beyond/Notepad++"), pair("PhotoCraft Dark", "PhotoCraft Light"), pair("ArtCraft Launcher", "ArtCraftLauncher"), pair("Beyond/7-Zip", "Beyond/7-zip"), pair("FileTypes/krita-files", "FileTypes/Krita_files") };
+        check(used.SequenceEqual(new[] { "PhotoCraft has PhotoCraft.png. Not used: PhotoCraft with Roodini.svg. Icons for other apps go in a folder named Beyond.", "PhotoCraft has PhotoCraft.svg. Not used: PhotoCraft with Roodini.png. Icons for other apps go in a folder named Beyond.",
+            "notepad has Beyond/Notepad.png. Not used: Beyond/Notepad++.svg.", "PhotoCraft has PhotoCraft Light.svg. Not used: PhotoCraft Dark.png. Icons for other apps go in a folder named Beyond.",
+            "ArtCraftLauncher has ArtCraftLauncher.svg. All used.", "app7zip has Beyond/7-zip.svg. All used.", "*krita has FileTypes/Krita_files.svg. All used." }),
+            "Of two images for one item the one with the item's own name is used, whatever their formats, and the import names the other. One name in two formats is one image (" + String.Join(" | ", used) + ")");
+        // No other image stands in for an item's own that is damaged. Two of its own in one format leave the choice to the order of the formats.
+        Func<object[], string> taken = images => {
+            ThemeEntry pack = null; string stopped = Refusal(() => pack = pairs.Import(Zipped(Path.Combine(state, "Pair " + ++number + ".zip"), images)));
+            return stopped ?? (Held(pack)["PhotoCraft"].SequenceEqual(vector) ? "the SVG" : "a PNG") + ". " + (PackLibrary.NotUsedText(pack.NotUsed) ?? "All used.");
+        };
+        string[] settled = { taken(new object[] { "PhotoCraft.png", png.Take(png.Length / 2).ToArray(), "PhotoCraft with Roodini.svg", vector }), taken(new object[] { "128/PhotoCraft.png", png, "256/PhotoCraft.png", png, "source/PhotoCraft-source.svg", vector }),
+            taken(new object[] { "a/PhotoCraft.svg", vector, "b/PhotoCraft.svg", vector, "PhotoCraft.png", png }) };
+        check(settled.SequenceEqual(new[] { "PhotoCraft: The PNG file is damaged or incomplete.", "the SVG. All used.", "Several icons match PhotoCraft: PhotoCraft.svg and PhotoCraft.svg. Import one pack at a time. Icons for other apps go in a folder named Beyond." }),
+            "An item's own image that is damaged stops the import, with another app's beside it too. A pack with each icon in two sizes and a source in a preferred format is imported as ever (" + String.Join(" | ", settled) + ")");
+        // Artwork for an app's files that draws nothing: LightCraft has no file type in the list, and CADCraft's one has an image of its own. Named <App>-files it is the
+        // app's art for the types outside the list.
+        Func<object[], string> idle = images => {
+            ThemeEntry pack = null; string stopped = Refusal(() => pack = pairs.Import(Zipped(Path.Combine(state, "Pair " + ++number + ".zip"), images)));
+            return stopped ?? String.Join(" ", Held(pack).Keys.OrderBy(key => key, StringComparer.Ordinal)) + ". " + (PackLibrary.NotUsedText(pack.NotUsed) ?? "All used.");
+        };
+        const string named = " Artwork for the files of an app is named like Blender-files.png.";
+        string[] drawsNothing = { idle(new object[] { "PhotoCraft.png", png, "FileTypes/LightCraft.png", png }), idle(new object[] { "FileTypes/dxf.png", png, "FileTypes/CADCraft.png", png }), idle(new object[] { "FileTypes/CADCraft.png", png }), idle(new object[] { "PhotoCraft.png", png, "FileTypes/LightCraft-files.png", png }), idle(new object[] { "FileTypes/LightCraft.png", png, "FileTypes/LightCraft.svg", vector }) };
+        check(drawsNothing.SequenceEqual(new[] { "PhotoCraft. Not used: FileTypes/LightCraft.png." + named, ".dxf. Not used: FileTypes/CADCraft.png." + named, ".dxf. All used.", "*LightCraft PhotoCraft. All used.",
+            "No matching icons found. Use app names, or put file type artwork in FileTypes, such as FileTypes/pdf.png. Not used: FileTypes/LightCraft.png and FileTypes/LightCraft.svg." + named }),
+            "An image in FileTypes that draws nothing is named as not used (" + String.Join(" | ", drawsNothing) + ")");
+    }
+
+    // What 1.32.0 to 1.36.2 asked of every record of the list. One that failed kept them from showing any pack, also the published ones.
+    static bool ReadsIn136(string text)
+    {
+        var list = (Dictionary<string, object>)new JavaScriptSerializer().DeserializeObject(text);
+        Func<Dictionary<string, object>, string, Dictionary<string, object>> icons = (record, name) => (record.ContainsKey(name) ? record[name] : null) as Dictionary<string, object> ?? new Dictionary<string, object>();
+        Func<Dictionary<string, object>, Func<string, bool>, string, bool> named = (items, known, end) => items.All(item => known(item.Key) && new[] { ".png", ".ico", ".svg" }.Any(type => (string)item.Value == item.Key.TrimStart('.') + end + type));
+        Func<string, bool> any = key => key.Length <= 40 && Regex.IsMatch(key, @"^[A-Za-z][A-Za-z0-9]*\z");
+        return new[] { "Packs", "FileOnlyPacks", "MorePacks" }.SelectMany(name => (object[])list[name]).Cast<Dictionary<string, object>>().All(record =>
+            record["Icons"] != null && icons(record, "Icons").Count + icons(record, "FileIcons").Count + icons(record, "MoreIcons").Count > 0 && named(icons(record, "Icons"), ArtCraftApps.Legacy.Contains, "") && named(icons(record, "FileIcons"), ProjectFormat.IsKey, "") &&
+            named(icons(record, "MoreIcons"), any, "") && named(icons(record, "UnlistedFileIcons"), ArtCraftApps.Legacy.Contains, "-files") && named(icons(record, "MoreUnlistedFileIcons"), any, "-files"));
+    }
+    // A pack that has nothing but apps' art for all of their files.
+    static void FilesOnly(string state, Action<bool, string> check)
+    {
+        ArtCraftApps.UseCustom(new string[0]);
+        string art = Path.Combine(state, "files only art"), folder = Path.Combine(state, "Blend files"), red = Picture(Path.Combine(art, "red.png"), Color.Red), blend = Picture(Path.Combine(folder, "FileTypes", "Blender-files.png"), Color.Orange);
+        PackLibrary library = new PackLibrary(Path.Combine(state, "files only")); string list = Path.Combine(library.Root, "library.json"); string[] none = new string[0];
+        Func<ThemeEntry, string> lists = pack => (pack.OffersAppIcons ? "apps" : "") + (pack.DrawsAppIcons ? "+" : "") + " " + (pack.OffersFileIcons ? "files" : "") + (pack.DrawsFileIcons ? "+" : "");
+        Func<string, ThemeEntry> listed = name => new PackLibrary(library.Root).VisibleThemes(new ThemeEntry[0]).SingleOrDefault(pack => pack.Name == name);
+        ThemeEntry blender = library.Import(folder), other = library.Save("Other files", new Dictionary<string, string> { { PackLibrary.UnlistedKey("PhotoCraft"), red } }, null), solo = library.Save("Solo", new Dictionary<string, string> { { "blender", red } }, null);
+        string text = File.ReadAllText(list); OldLibrary old = new JavaScriptSerializer().Deserialize<OldLibrary>(text); const string mark = "\"MoreIcons\":{\"filesOnly\":\"filesOnly.png\"}";
+        check(lists(blender) == " files" && lists(other) == " files+" && lists(solo) == "apps " && listed("Blend files").BeyondFileIcons.Keys.SequenceEqual(new[] { "blender" }) && listed("Blend files").BeyondIcons.Count == 0 && listed("Blend files").LeftOut.Length == 0,
+            "A pack is listed for files when it has art for any app's files, and for apps when it has an icon for any app, added here or not (" + String.Join(", ", new[] { blender, other, solo }.Select(lists)) + ")");
+        check(ReadsIn136(text) && !ReadsIn136(text.Replace(mark, "\"MoreIcons\":{}")) && Regex.Matches(text, Regex.Escape(mark)).Count == 2 && old.Packs.Count == 0 && old.FileOnlyPacks.Count == 0,
+            "Earlier versions still read a list with such packs: 1.31.0 does not see them, and later ones find an icon for no app in them");
+        ArtCraftApps.UseCustom(new[] { "Blender" }); ThemeEntry own = listed("Blend files"), alone = library.Save("Only its files", new Dictionary<string, string> { { PackLibrary.UnlistedKey("blender"), red } }, null);
+        check(lists(own) == " files+" && ProjectFormat.Artwork(own).Tiles().Select(tile => tile.Name).SequenceEqual(new[] { "Blender" }) && lists(alone) == " files+" && Refusal(() => library.Save("Nothing", new Dictionary<string, string>(), null)) == "Choose artwork for at least one app or file type.",
+            "Once the app is added the pack draws its files, and one can be made with nothing else in it, but not with nothing at all (" + lists(own) + ", " + lists(alone) + ")");
+        // An edit that touches none of its art keeps it, the clean-up takes the revision before, and clearing the last item leaves no pack.
+        ArtCraftApps.UseCustom(none); Earlier(library.Root, 1);
+        ThemeEntry renamed = library.Save("Blend again", new Dictionary<string, string>(), blender.LibraryId, "Ann", none); library.RemoveUnused(none, none);
+        string emptied = Refusal(() => library.Save("Blend again", new Dictionary<string, string>(), blender.LibraryId, "Ann", none, new[] { PackLibrary.UnlistedKey("blender") }));
+        check(renamed.LibraryId == blender.LibraryId && File.ReadAllBytes(renamed.BeyondFileIcons["blender"]).SequenceEqual(File.ReadAllBytes(blend)) && !File.Exists(blender.BeyondFileIcons["blender"]) && Directory.GetDirectories(Path.Combine(library.Root, blender.LibraryId)).Length == 1 &&
+            emptied == "Choose artwork for at least one app or file type.", "Such a pack is edited and cleaned up like any other, and art for an app that is not added here can be cleared (" + emptied + ")");
+        string zip = Path.Combine(state, "Blend again.zip"); library.Export(renamed, zip); ThemeEntry received = new PackLibrary(Path.Combine(state, "files only received")).Import(zip);
+        File.Delete(list); ThemeEntry remade = listed("Blend again");
+        check(Entries(zip).SequenceEqual(new[] { "FileTypes/blender-files.png", "bettericon-pack.json" }) && Same(Held(received), new Dictionary<string, string> { { "*blender", blend } }) && remade != null && remade.Id == renamed.Id && Same(Held(remade), new Dictionary<string, string> { { "*blender", blend } }) && ReadsIn136(File.ReadAllText(list)),
+            "Its ZIP and a list that is made again have the pack as it was (" + String.Join(", ", Entries(zip)) + ")");
+    }
+
+    // What the line under the app list says of the pack itself when the pointer rests on it, and the line under the file type list.
+    // How many of the user's apps a pack draws is checked in the window (ManageIconsTests).
+    static void CountLines(Action<bool, string> check)
+    {
+        ArtCraftApps.UseCustom(new[] { "Blender" });
+        Func<IEnumerable<string>, Dictionary<string, string>> art = keys => keys.ToDictionary(key => key, key => key + ".png");
+        Func<bool, IEnumerable<string>, int, IEnumerable<string>, ThemeEntry> apps = (mine, own, others, added) => {
+            ThemeIcon[] icons = own.Concat(added).Select(app => new ThemeIcon { Application = app, Path = app }).ToArray();
+            return new ThemeEntry { Id = "Any/Pack", Managed = mine, Icons = icons, IconCount = icons.Length, BeyondIcons = art(Enumerable.Range(1, others).Select(number => "other" + number)) };
+        };
+        Func<string[], string[], string[], ThemeEntry> files = (types, all, others) => new ThemeEntry { Id = "Any/Pack", Managed = true, Icons = new ThemeIcon[0], FileIcons = art(types), UnlistedFileIcons = art(all), BeyondFileIcons = art(others) };
+        Func<string, ThemeEntry, string> line = (name, pack) => (string)typeof(LauncherForm).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, new object[] { pack });
+        string[] none = new string[0], every = PackLibrary.Applications.Where(app => !ArtCraftApps.IsCustom(app)).Take(24).ToArray(), blender = { "blender" };
+        string[] lines = new[] { apps(false, every, 90, none), apps(false, every, 89, blender), apps(false, every, 0, none), apps(true, every.Take(1), 0, none), apps(true, none, 1, none), apps(true, none, 2, blender), apps(true, none, 0, none), new ThemeEntry { IsDefault = true, Icons = new ThemeIcon[0] }, null }.Select(pack => line("PackDetails", pack))
+            .Concat(new[] { files(new[] { ".pdf", ".psd" }, new[] { "PhotoCraft" }, none), files(none, new[] { "PhotoCraft", "ArtCraftLauncher" }, none), files(new[] { ".pdf" }, none, new[] { "krita", "gimp" }), files(none, none, new[] { "krita" }), files(none, blender, new[] { "krita" }), files(none, none, none), null }.Select(pack => line("FilePackDetails", pack))).ToArray();
+        check(lines.SequenceEqual(new[] { "The pack has 24 icons for ArtCraft's apps and 90 for other apps.", "The pack has 24 icons for ArtCraft's apps and 90 for other apps.", "The pack has 24 icons for ArtCraft's apps.", "The pack has 1 icon for ArtCraft's apps.", "The pack has 1 icon for other apps.", "The pack has 3 icons for other apps.", null, null, null,
+            "Icons for 2 file types", "Icons for other ArtCraft Launcher and PhotoCraft files", "An icon for 1 file type", "Icons for files of 1 other app", "Icons for files of 2 other apps", "Icons for 0 file types", "Original file icons from your installed apps." }),
+            "A pack's tooltip counts its icons for ArtCraft's apps and for others, the added ones among those, and the line under the file type list the files it has art for (" + String.Join(" | ", lines.Select(said => said ?? "nothing")) + ")");
+        ArtCraftApps.UseCustom(none);
+    }
+
+    // A ZIP has everything the pack has or is not written.
+    static void WholeExports(string state, Action<bool, string> check)
+    {
+        ArtCraftApps.UseCustom(new string[0]);
+        string art = Path.Combine(state, "whole art"), folder = Path.Combine(state, "whole zips"), zip = Path.Combine(folder, "Whole.zip"); Directory.CreateDirectory(folder);
+        PackLibrary library = new PackLibrary(Path.Combine(state, "whole exports")); int color = 0;
+        var files = new[] { "PhotoCraft", "blender", "krita", ".pdf", PackLibrary.UnlistedKey("krita") }.ToDictionary(key => key, key => Picture(Path.Combine(art, key.Replace("*", "files of ") + ".png"), Color.FromArgb(40 + 30 * color++, 20, 90)));
+        Func<ThemeEntry> listed = () => library.VisibleThemes(new ThemeEntry[0]).Single();
+        Func<ThemeEntry, Dictionary<string, string>> here = pack => pack.Icons.ToDictionary(icon => icon.Application, icon => icon.Path).Concat(pack.FileIcons).Concat(pack.BeyondIcons).Concat(pack.BeyondFileIcons.ToDictionary(item => PackLibrary.UnlistedKey(item.Key), item => item.Value)).ToDictionary(item => item.Key, item => item.Value);
+        ThemeEntry whole = library.Save("Whole", files, null, "Ann"); library.Export(whole, zip); byte[] before = File.ReadAllBytes(zip);
+        ThemeEntry received = new PackLibrary(Path.Combine(state, "whole received")).Import(zip);
+        check(Same(Held(received), files) && Entries(zip).SequenceEqual(new[] { "Beyond/blender.png", "Beyond/krita.png", "FileTypes/krita-files.png", "FileTypes/pdf.png", "PhotoCraft.png", "bettericon-pack.json" }), "A ZIP has a pack's art for the apps that are not added here too (" + String.Join(", ", Entries(zip)) + ")");
+        // Two images are lost of apps that are not added here, then one of ArtCraft's too, with one of the apps added.
+        File.Delete(whole.BeyondIcons["blender"]); CutShort(whole.BeyondFileIcons["krita"]); ThemeEntry worn = listed();
+        string[] left = worn.LeftOut.Select(item => item.Item + "|" + item.Kind + "|" + item.Key).ToArray(); const string several = "Nothing was exported. Images of this pack are missing or can't be read. Edit the pack to choose them again: ";
+        string first = Refusal(() => library.Export(worn, zip, true)); File.Delete(whole.Icons.Single().Path); ArtCraftApps.UseCustom(new[] { "Blender" }); string second = Refusal(() => library.Export(listed(), zip, true)); ArtCraftApps.UseCustom(new string[0]);
+        check(left.SequenceEqual(new[] { "blender|App|blender", "krita files|File|*krita" }) && worn.OffersAppIcons && first == several + "blender, krita files." && second == several + "PhotoCraft, Blender, krita files." && File.ReadAllBytes(zip).SequenceEqual(before) && Directory.GetFiles(folder).Length == 1,
+            "A lost image of an app that is not added here is named with the others, stops the export before anything is written, and the earlier ZIP stays (" + String.Join(", ", left) + "; " + first + "; " + second + ")");
+        // One is cleared, one stays lost, and then each gets an image again.
+        worn = listed(); ThemeEntry fewer = library.Save("Whole", here(worn), worn.LibraryId, "Ann", worn.Lost.Where(item => item != "PhotoCraft").ToArray(), new[] { PackLibrary.UnlistedKey("krita"), "PhotoCraft" });
+        string third = Refusal(() => library.Export(fewer, zip, true)); var again = here(fewer); again["blender"] = files["blender"]; ThemeEntry mended = library.Save("Whole", again, fewer.LibraryId, "Ann", fewer.Lost);
+        library.Export(mended, zip, true);
+        check(fewer.LeftOut.Select(item => item.Item).SequenceEqual(new[] { "blender" }) && third == "blender: " + PackLibrary.LostImage && mended.LeftOut.Length == 0 && Entries(zip).SequenceEqual(new[] { "Beyond/blender.png", "Beyond/krita.png", "FileTypes/pdf.png", "bettericon-pack.json" }),
+            "Such an image can be cleared or chosen again, and then the pack is exported (" + third + "; " + String.Join(", ", Entries(zip)) + ")");
+        // An image another program has open is not lost: the export says so, and there is nothing to choose again.
+        byte[] earlier = File.ReadAllBytes(zip); string open; using (new FileStream(mended.BeyondIcons["krita"], FileMode.Open, FileAccess.Read, FileShare.None)) open = Refusal(() => library.Export(mended, zip, true));
+        bool untouched = File.ReadAllBytes(zip).SequenceEqual(earlier); int marked = listed().LeftOut.Length; library.Export(mended, zip, true);
+        check(open == "krita: Another program may have the image open. Close that program, then export again." && untouched && marked == 0 && listed().LeftOut.Length == 0, "An image that another program has open stops the export and is not taken for a lost one (" + open + ", " + marked + ")");
+        // An image that is whole from outside and no picture all the same: only the export, which draws each, finds that out.
+        byte[] odd = File.ReadAllBytes(mended.BeyondIcons["krita"]); odd[25] = 9; File.WriteAllBytes(mended.BeyondIcons["krita"], odd); int unnoticed = listed().LeftOut.Length; string fourth = Refusal(() => library.Export(mended, zip, true));
+        check(unnoticed == 0 && fourth == "krita: " + PackLibrary.LostImage && listed().LeftOut.Select(item => item.Item).SequenceEqual(new[] { "krita" }) && !listed().BeyondIcons.ContainsKey("krita"), "What only the export finds to be no picture is left out from then on, so that it can be chosen again (" + fourth + ")");
+        // What is read back from the disk must be what was meant to be there.
+        byte[] one = File.ReadAllBytes(files["PhotoCraft"]), two = File.ReadAllBytes(files["blender"]), other = (byte[])two.Clone(); other[other.Length / 2] ^= 1; string made = Path.Combine(folder, "Made.zip");
+        var meant = new Dictionary<string, byte[]> { { "PhotoCraft.png", one }, { "Beyond/blender.png", two } }; Func<string, bool> holds = path => (bool)Inside("Holds").Invoke(null, new object[] { path, meant });
+        bool good = holds(Zipped(made, "PhotoCraft.png", one, "Beyond/blender.png", two)); byte[] cut = File.ReadAllBytes(made);
+        bool[] bad = { holds(Zipped(made, "PhotoCraft.png", one)), holds(Zipped(made, "PhotoCraft.png", one, "Beyond/blender.png", two, "More.png", one)), holds(Zipped(made, "PhotoCraft.png", one, "Beyond/blender.png", other)), holds(Zipped(made, "PhotoCraft.png", one, "Beyond/blender.png", two.Take(200).ToArray())),
+            holds(Zipped(made, "PhotoCraft.png", one, "PhotoCraft.png", one)), holds(Zipped(made, "PhotoCraft.png", one, "blender.png", two)) };
+        File.WriteAllBytes(made, cut.Take(cut.Length - 40).ToArray()); bool shortened = holds(made);
+        check(good && !bad.Any(held => held) && !shortened, "A ZIP that lacks a file, has another one or other bytes than the pack is not taken for the pack's (" + good + "; " + String.Join(", ", bad) + "; " + shortened + ")");
+    }
+
+    // Two added apps can have one name. Then the place of its program tells each apart, and what one has lost is not the other's.
+    static void SameNames(string state, Action<bool, string> check)
+    {
+        Func<string, string, AddedApp> tool = (key, place) => new AddedApp { Key = key, Name = "Tool", Programs = new[] { new AddedProgram { Target = @"C:\Fixture\" + place + @"\tool.exe", Arguments = "" } } };
+        ArtCraftApps.UseAdded(new[] { tool("tool", "One"), tool("toolalso2", "Two") });
+        string art = Path.Combine(state, "same names art"), zip = Path.Combine(state, "Same names.zip"); int color = 0; PackLibrary library = new PackLibrary(Path.Combine(state, "same names"));
+        ThemeEntry pack = library.Save("Tools", new[] { "PhotoCraft", "tool", "toolalso2", "*tool", "*toolalso2" }.ToDictionary(key => key, key => Picture(Path.Combine(art, key.Replace("*", "files of ") + ".png"), Color.FromArgb(40 + 30 * color++, 20, 90))), null, "Ann");
+        Func<string, object[], System.Collections.IList> requests = (name, about) => (System.Collections.IList)typeof(LauncherForm).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, about);
+        Func<object, string, string> part = (request, name) => (string)request.GetType().GetField(name).GetValue(request);
+        Func<ThemeEntry, string[]> rows = shown => {
+            using (PackEditor editor = new PackEditor(library, shown, true)) return ((DataGridView)typeof(PackEditor).GetField("grid", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(editor)).Rows.Cast<DataGridViewRow>()
+                .Where(row => ((string)row.Tag).Contains("tool")).Select(row => row.Cells[0].Value + ": " + row.Cells[1].Value).ToArray();
+        };
+        string[] named = rows(pack), tiles = requests("PackRequests", new object[] { pack, null }).Cast<object>().Concat(requests("FileRequests", new object[] { pack }).Cast<object>()).Select(request => part(request, "Name")).ToArray();
+        check(named.SequenceEqual(new[] { "Tool (One): tool.png", "Tool (Two): toolalso2.png", "Tool (One) files: tool-files.png", "Tool (Two) files: toolalso2-files.png" }) && tiles.SequenceEqual(new[] { "PhotoCraft", "Tool (One)", "Tool (Two)", "Tool (One)", "Tool (Two)" }) && ArtCraftApps.Custom.SequenceEqual(new[] { "Tool", "Tool" }),
+            "The pack editor and the previews tell two added apps of one name apart by the place of their programs (" + String.Join(", ", named) + "; " + String.Join(", ", tiles) + ")");
+        // The second one's icon can't be drawn, which only the preview finds out.
+        System.Collections.IList drawn = requests("PackRequests", new object[] { pack, null }); for (int i = drawn.Count - 1; i >= 0; i--) if (!part(drawn[i], "Path").Contains("toolalso2")) drawn.RemoveAt(i);
+        requests("LeaveOut", new object[] { pack, false, drawn }); string preview = String.Join(", ", pack.Lost) + "; " + String.Join(", ", pack.Icons.Select(icon => icon.Application));
+        // Then that image is cut short, and the app's art for files is gone.
+        CutShort(Path.Combine(library.Root, pack.LibraryId, Path.GetFileName(pack.Id), "toolalso2.png")); File.Delete(pack.UnlistedFileIcons["toolalso2"]); ThemeEntry worn = library.VisibleThemes(new ThemeEntry[0]).Single();
+        Dictionary<string, string> files = ProjectFormat.Artwork(worn).Unlisted; string[] missing = rows(worn), left = worn.LeftOut.Select(item => item.Item).ToArray();
+        ThemeEntry changed = library.ReplaceAppIcon(worn, "PhotoCraft", Path.Combine(art, "tool.png")); string refused = Refusal(() => library.Export(changed, zip));
+        check(preview == "toolalso2; PhotoCraft, tool" && files.ContainsKey("tool") && files["tool"] == worn.UnlistedFileIcons["tool"] && missing.SequenceEqual(new[] { "Tool (One): tool.png", "Tool (Two): Missing or damaged", "Tool (One) files: tool-files.png", "Tool (Two) files: Missing or damaged" }) &&
+            left.SequenceEqual(new[] { "Tool (Two)", "Tool (Two) files" }) && changed.Lost.SequenceEqual(new[] { "toolalso2", "*toolalso2" }) && refused == "Nothing was exported. Images of this pack are missing or can't be read. Edit the pack to choose them again: Tool (Two), Tool (Two) files." && !File.Exists(zip),
+            "What one of them has lost is named as its own, stays in the pack when another icon is changed, and takes nothing from the other (" + preview + "; " + String.Join(", ", missing) + "; " + String.Join(", ", changed.Lost) + "; " + refused + ")");
+    }
+
+    // Whether two pictures look the same: their alpha, and their colors wherever anything shows.
+    static bool Alike(byte[] one, byte[] other)
+    {
+        Func<byte[], int[]> pixels = bytes => {
+            using (Bitmap bitmap = new Bitmap(new MemoryStream(bytes))) {
+                BitmapData data = bitmap.LockBits(new Rectangle(0, 0, bitmap.Width, bitmap.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb); int[] all = new int[bitmap.Width * bitmap.Height + 1];
+                System.Runtime.InteropServices.Marshal.Copy(data.Scan0, all, 1, all.Length - 1); bitmap.UnlockBits(data); all[0] = bitmap.Width; return all;
+            }
+        };
+        int[] a = pixels(one), b = pixels(other);
+        return a.Length == b.Length && a[0] == b[0] && !Enumerable.Range(1, a.Length - 1).Any(i => a[i] != b[i] && ((a[i] ^ b[i]) >> 24 != 0 || a[i] >> 24 != 0));
+    }
+    static string Chunks(byte[] png)
+    {
+        List<string> names = new List<string>();
+        for (int at = 8; at + 12 <= png.Length; at += 12 + (png[at] << 24 | png[at + 1] << 16 | png[at + 2] << 8 | png[at + 3])) names.Add(Encoding.ASCII.GetString(png, at + 4, 4));
+        return String.Join(" ", names.Distinct());
+    }
+    // Windows writes the 114 WebP icons of the largest expanded pack as more PNG than a pack may hold.
+    static void LargePacks(string state, Catalog catalog, Action<bool, string> check)
+    {
+        const string title = "The largest expanded pack fits in a personal pack, and looks as it did", rule = "Only a pack past the size limit has its images written again, and only the ones that keep their look";
+        ThemeEntry published = catalog.Themes.FirstOrDefault(pack => pack.Id == "Craft-Icons-Zach/Cardboard Expanded"); ThemeIcon film = published == null ? null : published.Icons.FirstOrDefault(icon => icon.Application == "FilmCraft");
+        string folder = film == null ? null : Path.GetDirectoryName(String.IsNullOrEmpty(film.PreviewPath) ? film.Path : film.PreviewPath);
+        if (!WebpArtwork.SystemDecoderAvailable || folder == null || !File.Exists(Path.Combine(folder, "FilmCraft.webp"))) { Console.WriteLine("SKIP " + title + " (no system WebP decoder, or the pack is not here)"); Console.WriteLine("SKIP " + rule); return; }
+        PackLibrary library = new PackLibrary(Path.Combine(state, "large packs")); const long limit = 128L * 1024 * 1024 - 16 * 1024;
+        try {
+            ThemeEntry pack = library.Import(folder); long size = Images(library.Root).Sum(file => new FileInfo(file).Length);
+            Func<string, string, bool> kept = (stored, source) => { byte[] bytes = File.ReadAllBytes(stored); return Chunks(bytes) == "IHDR IDAT IEND" && Alike(bytes, WebpArtwork.ToPng(File.ReadAllBytes(source))); };
+            bool alike = kept(pack.Icons.Single(icon => icon.Application == "FilmCraft").Path, Path.Combine(folder, "FilmCraft.webp")) && kept(pack.Icons.Single(icon => icon.Application == "ArtCraftLauncher").Path, Path.Combine(folder, "ArtCraft Launcher.webp"));
+            ThemeEntry changed = library.ReplaceAppIcon(pack, "PhotoCraft", Picture(Path.Combine(state, "large art", "photo.png"), Color.Navy));
+            check(pack.IconCount == 24 && pack.BeyondIcons.Count == 90 && pack.LeftOut.Length == 0 && pack.NotUsed.Length == 0 && size < limit && alike && changed.IconCount == 24 && changed.BeyondIcons.Count == 90,
+                title + " (" + pack.IconCount + " + " + pack.BeyondIcons.Count + " icons, " + size + " of " + limit + " bytes, " + alike + ")");
+        }
+        finally { if (Directory.Exists(library.Root)) Directory.Delete(library.Root, true); }
+        // The rule itself, on one picture that stands for many: a pack's file types can share theirs.
+        Func<byte[], int, bool, Tuple<string, byte[]>> fit = (png, count, webp) => {
+            var images = Enumerable.Range(0, count).ToDictionary(i => "Icon" + i, i => png); var types = images.Keys.ToDictionary(key => key, key => ".png"); string refusal = null;
+            try { Inside("FitPack").Invoke(null, new object[] { images, types, new HashSet<byte[]>(webp ? new[] { png } : new byte[0][]) }); } catch (TargetInvocationException error) { refusal = error.InnerException.Message; }
+            return Tuple.Create(refusal, images.Values.Distinct().Single());
+        };
+        byte[] drawn = WebpArtwork.ToPng(File.ReadAllBytes(Path.Combine(folder, "FilmCraft.webp"))), profile = drawn.Take(33).Concat(new byte[] { 0, 0, 0, 4, (byte)'i', (byte)'C', (byte)'C', (byte)'P', 1, 2, 3, 4, 0, 0, 0, 0 }).Concat(drawn.Skip(33)).ToArray(); int most = (int)(limit / drawn.Length);
+        var under = fit(drawn, most, true); var over = fit(drawn, most + 1, true); var own = fit(drawn, most + 1, false); var colored = fit(profile, most + 1, false); var far = fit(drawn, most * 2, true);
+        check(under.Item1 == null && ReferenceEquals(under.Item2, drawn) && over.Item1 == null && over.Item2.Length < drawn.Length && Chunks(over.Item2) == "IHDR IDAT IEND" && Alike(over.Item2, drawn) && own.Item1 == null && own.Item2.SequenceEqual(over.Item2) &&
+            colored.Item1 != null && ReferenceEquals(colored.Item2, profile) && Regex.IsMatch(colored.Item1, @"^This pack takes 128\.\d MB, and a pack must be smaller than 128 MB to share as a ZIP\. Use fewer icons or smaller images\.\z") && Regex.IsMatch(far.Item1 ?? "", @"^This pack takes 2\d\d\.\d MB, "),
+            rule + " (" + drawn.Length + " to " + over.Item2.Length + " bytes; " + colored.Item1 + " " + far.Item1 + ")");
+    }
 }
 
 // BetterIcon's own files as a crash, a full disk or another program can leave them, and what the window makes of them: the
@@ -905,12 +1231,13 @@ static class SavedDataTests
     static object Field(LauncherForm form, string name) { return AppUpdateTests.Field(form, name); }
     static object Call(LauncherForm form, string name, params object[] arguments) { return AppUpdateTests.Call(form, name, arguments); }
     static string Status(LauncherForm form) { return ((Label)Field(form, "status")).Text; }
-    static ComboBox List(LauncherForm form, bool files) { return (ComboBox)Field(form, files ? "fileThemes" : "themes"); }
-    static ThemeEntry Listed(LauncherForm form, string id, bool files = false) { return List(form, files).Items.OfType<ThemeEntry>().FirstOrDefault(pack => pack.Id == id); }
+    internal static ComboBox List(LauncherForm form, bool files) { return (ComboBox)Field(form, files ? "fileThemes" : "themes"); }
+    internal static ThemeEntry Listed(LauncherForm form, string id, bool files = false) { return List(form, files).Items.OfType<ThemeEntry>().FirstOrDefault(pack => pack.Id == id); }
     static string[] Tiles(LauncherForm form, bool files = false) { return ((ListView)Field(form, files ? "filePreview" : "packPreview")).Items.Cast<ListViewItem>().Select(item => item.Text).ToArray(); }
     static string Settings(FixtureConfig fixture) { return Path.Combine(fixture.StateDirectory, "tray-preferences.json"); }
     static string[] Damaged(FixtureConfig fixture) { return Directory.GetFiles(fixture.StateDirectory, "tray-preferences.damaged-*.json"); }
-    static Task<bool> Idle(LauncherForm form) { return AppUpdateTests.Until(() => !(bool)Field(form, "busy") && ((Task)Field(form, "packLoadTask")).IsCompleted && ((Task)Field(form, "unusedArtwork")).IsCompleted, 60); }
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+    internal static Task<bool> Idle(LauncherForm form) { return AppUpdateTests.Until(() => !(bool)Field(form, "busy") && ((Task)Field(form, "packLoadTask")).IsCompleted && ((Task)Field(form, "unusedArtwork")).IsCompleted, 60); }
     static Form Dialog(LauncherForm form) { return form.OwnedForms.FirstOrDefault(window => window.Visible && window.Modal); }
     static string Words(Control parent) { return String.Join(" ", parent.Controls.Cast<Control>().SelectMany(child => new[] { child is Label ? child.Text : null, Words(child) }).Where(text => !String.IsNullOrEmpty(text))); }
     // The message BetterIcon shows within that time, as title and text, or null. It is closed then, once its text was seen whole.
@@ -933,14 +1260,14 @@ static class SavedDataTests
             finally { typeof(Form).GetMethod("OnFormClosed", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, new object[] { new FormClosedEventArgs(CloseReason.None) }); }
         }
     }
-    static async Task<bool> Choose(LauncherForm form, string id, bool files = false)
+    internal static async Task<bool> Choose(LauncherForm form, string id, bool files = false)
     {
         ComboBox list = List(form, files); Task before = (Task)Field(form, "packLoadTask");
         list.GetType().GetMethod("ChooseItem").Invoke(list, new object[] { Listed(form, id, files) });
         await Task.Delay(30); await Idle(form);
         return Field(form, "packLoadTask") != before;
     }
-    static void CopyFolder(string from, string to)
+    internal static void CopyFolder(string from, string to)
     {
         Directory.CreateDirectory(to);
         foreach (string file in Directory.GetFiles(from)) File.Copy(file, Path.Combine(to, Path.GetFileName(file)), true);
@@ -964,6 +1291,7 @@ static class SavedDataTests
         DamagedSettings(root, source, check);
         PersonalPacks(root, source, check);
         Downloads(root, source, check);
+        OtherApps(root, source, check);
     }
 
     // tray-preferences.json.
@@ -988,7 +1316,7 @@ static class SavedDataTests
                     "With lost settings nothing that acts by itself is turned on: no login entry, no administrator pass, no check for a new version, and no pack for new shortcuts");
                 form.ShowManager(); string told = await Told(form, 10) ?? "nothing";
                 form.Hide(); await Task.Delay(50); form.ShowManager(); string again = await Told(form, 0.7);
-                check(told.StartsWith(title, StringComparison.Ordinal) && told.Contains(Path.GetFileName(kept[0])) && told.Contains("the icons you applied and their backups stay as they are, and you can still restore the original icons") && told.Contains("Open at login is as it was.") && again == null,
+                check(told.StartsWith(title, StringComparison.Ordinal) && told.Contains(Path.GetFileName(kept[0])) && told.Contains("Your own packs and the icons you applied stay as they are, and you can still restore the original icons.") && told.Contains("Open at login is as it was.") && again == null,
                     "The window then says once which file it was, that BetterIcon started with new settings and what is untouched (" + told + ")");
                 check(live.Hotkey.Enabled && told.Contains("The shortcut that opens the Launcher is Ctrl+Alt+Shift+A again.") && told.Contains("BetterIcon no longer checks for its own updates or applies icons to shared shortcuts by itself. You can change all of this in Settings."),
                     "It also names the shortcut that is on again and what BetterIcon no longer does by itself");
@@ -1101,7 +1429,7 @@ static class SavedDataTests
         AppUpdateTests.Session(source, fixture, false, async form => {
             form.ShowManager(); ((TabControl)Field(form, "pages")).SelectedIndex = 1; Application.DoEvents();
             string said = Status(form); ThemeEntry worn = Listed(form, mine.Id);
-            check(await Told(form, 0.5) == null && Tiles(form).SequenceEqual(new[] { "FilmCraft" }) && ((Label)Field(form, "packDetails")).Text == "1 icon / Personal pack" && Listed(form, other.Id) != null &&
+            check(await Told(form, 0.5) == null && Tiles(form).SequenceEqual(new[] { "FilmCraft" }) && Details(form) == "An icon for 1 of your 2 apps" && Listed(form, other.Id) != null &&
                 said == "Left out: PhotoCraft, ArtCraft Launcher. The image is missing or can't be read. Edit the pack to choose it again." && Tiles(form, true).Length == 0 && worn.OffersFileIcons,
                 "A personal pack with images that are missing or can't be drawn shows its other icons and says which are left out and what to do (" + said + ")");
             object store = Field(form, "previewStore");
@@ -1118,8 +1446,19 @@ static class SavedDataTests
             Func<string, string> row = tag => rowOf(tag).Cells[0].Value + "|" + rowOf(tag).Cells[1].Value;
             string everyOther = PackLibrary.UnlistedKey("PhotoCraft"); await edit();
             string[] rows = { row("PhotoCraft"), row("ArtCraftLauncher"), row("FilmCraft"), row("CraftAnything"), row(".pcraft"), row(everyOther) };
-            check(rows.SequenceEqual(new[] { "PhotoCraft|Missing. Choose it again.", "ArtCraft Launcher|Missing. Choose it again.", "FilmCraft|FilmCraft.png", "Craft Anything|Not assigned", ".pcraft (PhotoCraft)|Missing. Choose it again.", "Other PhotoCraft files|Missing. Choose it again." }) &&
+            check(rows.SequenceEqual(new[] { "PhotoCraft|Missing or damaged", "ArtCraft Launcher|Missing or damaged", "FilmCraft|FilmCraft.png", "Craft Anything|Not assigned", ".pcraft (PhotoCraft)|Missing or damaged", "Other PhotoCraft files|Missing or damaged" }) &&
                 !grid.Rows.Cast<DataGridViewRow>().Any(item => (string)item.Tag == PackLibrary.UnlistedKey("FilmCraft")), "The editor names apps for people and says which images are to be chosen again, also an app's art for its other file types (" + String.Join(", ", rows) + ")");
+            // What is typed, and the box, leave only the rows in sight that fit.
+            TextBox find = (TextBox)editor.Controls.Find("PackEditorFind", true).Single(); CheckBox assigned = (CheckBox)editor.Controls.Find("PackEditorAssigned", true).Single(); Control nothing = editor.Controls.Find("PackEditorNone", true).Single(); int every = grid.Rows.Count;
+            Func<string, bool, string> narrow = (text, only) => { find.Text = text; assigned.Checked = only; Application.DoEvents(); string[] fit = grid.Rows.Cast<DataGridViewRow>().Where(item => item.Visible).Select(item => (string)item.Tag).ToArray(); return nothing.Visible ? (grid.Visible ? "rows and " : "") + nothing.Text : !grid.Visible ? "nothing" : fit.Length == every ? "all" : String.Join(" ", fit); };
+            string[] narrowed = { narrow("anything", false), narrow("craftanything", false), narrow(" .PCRAFT ", false), narrow("", true), narrow("launcher", true), narrow("anything", true), narrow("no such app", false), narrow("", false) };
+            check(narrowed.SequenceEqual(new[] { "CraftAnything", "CraftAnything", ".pcraft", "ArtCraftLauncher FilmCraft PhotoCraft .pcraft " + everyOther, "ArtCraftLauncher", "No app or file type fits.", "No app or file type fits.", "all" }) && ShortcutScopeTests.Trouble(editor) == null,
+                "Above the rows an app or a file type can be typed, and a box leaves only what has artwork, lost images too (" + String.Join(" | ", narrowed) + "; " + ShortcutScopeTests.Trouble(editor) + ")");
+            Func<Keys, string> press = key => { Message down = Message.Create(editor.ActiveControl.Handle, 0x0100, new IntPtr((int)key), IntPtr.Zero); if (editor.ActiveControl.PreProcessControlMessage(ref down) != PreProcessControlState.MessageProcessed) SendMessage(down.HWnd, down.Msg, down.WParam, down.LParam); Application.DoEvents(); return (editor.Visible ? "" : "closed ") + (find.Focused ? "find" : grid.Focused ? (string)grid.CurrentRow.Tag + " " + grid.CurrentCell.ColumnIndex : "elsewhere") + " '" + find.Text + "'"; };
+            editor.Activate(); find.Focus(); find.Text = "film"; string entered = press(Keys.Enter); find.Focus(); string down1 = press(Keys.Down); find.Focus(); string escaped = press(Keys.Escape);
+            check(entered == "FilmCraft 2 'film'" && down1 == entered && escaped == "find ''", "Enter and the down arrow go from there to the first row that fits, Escape takes back what was typed, and the editor stays open (" + entered + " / " + down1 + " / " + escaped + ")");
+            // Saved while only some of them are in sight, the pack has them all.
+            narrow("film", true);
             chosen["PhotoCraft"] = Path.Combine(art, "photo.png"); chosen["ArtCraftLauncher"] = Path.Combine(art, "launcher.png");
             ThemeEntry mended = await save(); Func<ThemeEntry, string> home = pack => Path.Combine(library.Root, pack.Id.Substring(5).Replace('/', '\\'));
             check(mended.LibraryId == mine.LibraryId && mended.Id != mine.Id && Tiles(form).SequenceEqual(new[] { "ArtCraft Launcher", "FilmCraft", "PhotoCraft" }) && Status(form) == "Saved Mine. Left out: .pcraft, PhotoCraft files. " + still && Directory.Exists(home(mine)) &&
@@ -1134,7 +1473,7 @@ static class SavedDataTests
             typeof(DataGridView).GetMethod("OnCellContentClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(grid, new object[] { new DataGridViewCellEventArgs(3, rowOf(".pcraft").Index) }); string after = row(".pcraft");
             chosen[everyOther] = Path.Combine(art, "pcraft.png"); mine = await save();
             int copies = Directory.GetDirectories(Path.Combine(library.Root, mine.LibraryId)).Length;
-            check(second.SequenceEqual(new[] { "PhotoCraft|PhotoCraft.png", ".pcraft (PhotoCraft)|Missing. Choose it again.", "Other PhotoCraft files|Missing. Choose it again." }) && after == ".pcraft (PhotoCraft)|Not assigned" && Status(form) == "Saved Mine." && mine.LeftOut.Length == 0 && mine.IconCount == 3 && copies == 1 &&
+            check(second.SequenceEqual(new[] { "PhotoCraft|PhotoCraft.png", ".pcraft (PhotoCraft)|Missing or damaged", "Other PhotoCraft files|Missing or damaged" }) && after == ".pcraft (PhotoCraft)|Not assigned" && Status(form) == "Saved Mine." && mine.LeftOut.Length == 0 && mine.IconCount == 3 && copies == 1 &&
                 !mine.FileIcons.ContainsKey(".pcraft") && mine.UnlistedFileIcons.Keys.SequenceEqual(new[] { "PhotoCraft" }) && !File.Exists(Path.Combine(home(mine), "FileTypes", "pcraft.png")), "A missing image can be cleared as well as chosen again, and then nothing is left out and the earlier artwork is gone (" + String.Join(", ", second) + "; " + after + "; " + Status(form) + ")");
 
             // The Launcher draws what the last Apply recorded. Damaged, it gives way to that pack's artwork as it is now, and
@@ -1166,8 +1505,8 @@ static class SavedDataTests
             File.Delete(manifest);
             check(applied && recorded && unsure && saved == "Saved PhotoCraft icon in Mine. Choose Apply icons to change Windows shortcuts.", "Artwork the last Apply recorded or a record of changed shortcuts names stays, and all of it stays while a record can't be read (" + applied + ", " + recorded + ", " + unsure + ")");
             // A removed pack takes its artwork with it. What was kept for the records goes as well, now that nothing names it.
-            Call(form, "HidePack", Listed(form, fourth.Id), "Pack removed from your library."); await Idle(form);
-            check(Status(form) == "Pack removed from your library." && !Directory.Exists(Path.Combine(library.Root, mine.LibraryId)) && Listed(form, other.Id) != null && Directory.GetDirectories(library.Root).Length == 1 && File.Exists(other.Icons[0].Path), "Removing a personal pack deletes its artwork and no other pack's");
+            Call(form, "HidePack", Listed(form, fourth.Id), "Pack removed."); await Idle(form);
+            check(Status(form) == "Pack removed." && !Directory.Exists(Path.Combine(library.Root, mine.LibraryId)) && Listed(form, other.Id) != null && Directory.GetDirectories(library.Root).Length == 1 && File.Exists(other.Icons[0].Path), "Removing a personal pack deletes its artwork and no other pack's");
             return false;
         });
         // What an earlier version left behind goes some time after a start, but not while damaged settings lie beside the new ones,
@@ -1190,10 +1529,10 @@ static class SavedDataTests
     // Files of downloaded packs, with a folder in the place of GitHub. An empty one is being offline.
     static void Downloads(string root, string source, Action<bool, string> check)
     {
-        const string pack = "Craft-Icons-RepairFixture/", worn = pack + "Worn", later = pack + "Later", fresh = pack + "New", offline = "BetterIcon couldn't reach GitHub. Check your internet connection, then choose the pack again.";
+        const string pack = "Craft-Icons-RepairFixture/", worn = pack + "Worn", later = pack + "Later", fresh = pack + "New", soft = pack + "Soft", offline = "BetterIcon couldn't reach GitHub. Check your internet connection, then choose the pack again.";
         string prior = Environment.GetEnvironmentVariable("BETTERICON_PACK_SOURCE"), tree = Path.Combine(root, "repair-packs-source"), nowhere = Path.Combine(root, "repair-packs-nowhere");
         if (!Directory.Exists(tree)) { Console.WriteLine("SKIP Damaged downloads (Test-TrayUI.ps1 made no published pack fixtures)"); return; }
-        FixtureConfig fixture = AppUpdateTests.Fixture(root, "downloads-damaged", null);
+        FixtureConfig fixture = AppUpdateTests.Fixture(root, "downloads-damaged", null); string stand = Path.Combine(root, "downloads-stand"); ShortcutScopeTests.Stand(stand, source); source = stand;
         CopyFolder(Path.Combine(root, "repair-packs-state"), fixture.StateDirectory); Directory.CreateDirectory(nowhere);
         File.WriteAllText(Settings(fixture), AppUpdateTests.Json.Serialize(new Preferences { Theme = worn, FileTheme = worn, IconSize = 48, Hotkey = new HotkeySettings { Enabled = false } }));
         Func<string, string> stored = file => Directory.GetFiles(Path.Combine(fixture.StateDirectory, "downloads"), Path.GetFileName(file), SearchOption.AllDirectories).Single(path => path.Replace('\\', '/').EndsWith("/Craft-Icons-RepairFixture/" + file, StringComparison.Ordinal));
@@ -1211,12 +1550,12 @@ static class SavedDataTests
                 string start = Status(form); string[] left = Tiles(form), files = Tiles(form, true);
                 check(start == repair && left.SequenceEqual(new[] { "ArtCraft Launcher", "FilmCraft" }) && files.SequenceEqual(new[] { ".psd" }) && Listed(form, worn).Downloaded, "A damaged file of a downloaded pack leaves out its item alone, and the status line says how to repair it (" + start + ")");
                 bool asked = await Choose(form, worn);
-                check(asked && said.Contains("Repairing Worn / RepairFixture...") && Status(form) == Listed(form, worn) + " loaded. " + repair && await Told(form, 0.3) == null && Tiles(form).SequenceEqual(left) && Tiles(form, true).SequenceEqual(files),
+                check(asked && said.Contains("Repairing Worn / RepairFixture...") && Status(form) == repair && await Told(form, 0.3) == null && Tiles(form).SequenceEqual(left) && Tiles(form, true).SequenceEqual(files),
                     "Choosing the pack again offline keeps its other icons and says the same, without a message box (" + String.Join(" | ", said) + ")");
                 // Online it can fail too. Then the reason is said, and nothing about being online.
-                Func<string, string> told = advice => Listed(form, worn) + " loaded. Left out: PhotoCraft. " + advice;
+                Func<string, string> told = advice => "Left out: PhotoCraft. " + advice;
                 string[] failed = new string[3]; Environment.SetEnvironmentVariable("BETTERICON_PACK_SOURCE", offered);
-                using (new FileStream(stored("Worn/FilmCraft.png"), FileMode.Open, FileAccess.Read, FileShare.Read)) { await Choose(form, worn); failed[0] = Status(form); }
+                using (new FileStream(stored("Worn/PhotoCraft.png"), FileMode.Open, FileAccess.Read, FileShare.Read)) { await Choose(form, worn); failed[0] = Status(form); }
                 string changed = Path.Combine(root, "repair-packs-changed"); CopyFolder(offered, changed); File.WriteAllBytes(Path.Combine(changed, "Craft-Icons-RepairFixture", "Worn", "PhotoCraft.png"), published("Worn/ArtCraftLauncher.png"));
                 Environment.SetEnvironmentVariable("BETTERICON_PACK_SOURCE", changed); await Choose(form, worn); failed[1] = Status(form);
                 Environment.SetEnvironmentVariable("BETTERICON_PACK_SOURCE", nowhere); await Choose(form, worn); failed[2] = Status(form);
@@ -1225,9 +1564,18 @@ static class SavedDataTests
                 Environment.SetEnvironmentVariable("BETTERICON_PACK_SOURCE", offered);
                 asked = await Choose(form, worn);
                 check(asked && File.ReadAllBytes(stored("Worn/PhotoCraft.png")).SequenceEqual(published("Worn/PhotoCraft.png")) && File.ReadAllBytes(stored("Worn/FileTypes/pcraft.png")).SequenceEqual(published("Worn/FileTypes/pcraft.png")) &&
-                    Tiles(form).SequenceEqual(new[] { "ArtCraft Launcher", "FilmCraft", "PhotoCraft" }) && Tiles(form, true).SequenceEqual(new[] { ".pcraft", ".psd" }) && Status(form) == Listed(form, worn) + " loaded. Choose Apply icons to change Windows shortcuts." && !await Choose(form, worn),
+                    Tiles(form).SequenceEqual(new[] { "ArtCraft Launcher", "FilmCraft", "PhotoCraft" }) && Tiles(form, true).SequenceEqual(new[] { ".pcraft", ".psd" }) && Status(form) == "" && !await Choose(form, worn),
                     "Choosing it again online fetches the damaged files and no others, both lists show the whole pack, and choosing it once more has nothing to do (" + Status(form) + ")");
-
+                // What Remove asks of a downloaded pack: which of the two is meant, and of the one in use only whether it leaves the list.
+                Preferences live = (Preferences)Field(form, "preferences"); string inUse = live.AppliedTheme;
+                Func<Task<string>> asks = async () => {
+                    string words = null; await Handled(form, () => (Task)Call(form, "RemovePack", Listed(form, worn)), dialog => { words = dialog.Text + " | " + Words(dialog) + " | " + String.Join(", ", dialog.Controls[0].Controls.OfType<FlowLayoutPanel>().Single().Controls.OfType<Button>().Select(button => button.Text).Reverse()); });
+                    return words;
+                };
+                live.AppliedTheme = worn; string using1 = await asks(); live.AppliedTheme = ThemeEntry.DefaultThemeId; string both = await asks(); live.AppliedTheme = inUse;
+                check(using1 == "Remove Worn? | Worn is in use. BetterIcon keeps its files to put your icons back after app updates, so its local copy can't be cleared. Apply another pack or restore the original icons first. You can still take it off the list; its files stay. It leaves both the app and the file type list. | Remove from list, Cancel" &&
+                    both == "Remove Worn? | Clear local copy deletes its downloaded files. The pack stays in the list and downloads again when you choose it. Remove from list deletes them too and takes the pack off the list until you choose Show again in Settings. Icons you applied stay as they are. The pack is in both the app and the file type list. | Clear local copy, Remove from list, Cancel",
+                    "The window before a pack is removed is named for the pack, and of the one in use it says that, as the list does (" + using1 + " // " + both + ")");
                 return false;
             });
             // A pack that is here with an update it can't get, one that is not here, and a file that only looks whole.
@@ -1249,17 +1597,30 @@ static class SavedDataTests
                 check(both == "Couldn't update Later / RepairFixture: " + offline + " The copy on this PC is shown. Left out: PhotoCraft. The PNG file is damaged or incomplete." && shortLine == oneLine && line.Height > oneLine,
                     "With an icon that is damaged too the status line says both, on two lines (" + both + ", " + shortLine + ", " + line.Height + ", " + fits + ")");
                 File.WriteAllBytes(cutFile, good); await Choose(form, ThemeEntry.DefaultThemeId); await Choose(form, later);
-                form.BeginInvoke(new Action(() => { var ignored = Choose(form, fresh); }));
-                string told = await Told(form, 60) ?? "nothing"; await Idle(form);
-                check(told == "BetterIcon|Couldn't download New / RepairFixture: " + offline && List(form, false).SelectedItem == Listed(form, later) && AppUpdateTests.Saved(fixture).Theme == later && Listed(form, fresh).NeedsDownload,
-                    "Offline, a pack that is not on this PC says what failed and what to do, and the earlier choice is back (" + told + ")");
+                Task chooses = null; form.BeginInvoke(new Action(() => { chooses = Choose(form, fresh); }));
+                string window = await Told(form, 0.5); await AppUpdateTests.Until(() => chooses != null && chooses.IsCompleted, 60); await Idle(form); window = window ?? await Told(form, 0.3); string told = Status(form);
+                check(window == null && told == "Couldn't download New / RepairFixture: " + offline && List(form, false).SelectedItem == Listed(form, later) && AppUpdateTests.Saved(fixture).Theme == later && Listed(form, fresh).NeedsDownload,
+                    "Offline, a pack that is not on this PC says on the line alone what failed and what to do, and the earlier choice is back (" + (window ?? "no window") + "; " + told + ")");
                 Environment.SetEnvironmentVariable("BETTERICON_PACK_SOURCE", offered);
                 await Choose(form, later);
-                check(!Listed(form, later).UpdateAvailable && File.ReadAllBytes(stored("Later/PhotoCraft.png")).SequenceEqual(published("Later/PhotoCraft.png")) && Status(form).EndsWith(" loaded. Choose Apply icons to change Windows shortcuts.", StringComparison.Ordinal), "Chosen again online, it gets its update");
+                check(!Listed(form, later).UpdateAvailable && File.ReadAllBytes(stored("Later/PhotoCraft.png")).SequenceEqual(published("Later/PhotoCraft.png")) && Status(form) == "", "Chosen again online, it gets its update, and there is nothing more to say of it (" + Status(form) + ")");
                 List<string> said = new List<string>(); ((Label)Field(form, "status")).TextChanged += delegate { said.Add(Status(form)); };
                 await Choose(form, worn);
-                check(said.Contains("Repairing Worn / RepairFixture...") && File.ReadAllBytes(stored("Worn/ArtCraftLauncher.png")).SequenceEqual(published("Worn/ArtCraftLauncher.png")) && Tiles(form).Length == 3 && Status(form).EndsWith(" loaded. Choose Apply icons to change Windows shortcuts.", StringComparison.Ordinal),
+                check(said.Contains("Repairing Worn / RepairFixture...") && File.ReadAllBytes(stored("Worn/ArtCraftLauncher.png")).SequenceEqual(published("Worn/ArtCraftLauncher.png")) && Tiles(form).Length == 3 && Status(form) == "",
                     "A damaged file that looks whole from outside is found when it is drawn, and repaired in the same go (" + String.Join(" | ", said) + ")");
+                // The pack that was not on this PC, with an icon changed right after its download.
+                Environment.SetEnvironmentVariable("BETTERICON_PACK_SOURCE", tree); await Choose(form, fresh); string has = Details(form), mine = Picture(Path.Combine(root, "own photo.png"), Color.Red);
+                await (Task)Call(form, "ChangeAppIcon", new AppEntry { Application = "PhotoCraft" }, mine); await Idle(form); ThemeEntry copy = (ThemeEntry)List(form, false).SelectedItem;
+                Func<Dictionary<string, string>, string, string, bool> kept = (icons, app, file) => icons.Count == 1 && icons.ContainsKey(app) && File.ReadAllBytes(icons[app]).SequenceEqual(published(file));
+                check(has == "2 icons" && copy.Name == "New custom" && File.ReadAllBytes(copy.Icons.Single().Path).SequenceEqual(File.ReadAllBytes(mine)) && kept(copy.BeyondIcons, "blender", "New/Beyond/Blender.png") && kept(copy.BeyondFileIcons, "krita", "New/FileTypes/Krita-files.png"),
+                    "A copy of a pack made right after its download has the pack's art for apps that are not added here (" + has + "; " + Details(form) + ")");
+                // Files that can't be drawn any more, though their length and time are the same, tell whether any is read a second time.
+                if (WebpArtwork.Decoder == null) { Console.WriteLine("SKIP The preview of a pack that was just downloaded (nothing here reads WebP)"); return false; }
+                await (Task)Call(form, "DownloadTheme", Listed(form, soft), false); string[] files = Listed(form, soft).Icons.Select(icon => icon.Path).ToArray();
+                foreach (string file in files) { DateTime time = File.GetLastWriteTimeUtc(file); File.WriteAllBytes(file, new byte[new FileInfo(file).Length]); File.SetLastWriteTimeUtc(file, time); }
+                await Choose(form, soft); Func<Bitmap, string> middle = image => image.GetPixel(image.Width / 2, image.Height / 2).Name; string drawn = String.Join(" ", ((List<Bitmap>)Field(form, "packArtwork")).Select(middle)), whole;
+                using (Bitmap picture = WebpArtwork.Decode(published("Soft/PhotoCraft.webp"))) whole = middle(picture);
+                check(files.Length == 2 && Tiles(form).SequenceEqual(new[] { "FilmCraft", "PhotoCraft" }) && drawn == whole + " " + whole, "The preview of a pack that was just downloaded has the pictures which the checks of its files decoded, and reads none again (" + String.Join(", ", Tiles(form)) + ": " + drawn + ", " + whole + "; " + Status(form) + ")");
                 return false;
             });
             // A personal copy of the pack made while its damaged files are not repaired yet.
@@ -1276,5 +1637,148 @@ static class SavedDataTests
             });
         }
         finally { Environment.SetEnvironmentVariable("BETTERICON_PACK_SOURCE", prior); }
+        string started = ShortcutScopeTests.Started(stand); check(started == "Catalog, Catalog, Catalog", "Of all this only the three starts needed a worker, to read the packs (" + started + ")");
+    }
+
+    // ---- Packs with art for apps that are not added here ------------------------------------------------------------------
+    static ThemeEntry Mine(LauncherForm form, string name, bool files = false) { return List(form, files).Items.OfType<ThemeEntry>().FirstOrDefault(pack => pack.Managed && pack.Name == name); }
+    // The sentence in the place of a pack's preview, or null while that shows icons.
+    static Label Note(LauncherForm form, bool files = false)
+    {
+        Label note = ((Control)Field(form, files ? "filePreview" : "packPreview")).Controls.OfType<Label>().FirstOrDefault();
+        return note == null || !note.Visible ? null : note;
+    }
+    static string Noted(LauncherForm form, bool files = false) { Label note = Note(form, files); return note == null ? "none" : note.Text; }
+    internal static string Details(LauncherForm form, bool files = false) { return ((Label)Field(form, files ? "filePackDetails" : "packDetails")).Text; }
+    static void Shortcut(string path, string target)
+    {
+        object shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")), link = shell.GetType().InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { path });
+        link.GetType().InvokeMember("TargetPath", BindingFlags.SetProperty, null, link, new object[] { target }); link.GetType().InvokeMember("Save", BindingFlags.InvokeMethod, null, link, null);
+        System.Runtime.InteropServices.Marshal.FinalReleaseComObject(link); System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shell);
+    }
+    // Does a step that opens one window, looks at it and cancels it.
+    static async Task Handled(LauncherForm form, Func<Task> action, Action<Form> look)
+    {
+        Task work = null; bool seen = false; form.BeginInvoke(new Action(() => { work = action(); }));
+        for (DateTime end = DateTime.UtcNow.AddSeconds(60); (work == null || !work.IsCompleted) && DateTime.UtcNow < end; await Task.Delay(30)) { Form dialog = Dialog(form); if (dialog == null || seen) continue; seen = true; look(dialog); dialog.DialogResult = DialogResult.Cancel; }
+        await work; await Idle(form);
+    }
+    // Does a step and answers what it asks on the way, all with yes or all with no. The words of each question by its title.
+    static Task<Dictionary<string, string>> Answered(LauncherForm form, Func<Task> action, bool yes) { return Answered(form, action, title => yes); }
+    static async Task<Dictionary<string, string>> Answered(LauncherForm form, Func<Task> action, Func<string, bool> yes)
+    {
+        var asked = new Dictionary<string, string>(); Task work = null; form.BeginInvoke(new Action(() => { work = action(); }));
+        for (DateTime end = DateTime.UtcNow.AddSeconds(90); (work == null || !work.IsCompleted) && DateTime.UtcNow < end; await Task.Delay(30)) {
+            Form dialog = Dialog(form); if (dialog == null) continue;
+            asked[dialog.Text] = Words(dialog); dialog.DialogResult = yes(dialog.Text) ? DialogResult.OK : DialogResult.Cancel; await AppUpdateTests.Until(() => !dialog.Visible, 10);
+        }
+        if (work == null || !work.IsCompleted) throw new Exception("A step did not end (" + String.Join(", ", asked.Keys) + ").");
+        await work; await Idle(form); return asked;
+    }
+    static void OtherApps(string root, string source, Action<bool, string> check)
+    {
+        FixtureConfig fixture = AppUpdateTests.Fixture(root, "other-apps", null);
+        string links = fixture.ShortcutDirectory[0], art = Path.Combine(root, "other-apps-art"), program = Path.Combine(art, "program", "blender.exe"), classes = null, picture = Picture(Path.Combine(art, "picture.png"), Color.Orange); const string pop = "Craft-Icons-Zach/Pop";
+        File.Copy(Path.Combine(root, "PhotoCraft.lnk"), Path.Combine(links, "PhotoCraft.lnk"));
+        // Blender is on this PC and is not added. Its shortcut starts a program of its own, which nothing here opens.
+        Directory.CreateDirectory(Path.GetDirectoryName(program)); File.Copy(Path.Combine(root, "LaunchProbe.exe"), program); Shortcut(Path.Combine(links, "Blender.lnk"), program);
+        string second = Path.Combine(art, "program", "inkscape.exe"); File.Copy(program, second); Shortcut(Path.Combine(links, "Inkscape.lnk"), second);
+        foreach (string file in new[] { "Halves/Beyond/Blender.png", "Halves/FileTypes/Inkscape-files.png", "Rest/Beyond/Krita.png", "Rest/FileTypes/Blender-files.png", "Solo/Beyond/Blender.png", "Painter/Beyond/Krita.png", "Blend files/FileTypes/Blender-files.png", "Mixed/PhotoCraft.png", "Mixed/Blender.png", "Both/Beyond/Blender.png", "Both/Beyond/Krita.png", "Both/FileTypes/Krita-files.png", "Drawn/PhotoCraft.png", "Drawn/FileTypes/Blender-files.png" }) Picture(Path.Combine(art, file), Color.Orange);
+        File.WriteAllText(Settings(fixture), AppUpdateTests.Json.Serialize(new Preferences { Theme = pop, AppliedTheme = "", IconSize = 48, Hotkey = new HotkeySettings { Enabled = false } }));
+        try {
+            AppUpdateTests.Session(source, fixture, false, async form => {
+                form.ShowManager(); ((TabControl)Field(form, "pages")).SelectedIndex = 1; Application.DoEvents();
+                Preferences live = (Preferences)Field(form, "preferences"); PackLibrary library = (PackLibrary)Field(form, "library"); Button applyFiles = (Button)Field(form, "applyFiles"); ListView grid = (ListView)Field(form, "packPreview");
+                Func<string> chosen = () => ((ThemeEntry)List(form, false).SelectedItem).Name + ", " + (List(form, true).SelectedItem is ThemeEntry ? ((ThemeEntry)List(form, true).SelectedItem).Name : "none");
+                Func<string, Task<string>> import = async name => { await (Task)Call(form, "ImportPackFrom", Path.Combine(art, name)); await Idle(form); return Status(form); };
+                Func<string, string> lists = name => (Mine(form, name) == null ? "" : "apps ") + (Mine(form, name, true) == null ? "" : "files");
+
+                // Icons beyond ArtCraft are off, as every copy starts.
+                string off = await import("Solo"), kept = chosen(), listed = lists("Solo"); await Choose(form, Mine(form, "Solo").Id); string offLoaded = Status(form), offNote = Noted(form), offDetails = Details(form);
+                var none = await Answered(form, () => (Task)Call(form, "ApplyTheme"), true); const string turnOn = " an icon for Blender. Turn on icons beyond ArtCraft in Settings to use it.";
+                check(off == "Saved Solo. It has" + turnOn && kept == "Pop, none" && listed == "apps " && offLoaded == offNote && offNote == "This pack has" + turnOn && offDetails == "" && none.Count == 0 && Status(form) == offNote,
+                    "A pack with an icon for another app alone is listed for apps, leaves the chosen packs as they are when it is imported, and says what it has and that the setting is off (" + String.Join(" | ", off, kept, listed, offLoaded, offNote, offDetails, Status(form)) + ")");
+
+                // On: the sentence stands where the icons would, and is read out with the grid.
+                await (Task)Call(form, "ToggleBeyond"); await Idle(form); Label note = Note(form); const string offer = " an icon for Blender, which isn't one of your apps yet. Choose ";
+                Size room = note == null ? Size.Empty : new Size(note.Width - note.Padding.Horizontal, note.Height - note.Padding.Vertical);
+                check(chosen() == "Solo, none" && Noted(form) == "This pack has" + offer + "Apply icons to add it." && Tiles(form).Length == 0 && note.Parent == grid && note.Size == grid.ClientSize && note.BackColor.ToArgb() == grid.BackColor.ToArgb() && AppAppearance.Contrast(note.ForeColor, note.BackColor) >= 4.5 &&
+                    TextRenderer.MeasureText(note.Text, note.Font, new Size(room.Width, 0), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height <= room.Height && grid.AccessibleDescription == note.Text,
+                    "Turned on, the chosen pack says in its preview's place which app it is for and that Apply icons adds it, in full and readable (" + Noted(form) + ", " + room + ")");
+                object store = Field(form, "previewStore"); Func<ThemeEntry, bool, string> hovered = (pack, files) => {
+                    using (Bitmap preview = (Bitmap)store.GetType().GetMethod(files ? "LoadFiles" : "Load").Invoke(store, new object[] { pack, CancellationToken.None })) return preview == null ? "nothing" : preview.Width + " " + (preview.GetPixel(preview.Width / 2, 32).R > 200);
+                };
+                await Choose(form, pop); string without = Noted(form) + (grid.AccessibleDescription ?? "");
+                string again = await import("Blend files"), painter = await import("Painter"), both = await import("Both"), halves = await import("Halves"), rest = await import("Rest"); kept = chosen(); string kinds = String.Join(",", new[] { "Blend files", "Painter", "Both" }.Select(lists)); string mixed = await import("Mixed");
+                check(without == "none" && again == "Saved Blend files. It has artwork for the files of Blender, which isn't one of your apps yet. Choose the pack and Apply file icons to add it." && painter == "Saved Painter. It has an icon for krita, which isn't on this PC." &&
+                    both == "Saved Both. It has artwork for Blender, which isn't one of your apps yet. Choose the pack and Apply icons to add it." && kept == "Pop, none" && kinds == "files,apps ,apps files" &&
+                    halves == "Saved Halves. It has artwork for Blender, which isn't one of your apps yet. Choose the pack and Apply icons to add it." && rest == "Saved Rest. It has artwork for the files of Blender, which isn't one of your apps yet. Choose the pack and Apply file icons to add it.",
+                    "What an import says goes by what the pack has and by whether the app is on this PC, by the name it has here, and names the Apply that adds it (" + String.Join(" | ", without, again, painter, both, halves, rest, kept, kinds) + ")");
+                string icons = hovered(Mine(form, "Solo"), false), forFiles = hovered(Mine(form, "Blend files", true), true);
+                check(icons == "64 True" && forFiles == "64 True", "The preview beside the lists shows what such a pack has for those apps (" + icons + ", " + forFiles + ")");
+                check(mixed == "Saved Mixed. Not used: Blender.png. Icons for other apps go in a folder named Beyond." && chosen() == "Mixed, none" && Details(form) == "An icon for your app" && Noted(form) == "none", "A pack for an app that is here is chosen as ever, and the status line names what the import did not use (" + mixed + ", " + chosen() + ")");
+
+                // With nothing to offer, Apply asks nothing and says why.
+                await Choose(form, Mine(form, "Painter").Id); none = await Answered(form, () => (Task)Call(form, "ApplyTheme"), true); string absent = Status(form); string[] apps = live.CustomApps;
+                live.CustomApps = Enumerable.Range(1, ArtCraftApps.MoreCustom).Select(number => "App " + number).ToArray(); string full = (string)Call(form, "OtherAppsText", Mine(form, "Solo"), false, "It has"); live.CustomApps = apps;
+                await Choose(form, Mine(form, "Solo").Id); var declined = await Answered(form, () => (Task)Call(form, "ApplyTheme"), false); const string inSettings = "This pack has an icon for Blender, which isn't one of your apps. Add it in Settings, under Beyond ArtCraft.";
+                check(none.Count == 0 && absent == "This pack has an icon for krita, which isn't on this PC." && full == "It has an icon for Blender. BetterIcon keeps up to 64 added apps. Remove one first." && declined.Keys.SequenceEqual(new[] { BeyondTexts.OfferTitle }) && Status(form) == inSettings && Noted(form) == inSettings && live.CustomApps.Length == 0,
+                    "Apply offers the app once, and otherwise says that it is not on this PC, that 64 apps are added, or where to add it (" + String.Join(" | ", absent, full, Status(form), Noted(form)) + ")");
+                ((HashSet<string>)Field(form, "declinedBeyond")).Clear();
+                // Krita is installed since the apps were read, and the watcher of the folder sees its shortcut. This copy does no background work, so the check starts that watcher.
+                string[] read = (string[])Field(form, "shortcutFiles"); Call(form, "AddWatcher", links);
+                string krita = Path.Combine(art, "program", "krita.exe"), kritaLink = Path.Combine(links, "Krita.lnk"); File.Copy(program, krita); Shortcut(kritaLink, krita); await AppUpdateTests.Until(() => ((string[])Field(form, "shortcutFiles")).Contains(kritaLink), 20);
+                await Choose(form, Mine(form, "Painter").Id); string since = Noted(form), told = Status(form);
+                // The window never waits for a look through all the folders: the sentence is about the shortcuts that are known. Apply takes such a look, and offers the app.
+                AppUpdateTests.Set(form, "shortcutFiles", read); string unseen = (string)Call(form, "OtherAppsText", Mine(form, "Painter"), false, "This pack has");
+                declined = await Answered(form, () => (Task)Call(form, "ApplyTheme"), false); string offered = Status(form); File.Delete(kritaLink); File.Delete(krita);
+                await Choose(form, pop); await Choose(form, Mine(form, "Painter").Id); string deleted = Noted(form); object known = Field(form, "shortcutFiles"); AppUpdateTests.Set(form, "shortcutFiles", null); string early = (string)Call(form, "OtherAppsText", Mine(form, "Painter"), false, "It has"); AppUpdateTests.Set(form, "shortcutFiles", known);
+                const string installed = " an icon for Krita, which isn't one of your apps yet. Choose Apply icons to add it.";
+                check(since == "This pack has" + installed && told == since && deleted == absent && early == "It has an icon for krita.",
+                    "A pack's sentence counts an app that was installed since the apps were read, and no longer one that was removed (" + String.Join(" | ", since, told, deleted, early) + ")");
+                check(unseen == absent && declined.Keys.SequenceEqual(new[] { BeyondTexts.OfferTitle }) && offered == "This pack has an icon for Krita, which isn't one of your apps. Add it in Settings, under Beyond ArtCraft.",
+                    "The sentence is about the shortcuts that are known, and the offer looks for others (" + String.Join(" | ", unseen, String.Join(", ", declined.Keys), offered) + ")");
+                ((HashSet<string>)Field(form, "declinedBeyond")).Clear(); await Choose(form, Mine(form, "Solo").Id);
+                string removal; (await Answered(form, () => (Task)Call(form, "RemovePack", Mine(form, "Both")), false)).TryGetValue("Remove Both?", out removal);
+                check(removal == "Applied icons keep their artwork. Its images are deleted from this PC once nothing uses them. Export the pack first if you want to keep it. It leaves both the app and the file type list.", "Remove says what becomes of a pack of the user's own, and that such a pack leaves both lists (" + removal + ")");
+
+                // Lost art of apps that are not added here has rows in the editor, under the name the app has here.
+                ThemeEntry keeps = library.Save("Keeps", new[] { "PhotoCraft", "blender", PackLibrary.UnlistedKey("krita") }.ToDictionary(key => key, key => picture), null, "Ann"); File.Delete(keeps.BeyondIcons["blender"]); File.Delete(keeps.BeyondFileIcons["krita"]); Call(form, "ReloadLibrary", keeps.Id); await Idle(form);
+                form.BeginInvoke(new Action(() => Call(form, "EditPack", true, true))); await AppUpdateTests.Until(() => form.OwnedForms.OfType<PackEditor>().Any(), 20); PackEditor editor = form.OwnedForms.OfType<PackEditor>().Single(); await Task.Delay(50); DataGridView table = Grid(editor);
+                Func<string, DataGridViewRow> row = tag => table.Rows.Cast<DataGridViewRow>().Single(item => (string)item.Tag == tag); Func<string[]> rows = () => new[] { "blender", PackLibrary.UnlistedKey("krita") }.Select(row).Select(item => item.Cells[0].Value + ": " + item.Cells[1].Value).ToArray();
+                string[] missing = rows(); typeof(DataGridView).GetMethod("OnCellContentClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(table, new object[] { new DataGridViewCellEventArgs(3, row(PackLibrary.UnlistedKey("krita")).Index) }); string[] cleared = rows();
+                ((Dictionary<string, string>)typeof(PackEditor).GetField("files", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(editor))["blender"] = picture; ((Button)editor.AcceptButton).PerformClick(); await AppUpdateTests.Until(() => !editor.Visible, 20); await Idle(form); ThemeEntry mended = Mine(form, "Keeps");
+                check(missing.SequenceEqual(new[] { "Blender: Missing or damaged", "krita files: Missing or damaged" }) && cleared[1] == "krita files: Not assigned" && Status(form) == "Saved Keeps." && mended.LeftOut.Length == 0 && mended.BeyondIcons.Keys.SequenceEqual(new[] { "blender" }) && mended.BeyondFileIcons.Count == 0 && mended.IconCount == 1,
+                    "The editor lists lost art of an app that is not added here, to choose it again or clear it (" + String.Join(", ", missing.Concat(cleared)) + "; " + Status(form) + ")");
+
+                // Apply file icons offers the app too, and then changes the file types it opens.
+                classes = (string)typeof(LauncherForm).GetMethod("FileIconClassesKey", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, new[] { Call(form, "FileIconDirectory"), false });
+                Action<string, string> set = (path, value) => { using (Microsoft.Win32.RegistryKey opened = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(classes + "\\" + path)) opened.SetValue("", value); };
+                Func<string> icon = () => { using (Microsoft.Win32.RegistryKey opened = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(classes + @"\blenderfile\DefaultIcon")) return opened == null ? null : opened.GetValue("") as string; };
+                set(".blend", "blenderfile"); set(@"blenderfile\shell\open\command", "\"" + program + "\" \"%1\"");
+                // Each Apply offers the apps the pack has art of its kind for, and says which kind it is.
+                await import("Drawn"); string[] scopes = (await Answered(form, () => (Task)Call(form, "ApplyTheme"), false)).Keys.ToArray(); await Choose(form, Mine(form, "Blend files", true).Id, true);
+                var halfway = await Answered(form, () => (Task)Call(form, "ChangeFileIcons", false), title => title == BeyondTexts.OfferTitle); string stopped = Status(form) + " " + String.Join(",", live.CustomApps) + " " + (icon() ?? "none"), words; halfway.TryGetValue(BeyondTexts.OfferTitle, out words);
+                await Answered(form, () => (Task)Call(form, "RemoveAddedApp", "blender", true), true);
+                check(scopes.SequenceEqual(new[] { "Apply icons" }) && halfway.Count == 2 && words != null && words.StartsWith("Blend files also has artwork for the files of Blender, which is on this PC.\r\n\r\nAdd Blender to BetterIcon, so that its files get their icons too?", StringComparison.Ordinal) && stopped == "Added Blender. No file icons changed. Blender none" && live.CustomApps.Length == 0,
+                    "The offer of Apply file icons is about files, Apply icons leaves such an app to it, and when the changes are cancelled the line says that the app was added (" + String.Join(", ", scopes) + "; " + words + "; " + stopped + ")");
+                await Choose(form, Mine(form, "Blend files", true).Id, true); string before = Noted(form, true) + " " + Details(form, true) + " " + applyFiles.Enabled;
+                var steps = await Answered(form, () => (Task)Call(form, "ChangeFileIcons", false), true); string applied = Status(form), given = icon();
+                string after = Noted(form, true) + " " + Details(form, true) + " " + String.Join(",", Tiles(form, true));
+                check(before == "This pack has artwork for the files of Blender, which isn't one of your apps yet. Choose Apply file icons to add it.  True" && steps.Keys.SequenceEqual(new[] { BeyondTexts.OfferTitle, "Apply file icons" }) && live.CustomApps.SequenceEqual(new[] { "Blender" }) &&
+                    applied == "1 file type has Blend files' icon." && given != null && after == "none Icons for files of 1 other app Blender" && Mine(form, "Solo").DrawsAppIcons,
+                    "Apply file icons offers to add the app a pack has file art for, and then gives the files that app opens the pack's art (" + String.Join(" | ", before, String.Join(", ", steps.Keys), applied, given, after) + ")");
+                await Answered(form, () => (Task)Call(form, "ChangeFileIcons", true), true); string back = icon(), backSaid = Status(form); Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(classes + @"\.blend", false);
+                await (Task)Call(form, "ChangeFileIcons", false); await Idle(form);
+                check(back == null && backSaid == "1 file type has its own icon back." && Status(form) == "No file type that BetterIcon can change opens with Blender on this PC.", "Restore takes that art off again and says so, and for an app that opens no file types Apply says that (" + (back ?? "restored") + ", " + backSaid + ", " + Status(form) + ")");
+
+                // Turned off again, the packs of such apps stay in the lists and stay chosen.
+                await Choose(form, Mine(form, "Solo").Id); string drawn = Details(form) + " " + String.Join(",", Tiles(form)); await Answered(form, () => (Task)Call(form, "ToggleBeyond"), true); Application.DoEvents();
+                check(drawn == "An icon for 1 of your 2 apps Blender" && chosen() == "Solo, Blend files" && Noted(form) == offNote && Noted(form, true) == "This pack has artwork for the files of Blender. Turn on icons beyond ArtCraft in Settings to use it." && Tiles(form).Length == 0 && Tiles(form, true).Length == 0,
+                    "With the setting off again the chosen packs stay chosen and say why they show nothing (" + drawn + "; " + chosen() + "; " + Noted(form) + "; " + Noted(form, true) + ")");
+                return false;
+            });
+        }
+        finally { ArtCraftApps.UseCustom(new string[0]); if (classes != null) Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(classes.Substring(0, classes.LastIndexOf('\\')), false); }
     }
 }

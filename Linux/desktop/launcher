@@ -2,4 +2,11 @@
 set -eu
 base=$(dirname "$(readlink -f "$0")")
 export BETTERICON_LAUNCHER="$HOME/.local/bin/bettericon"
+# GNOME's keys for the Launcher run this command each time. While BetterIcon runs it is asked here, over D-Bus as its own second
+# copy would, with the ID by which the desktop follows a start: to start Python for that takes a tenth of a second.
+case "$*" in --launcher|--manage)
+    gdbus call --session --dest com.omegadarling.BetterIcon --object-path /com/omegadarling/BetterIcon \
+        --method org.gtk.Application.CommandLine / "[b'bettericon', b'$1']" \
+        "{${DESKTOP_STARTUP_ID:+'desktop-startup-id': <'$DESKTOP_STARTUP_ID'>}}" >/dev/null 2>&1 && exit ;;
+esac
 exec "$base/venv/bin/python" "$base/current/desktop/bettericon.py" "$@"

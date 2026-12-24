@@ -20,15 +20,15 @@ namespace BetterIcon.Tray
     {
         public const string Note = "Update available", NoteTip = "BetterIcon {0} is available. Click to see what's new and to update.";
         // The Settings page.
-        public const string Setting = "Check for BetterIcon updates", SettingHint = "Look for a newer version when BetterIcon starts and every few hours. Nothing is installed until you choose it.";
-        public const string Latest = " You have the latest version.", Offered = " BetterIcon {0} is available.", Skipped = " You skipped BetterIcon {0}.";
-        public const string NotReady = " BetterIcon {0} is out, but can't be installed yet.", Unreached = " The last check got no answer.";
+        public const string Setting = "Check for updates", SettingTip = "BetterIcon looks for a newer version when it starts and every few hours. Nothing is installed until you choose it.";
+        public const string Latest = "You have the latest version.", Offered = "Version {0} is out.", Skipped = "You skipped version {0}.";
+        public const string NotReady = "Version {0} is out, but can't be installed yet.", Unreached = "Couldn't reach GitHub.";
         public const string On = "BetterIcon checks for its own updates.", Off = "BetterIcon no longer checks for its own updates.";
-        public const string CheckNow = "Look for a new version", CheckNowHint = "Ask GitHub now instead of waiting for the next check.", CheckNowOff = "Turn on Check for BetterIcon updates to use this.";
         public const string CheckNowButton = "Check now", CheckNowBusy = "Checking...", CheckNowTip = "Asks GitHub at once whether a newer BetterIcon is out.";
         public const string Checking = "Looking for a newer version of BetterIcon...", NoAnswer = "GitHub didn't answer. Check your connection and try again.";
-        public const string Version = "BetterIcon {0}", VersionHint = "You have {0}. See what's new, and update when you like.", VersionSkipped = "You skipped this one. See what's new, and update when you like.";
         public const string VersionButton = "What's new...", VersionTip = "Shows what is new since your version and offers to update.";
+        // The version at the foot, where there is little room.
+        public const string Version = "BetterIcon {0}";
         // The dialog.
         public const string Title = "BetterIcon update", Heading = "BetterIcon {0} is available", Since = "You have {0}. What's new since your version:";
         public const string NotesLoading = "Loading what's new...", NotesFailed = "Couldn't load what's new. Read it on GitHub, or update anyway.", NotesEmpty = "This release has no list of what's new.";
@@ -348,7 +348,7 @@ namespace BetterIcon.Tray
         // Beside the version at the foot of Manage Icons and of the Settings page, while there is something to offer.
         readonly UpdateTag updateNote = new UpdateTag(), settingsUpdateNote = new UpdateTag();
         readonly ToggleSwitch updateSwitch = new ToggleSwitch();
-        readonly Button updateSetting = new Button(), checkNowSetting = new Button();
+        readonly Button updateSetting = new Button();
         // Check now was pressed: the check that ends next says on the status line what it found.
         bool checkingNow;
         System.Windows.Forms.Timer updateTimer;
@@ -418,25 +418,24 @@ namespace BetterIcon.Tray
             if (appVersion.Text != fits) appVersion.Text = fits;
             if (appSettingsVersion.Text != beside) appSettingsVersion.Text = beside;
         }
-        // What the last check found, as the switch's line ends with it. Empty while the checks are off or none has ended.
+        // What the last check found, the line of the switch. Empty while the checks are off or none has ended. A version that is on
+        // offer stays so when a later check gets no answer.
         string UpdateFound()
         {
-            return !preferences.CheckForUpdates || updateReached == null ? "" : updateReached == false ? UpdateTexts.Unreached : appUpdate == null ? UpdateTexts.Latest
+            return !preferences.CheckForUpdates || updateReached == null ? "" : updateReached == false && !UpdateReady ? UpdateTexts.Unreached : appUpdate == null ? UpdateTexts.Latest
                 : String.Format(!appUpdate.Ready ? UpdateTexts.NotReady : UpdateSkipped ? UpdateTexts.Skipped : UpdateTexts.Offered, appUpdate.VersionText);
         }
         // What the Settings page says about updates.
         void DescribeUpdates(bool idle)
         {
             updateSwitch.Checked = preferences.CheckForUpdates; updateSwitch.Enabled = idle;
-            DescribeSetting("CheckForUpdatesSetting", null, UpdateTexts.SettingHint + UpdateFound());
-            // Check now works while the checks are on. While a question is under way it says so, and another press adds none.
-            DescribeSetting("CheckNowSetting", null, preferences.CheckForUpdates ? UpdateTexts.CheckNowHint : UpdateTexts.CheckNowOff);
-            checkNowSetting.Text = updateAsking != null ? UpdateTexts.CheckNowBusy : UpdateTexts.CheckNowButton;
-            checkNowSetting.Enabled = idle && preferences.CheckForUpdates && updateFeed != null;
-            OfferSetting("NewVersionSetting", UpdateReady);
-            if (UpdateReady) DescribeSetting("NewVersionSetting", String.Format(UpdateTexts.Version, appUpdate.VersionText),
-                UpdateSkipped ? UpdateTexts.VersionSkipped : String.Format(UpdateTexts.VersionHint, ReleaseVersion.Text(ReleaseVersion.Running)));
-            updateSetting.Enabled = idle;
+            DescribeSetting("CheckForUpdatesSetting", null, UpdateFound());
+            // The button before the switch is the next step. Check now works while the checks are on. While a question is under
+            // way it says so, and another press adds none.
+            string tip = UpdateReady ? UpdateTexts.VersionTip : UpdateTexts.CheckNowTip;
+            updateSetting.Text = UpdateReady ? UpdateTexts.VersionButton : updateAsking != null ? UpdateTexts.CheckNowBusy : UpdateTexts.CheckNowButton;
+            updateSetting.Enabled = idle && preferences.CheckForUpdates && updateFeed != null;
+            if (updateSetting.AccessibleDescription != tip) { updateSetting.AccessibleDescription = tip; appearanceTips.SetToolTip(updateSetting, tip); }
         }
 
         // ---- Asking GitHub ----
@@ -476,7 +475,7 @@ namespace BetterIcon.Tray
             if (IsDisposed || Disposing) return;
             if (reached == null) { if (told) UpdateAppSettings(); return; }
             if (reached == false || (appUpdate != null && !appUpdate.Ready)) nextUpdateCheck = DateTime.UtcNow + UpdateRetry;
-            if (told) status.Text = reached == false ? UpdateTexts.NoAnswer : UpdateFound().Trim();
+            if (told) status.Text = reached == false ? UpdateTexts.NoAnswer : UpdateFound();
             ShowUpdateNote();
             TraceFixture("Update check: " + (reached == false ? "no answer" : appUpdate == null ? "nothing newer" : appUpdate.VersionText + (appUpdate.Ready ? "" : " not ready")));
             // An update that just failed is offered again at once, with the reason. This check ends before the dialog opens.
@@ -641,12 +640,13 @@ namespace BetterIcon.Tray
             await Task.Run(delegate { Directory.CreateDirectory(Path.GetDirectoryName(setup)); feed.Download(update, setup, progress, token); }, token);
         }
         // BetterIcon closes for the update. What it still does with icons and packs ends first, and nothing new starts: the
-        // caller takes busy at once. Packs chosen in Setup stop after the current one and are offered again.
+        // caller takes busy at once. Packs chosen in Setup stop after the current one and are offered again. New lists that wait to be shown
+        // wait for the update's own dialog as well.
         async Task QuietForUpdate(CancellationToken token)
         {
             if (setupDownloading && setupCancel != null) setupCancel.Cancel();
             Stopwatch waited = Stopwatch.StartNew();
-            while (busy || reconciling || sharedRunning || webpInstalling || setupDownloading || checkingPackUpdates || packSweep != null || (reapplyTask != null && !reapplyTask.IsCompleted)) {
+            while (busy || reconciling || sharedRunning || webpInstalling || setupDownloading || (checkingPackUpdates && !listsWait) || (reapplyTask != null && !reapplyTask.IsCompleted)) {
                 if (waited.Elapsed > TimeSpan.FromMinutes(2)) throw new TimeoutException(UpdateTexts.StillBusy);
                 await Task.Delay(100, token);
             }

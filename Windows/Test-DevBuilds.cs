@@ -45,8 +45,8 @@ static class DevBuildTests
     }
     static string[] LaunchMenu(LauncherForm form)
     {
-        ContextMenuStrip menu = (ContextMenuStrip)Field(form, "trayMenu");
-        return menu.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "Launch an ArtCraft app").DropDownItems.OfType<ToolStripMenuItem>().Select(item => item.Text).ToArray();
+        ContextMenuStrip menu = TrayTests.TrayMenu(form);
+        return menu.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "Open an app").DropDownItems.OfType<ToolStripMenuItem>().Select(item => item.Text).ToArray();
     }
     // The two switches of the Settings page, or null while it does not offer them.
     static SettingsPage.Row BuildsItem(LauncherForm form) { return SettingsPage.Find(form, "DeveloperBuildsSetting"); }
@@ -246,21 +246,21 @@ static class DevBuildTests
                         foreach (ListViewItem selected in grid.SelectedItems.Cast<ListViewItem>().ToArray()) selected.Selected = false;
                         dev.Selected = true;
                         Call(form, "ShowIconMenu", grid, null);
-                        // Its menu only hides it: it has no shortcut to give an icon to or to restore.
-                        bool hideOnly = ReferenceEquals(Field(form, "iconMenuTarget"), dev.Tag) && ((ToolStripMenuItem)Field(form, "hideApp")).Enabled &&
-                            !((ToolStripMenuItem)Field(form, "chooseAppIcon")).Enabled && !((ToolStripMenuItem)Field(form, "restoreIconDefault")).Enabled;
+                        // Its menu hides it: it has no shortcut to give an icon to or to restore.
+                        string offers = String.Join("|", ((ContextMenuStrip)Field(form, "iconMenu")).Items.OfType<ToolStripMenuItem>().Where(item => item.Available && item.Enabled).Select(item => item.Text));
+                        bool target = ReferenceEquals(Field(form, "iconMenuTarget"), dev.Tag);
                         ((ContextMenuStrip)Field(form, "iconMenu")).Close();
-                        check(hideOnly, "A developer build's menu offers to hide it and nothing else: it has no shortcut to change");
+                        check(target && offers == "Hide from Launcher", "A developer build's menu offers to hide it, and nothing else: it has no shortcut to change (" + offers + ")");
                         Call(form, "LaunchSelected");
                     }
                     else if (phase == 1 && receipts().Length == 1) {
                         phase = 2;
                         string[] lines = File.ReadAllLines(receipts()[0]);
                         check(lines.SequenceEqual(new[] { Path.GetDirectoryName(photo), "--launch-profile", "nightly-v1", "--profile-root", @"\\?\" + Path.Combine(builds, "profiles", "photocraft"), "--" }) &&
-                            status.Text == "Opened PhotoCraft Nightly.",
+                            ReapplyTests.ExactEvents(state, "Opened PhotoCraft Nightly") == 1 && status.Text == "Developer builds are shown in the Launcher.",
                             "Opening a developer build starts its program in its own folder with the launcher's profile for it");
-                        ContextMenuStrip menu = (ContextMenuStrip)Field(form, "trayMenu");
-                        menu.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "Launch an ArtCraft app").DropDownItems.OfType<ToolStripMenuItem>().Single(item => item.Text == "PhotoCraft Nightly").PerformClick();
+                        ContextMenuStrip menu = TrayTests.TrayMenu(form);
+                        menu.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "Open an app").DropDownItems.OfType<ToolStripMenuItem>().Single(item => item.Text == "PhotoCraft Nightly").PerformClick();
                     }
                     else if (phase == 2 && receipts().Length == 2) {
                         phase = 3;
@@ -278,7 +278,7 @@ static class DevBuildTests
                         check(Names(grid).SequenceEqual(new[] { "Craft Anything Nightly", "PhotoCraft", "PhotoCraft Nightly" }) && LaunchMenu(form).SequenceEqual(Names(grid)) && TagItem(form) != null,
                             "Opening the window shows the developer builds the launcher has now");
                         WriteList(builds);
-                        ContextMenuStrip menu = (ContextMenuStrip)Field(form, "trayMenu");
+                        ContextMenuStrip menu = TrayTests.TrayMenu(form);
                         Call(menu, "OnOpening", new System.ComponentModel.CancelEventArgs());
                         check(Names(grid).SequenceEqual(new[] { "PhotoCraft" }) && LaunchMenu(form).SequenceEqual(new[] { "PhotoCraft" }) && TagItem(form) == null && BuildsItem(form) == null,
                             "Opening the tray menu does too, and with no developer build left the Settings page no longer offers the two developer build switches");

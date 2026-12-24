@@ -327,7 +327,7 @@ static class AppUpdateTests
         return true;
     }
     // The name BetterIcon gives the one copy that runs with a configuration, as Program.Main makes it.
-    static string InstanceName(string config)
+    internal static string InstanceName(string config)
     {
         string identity = System.Security.Principal.WindowsIdentity.GetCurrent().User.Value + "|" + Path.GetFullPath(config);
         using (SHA256 sha = SHA256.Create()) return "Local\\BetterIcon.Tray." + BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(identity))).Replace("-", "");
@@ -470,16 +470,17 @@ static class AppUpdateTests
             Control settingsVersion = (Control)Field(form, "appSettingsVersion");
             check(other.Visible && other.Text == note.Text && other.Parent == settingsVersion.Parent && other.Left >= settingsVersion.Right && other.Right <= other.Parent.ClientSize.Width && tips.GetToolTip(other) == tips.GetToolTip(note),
                 "The Settings page has the note beside its version too");
-            check(row("CheckForUpdatesSetting").Checked && row("CheckForUpdatesSetting").Hint.Text == UpdateTexts.SettingHint + " BetterIcon 9.3.0 is available." && SettingsPage.Offered(form, "NewVersionSetting") &&
-                row("NewVersionSetting").Title.Text == "BetterIcon 9.3.0" && row("NewVersionSetting").Hint.Text.StartsWith("You have " + running + ".", StringComparison.Ordinal) && row("NewVersionSetting").Control.Text == "What's new...",
-                "Settings has the switch, which is on, says what was found, and offers what's new");
+            // The button before the switch, and what the row says of the last answer.
+            Func<Button> step = () => row("CheckForUpdatesSetting").Beside; Func<string> said = () => row("CheckForUpdatesSetting").Hint.Text;
+            check(row("CheckForUpdatesSetting").Checked && row("CheckForUpdatesSetting").Text == "Check for updates" && said() == "Version 9.3.0 is out." && step().Text == "What's new..." && step().Enabled && tips.GetToolTip(step()) == UpdateTexts.VersionTip && step().AccessibleDescription == UpdateTexts.VersionTip,
+                "Settings has one row for updates: the switch, which is on, what was found, and the button for what's new before the switch (" + said() + ", " + step().Text + ")");
 
             // The switch.
             server.Forget();
             row("CheckForUpdatesSetting").PerformClick(); Application.DoEvents();
             Set(form, "nextUpdateCheck", DateTime.MinValue); await Ask(form); await Task.Delay(300);
-            bool off = !row("CheckForUpdatesSetting").Checked && !live.CheckForUpdates && !Saved(fixture).CheckForUpdates && !other.Visible && !SettingsPage.Offered(form, "NewVersionSetting") &&
-                row("CheckForUpdatesSetting").Hint.Text == UpdateTexts.SettingHint && status.Text == UpdateTexts.Off && server.Asked.Length == 0;
+            bool off = !row("CheckForUpdatesSetting").Checked && !live.CheckForUpdates && !Saved(fixture).CheckForUpdates && !other.Visible && step().Text == "Check now" && !step().Enabled &&
+                said() == "" && status.Text == UpdateTexts.Off && server.Asked.Length == 0;
             SettingsPage.Close(form); pages.SelectedIndex = 1; Application.DoEvents();
             off = off && !note.Visible;
             row("CheckForUpdatesSetting").PerformClick();
@@ -488,18 +489,17 @@ static class AppUpdateTests
             check(on, "Turned on again, it looks at once");
 
             // What GitHub may say.
-            Func<string> said = () => row("CheckForUpdatesSetting").Hint.Text.Substring(UpdateTexts.SettingHint.Length);
             Func<double> next = () => ((DateTime)Field(form, "nextUpdateCheck") - DateTime.UtcNow).TotalMinutes;
             double usual = next();
             server.Instead = path => new ReleaseServer.Reply { Status = 503 }; await Ask(form);
-            bool quiet = said() == UpdateTexts.Unreached && note.Visible && next() < 16 && next() > 14 && usual > 230 && usual <= 240;
+            bool quiet = said() == "Version 9.3.0 is out." && step().Text == "What's new..." && note.Visible && next() < 16 && next() > 14 && usual > 230 && usual <= 240;
             server.Instead = null;
             string published = server.Releases[0].Checksums;
             server.Releases[0].Checksums = null; await Ask(form);
-            bool early = said() == " BetterIcon 9.3.0 is out, but can't be installed yet." && !note.Visible && !SettingsPage.Offered(form, "NewVersionSetting") && next() < 16;
+            bool early = said() == "Version 9.3.0 is out, but can't be installed yet." && !note.Visible && step().Text == "Check now" && next() < 16;
             server.Releases[0].Checksums = published;
             server.LatestTag = "v0.0.9"; await Ask(form);
-            bool current = said() == " You have the latest version." && !note.Visible && next() > 230;
+            bool current = said() == "You have the latest version." && !note.Visible && step().Text == "Check now" && step().Enabled && next() > 230;
             server.LatestTag = "v9.3.0"; await Ask(form);
             check(quiet && early && current && note.Visible, "Without an answer the last one stands, a release whose files are not all there is not offered, both are asked about again sooner, and an older release is no update (" +
                 quiet + ", " + early + ", " + current + ")");
@@ -526,37 +526,37 @@ static class AppUpdateTests
                 check(asking && dropped && server.Asked.Length == 0 && !note.Visible, "Turning the switch off ends a question that is under way, and nothing more is asked");
                 row("CheckForUpdatesSetting").PerformClick(); await Until(() => note.Visible, 60);
             }
-            // Check now, under the switch: GitHub is asked at once, and the status line says what it found.
-            SettingsPage.Open(form); Application.DoEvents();
-            SettingsPage.Row checkNow = row("CheckNowSetting");
-            bool nowOffered = checkNow.Enabled && checkNow.Control.Text == UpdateTexts.CheckNowButton && checkNow.Title.Text == UpdateTexts.CheckNow &&
-                checkNow.Hint.Text == UpdateTexts.CheckNowHint && tips.GetToolTip(checkNow.Control) == UpdateTexts.CheckNowTip && SettingsPage.Above(row("CheckForUpdatesSetting"), checkNow);
+            // Check now, before the switch while there is nothing new: GitHub is asked at once, and the status line says what it
+            // found.
+            SettingsPage.Open(form); server.LatestTag = "v0.0.9"; await Ask(form); Application.DoEvents();
+            bool nowOffered = step().Enabled && step().Text == "Check now" && tips.GetToolTip(step()) == UpdateTexts.CheckNowTip && step().AccessibleDescription == UpdateTexts.CheckNowTip;
             Func<Task<string>> pressNow = async () => {
-                checkNow.PerformClick(); Application.DoEvents();
+                SettingsPage.Row.Press(step()); Application.DoEvents();
                 await Until(() => ((Task)Field(form, "updateCheck")).IsCompleted && Field(form, "updateAsking") == null, 30);
                 return status.Text;
             };
-            server.LatestTag = "v0.0.9"; server.Forget();
+            server.Forget();
             string latestSaid = await pressNow(); bool askedNow = server.Asked.Contains(latest);
             server.Instead = path => new ReleaseServer.Reply { Status = 503 };
-            string silentSaid = await pressNow(); server.Instead = null;
+            string silentSaid = await pressNow(), silentLine = said(); server.Instead = null;
             server.LatestTag = "v9.3.0";
-            string foundSaid = await pressNow();
-            check(nowOffered && askedNow && latestSaid == "You have the latest version." && silentSaid == UpdateTexts.NoAnswer && foundSaid == "BetterIcon 9.3.0 is available." && other.Visible && next() > 230,
-                "Check now, under the switch, asks GitHub at once and says on the status line what it found (" + latestSaid + " / " + silentSaid + " / " + foundSaid + ")");
-            // While it asks it says so, and another press asks nothing more. With the checks off it can't be pressed, and says why.
+            string foundSaid = await pressNow(), foundStep = step().Text;
+            check(nowOffered && askedNow && latestSaid == "You have the latest version." && silentSaid == UpdateTexts.NoAnswer && silentLine == "Couldn't reach GitHub." && foundSaid == "Version 9.3.0 is out." && foundStep == "What's new..." && other.Visible && next() > 230,
+                "Check now asks GitHub at once and says on the status line what it found. With a new version it makes way for What's new... (" + latestSaid + " / " + silentSaid + " / " + silentLine + " / " + foundSaid + " / " + foundStep + ")");
+            // While it asks it says so, and another press asks nothing more. With the checks off it can't be pressed.
+            server.LatestTag = "v0.0.9"; await Ask(form);
             using (ManualResetEvent held = new ManualResetEvent(false)) {
                 server.Instead = path => { if (path == latest) held.WaitOne(60000); return null; };
-                server.Forget(); checkNow.PerformClick(); await Task.Delay(400); Application.DoEvents();
-                bool nowWaits = checkNow.Control.Text == UpdateTexts.CheckNowBusy && status.Text == UpdateTexts.Checking && checkNow.Enabled;
-                checkNow.PerformClick(); await Task.Delay(300);
+                server.Forget(); SettingsPage.Row.Press(step()); await Task.Delay(400); Application.DoEvents();
+                bool nowWaits = step().Text == UpdateTexts.CheckNowBusy && status.Text == UpdateTexts.Checking && step().Enabled;
+                SettingsPage.Row.Press(step()); await Task.Delay(300);
                 int questions = server.Asked.Count(path => path == latest);
                 held.Set(); server.Instead = null;
-                bool nowDone = await Until(() => checkNow.Control.Text == UpdateTexts.CheckNowButton && status.Text == "BetterIcon 9.3.0 is available.", 30);
+                bool nowDone = await Until(() => step().Text == UpdateTexts.CheckNowButton && status.Text == "You have the latest version.", 30);
                 row("CheckForUpdatesSetting").PerformClick(); Application.DoEvents();
-                bool offNow = !checkNow.Enabled && checkNow.Hint.Text == UpdateTexts.CheckNowOff && checkNow.Control.AccessibleDescription == UpdateTexts.CheckNowOff;
+                bool offNow = !step().Enabled && step().Text == "Check now" && said() == ""; server.LatestTag = "v9.3.0";
                 row("CheckForUpdatesSetting").PerformClick(); await Until(() => other.Visible, 60);
-                check(nowWaits && questions == 1 && nowDone && offNow, "While Check now asks it says Checking... and the status line says so, a second press asks nothing more, and with the checks off it can't be pressed and says why (" +
+                check(nowWaits && questions == 1 && nowDone && offNow, "While Check now asks it says Checking... and the status line says so, a second press asks nothing more, and with the checks off it can't be pressed (" +
                     nowWaits + ", " + questions + ", " + nowDone + ", " + offNow + ")");
             }
             SettingsPage.Close(form);
@@ -601,9 +601,9 @@ static class AppUpdateTests
             await Open(form); typeof(Form).GetMethod("ProcessDialogKey", Instance).Invoke(Dialog(form), new object[] { Keys.Escape }); await Closed(form);
             bool closed = note.Visible && Saved(fixture).SkippedUpdate == null;
             await Open(form); Press(form, "UpdateSkip"); await Closed(form);
-            SettingsPage.Row row = SettingsPage.Any(form, "NewVersionSetting");
+            SettingsPage.Row row = SettingsPage.Any(form, "CheckForUpdatesSetting");
             check(closed && !note.Visible && live.SkippedUpdate == "9.3.0" && Saved(fixture).SkippedUpdate == "9.3.0" && status.Text == "Skipped BetterIcon 9.3.0. Settings still offers it." &&
-                SettingsPage.Offered(form, "NewVersionSetting") && row.Hint.Text == UpdateTexts.VersionSkipped && SettingsPage.Any(form, "CheckForUpdatesSetting").Hint.Text.EndsWith(" You skipped BetterIcon 9.3.0.", StringComparison.Ordinal),
+                row.Beside.Text == "What's new..." && row.Beside.Enabled && row.Hint.Text == "You skipped version 9.3.0.",
                 "Closing the dialog decides nothing. Skip this update takes the note away and remembers the version, and Settings still offers it");
             return false;
         });
@@ -614,21 +614,22 @@ static class AppUpdateTests
         Session(source, fixture, true, async form => {
             UpdateTag note = (UpdateTag)Field(form, "updateNote"); Label status = (Label)Field(form, "status"); Preferences live = (Preferences)Field(form, "preferences");
             Call(form, "ShowSettings"); Application.DoEvents();
-            bool skipped = !note.Visible && SettingsPage.Offered(form, "NewVersionSetting");
+            Func<SettingsPage.Row> row = () => SettingsPage.Any(form, "CheckForUpdatesSetting");
+            bool skipped = !note.Visible && row().Beside.Text == "What's new..." && row().Hint.Text == "You skipped version 9.3.0.";
             server.Publish("9.4.0", "<h2>What's new</h2><p>News of 9.4.0</p>", new byte[] { 1 }); await Ask(form);
-            bool newer = note.Visible && SettingsPage.Any(form, "NewVersionSetting").Title.Text == "BetterIcon 9.4.0";
+            bool newer = note.Visible && row().Hint.Text == "Version 9.4.0 is out.";
             await Open(form);
             bool both = Part<RichTextBox>(form, "UpdateNotes").Lines.Take(3).SequenceEqual(new[] { "9.4.0", "News of 9.4.0", "9.3.0" });
             Dialog(form).Close(); await Closed(form);
             server.Releases.RemoveAt(0); server.LatestTag = "v9.3.0"; await Ask(form);
             check(skipped && newer && both && !note.Visible, "A skipped version stays skipped after a restart, and a newer one is offered with what is new in both (" + skipped + ", " + newer + ", " + both + ")");
             // A skip is undone where Settings offers the version.
-            form.BeginInvoke(new Action(delegate { SettingsPage.Any(form, "NewVersionSetting").PerformClick(); }));
+            form.BeginInvoke(new Action(delegate { SettingsPage.Row.Press(row().Beside); }));
             await Until(() => Dialog(form) != null && Dialog(form).Visible && Field(form, "updateAsking") == null, 30);
             bool named = Words(form, "UpdateSkip") == "Stop skipping" && Words(form, "UpdateLater") == "Close" && Part<Button>(form, "UpdateLater").AccessibleDescription == "Closes this. BetterIcon 9.3.0 stays skipped.";
             typeof(Form).GetMethod("ProcessDialogKey", Instance).Invoke(Dialog(form), new object[] { Keys.Escape }); await Closed(form);
             bool still = !note.Visible && live.SkippedUpdate == "9.3.0";
-            form.BeginInvoke(new Action(delegate { SettingsPage.Any(form, "NewVersionSetting").PerformClick(); }));
+            form.BeginInvoke(new Action(delegate { SettingsPage.Row.Press(row().Beside); }));
             await Until(() => Dialog(form) != null && Dialog(form).Visible && Field(form, "updateAsking") == null, 30);
             Press(form, "UpdateSkip"); await Closed(form);
             check(named && still && note.Visible && live.SkippedUpdate == null && Saved(fixture).SkippedUpdate == null && status.Text == "BetterIcon 9.3.0 is offered again.",

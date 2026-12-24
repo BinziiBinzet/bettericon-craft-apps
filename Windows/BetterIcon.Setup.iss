@@ -356,7 +356,7 @@ end;
 
 // ---- Optional downloads ---------------------------------------------------------------------------------------------
 // After the files are installed, a page offers up to three downloads, each with its size: WebP support (Google's
-// libwebp, only where Windows cannot decode WebP), all app icon packs and all file type icon packs, never what this
+// libwebp, only where Windows cannot decode WebP), the standard app icon packs and all file type icon packs, never what this
 // computer already has. The installed program answers what to offer: --probe-webp decodes a tiny WebP through Windows'
 // own decoder and reports by exit code, and --setup-status reports the packs still to download and their sizes.
 // Setup downloads nothing itself. It hands the choices to the installed app (--setup-downloads), which downloads them in
@@ -445,7 +445,7 @@ begin
   end;
   if AppCount > 0 then begin
     Log('Optional downloads: all app icon packs offered: ' + IntToStr(AppCount) + ' packs, ' + IntToStr(AppBytes) + ' bytes.');
-    ChoiceText := PackChoiceText('AppPacks', 'All app icon packs', AppCount, AppBytes, StatusFile);
+    ChoiceText := PackChoiceText('AppPacks', 'Standard app icon packs', AppCount, AppBytes, StatusFile);
     Log('Optional downloads: choice shown: ' + ChoiceText);
     AddDownloadChoice(AppPacksIndex, ChoiceText);
   end else

@@ -1,10 +1,10 @@
 """Build the hover artwork from the checked-in ArtCraft icon inventory.
 
-A published app pack gets a contact sheet of all its apps in compact and large sizes. The compact
+A published app pack gets a contact sheet of up to 25 apps in compact and large sizes. The compact
 image fits the original picker frame. Artwork in a pack's FileTypes folder gets its own sample strip,
 listed as <pack>/FileTypes. Komplett's legacy file packs keep their original file preview keys.
-An expanded pack's sheets show 24 well-known apps beyond ArtCraft's (EXPANDED_SAMPLE), since its
-style's own pack shows ArtCraft's.
+An expanded pack shows apps beyond ArtCraft's, since its style's own pack shows ArtCraft's.
+Prefer EXPANDED_SAMPLE and fill any gaps with other apps from the same Beyond folder.
 
 An icon may come in several formats. Its tile shows the first usable one in the order WebP,
 PNG, SVG, ICO, as the Mac and Linux apps do for published packs. Windows prefers SVG, then ICO,
@@ -12,7 +12,7 @@ then WebP and PNG. A WebP that is animated, damaged, too large or not a WebP ima
 to the next format, with a warning.
 
 Published previews are reused when their artwork roster is the same. App preview filenames
-include the full roster and layout revision. Adding another format of an icon, such as a
+include the displayed roster and layout revision. Adding another format of an icon, such as a
 WebP beside its PNG, keeps the preview. Name a pack or the start of one to redraw its previews
 after its existing artwork changes.
 
@@ -29,6 +29,7 @@ import sys
 from collections import defaultdict
 from functools import cache
 from io import BytesIO
+from math import isqrt
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageOps, features
@@ -38,12 +39,17 @@ ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "PackPreviews"
 CELL = 64
 GAP = 6
-APP_SHEET_VERSION = 1
-APP_GRID_COLUMN_GAP = 4
-APP_GRID_ROW_GAP = 2
-LARGE_SHEET_VERSION = 2
+APP_PREVIEW_LIMIT = 25  # Five rows of five on the square sheet.
+APP_SHEET_VERSION = 2
+LARGE_SHEET_VERSION = 4
 LARGE_APP_SIZE = (240, 240)
+LARGE_APP_GAP = 3
 LARGE_APP_MAX_BYTES = 256 * 1024
+# The wide fallback uses the first fitting (rows, columns). Up to three icons use strip().
+COMPACT_GRIDS = (
+    (1, 4), (2, 3), (2, 4), (2, 5), (2, 6), (2, 7), (3, 5),
+    (2, 8), (3, 6), (2, 10), (3, 7), (3, 8), (3, 9),
+)
 FILE_ONLY_AUTHOR = "Komplett"
 # A folder of the published repository holds one author's packs. Those in an expanded folder are listed only while icons
 # beyond ArtCraft are on, under IDs like any pack's.
@@ -53,6 +59,7 @@ EXPANDED_SAMPLE = (
     "blender", "discord", "firefox", "googlechrome", "adobephotoshop", "notion", "obsstudio", "whatsapp",
     "chatgpt", "claude", "dropbox", "microsoftedge", "adobepremierepro", "zoom", "plex", "brave",
     "fileexplorer", "settings", "epicgameslauncher", "googlegemini", "outlook", "windowsterminal", "calculator", "everything",
+    "bettericon",
 )
 # The formats of one icon, best first.
 ORDER = (".webp", ".png", ".svg", ".ico")
@@ -164,52 +171,57 @@ def strip(load, names):
 
 
 def app_sheet(load, names, pack, large=False):
-    """Place each app once at the largest common tile size that fits."""
+    """Centre the grid once. A short final row starts in the same column as every other row."""
     if not large and len(names) <= 3:
         return strip(load, names)
-
-    width, height = LARGE_APP_SIZE if large else (3 * (CELL + GAP) - GAP, CELL)
-    margin = 4 if large else 0
-    column_gap = 6 if large else APP_GRID_COLUMN_GAP
-    row_gap = 6 if large else APP_GRID_ROW_GAP
-    layouts = []
-    for rows in range(1, len(names) + 1):
-        columns = (len(names) + rows - 1) // rows
-        tile_width = (width - 2 * margin - (columns - 1) * column_gap) // columns
-        tile_height = (height - 2 * margin - (rows - 1) * row_gap) // rows
-        layouts.append((min(tile_width, tile_height), rows))
-    size, rows = max(layouts, key=lambda layout: layout[0])
-    if size < 1:
+    if len(names) > APP_PREVIEW_LIMIT:
         raise ValueError(f"Too many apps for a single preview: {pack}")
+
+    if large:
+        width, height = LARGE_APP_SIZE
+        # The longer axis limits the tile size in a square. Its smallest possible
+        # cell count is ceil(sqrt(n)). Use that many columns, then only the rows needed.
+        columns = isqrt(len(names) - 1) + 1
+        rows = (len(names) + columns - 1) // columns
+        column_gap = LARGE_APP_GAP
+        size = (width - (columns + 1) * column_gap) // columns
+        # Divide spare height between the rows and the two outer margins.
+        row_gap = (height - rows * size) // (rows + 1)
+    else:
+        width, height = 3 * (CELL + GAP) - GAP, CELL
+        rows, columns = next((r, c) for r, c in COMPACT_GRIDS if r * c >= len(names))
+        column_gap, row_gap = (2 if columns == 10 else 4), 2
+        tile_width = (width - (columns - 1) * column_gap) // columns
+        tile_height = (height - (rows - 1) * row_gap) // rows
+        size = min(tile_width, tile_height)
     image = Image.new("RGBA", (width, height))
-    per_row, extra = divmod(len(names), rows)
-    y = (height - rows * size - (rows - 1) * row_gap) // 2
-    start = 0
-    for row in range(rows):
-        count = per_row + (row < extra)
-        x = (width - count * size - (count - 1) * column_gap) // 2
-        for key in names[start:start + count]:
-            rgba = load(key)
-            bounds = rgba.getbbox()
-            if not bounds:
-                raise ValueError(f"Empty artwork for {key} in {pack}")
-            tile = ImageOps.contain(rgba.crop(bounds), (size, size), Image.Resampling.LANCZOS)
-            image.alpha_composite(tile, (x + (size - tile.width) // 2, y + (size - tile.height) // 2))
-            x += size + column_gap
-        y += size + row_gap
-        start += count
+    left = (width - columns * size - (columns - 1) * column_gap) // 2
+    top = (height - rows * size - (rows - 1) * row_gap) // 2
+    for index, key in enumerate(names):
+        row, column = divmod(index, columns)
+        rgba = load(key)
+        bounds = rgba.getbbox()
+        if not bounds:
+            raise ValueError(f"Empty artwork for {key} in {pack}")
+        tile = ImageOps.contain(rgba.crop(bounds), (size, size), Image.Resampling.LANCZOS)
+        x = left + column * (size + column_gap) + (size - tile.width) // 2
+        y = top + row * (size + row_gap) + (size - tile.height) // 2
+        image.alpha_composite(tile, (x, y))
     return image
 
 
 def app_backing(image):
-    """Give pale sets contrast on light picker surfaces."""
+    """Keep pale artwork and black line art legible on light and dark picker surfaces."""
     colours = image.getcolors(image.width * image.height)
     visible = [(count, rgba[:3]) for count, rgba in colours if rgba[3] >= 128]
     pale = sum(count for count, rgb in visible if min(rgb) >= 190)
-    if not visible or pale < .9 * sum(count for count, _ in visible):
+    dark = sum(count for count, rgb in visible if max(rgb) <= 32)
+    threshold = .9 * sum(count for count, _ in visible)
+    if not visible or max(pale, dark) < threshold:
         return image
     panel = Image.new("RGBA", image.size)
-    ImageDraw.Draw(panel).rounded_rectangle((0, 0, image.width - 1, image.height - 1), radius=5, fill="#394454")
+    colour = "#394454" if pale >= threshold else "#e2eaf2"
+    ImageDraw.Draw(panel).rounded_rectangle((0, 0, image.width - 1, image.height - 1), radius=5, fill=colour)
     panel.alpha_composite(image)
     return panel
 
@@ -237,7 +249,7 @@ def main(redraw=()):
         sys.exit("Pillow lacks WebP support.")
     # Each tile lists its files as (path, SHA-256), one for each format.
     packs, files = defaultdict(lambda: defaultdict(list)), defaultdict(lambda: defaultdict(list))
-    # An expanded pack's apps beyond ArtCraft's, those of the sample.
+    # Keep all the options until we know which preferred apps the pack includes.
     samples = defaultdict(lambda: defaultdict(list))
     featured = {}
     features_path = OUTPUT / "featured-apps.tsv"
@@ -266,7 +278,7 @@ def main(redraw=()):
             theme = folders[0] if folders else "Root"
             if "Beyond" in canonical.parts:
                 # Art for apps beyond ArtCraft's, which only an expanded pack's sheets show.
-                if expanded and canonical.stem in EXPANDED_SAMPLE:
+                if expanded:
                     add(samples[author, theme][canonical.stem], ROOT / source, digest, f"Duplicate {canonical.stem} in {author}/{theme}")
                 continue
             if "FileTypes" in canonical.parts:
@@ -291,7 +303,9 @@ def main(redraw=()):
         frame_names = ",".join(names[:3])
         if full:
             roster = hashlib.sha256(",".join(names).encode()).hexdigest()[:10]
-            label = f"{label}-full-{APP_SHEET_VERSION}-{roster}"
+            # Retain the published cache keys for grids that already had full, aligned rows.
+            revision = 1 if len(names) in (1, 2, 3, 4, 6, 8, 10, 12, 14, 16, 18, 21, 24) else APP_SHEET_VERSION
+            label = f"{label}-full-{revision}-{roster}"
         row = published.get(key)
         if (row and row[4] == frame_names and (not full or row[1] == preview_name(label))
                 and not any(key.startswith(prefix) for prefix in redraw)):
@@ -322,7 +336,10 @@ def main(redraw=()):
             apps = sorted(icons, key=lambda app: (app != "ArtCraftLauncher", app.casefold()))
             sample = samples.get((author, theme))
             if sample:
-                icons, apps = sample, sorted(sample, key=EXPANDED_SAMPLE.index)
+                icons = sample
+                apps = [name for name in EXPANDED_SAMPLE if name in sample]
+                if len(apps) < APP_PREVIEW_LIMIT:
+                    apps.extend(sorted(sample.keys() - set(apps)))
             app = featured.get((author, theme))
             if app:
                 if app not in icons:
@@ -335,8 +352,8 @@ def main(redraw=()):
                 apps.insert(2, app)
             # These legacy packs contain only file art even though their icons are at the pack root.
             full = author != FILE_ONLY_AUTHOR
-            if not full:
-                apps = apps[:3]
+            # Choose the featured app before applying the limit so it stays in the third slot.
+            apps = apps[:APP_PREVIEW_LIMIT] if full else apps[:3]
             pack = f"{author}/{theme}"
             load = load_artwork(icons, pack)
             compact = entry(f"Craft-Icons-{group}/{theme}", load, apps, label, pack, full=full)

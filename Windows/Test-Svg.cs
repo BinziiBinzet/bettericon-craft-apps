@@ -118,6 +118,6 @@ static class SvgTests
         WorkerReply restorePreview = worker.Run(new WorkerRequest { Action = "RestorePreview", Scope = "CurrentUser" }, false).GetAwaiter().GetResult();
         WorkerReply restored = worker.Run(new WorkerRequest { Action = "Restore", Scope = "CurrentUser", ExpectedStateHash = restorePreview.StateHash }, false).GetAwaiter().GetResult();
         check(restored.Results.Single().Status == "Restored" && File.ReadAllBytes(link).SequenceEqual(originalLink), "An SVG-applied shortcut restores byte-for-byte through the existing backup flow");
-        IconRenderingTests.Run(check);
+        IconRenderingTests.Run(check); IconRenderingTests.Scaler(source, state, check);
     }
 }

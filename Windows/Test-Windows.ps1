@@ -55,7 +55,7 @@ function New-TestLink([string]$Directory, [string]$Name) {
 
 try {
     $themes = @(Get-BetterIconTheme)
-    Assert (@($themes | Where-Object Status -eq 'Available').Count -eq 68) 'All 68 current ICO or PNG themes discovered from the repository parent'
+    Assert (@($themes | Where-Object Status -eq 'Available').Count -eq 130) 'All 130 current ICO or PNG themes discovered from the repository parent'
     # OmegaDarling's file type packs (<Pack>_filetypes) have no app icons; the app themes are counted here.
     Assert (@($themes | Where-Object { $_.Pack -eq 'Craft-Icons-Zach' -and $_.Author -eq 'OmegaDarling' -and $_.IconCount -gt 0 -and !$_.Expanded }).Count -eq 13) 'Thirteen OmegaDarling app themes are available'
     Assert (@($themes | Where-Object { $_.Expanded -and $_.Id -clike 'Craft-Icons-Zach/* Expanded' -and $_.Author -ceq 'OmegaDarling' -and $_.IconCount -eq 24 }).Count -eq 13) 'Each of the thirteen has an expanded theme, whose icons for other apps are not taken for ArtCraft apps'
@@ -287,6 +287,124 @@ $m = Import-Module $Module -Force -PassThru
     $null = Restore-BetterIcon -StateDirectory $pngState -Confirm:$false
     Assert ((Digest $pngLink) -ceq $pngOriginal) 'PNG theme installation restores the exact original shortcut'
 
+    # A picture twice as wide as high, in all seven sizes: the whole width, and above and below it nothing. At 64 pixels it had
+    # been a single dot until 1.41.
+    $widePath = Join-Path $testRoot 'wide.png'; $bitmap = [Drawing.Bitmap]::new(128, 64); $drawing = [Drawing.Graphics]::FromImage($bitmap); $drawing.Clear([Drawing.Color]::RoyalBlue); $bitmap.Save($widePath, [Drawing.Imaging.ImageFormat]::Png)
+    $wide = Get-BetterIconBytes $widePath
+    $wrongSizes = @(foreach ($i in 0..6) {
+        $size = if ($wide[6 + 16 * $i]) { [int]$wide[6 + 16 * $i] } else { 256 }; $at = [BitConverter]::ToInt32($wide, 18 + 16 * $i) + 40
+        $seen = @(foreach ($y in ($size / 4 - 1), ($size / 4), ($size * 3 / 4 - 1), ($size * 3 / 4)) { (@(foreach ($x in 0, ($size / 2), ($size - 1)) { $wide[$at + (($size - 1 - $y) * $size + $x) * 4 + 3] }) -join ',') }) -join ' '
+        if ($seen -cne '0,0,0 255,255,255 255,255,255 0,0,0') { "$size`: $seen" }
+    })
+    Assert ($wrongSizes.Count -eq 0) "A picture that isn't square fills every icon size from side to side$(if ($wrongSizes.Count) { ' (' + ($wrongSizes -join '; ') + ')' })"
+    # The icons of one change (IconBatch). Each is made once: the picture is another one the second time, of the same length and time.
+    $batchPath = Join-Path $testRoot 'batch.png'; [IO.File]::Copy($widePath, $batchPath); $batchTime = [IO.File]::GetLastWriteTimeUtc($batchPath); $batchLength = [IO.FileInfo]::new($batchPath).Length
+    $batch = [BetterIcon.Windows.IconBatch]::new([string[]]@($batchPath)); $first = $batch.Of($batchPath)
+    [IO.File]::WriteAllBytes($batchPath, [byte[]]::new($batchLength)); [IO.File]::SetLastWriteTimeUtc($batchPath, $batchTime); $second = $batch.Of($batchPath)
+    # Another program holds a picture while the icons are made ahead.
+    $drawing.Clear([Drawing.Color]::Crimson); $bitmap.Save($batchPath, [Drawing.Imaging.ImageFormat]::Png); $drawing.Dispose(); $bitmap.Dispose()
+    $held = [IO.File]::Open($batchPath, 'Open', 'Read', 'None'); $refused = $false
+    try { $batch = [BetterIcon.Windows.IconBatch]::new([string[]]@($batchPath)); try { $null = $batch.Of($batchPath) } catch { $refused = $true } } finally { $held.Dispose() }
+    $third = $batch.Of($batchPath)
+    Assert ([Linq.Enumerable]::SequenceEqual([byte[]]$first, [byte[]]$wide) -and [Linq.Enumerable]::SequenceEqual([byte[]]$second, [byte[]]$wide) -and $refused -and $third.Length -eq $wide.Length) 'An icon of a change is made once, and one that could not be made is made when it is asked for again'
+
+    # ---- One change of many shortcuts -----------------------------------------------------------------------------
+    Add-Type -TypeDefinition @'
+using System; using System.Collections.Generic; using System.IO; using System.Threading; using System.Threading.Tasks;
+// Counts the copies that a change makes beside the shortcuts of a folder. hold: another program opens each of them for a tenth of a
+// second, when it has appeared and whenever it was written.
+public sealed class CopyWatch : IDisposable {
+    readonly FileSystemWatcher watcher; readonly HashSet<string> there = new HashSet<string>();
+    public int Made, Most, MadeBeforeFirst = -1;
+    public CopyWatch(string folder, bool hold) {
+        watcher = new FileSystemWatcher(folder, "*.tmp") { InternalBufferSize = 65536, NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite };
+        watcher.Created += (sender, e) => { if (!Ours(e.Name)) return; lock (there) { there.Add(e.Name); Made++; Most = Math.Max(Most, there.Count); } if (hold) Task.Run(() => Hold(e.FullPath, 100)); };
+        watcher.Changed += (sender, e) => { if (hold && Ours(e.Name)) Task.Run(() => Hold(e.FullPath, 100)); };
+        watcher.Deleted += (sender, e) => { lock (there) there.Remove(e.Name); };
+        watcher.Renamed += (sender, e) => { if (!Ours(e.OldName)) return; lock (there) { there.Remove(e.OldName); if (MadeBeforeFirst < 0) MadeBeforeFirst = Made; } };
+        watcher.EnableRaisingEvents = true;
+    }
+    // Windows has files of its own there for a moment while it replaces one.
+    static bool Ours(string name) { return name != null && name.StartsWith(".bettericon-", StringComparison.Ordinal); }
+    public static void Hold(string path, int milliseconds) { try { using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)) Thread.Sleep(milliseconds); } catch (IOException) { } }
+    // How often another file is put in the place of this one while something is done, and how often this one is taken away for it.
+    public static string Moves(string path, Action act) {
+        int put = 0, taken = 0;
+        using (FileSystemWatcher one = new FileSystemWatcher(Path.GetDirectoryName(path)) { InternalBufferSize = 65536 }) {
+            one.Renamed += (sender, e) => { if (e.FullPath == path) Interlocked.Increment(ref put); if (e.OldFullPath == path) Interlocked.Increment(ref taken); };
+            one.EnableRaisingEvents = true; act(); for (int i = 0; i < 60 && put == 0; i++) Thread.Sleep(50); Thread.Sleep(200);
+        }
+        return put + " put, " + taken + " taken";
+    }
+    public static void HoldAside(string path, int milliseconds) { FileStream held = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read); Task.Run(() => { Thread.Sleep(milliseconds); held.Dispose(); }); }
+    public void Dispose() { for (int i = 0; i < 60 && MadeBeforeFirst < 0; i++) Thread.Sleep(50); Thread.Sleep(200); watcher.Dispose(); }
+}
+'@
+    $manyLinks = Join-Path $testRoot 'many links'; $manyState = Join-Path $testRoot 'many state'; $manyRepository = Join-Path $testRoot 'many repository'; $many = [ordered]@{}
+    foreach ($folder in 'First','Second') { $null = [IO.Directory]::CreateDirectory((Join-Path $manyRepository "Mine\$folder")) }
+    foreach ($app in 'PhotoCraft','VectorCraft','FilmCraft','LightCraft','PdfCraft','EffectCraft','WordCraft','GridCraft','DeckCraft','FigCraft','MailCraft','SoundCraft') {
+        $link = New-TestLink $manyLinks $app; $many[$link] = Digest $link; [IO.File]::Copy($widePath, (Join-Path $manyRepository "Mine\First\$app.png")); [IO.File]::Copy($batchPath, (Join-Path $manyRepository "Mine\Second\$app.png"))
+    }
+    $changed = { @($many.Keys | Where-Object { (Digest $_) -cne $many[$_] }).Count }; $left = { @(Get-ChildItem -LiteralPath $manyLinks, $manyState -Filter '.*.tmp' -Force).Count }
+    & (Get-Module BetterIcon.Windows) { param($Changed)
+        $script:writes = [Collections.Generic.List[string]]::new(); $script:changedNow = $Changed; $script:writeState = ${function:Write-State}; $script:failing = 0; $script:reading = ''
+        function script:Write-State($State, [string]$Directory, [string]$Instead) {
+            $script:writes.Add("$(@($State.Entries | Where-Object PendingHash).Count) to change, $(& $script:changedNow) changed")
+            if ($script:writes.Count -eq $script:failing) { throw "$($script:RecordsHeld) $Instead" }
+            & $script:writeState $State $Directory $Instead
+            if ($script:reading) { [CopyWatch]::HoldAside($script:reading, 200); $script:reading = '' }
+        }
+    } $changed
+    $writes = { & (Get-Module BetterIcon.Windows) { $script:writes -join '; '; $script:writes.Clear() } }
+    $change = { param($Theme) @(Install-BetterIconTheme -Theme "Mine/$Theme" -Repository $manyRepository -ShortcutDirectory $manyLinks -StateDirectory $manyState -Confirm:$false) }
+    $watch = [CopyWatch]::new($manyLinks, $false); try { $results = & $change 'First' } finally { $watch.Dispose() }
+    $applied = & $writes; $done = @($results | Where-Object Status -eq 'Applied').Count; $null = Restore-BetterIcon -StateDirectory $manyState -Confirm:$false; $restored = & $writes
+    Assert ($done -eq 12 -and $applied -ceq '12 to change, 0 changed; 0 to change, 12 changed' -and $restored -ceq '0 to change, 0 changed' -and (& $changed) -eq 0) "An Apply writes its records once before the first shortcut changes and once after the last, and a Restore once ($applied / $restored)"
+    # With the first of the copies that take the shortcuts' places.
+    Assert ($watch.MadeBeforeFirst -eq 13 -and $watch.Most -le 4 -and (& $left) -eq 0) "The new shortcuts are all made before the first one is replaced, never more than four copies are beside them, and none stays ($($watch.MadeBeforeFirst) made, at most $($watch.Most) at a time, $(& $left) left)"
+    # Copies of a worker that was ended by force lie around, one of now and a file that only looks alike.
+    $old = Join-Path $manyLinks ('.bettericon-' + 'a' * 32 + '.tmp'); $now = Join-Path $manyLinks ('.bettericon-' + 'b' * 32 + '.tmp'); $other = Join-Path $manyLinks '.bettericon-notes.tmp'
+    foreach ($file in $old, $now, $other) { [IO.File]::WriteAllText($file, 'x') }; foreach ($file in $old, $other) { [IO.File]::SetCreationTimeUtc($file, [DateTime]::UtcNow.AddMinutes(-5)) }
+    # Another program opens every copy, to read it.
+    $watch = [CopyWatch]::new($manyLinks, $true); try { $results = & $change 'First' } finally { $watch.Dispose() }
+    $swept = (@($old, $now, $other | ForEach-Object { [IO.File]::Exists($_) }) -join ' '); foreach ($file in $now, $other) { [IO.File]::Delete($file) }; $null = & $writes
+    $states = (@($results | Group-Object Status | ForEach-Object { "$($_.Count) $($_.Name)" }) -join ', ')
+    Assert ($states -ceq '12 Applied' -and (& $changed) -eq 12 -and (& $left) -eq 0) "Copies that another program opens for a moment cost no shortcut its icon, and none stays behind ($states, $(& $left) left)"
+    Assert ($swept -ceq 'False True True') "A change removes the copies that an earlier one left behind, and nothing else ($swept)"
+    # Windows moves a shortcut aside before it puts the new one in its place. A worker was ended between the two, another right after them.
+    $away = @($many.Keys)[2]; $there = @($many.Keys)[3]; $worn = Digest $away; $others = Join-Path $manyLinks 'Notes.lnk~RF2b.TMP'; [IO.File]::Move($away, "$away~RF1a.TMP"); foreach ($file in "$there~RF1b.TMP", $others) { [IO.File]::Copy("$away~RF1a.TMP", $file) }
+    $null = Invoke-BetterIconReapply -ShortcutDirectory $manyLinks -StateDirectory $manyState -Repository $manyRepository
+    Assert ([IO.File]::Exists($away) -and (Digest $away) -ceq $worn) 'A shortcut that was out of its place as a worker was ended is back with the next look after app updates'
+    $null = & $change 'First'; $aside = @(Get-ChildItem -LiteralPath $manyLinks -Filter '*~RF*' | ForEach-Object Name) -join ' '; [IO.File]::Delete($others)
+    Assert ($aside -ceq 'Notes.lnk~RF2b.TMP') "A change removes what Windows had moved aside of BetterIcon's shortcuts, and nothing else ($aside)"
+    $manyManifest = Join-Path $manyState 'manifest.json'; $moves = [CopyWatch]::Moves($manyManifest, { $null = Restore-BetterIcon -StateDirectory $manyState -Confirm:$false })
+    Assert ($moves -ceq '1 put, 0 taken') "The records are there at any moment while they are written anew, so a worker that is ended by force leaves the old ones or the new ones ($moves)"
+    # So is every other file of the program's: only NextShortcut replaces one as Windows does, which RemoveLeft knows of, and Put where another
+    # program keeps the old file open and allows it. What can't be replaced stays as it is.
+    $twoSteps = @(Select-String -Path (Join-Path $PSScriptRoot 'BetterIcon.*.cs'), (Join-Path $PSScriptRoot 'BetterIcon.*.psm1') -Pattern '^[^/#]*(?<![.\w])(File\.Replace|IO\.File\]::Replace)\(' | ForEach-Object Filename)
+    $old = Join-Path $testRoot 'old file.json'; $new = Join-Path $testRoot 'new file.json'
+    $told = foreach ($case in 'free','synced','held','read-only','none') {
+        [IO.File]::WriteAllText($old, 'old'); [IO.File]::WriteAllText($new, 'new'); if ($case -eq 'none') { [IO.File]::Delete($old) } elseif ($case -eq 'read-only') { [IO.File]::SetAttributes($old, 'ReadOnly') }
+        $held = if ($case -in 'synced','held') { [IO.File]::Open($old, 'Open', 'Read', $(if ($case -eq 'held') { 'Read' } else { 'ReadWrite, Delete' })) }
+        try { [BetterIcon.Windows.FileFacts]::Put($new, $old); $what = 'put' } catch { $what = $_.Exception.InnerException.GetType().Name } finally { if ($held) { $held.Dispose() } }
+        [IO.File]::SetAttributes($old, 'Normal'); "$case $what $([IO.File]::ReadAllText($old))"
+    }
+    Assert (($twoSteps -join ' ') -ceq 'BetterIcon.ShellLink.cs BetterIcon.ShellLink.cs' -and ($told -join ', ') -ceq 'free put new, synced put new, held IOException old, read-only UnauthorizedAccessException old, none put new') "No file of the program's is replaced in two steps by itself, and one that can't be replaced stays ($($twoSteps -join ' '); $($told -join ', '))"
+    # The records are held for a moment, then for longer.
+    [CopyWatch]::HoldAside($manyManifest, 200); $results = & $change 'Second'; $short = @($results | Where-Object Status -eq 'Applied').Count
+    $look = { @($many.Keys | ForEach-Object { Digest $_ }) -join ' ' }; $before = & $look; $said = ''; $held = [IO.File]::Open($manyManifest, 'Open', 'Read', 'Read')
+    try { $null = & $change 'First' } catch { $said = $_.Exception.Message } finally { $held.Dispose() }
+    Assert ($short -eq 12 -and $said -ceq "BetterIcon can't write its record of the shortcuts (manifest.json) now. Another program may be using it. No icons changed. Choose Apply icons again." -and (& $look) -ceq $before -and (& $left) -eq 0) "Records that another program holds for a moment cost nothing. Held for longer, no icon changes, and plain words say so ($short; $said)"
+    # Another program reads one of the shortcuts just as they are replaced.
+    & (Get-Module BetterIcon.Windows) { param($Path) $script:reading = $Path } @($many.Keys)[4]; $results = & $change 'First'; $states = (@($results | Group-Object Status | ForEach-Object { "$($_.Count) $($_.Name)" }) -join ', ')
+    Assert ($states -ceq '12 Applied') "A shortcut that another program reads for a moment gets its icon all the same ($states)"
+    # This time the records can't be written once the shortcuts are replaced. The next change then fails for one of them.
+    & (Get-Module BetterIcon.Windows) { $script:writes.Clear(); $script:failing = 2 }; $said = ''; try { $null = & $change 'Second' } catch { $said = $_.Exception.Message }
+    & (Get-Module BetterIcon.Windows) { $script:failing = 0 }; $held = [IO.File]::Open(@($many.Keys)[4], 'Open', 'Read', 'Read'); try { $results = & $change 'First' } finally { $held.Dispose() }
+    $failed = @($results | Where-Object Status -ne 'Applied'); $undone = @(Restore-BetterIcon -StateDirectory $manyState -Confirm:$false | Where-Object Status -ne 'Restored')
+    Assert ($said.EndsWith('Your icons changed. Choose Apply icons again.') -and $failed.Count -eq 1 -and $failed[0].Status -eq 'Failed' -and $failed[0].Message -and $undone.Count -eq 0 -and (& $changed) -eq 0) "Every shortcut can be restored after records that could not be written and a change that failed ($($failed.Count) failed, $($undone.Count) not restored, $(& $changed) differ from their originals)"
+    Import-Module (Join-Path $PSScriptRoot 'BetterIcon.Windows.psm1') -Force
+
     # ---- WebP pack artwork (WebP spec, section 11) --------------------------------------------------------------
     # Appendix A: A1 32x32 lossy with alpha (opaque red centre), A2 the same lossless, A4 16x16 lossless with four
     # known pixels, A8 truncated, A12 A2 with its image data zeroed.
@@ -498,7 +616,7 @@ $result | ConvertTo-Json -Compress -Depth 4
             # An elevated BetterIcon follows its pins and runs its code, so it loads WebP support only from an installation
             # only administrators can change: here a protected copy of the module.
             $trustedCode = Join-Path $sharedParent 'BetterIcon'; Protect-TestFolder $trustedCode
-            foreach ($file in 'BetterIcon.Windows.psm1', 'BetterIcon.Catalog.ps1', 'BetterIcon.OnDemand.ps1', 'BetterIcon.ShellLink.cs', 'BetterIcon.WebP.cs', 'LibWebP.ini', 'ProjectFileTypes.json', 'ArtCraftApps.json') {
+            foreach ($file in 'BetterIcon.Windows.psm1', 'BetterIcon.Catalog.ps1', 'BetterIcon.ShellLink.cs', 'BetterIcon.WebP.cs', 'BetterIcon.ArtworkScale.cs', 'BetterIcon.Icons.cs', 'BetterIcon.Plan.cs', 'BetterIcon.PackList.cs', 'BetterIcon.PackDownloads.cs', 'LibWebP.ini', 'ProjectFileTypes.json', 'ArtCraftApps.json') {
                 [IO.File]::Copy((Join-Path $PSScriptRoot $file), (Join-Path $trustedCode $file))
             }
             $unprotected = Invoke-LibWebPChild $ps64 $libState @{ BETTERICON_WEBP_ELEVATED = '1'; BETTERICON_LIBWEBP_SHARED = (Join-Path $testRoot 'shared missing'); BETTERICON_LIBWEBP_TRUST = $sid } -Code $trustedCode
@@ -650,8 +768,10 @@ else {
     [IO.File]::WriteAllBytes($individualManifestPath,$manifestBytes)
     $selectedPreview = @(Restore-BetterIcon -Application PhotoCraft -StateDirectory $individualState -WhatIf)
     Assert ($selectedPreview.Count -eq 2 -and @($selectedPreview | Where-Object { $_.Status -ne 'Preview' -or $_.Shortcut -eq $individualSolid }).Count -eq 0) 'Individual preview selects only matching canonical app and its custom launcher'
+    $severalPreview = @(Restore-BetterIcon -Application PhotoCraft,SolidCraft -StateDirectory $individualState -WhatIf)
+    Assert ($severalPreview.Count -eq 3 -and @($severalPreview | Where-Object { $_.Status -ne 'Preview' }).Count -eq 0) 'Several apps can be restored together'
     Assert ((Digest $individualManifestPath) -ceq $manifestHash -and @($individualHashes.Keys | Where-Object { (Digest $_) -cne $individualHashes[$_] }).Count -eq 0) 'Individual preview leaves all shortcuts and manifest bytes untouched'
-    foreach ($invalidApplication in @('NotAnApp','SolidCraft CAD','')) {
+    foreach ($invalidApplication in @('NotAnApp','SolidCraft CAD','',@('PhotoCraft','NotAnApp'))) {
         $rejected = $false
         try { $null = Restore-BetterIcon -Application $invalidApplication -StateDirectory $individualState -Confirm:$false } catch { $rejected = $true }
         Assert ($rejected -and (Digest $individualManifestPath) -ceq $manifestHash -and (Digest $individualSolid) -ceq $individualHashes[$individualSolid]) 'Invalid or empty application cannot widen restoration to every app'
@@ -858,6 +978,16 @@ public static class BetterIconTestAppId
 '@
     Reset-Seams
     $installerIcon = Join-Path $env:WINDIR 'Installer\{01234567-89AB-CDEF-0123-456789ABCDEF}\PhotocraftIcon.exe'
+    # Versions before 1.42 drew the icons a little otherwise, and an icon's file is named for its bytes. This one is such a version's.
+    $earlier = New-UpdateFixture 'earlier icon' -NoApply; $again = { @(Install-BetterIconTheme -Theme 'Mine/First' -Repository $manyRepository -ShortcutDirectory $earlier.Links -StateDirectory $earlier.State -Confirm:$false)[0].Status }
+    $first = & $again; $ours = Get-LinkIcon $earlier.Link; $bytes = [IO.File]::ReadAllBytes($ours); $bytes[$bytes.Length - 1] = 1; [IO.File]::Delete($ours)
+    $theirs = Join-Path (Split-Path $ours) ([BetterIcon.Windows.IconFile]::Name('Mine/First', 'PhotoCraft', $bytes)); [IO.File]::WriteAllBytes($theirs, $bytes)
+    Set-InPlaceIcon $earlier.Link $theirs; $manifest = Read-Manifest $earlier.State; $manifest.Entries[0].IconFile = Split-Path -Leaf $theirs; $manifest.Entries[0].AppliedHash = Digest $earlier.Link; Write-Manifest $manifest $earlier.State
+    $listed = @(Get-BetterIconApplication -ShortcutDirectory $earlier.Links -StateDirectory $earlier.State)[0]; $quiet = (Get-Plan $earlier).Count; $undo = @(Restore-BetterIcon -StateDirectory $earlier.State -WhatIf)[0].Message
+    Invoke-FakeUpdate $earlier.Link; $updated = Digest $earlier.Link; $pass = @(Invoke-BetterIconReapply -StateDirectory $earlier.State -ShortcutDirectory $earlier.Links -Repository $manyRepository)[0].Status; $kept = Get-LinkIcon $earlier.Link
+    $next = & $again; $drawn = Get-LinkIcon $earlier.Link; $null = Restore-BetterIcon -StateDirectory $earlier.State -Confirm:$false
+    Assert ($first -eq 'Applied' -and $theirs -cne $ours -and $listed.Change -ceq '' -and $listed.AppliedIconPath -ieq $theirs -and $quiet -eq 0 -and $undo -ceq 'Restore original backup if the shortcut is unchanged.' -and $pass -eq 'Reapplied' -and $kept -ieq $theirs -and
+        $next -eq 'Applied' -and $drawn -ieq $ours -and (Digest $earlier.Link) -ceq $updated) "An icon that an earlier version drew stays as it is, also after an app's update, and counts as BetterIcon's. The next Apply draws it anew ($pass, $next)"
 
     $u = New-UpdateFixture 'u1'
     $oldRecord = Get-Record $u.State $u.Link
@@ -948,6 +1078,20 @@ public static class BetterIconTestAppId
     $replacedHash = Digest $u.Link
     $rows = Get-Plan $u; $after = Invoke-Reapply $u
     Assert ($rows.Count -eq 1 -and $rows[0].Status -eq 'Changed' -and $rows[0].Detail -eq 'Replaced' -and $after[0].Status -eq 'Changed' -and (Digest $u.Link) -ceq $replacedHash) 'A replacement that starts a different program is never re-themed'
+
+    # What the records say is in use after a Restore of everything. Another program holds both shortcuts, also while the shared ones came
+    # back, or one of them. Both are gone, have another icon by hand, or their own by an update. An update of PhotoCraft follows.
+    $inUse = foreach ($case in 'both held', 'both held, shared ones back', 'one held', 'gone', 'by hand', 'updated') {
+        $u = New-UpdateFixture "restore $case" -NoApply; $two = $u.Link, (New-AppLink (Join-Path $u.Links 'VectorCraft.lnk') (New-Program (Join-Path $u.Root 'apps\VectorCraft\vectorcraft.exe')))
+        $null = Install-BetterIconTheme -Theme Cardboard -ShortcutDirectory $u.Links -StateDirectory $u.State -Confirm:$false
+        foreach ($link in $two) { switch ($case) { 'gone' { [IO.File]::Delete($link) } 'by hand' { Set-InPlaceIcon $link (Join-Path $env:WINDIR 'System32\imageres.dll') } 'updated' { Invoke-FakeUpdate $link } } }
+        $held = @(@(if ($case -like 'both held*') { $two } elseif ($case -eq 'one held') { $u.Link }) | ForEach-Object { [IO.File]::Open($_, 'Open', 'Read', 'Read') })
+        try { $rows = @(Restore-BetterIcon -StateDirectory $u.State -Originals:($case -like '*back') -Confirm:$false) } finally { foreach ($one in $held) { $one.Dispose() } }
+        $theme = (Read-Manifest $u.State).LastApply.Theme; $after = if ($held) { Invoke-FakeUpdate $u.Link; ' ' + @((Invoke-Reapply $u) | Where-Object Shortcut -eq $u.Link)[0].Status }
+        "$case`: $(@($rows | Where-Object Status -eq 'Restored').Count) back, $(if ($theme) { 'the pack' } else { 'original icons' })$after"
+    }
+    Assert (($inUse -join '; ') -ceq 'both held: 0 back, the pack Reapplied; both held, shared ones back: 0 back, original icons Restored; one held: 1 back, original icons Restored; gone: 0 back, original icons; by hand: 0 back, original icons; updated: 2 back, original icons') `
+        "After a Restore the records say the original icons are in use where any came back or none of BetterIcon's is left. Where all are still there the pack stays in use, also for the next update ($($inUse -join '; '))"
 
     $u = New-UpdateFixture 'u10'
     Invoke-FakeUpdate $u.Link
@@ -1142,14 +1286,14 @@ public static class BetterIconTestAppId
     # Decisions that need a Windows Installer product are checked on the classifier itself.
     $photoExe = $u.Exe; $quiet = [DateTime]::UtcNow.AddMinutes(-5)
     function New-LinkFacts([hashtable]$Values) {
-        $link = @{ Exe = $photoExe; Arguments = ''; IconPath = ''; IconIndex = 0; Advertised = $false; Identity = ''; ComponentState = -100; Product = ''; Fingerprint = '' }
-        foreach ($key in $Values.Keys) { $link[$key] = $Values[$key] }
-        [pscustomobject]$link
+        $link = [BetterIcon.Windows.LinkFacts]@{ Exe = $photoExe; ComponentState = -100 }
+        foreach ($key in $Values.Keys) { $link.$key = $Values[$key] }
+        $link
     }
     function Get-Decision([hashtable]$Link, $Backup, [bool]$Busy = $false, [switch]$Manual) {
-        $facts = [pscustomobject]@{ Path = 'C:\fixture\PhotoCraft.lnk'; Application = 'PhotoCraft'; Exists = $true; Readable = $true; Written = $quiet; Hash = ('a' * 64); Link = (New-LinkFacts $Link);
-            Backup = $(if ($Backup) { New-LinkFacts $Backup }); Owned = $false; Pending = $false; OriginalHash = ('b' * 64); Busy = $Busy; IconRoots = @((Join-Path $testRoot 'no icons here')) }
-        & $script:betterIcon { param($Facts, $Manual) if ($Manual) { Get-ShortcutChange $Facts -Manual } else { Get-ShortcutChange $Facts } } $facts ([bool]$Manual)
+        $facts = [BetterIcon.Windows.ShortcutFacts]@{ Path = 'C:\fixture\PhotoCraft.lnk'; Application = 'PhotoCraft'; Exists = $true; Readable = $true; Written = $quiet; Hash = ('a' * 64); Link = (New-LinkFacts $Link);
+            Backup = $(if ($Backup) { New-LinkFacts $Backup }); OriginalHash = ('b' * 64); Busy = $Busy; IconRoots = [string[]]@((Join-Path $testRoot 'no icons here')) }
+        & $script:betterIcon { param($Facts, $Background) $Facts.Change($script:Known, $Background) } $facts (-not $Manual)
     }
     $productA = '{11111111-1111-1111-1111-111111111111}'; $productB = '{22222222-2222-2222-2222-222222222222}'; $component = '{33333333-3333-3333-3333-333333333333}'
     $plainBackup = @{ IconPath = (Join-Path $env:WINDIR 'System32\shell32.dll'); IconIndex = 2 }
@@ -1601,7 +1745,7 @@ public static class BetterIconTestAppId
         $beyondAsset = & (Get-Module BetterIcon.Windows) {
             (@('Craft-Icons-Test/Pack/Beyond/Blender.png', 'Craft-Icons-Test/Pack/Beyond/7-Zip File Manager.svg', 'Craft-Icons-Test/Beyond/Gimp.png', 'Craft-Icons-Test/Pack/Beyond/!!!.png', 'Craft-Icons-Test/Pack/Deep/Beyond/Blender.png',
                 'Craft-Icons-Test/Pack/FileTypes/Gimp-files.png', 'Craft-Icons-Test/Pack/FileTypes/7-Zip File Manager_files.ico', 'Craft-Icons-Test/Pack/FileTypes/Gimp.png', 'Craft-Icons-Test/Pack/PhotoCraft with Roodini.png') |
-                ForEach-Object { $asset = Read-CatalogAsset $_; if ($asset) { $asset.Name + ':' + $asset.File + ':' + $asset.App + ':' + $asset.Beyond } else { 'none' } }) -join '|' }
+                ForEach-Object { $asset = (Get-PackList).Asset($_); if ($asset) { $asset.Name + ':' + $asset.File + ':' + $asset.App + ':' + $asset.Beyond } else { 'none' } }) -join '|' }
         Assert ($beyondAsset -ceq 'Pack:Beyond/blender.png:blender:True|Pack:Beyond/app7zipfilemanager.svg:app7zipfilemanager:True|Root:Beyond/gimp.png:gimp:True|none|none|Pack:FileTypes/gimp-files.png:gimp:True|Pack:FileTypes/app7zipfilemanager-files.ico:app7zipfilemanager:True|none|Pack:PhotoCraft.png:PhotoCraft:False') "A published pack names art for other apps in its Beyond folder, and for their files in FileTypes, by each app's key, added or not; its own folder is for ArtCraft's apps ($beyondAsset)"
         $beyondCounted = & (Get-Module BetterIcon.Windows) {
             param($state)
@@ -1615,6 +1759,213 @@ public static class BetterIconTestAppId
         Assert ($beyondCounted -ceq '2 gimp,krita app7zipfilemanager app7zipfilemanager 1') "A published pack counts the art of ArtCraft's apps and of the added ones, for the apps and for their files, and names the other apps it has art for ($beyondCounted)"
     }
     finally { $env:BETTERICON_CUSTOM_APPS = $addedBefore; Import-Module (Join-Path $PSScriptRoot 'BetterIcon.Windows.psm1') -Force }
+
+    # ---- Whose shortcut it is: the program as well as the letters of the name ------------------------------------
+    # The same table as the tray's (Test-TrayUI.cs), as Windows PowerShell compiles the rule.
+    $identity = [BetterIcon.Windows.ProgramIdentity]
+    $alike = { param($Row) $first = $identity::Of($Row[0], $Row[1]); $first -and $first -ceq $identity::Of($Row[2], $Row[3]) }
+    $sameProgram = @(
+        @('C:\Discord\Discord.exe', '', 'C:\Discord\Discord.exe', '--processStart Discord.exe'), @('C:\Discord\Discord.exe', '', 'C:\Discord\Update.exe', '--processStart Discord.exe'),
+        @('C:\a.exe', '', '"C:\A.EXE"', '--background'), @('C:\brave.exe', '--source-shortcut-location=start-menu', 'C:\brave.exe', '--source-shortcut-location=taskbar'),
+        @('%windir%\system32\notepad.exe', '', "$env:WINDIR\System32\NOTEPAD.EXE", ''))
+    $otherProgram = @(
+        @('C:\chrome_proxy.exe', '--app-id=abc', 'C:\chrome_proxy.exe', '--app-id=xyz'), @('C:\brave.exe', '', 'C:\brave.exe', '--app-id=xyz'), @('C:\pythonw.exe', 'a.py', 'C:\pythonw.exe', 'b.py'),
+        @('C:\notepad.exe', '', 'C:\notepad++.exe', ''), @('C:\Discord\Discord.exe', '', 'C:\Update.exe', '--processStart Discord.exe'), @('C:\1\studio.exe', '', 'C:\2\studio.exe', ''))
+    $wrong = @(@($sameProgram | Where-Object { -not (& $alike $_) }) + @($otherProgram | Where-Object { & $alike $_ }) | ForEach-Object { $_ -join ' ' })
+    Assert (-not $wrong.Count -and $sameProgram.Count -eq 5 -and $otherProgram.Count -eq 6 -and -not (@('', 'photocraft.exe', '-1:', 'http://example.test/x') | Where-Object { $null -ne $identity::Of($_, '') })) `
+        "Windows PowerShell tells programs apart as the tray does: by the file, and by the options where those say what runs ($($wrong -join '; '))"
+
+    # Notepad++ is added. Notepad has the same letters and is another program.
+    function Use-AddedApps([object[]]$Records) { & (Get-Module BetterIcon.Windows) { param($Apps) Use-BetterIconApplications $env:BETTERICON_APPS $env:BETTERICON_CUSTOM_APPS $Apps } @($Records) }
+    function New-AddedApp([string]$Key, [string]$Name, [string[]]$Targets) {
+        @{ Key = $Key; Name = $Name; Programs = $(if ($Targets) { , @($Targets | ForEach-Object { @{ Target = $_; Arguments = '' } }) } else { $null }) }
+    }
+    $twinRepository = Join-Path $testRoot 'twin packs'; $twinPack = Join-Path $twinRepository 'Mine\Twins'
+    $null = [IO.Directory]::CreateDirectory((Join-Path $twinPack 'Beyond'))
+    foreach ($name in 'Beyond\Notepad++.png', 'Beyond\notepadalso2.png') { Copy-Item -LiteralPath $pngPath -Destination (Join-Path $twinPack $name) }
+    function New-TwinFixture([string]$Name) {
+        $base = Join-Path $testRoot $Name
+        $twin = [pscustomobject]@{ Root = $base; Links = (Join-Path $base 'links'); State = (Join-Path $base 'state'); Plus = ''; Plain = ''; PlusHash = ''; PlainHash = ''
+            PlusExe = (New-Program (Join-Path $base 'Notepad++\notepad++.exe')); PlainExe = (New-Program (Join-Path $base 'Windows\notepad.exe')) }
+        $twin.Plus = New-AppLink (Join-Path $twin.Links 'Notepad++.lnk') $twin.PlusExe; $twin.Plain = New-AppLink (Join-Path $twin.Links 'Notepad.lnk') $twin.PlainExe
+        Set-Aged $twin.Plus; Set-Aged $twin.Plain
+        $twin.PlusHash = Digest $twin.Plus; $twin.PlainHash = Digest $twin.Plain
+        $twin
+    }
+    $twinRows = { param($Twin) @(Get-BetterIconPlan -Theme 'Mine/Twins' -Repository $twinRepository -ShortcutDirectory $Twin.Links -StateDirectory $Twin.State |
+        ForEach-Object { (Split-Path -Leaf $_.Shortcut) + ' ' + $_.Application + ' ' + $_.Status } | Sort-Object) -join '|' }
+    $twinApply = { param($Twin, $One) $only = @{}; if ($One) { $only.Application = $One }
+        @(Install-BetterIconTheme -Theme 'Mine/Twins' -Repository $twinRepository -ShortcutDirectory $Twin.Links -StateDirectory $Twin.State @only -Confirm:$false) }
+    # As 1.41 applied them: also onto this shortcut, which starts no program, or one that isn't there. Its record is like the others'.
+    $twinApplyEarlier = { param($Twin, $Link)
+        $rows = @(& $twinApply $Twin).Count; $manifest = Read-Manifest $Twin.State; $record = @($manifest.Entries)[0] | Select-Object *
+        $record.Path = $Link; $record.Id = & (Get-Module BetterIcon.Windows) { param($Path) Get-PathId $Path } $Link
+        $record.OriginalHash = Digest $Link; $record.BackupFile = "$($record.Id)-$($record.OriginalHash).lnk"; [IO.File]::Copy($Link, (Join-Path $Twin.State ('backups\' + $record.BackupFile)))
+        [BetterIcon.Windows.ShellLink]::SetIcon($Link, (Join-Path $Twin.State ('icons\' + $record.IconFile))); $record.AppliedHash = Digest $Link
+        $manifest.Entries = @($manifest.Entries) + $record; Write-Manifest $manifest $Twin.State
+        $rows + 1
+    }
+    $installerLog = $env:BETTERICON_INSTALLER_LOG_FILE
+    try {
+        Reset-Seams
+        $t = New-TwinFixture 'twins one'
+        Use-AddedApps @((New-AddedApp 'notepad' 'Notepad++' $t.PlusExe))
+        $oneRows = & $twinRows $t
+        $oneListed = @(Get-BetterIconApplication -ShortcutDirectory $t.Links -StateDirectory $t.State | ForEach-Object { $_.Name + ' ' + $_.Application }) -join '|'
+        $oneDone = @(& $twinApply $t)
+        $onlyPlus = (Digest $t.Plus) -cne $t.PlusHash -and (Digest $t.Plain) -ceq $t.PlainHash
+        # An update of each writes its shortcut again, and Notepad++'s comes to start Notepad.
+        Invoke-FakeUpdate $t.Plus; Set-Aged $t.Plus; Invoke-FakeUpdate $t.Plain; Set-Aged $t.Plain; $plainAgain = Digest $t.Plain
+        $oneBack = @(Invoke-BetterIconReapply -StateDirectory $t.State -ShortcutDirectory $t.Links -Repository $twinRepository)
+        $putBack = $oneBack.Count -eq 1 -and $oneBack[0].Status -eq 'Reapplied' -and $oneBack[0].Shortcut -eq $t.Plus -and (Digest $t.Plain) -ceq $plainAgain
+        Invoke-FakeUpdate $t.Plus $t.PlainExe; Set-Aged $t.Plus
+        $replaced = @(Invoke-BetterIconReapply -StateDirectory $t.State -ShortcutDirectory $t.Links -Repository $twinRepository)
+        Assert ($oneRows -ceq 'Notepad++.lnk notepad Ready' -and $oneListed -ceq 'Notepad++ notepad' -and $oneDone.Count -eq 1 -and $onlyPlus -and $putBack -and
+            $replaced.Count -eq 1 -and $replaced[0].Status -eq 'Changed' -and $replaced[0].Detail -eq 'Replaced') `
+            "An added app's icon goes onto the shortcuts of its program alone: Notepad's stay as they are beside Notepad++'s, also after updates, and a shortcut that comes to start another program is not the app's any more ($oneRows; $oneListed; $onlyPlus; $putBack; $($replaced | ForEach-Object { $_.Status + ' ' + $_.Detail }))"
+
+        # Both are added. The second has a key of its own, and its own icon.
+        $t = New-TwinFixture 'twins both'
+        Use-AddedApps @((New-AddedApp 'notepad' 'Notepad++' $t.PlusExe), (New-AddedApp 'notepadalso2' 'Notepad' $t.PlainExe))
+        $bothRows = & $twinRows $t
+        $null = @(& $twinApply $t)
+        $bothRecords = @((Read-Manifest $t.State).Entries | Sort-Object Path | ForEach-Object { (Split-Path -Leaf $_.Path) + ' ' + $_.Application + ' ' + ($_.IconFile -replace '-[0-9a-f]{16}\.ico$', '') }) -join '|'
+        $guarded = & (Get-Module BetterIcon.Windows) { param($Entry, $Links) function script:Get-ShortcutRoots { $script:twinRoot }; $script:twinRoot = $Links; Test-SharedEntryPath $Entry 'none' } (Get-Record $t.State $t.Plain) $t.Links
+        Reset-Seams
+        Use-AddedApps @((New-AddedApp 'notepad' 'Notepad++' $t.PlusExe), (New-AddedApp 'notepadalso2' 'Notepad' $t.PlainExe))
+        $gone = @(Restore-BetterIcon -StateDirectory $t.State -Application notepadalso2 -Confirm:$false)
+        Assert ($bothRows -ceq 'Notepad.lnk notepadalso2 Ready|Notepad++.lnk notepad Ready' -and $bothRecords -ceq 'Notepad.lnk notepadalso2 mine-twins-notepadalso2|Notepad++.lnk notepad mine-twins-notepad' -and $guarded -and
+            $gone.Count -eq 1 -and (Digest $t.Plain) -ceq $t.PlainHash -and (Digest $t.Plus) -cne $t.PlusHash) `
+            "Two added apps with the same letters each have their own icon, and one's comes back alone ($bothRows; $bothRecords; $guarded)"
+
+        # As 1.41 left it: Notepad++'s icon on both, under one key, and on a shortcut to something that is no file and one whose
+        # program is gone since. Notepad++'s programs are known now. The one that is gone may have been one of them.
+        $t = New-TwinFixture 'twins stray'
+        $noFile = Join-Path $t.Links 'Items\Notepad.lnk'; $null = [IO.Directory]::CreateDirectory((Split-Path $noFile))
+        $shell = New-Object -ComObject WScript.Shell
+        try { $link = $shell.CreateShortcut($noFile); $link.TargetPath = '::{20D04FE0-3AEA-1069-A2D8-08002B30309D}'; $link.Save(); [Runtime.InteropServices.Marshal]::FinalReleaseComObject($link) | Out-Null }
+        finally { [Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) | Out-Null }
+        $noFileHash = Digest $noFile; $oldExe = New-Program (Join-Path $t.Root 'Notepad++ 7\notepad++.exe'); $oldLink = New-AppLink (Join-Path $t.Links 'Old\Notepad++.lnk') $oldExe
+        $env:BETTERICON_CUSTOM_APPS = 'Notepad++'
+        Reset-Seams
+        $present = & $twinRows $t; [IO.File]::Move($oldExe, "$oldExe.away"); $absent = & $twinRows $t; [IO.File]::Move("$oldExe.away", $oldExe)
+        Assert ($present -ceq 'Notepad.lnk notepad Ready|Notepad++.lnk notepad Ready|Notepad++.lnk notepad Ready' -and $absent -ceq 'Notepad.lnk notepad Ready|Notepad++.lnk notepad Ready') `
+            "A shortcut that starts no program, or one that is gone, is in no plan: the Launcher has no tile for it either ($present; $absent)"
+        $oldRows = & $twinApplyEarlier $t $noFile
+        [IO.File]::Delete($oldExe); $oldHash = Digest $oldLink
+        $before = Read-Manifest $t.State
+        Use-AddedApps @((New-AddedApp 'notepad' 'Notepad++' $t.PlusExe))
+        $removable = @(Restore-BetterIcon -StateDirectory $t.State -Application notepad -WhatIf).Count
+        $strayRows = & $twinRows $t
+        $strays = @(& (Get-Module BetterIcon.Windows) { param($State) Restore-StrayShortcuts $State } $t.State)
+        $manifest = Read-Manifest $t.State
+        Assert ($oldRows -eq 4 -and $removable -eq 4 -and $strayRows -ceq 'Notepad++.lnk notepad Ready' -and $strays.Count -eq 2 -and -not @($strays | Where-Object { $_.Status -ne 'Restored' -or $_.Application -cne 'notepad' -or $_.Shortcut -notin $t.Plain, $noFile }).Count -and
+            (Digest $t.Plain) -ceq $t.PlainHash -and (Digest $noFile) -ceq $noFileHash -and (Digest $t.Plus) -cne $t.PlusHash -and (Digest $oldLink) -ceq $oldHash -and @($manifest.Entries).Count -eq 2 -and
+            [string]$manifest.LastApply.Utc -ceq [string]$before.LastApply.Utc -and $manifest.LastApply.Theme -ceq 'Mine/Twins' -and -not ($manifest.PSObject.Properties['KeepOriginal'] -and @($manifest.KeepOriginal).Count) -and
+            -not @(& (Get-Module BetterIcon.Windows) { param($State) Restore-StrayShortcuts $State } $t.State).Count) `
+            "Another program's shortcut that has an added app's icon by mistake gets its own back, once: no Apply lists it, a Restore of the app still finds it, and nothing else changes ($oldRows, $removable; $strayRows; $($strays | ForEach-Object { $_.Status + ' ' + $_.Message }))"
+
+        # Another program holds the shortcut open, for itself alone or for reading, and one starts something on a drive that isn't
+        # there now. What can't be told or written at the moment is answered as failed, so that the tray asks again.
+        $t = New-TwinFixture 'twins later'
+        $drive = @(68..90 | ForEach-Object { [string][char]$_ + ':\' } | Where-Object { -not [IO.Directory]::Exists($_) })[0]
+        $awayLink = New-AppLink (Join-Path $t.Links 'Drive\Notepad.lnk') ($drive + 'Windows\notepad.exe')
+        $env:BETTERICON_CUSTOM_APPS = 'Notepad++'
+        Reset-Seams
+        $laterRows = & $twinApplyEarlier $t $awayLink
+        Use-AddedApps @((New-AddedApp 'notepad' 'Notepad++' $t.PlusExe))
+        $look = { @(& (Get-Module BetterIcon.Windows) { param($State) Restore-StrayShortcuts $State } $t.State | ForEach-Object { (Split-Path -Leaf (Split-Path $_.Shortcut)) + ' ' + $_.Status + ' ' + $_.Application } | Sort-Object) -join '|' }
+        $held = @(foreach ($share in 'None', 'Read') {
+            $hold = [IO.File]::Open($t.Plain, 'Open', 'Read', $share)
+            try { & $look } finally { $hold.Dispose() }
+        }) -join ' / '
+        $free = & $look; $givenBack = (Digest $t.Plain) -ceq $t.PlainHash; $still = & $look
+        [IO.File]::Delete($awayLink); $done = & $look
+        Assert ($laterRows -eq 3 -and $held -ceq 'Drive Failed notepad|links Failed notepad / Drive Failed notepad|links Failed notepad' -and $free -ceq 'Drive Failed notepad|links Restored notepad' -and $givenBack -and
+            $still -ceq 'Drive Failed notepad' -and $done -ceq '' -and (Digest $t.Plus) -cne $t.PlusHash) `
+            "Another program's shortcut that can't be read or written now, or whose drive isn't there, is answered as failed until it can be judged ($laterRows; $held; $free; $givenBack; $still; $done)"
+
+        # One that could not be given back is let go when its own app rewrites it.
+        $t = New-TwinFixture 'twins update'
+        Reset-Seams
+        $null = @(& $twinApply $t)
+        Use-AddedApps @((New-AddedApp 'notepad' 'Notepad++' $t.PlusExe))
+        Invoke-FakeUpdate $t.Plain; Set-Aged $t.Plain; $plainAgain = Digest $t.Plain; Invoke-FakeUpdate $t.Plus; Set-Aged $t.Plus
+        $afterUpdate = @(Invoke-BetterIconReapply -StateDirectory $t.State -ShortcutDirectory $t.Links -Repository $twinRepository | Sort-Object Shortcut | ForEach-Object { (Split-Path -Leaf $_.Shortcut) + ' ' + $_.Status + ' ' + $_.Detail }) -join '|'
+        # The same when somebody gives it its own icon by hand: that says nothing about Notepad++, whose icon still comes back.
+        $s = New-TwinFixture 'twins by hand'
+        Reset-Seams
+        $null = @(& $twinApply $s)
+        Use-AddedApps @((New-AddedApp 'notepad' 'Notepad++' $s.PlusExe))
+        Set-InPlaceIcon $s.Plain $s.PlainExe; Set-Aged $s.Plain; $byHand = Digest $s.Plain
+        $null = @(Invoke-BetterIconReapply -StateDirectory $s.State -ShortcutDirectory $s.Links -Repository $twinRepository)
+        Invoke-FakeUpdate $s.Plus; Set-Aged $s.Plus
+        $afterHand = @(Invoke-BetterIconReapply -StateDirectory $s.State -ShortcutDirectory $s.Links -Repository $twinRepository | ForEach-Object { (Split-Path -Leaf $_.Shortcut) + ' ' + $_.Status }) -join '|'
+        Assert ($afterUpdate -ceq 'Notepad.lnk Restored Released|Notepad++.lnk Reapplied ' -and (Digest $t.Plain) -ceq $plainAgain -and @((Read-Manifest $t.State).Entries).Count -eq 1 -and $afterHand -ceq 'Notepad++.lnk Reapplied' -and (Digest $s.Plain) -ceq $byHand) `
+            "An update of the other program doesn't bring the wrong icon back to its shortcut, and its own icon put back by hand says nothing about the added app ($afterUpdate; $afterHand)"
+
+        # Before the programs are known, the exact name decides, in any case.
+        $t = New-TwinFixture 'twins unknown'
+        Use-AddedApps @((New-AddedApp 'notepad' 'NOTEPAD++' $null))
+        $unknown = & $twinRows $t
+        # A shortcut that has the letters of an added app and is ArtCraft's by its program.
+        $withPhoto = New-AppLink (Join-Path $t.Links 'PhotoCraft with Roodini.lnk') (New-Program (Join-Path $t.Root 'PhotoCraft\photocraft.exe'))
+        Use-AddedApps @((New-AddedApp 'photocraftwithroodini' 'PhotoCraft with Roodini' (New-Program (Join-Path $t.Root 'Roodini\roodini.exe'))))
+        $own = & (Get-Module BetterIcon.Windows) { param($Path) Get-FileApplication $Path } $withPhoto
+        Assert ($unknown -ceq 'Notepad++.lnk notepad Ready' -and $own -ceq 'PhotoCraft') "While an added app's programs are not known, a shortcut of exactly its name is the app's; one that starts another program is ArtCraft's by its name ($unknown; $own)"
+    }
+    finally { $env:BETTERICON_CUSTOM_APPS = $addedBefore; $env:BETTERICON_INSTALLER_LOG_FILE = $installerLog; Import-Module (Join-Path $PSScriptRoot 'BetterIcon.Windows.psm1') -Force }
+
+    # The tables that every reader of these names is checked with: the key of an app's name, and whose art an image of a pack
+    # is, whichever apps are added. They are in the source alone.
+    $tables = Join-Path (Split-Path -Parent $PSScriptRoot) 'Shared\packstore\testdata'
+    if (Test-Path -LiteralPath (Join-Path $tables 'artwork-names.json')) {
+        $keyTable = Get-Content -LiteralPath (Join-Path $tables 'app-keys.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        $wrongKeys = @(foreach ($row in $keyTable.keys) {
+            $key = & (Get-Module BetterIcon.Windows) { param($name) Get-CustomApplicationKey $name } $row.name
+            if ("$key" -cne "$($row.key)") { "$($row.name) is '$key', not '$($row.key)'" }
+        })
+        # Composed first, as Windows gives the same name in either form. Half of a surrogate pair is no name.
+        $composed = & (Get-Module BetterIcon.Windows) { (Get-CustomApplicationKey ([string][char]0x30AB + [char]0x3099)) + ' ' + [string](Get-CustomApplicationKey ([string][char]0xD83C)) }
+        Assert (@($keyTable.keys).Count -ge 26 -and !$wrongKeys.Count -and $composed -ceq 'u30ac ') "An app's key is its name's letters and digits, or its other characters when it has none of those ($(@($keyTable.keys).Count) names; $($wrongKeys -join '; '); $composed)"
+
+        $nameTable = Get-Content -LiteralPath (Join-Path $tables 'artwork-names.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        # The same names as files of a pack folder, which the worker reads by itself. An app's art is told by its size.
+        $namesPack = Join-Path $testRoot 'names pack'; $null = [IO.Directory]::CreateDirectory((Join-Path $namesPack 'FileTypes'))
+        $namesFiles = 'PhotoCraft-files', 'PhotoCraft with Roodini-files', 'PhotoCraft Files-files', 'Blender Files-files', 'Blender_Files', 'Blender', 'psd'
+        for ($i = 0; $i -lt $namesFiles.Count; $i++) { [IO.File]::WriteAllBytes((Join-Path $namesPack ('FileTypes\' + $namesFiles[$i] + '.png')), [byte[]]::new($i + 1)) }
+        $wrongOwners = @(); $folderReads = @()
+        try {
+            foreach ($addedApps in '', (@($nameTable.added) -join "`n")) {
+                $env:BETTERICON_CUSTOM_APPS = $addedApps
+                Import-Module (Join-Path $PSScriptRoot 'BetterIcon.Windows.psm1') -Force
+                $wrongOwners += @(& (Get-Module BetterIcon.Windows) {
+                    param($rows, $added)
+                    foreach ($row in $rows) {
+                        $asset = (Get-PackList).Asset('Craft-Icons-Test/Pack/' + $row.path); $all = $false
+                        # The list drops an image named for an ArtCraft app in the Beyond folder.
+                        $dropped = $asset -and $asset.Beyond -and !$script:CustomApplications.ContainsKey($asset.App) -and (Get-CanonicalApplication $asset.App)
+                        $owner = if (!$asset -or $dropped) { '' } elseif ($asset.AppFiles) { '*' + $asset.App } elseif ($asset.Document) { '.' + $asset.App } else { $asset.App }
+                        if ($asset -and $asset.AppFiles) {
+                            # What the catalog says of art for an app beyond ArtCraft's counts once the app is added.
+                            $stem = [IO.Path]::GetFileNameWithoutExtension($row.path)
+                            $all = if ($script:Applications -ccontains $asset.App) { Test-UnlistedFileArtName $stem $asset.App } else { $asset.Beyond }
+                        }
+                        if ($owner -cne [string]$row.owner -or $all -ne $row.all) { "$($row.path) is '$owner' ($all), not '$($row.owner)' ($($row.all)), with $added added" }
+                    }
+                } $nameTable.names ($addedApps -split "`n").Count)
+                $folderReads += & (Get-Module BetterIcon.Windows) {
+                    param($folder)
+                    $art = Get-ProjectFileArtwork $folder
+                    (@($art.Formats.Keys + $art.Applications.Keys | Sort-Object | ForEach-Object { $_ + ':' + (Get-Item -LiteralPath $(if ($art.Formats[$_]) { $art.Formats[$_] } else { $art.Applications[$_] })).Length }) -join ' ') + ' | ' + ($art.Unlisted -join ' ')
+                } $namesPack
+            }
+        }
+        finally { $env:BETTERICON_CUSTOM_APPS = $addedBefore; Import-Module (Join-Path $PSScriptRoot 'BetterIcon.Windows.psm1') -Force }
+        Assert (@($nameTable.names).Count -ge 31 -and !$wrongOwners.Count) "Whose art an image of a pack is follows from its path and ArtCraft's own apps, whichever apps are added ($(@($nameTable.names).Count) names; $($wrongOwners -join '; '))"
+        Assert ($folderReads[0] -ceq '.psd:7 PhotoCraft:1 | PhotoCraft' -and $folderReads[1] -ceq '.psd:7 blender:5 blenderfiles:4 PhotoCraft:1 photocraftfiles:3 photocraftwithroodini:2 | PhotoCraft blender blenderfiles photocraftfiles photocraftwithroodini') "A pack folder's art for the files of an app is that app's by the whole name before files, and another app's counts once it is added ($($folderReads -join '; '))"
+    }
+    else { Write-Host 'SKIP: the shared tables of names are in the source alone.' }
 
     if ($TestInstalledCopies) {
         $copied = Join-Path $testRoot 'installed shortcut copies'

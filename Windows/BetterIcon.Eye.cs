@@ -11,15 +11,43 @@ using System.Windows.Forms;
 
 namespace BetterIcon.Tray
 {
+    // What a tile stands for: the shortcuts of one app, name and program, the one it opens first, or a developer build.
+    public sealed class TileSource
+    {
+        public readonly AppEntry[] Shortcuts;
+        // The names of its shortcuts (LauncherForm.EntryKey), its own first.
+        public readonly string[] Names;
+        // What the app is hidden and ordered by: its name, or where another tile has that too the name and its shortcut's path.
+        public string Key { get; private set; }
+        // Everything the settings may know it by, its key first: another tile may have had its name when they were saved, or
+        // it may have opened another of its shortcuts.
+        public string[] Keys { get; private set; }
+        // Where its program is, when another tile has its name.
+        public string Place;
+        public TileSource(AppEntry[] shortcuts) { Shortcuts = shortcuts; Names = shortcuts.Select(LauncherForm.EntryKey).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(); TellApart(false); }
+        // No file name has the character between the two.
+        static string Exact(AppEntry entry) { return LauncherForm.EntryKey(entry) + "|" + (entry.Shortcut ?? entry.Target); }
+        public void TellApart(bool shared)
+        {
+            Key = shared ? Exact(Shortcuts[0]) : Names[0];
+            Keys = new[] { Key }.Concat(Shortcuts.Select(Exact)).Concat(Names).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        }
+        public bool Opens(AppEntry entry) { return Shortcuts.Any(one => String.Equals(Exact(one), Exact(entry), StringComparison.OrdinalIgnoreCase)); }
+        // Whether what is saved hides it: the path of one of its shortcuts, or its name. Where its shortcuts have several names
+        // all of them count: 1.41 had a tile for each, and the user may have hidden one as the other's double.
+        public bool HiddenBy(HashSet<string> hidden) { return Shortcuts.Select(Exact).Any(hidden.Contains) || Names.All(hidden.Contains); }
+    }
+
     // One app in the Launcher's grid.
     public sealed class LauncherTile : ListViewItem
     {
         public readonly AppEntry Entry;
+        public readonly TileSource Source;
         // What the app is hidden and ordered by.
-        public readonly string Key;
+        public string Key { get { return Source.Key; } }
         // Hidden from the Launcher: in the grid only while the eye is open, and drawn faintly there.
         public bool Hidden;
-        public LauncherTile(AppEntry entry, int artwork) : base(entry.Name, artwork) { Entry = entry; Tag = entry; Key = LauncherForm.EntryKey(entry); }
+        public LauncherTile(AppEntry entry, int artwork, TileSource source) : base(entry.Name, artwork) { Entry = entry; Tag = entry; Source = source; }
     }
 
     // The button: a closed lid at rest, and an open eye on a tile in the theme's accent color while hidden apps are shown. To the
@@ -114,7 +142,7 @@ namespace BetterIcon.Tray
             public const string Hidden = "{0} is hidden from the Launcher. The eye beside Settings still shows it.", Shown = "{0} is back in the Launcher.";
             public const string Ordered = "The Launcher keeps your order. Settings resets it.", OrderReset = "The Launcher's apps are back in their usual order.";
             public const string NotSaved = " This could not be saved.";
-            public const string ShortcutTip = "Change the keyboard shortcut that opens the launcher.";
+            public const string ShortcutTip = "Change the keyboard shortcut that opens the Launcher.";
             // The eye, and the tiles it shows.
             public const string Eye = "Show hidden apps", EyeOpen = "Hide hidden apps again", EyeNone = "No hidden apps";
             public const string HiddenTile = "Click to open. Hidden from the Launcher: right-click and choose Show in Launcher.", HiddenName = ", hidden", AllHidden = "All apps are hidden. Click the eye beside Settings to see them.", TrayHidden = "All apps are hidden";
@@ -153,6 +181,7 @@ namespace BetterIcon.Tray
         void ToggleHiddenApps()
         {
             if (busy || !launcherEye.Enabled) return;
+            ForgetResult(false);
             revealHidden = !revealHidden;
             UpdateEye(); FilterApps(true);
             // The grid stays where it is, unless not one of the hidden apps would be seen there.
@@ -160,17 +189,47 @@ namespace BetterIcon.Tray
             if (faint.Length > 0 && !faint.Any(tile => apps.ClientRectangle.Contains(tile.GetBounds(ItemBoundsPortion.Icon)))) faint[0].EnsureVisible();
         }
 
+        // The tiles as they were last put together, by every shortcut they stand for.
+        readonly Dictionary<AppEntry, TileSource> tileSources = new Dictionary<AppEntry, TileSource>();
+        // Every entry's tile, in the entries' order. Those whose name another has are told apart by their paths.
+        void KnowTiles(AppEntry[] entries, AppEntry[][] shortcuts)
+        {
+            Dictionary<AppEntry, AppEntry[]> groups = new Dictionary<AppEntry, AppEntry[]>();
+            foreach (AppEntry[] group in shortcuts) groups[group[0]] = group;
+            TileSource[] all = entries.Select(entry => new TileSource(groups.ContainsKey(entry) ? groups[entry] : new[] { entry })).ToArray();
+            HashSet<string> once = new HashSet<string>(StringComparer.OrdinalIgnoreCase), twice = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string name in all.SelectMany(tile => tile.Names)) if (!once.Add(name)) twice.Add(name);
+            tileSources.Clear();
+            foreach (TileSource tile in all) {
+                if (tile.Names.Any(twice.Contains)) tile.TellApart(true);
+                foreach (AppEntry shortcut in tile.Shortcuts) tileSources[shortcut] = tile;
+            }
+            foreach (TileSource[] same in all.GroupBy(tile => tile.Names[0], StringComparer.OrdinalIgnoreCase).Select(group => group.ToArray()).Where(group => group.Length > 1)) {
+                string[] places = LaunchEntries.Places(same.Select(tile => tile.Shortcuts[0].Target).ToArray(), same.Select(tile => tile.Shortcuts[0].Shortcut ?? tile.Shortcuts[0].Target).ToArray());
+                for (int i = 0; i < same.Length; i++) same[i].Place = places[i];
+            }
+        }
+        TileSource TileOf(AppEntry entry)
+        {
+            TileSource tile;
+            if (tileSources.TryGetValue(entry, out tile)) return tile;
+            // One of an earlier reading.
+            return tileSources.Values.FirstOrDefault(known => known.Opens(entry)) ?? new TileSource(new[] { entry });
+        }
+        // What a choice for one tile is saved under, as hiding it: its name, or its name and path while another tile has the name.
+        internal string TileKey(AppEntry entry) { return TileOf(entry).Key; }
         HashSet<string> HiddenKeys() { return new HashSet<string>((preferences.HiddenApps ?? new string[0]).Where(key => key != null), StringComparer.OrdinalIgnoreCase); }
-        bool IsHiddenApp(AppEntry entry) { return HiddenKeys().Contains(EntryKey(entry)); }
+        bool IsHiddenApp(AppEntry entry) { return TileOf(entry).HiddenBy(HiddenKeys()); }
         // Each tile's state and what it says about itself.
         void MarkHiddenTiles()
         {
             HashSet<string> hidden = HiddenKeys();
+            string open = preferences.SwitchToOpen ? SwitchTexts.TileTip : "Click to open.";
             foreach (LauncherTile tile in appTiles) {
                 AppEntry entry = tile.Entry;
-                tile.Hidden = hidden.Contains(tile.Key);
+                tile.Hidden = tile.Source.HiddenBy(hidden);
                 tile.ToolTipText = entry.Name + Environment.NewLine + (entry.DeveloperBuild ? "Developer build " + entry.Version : entry.Shortcut) + Environment.NewLine +
-                    (tile.Hidden ? LauncherTexts.HiddenTile : entry.DeveloperBuild ? Tips.DevTile : Tips.AppTile);
+                    (tile.Hidden ? LauncherTexts.HiddenTile : entry.DeveloperBuild ? Tips.DevTile : Tips.AppTile).Replace("Click to open.", open);
             }
         }
         // After the hidden apps changed: their tiles fade, leave or come back where they are. No artwork is read again.
@@ -182,19 +241,25 @@ namespace BetterIcon.Tray
         void HideApp(AppEntry entry)
         {
             if (busy || entry == null || catalog == null) return;
-            string key = EntryKey(entry);
+            TileSource source = TileOf(entry);
             // Where there is an order of the user's own, it names every hidden app: this one keeps the place it has now.
-            if ((preferences.AppOrder ?? new string[0]).Length > 0) preferences.AppOrder = PlaceShown(preferences.AppOrder.Concat(appTiles.Select(tile => tile.Key)), new string[0]);
-            preferences.HiddenApps = (preferences.HiddenApps ?? new string[0]).Concat(new[] { key }).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            HiddenAppsChanged(String.Format(LauncherTexts.Hidden, EntryTitle(key)));
+            if ((preferences.AppOrder ?? new string[0]).Length > 0) preferences.AppOrder = PlaceShown(OrderOfTiles().Concat(appTiles.Select(tile => tile.Key)), new string[0]);
+            // By its name, that is by all the names its shortcuts have, or by its own key.
+            preferences.HiddenApps = (preferences.HiddenApps ?? new string[0]).Concat(source.Key == source.Names[0] ? source.Names : new[] { source.Key }).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            HiddenAppsChanged(String.Format(LauncherTexts.Hidden, EntryTitle(source.Key)));
         }
         // For good, from the app's right-click menu: the eye never comes here.
         void ShowHiddenApps(string key)
         {
             if (busy || key == null) return;
             string[] hidden = preferences.HiddenApps ?? new string[0];
-            preferences.HiddenApps = hidden.Where(name => !String.Equals(name, key, StringComparison.OrdinalIgnoreCase)).ToArray();
-            if (preferences.HiddenApps.Length == hidden.Length) return;
+            LauncherTile[] shown = appTiles.Where(tile => String.Equals(tile.Key, key, StringComparison.OrdinalIgnoreCase)).ToArray();
+            Func<string, bool> goes = name => String.Equals(name, key, StringComparison.OrdinalIgnoreCase) || shown.Any(tile => tile.Source.Keys.Contains(name, StringComparer.OrdinalIgnoreCase));
+            string[] gone = hidden.Where(goes).ToArray();
+            if (gone.Length == 0) return;
+            // Another app of that name was hidden by it as well, and stays hidden, by its own key.
+            string[] others = shown.Length == 0 ? new string[0] : appTiles.Except(shown).Where(tile => tile.Hidden && tile.Source.Keys.Any(name => gone.Contains(name, StringComparer.OrdinalIgnoreCase))).Select(tile => tile.Key).ToArray();
+            preferences.HiddenApps = hidden.Where(name => !goes(name)).Concat(others).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             HiddenAppsChanged(String.Format(LauncherTexts.Shown, EntryTitle(key)));
         }
         // The icon menu's last item, for the app it was opened on.
@@ -213,7 +278,7 @@ namespace BetterIcon.Tray
         {
             AppEntry target = iconMenuTarget;
             if (busy || target == null) return;
-            string key = EntryKey(target);
+            string key = TileKey(target);
             LauncherTile tile = appTiles.FirstOrDefault(item => String.Equals(item.Key, key, StringComparison.OrdinalIgnoreCase));
             if (tile == null || tile.Hidden != menuShows) return;
             if (menuShows) ShowHiddenApps(key); else HideApp(tile.Entry);
@@ -232,10 +297,10 @@ namespace BetterIcon.Tray
             int to = anchor == null ? shown.Count : shown.IndexOf((LauncherTile)anchor);
             shown.Insert(to, tile);
             if (to == from) return;
-            // Apps with one name share one place, and go together to where this one was let go.
-            preferences.AppOrder = PlaceShown((preferences.AppOrder ?? new string[0]).Concat(appTiles.Select(item => item.Key)),
+            // Tiles with one key share one place, and go together to where this one was let go.
+            preferences.AppOrder = PlaceShown(OrderOfTiles().Concat(appTiles.Select(item => item.Key)),
                 shown.Where(item => item == tile || !String.Equals(item.Key, tile.Key, StringComparison.OrdinalIgnoreCase)).Select(item => item.Key));
-            List<LauncherTile> ordered = InOrder(appTiles, item => item.Key);
+            List<LauncherTile> ordered = InOrder(appTiles, item => item.Source);
             appTiles.Clear(); appTiles.AddRange(ordered);
             // The tiles change places with the artwork they have.
             FilterApps(true);
@@ -257,21 +322,30 @@ namespace BetterIcon.Tray
             if (order.Count == 0) return;
             HashSet<string> named = new HashSet<string>(order, StringComparer.OrdinalIgnoreCase), hidden = HiddenKeys();
             string before = null; int count = order.Count;
-            foreach (string key in usual.Select(entry => EntryKey(entry))) {
-                if (hidden.Contains(key) && named.Add(key)) order.Insert(order.FindIndex(name => String.Equals(name, before, StringComparison.OrdinalIgnoreCase)) + 1, key);
-                if (named.Contains(key)) before = key;
+            foreach (TileSource tile in usual.Select(TileOf)) {
+                string key = tile.Keys.FirstOrDefault(named.Contains);
+                if (key == null && tile.HiddenBy(hidden)) { named.Add(key = tile.Key); order.Insert(order.FindIndex(name => String.Equals(name, before, StringComparison.OrdinalIgnoreCase)) + 1, key); }
+                before = key ?? before;
             }
             if (order.Count != count) preferences.AppOrder = order.ToArray();
         }
+        // The user's order with each tile there under its key of now. Saved while no other app had its name, or while one did,
+        // it names the tile otherwise.
+        string[] OrderOfTiles()
+        {
+            string[] order = (preferences.AppOrder ?? new string[0]).Where(key => key != null).ToArray();
+            HashSet<string> saved = new HashSet<string>(order, StringComparer.OrdinalIgnoreCase), known = new HashSet<string>(appTiles.SelectMany(tile => tile.Source.Keys), StringComparer.OrdinalIgnoreCase);
+            ILookup<string, string> now = appTiles.ToLookup(tile => tile.Source.Keys.FirstOrDefault(saved.Contains) ?? "", tile => tile.Key, StringComparer.OrdinalIgnoreCase);
+            return order.SelectMany(key => known.Contains(key) ? now[key] : new[] { key }).ToArray();
+        }
         // In the user's order. An app it does not name, such as one installed since, follows those it names, in its usual place
         // among such.
-        List<T> InOrder<T>(IEnumerable<T> all, Func<T, string> key)
+        List<T> InOrder<T>(IEnumerable<T> all, Func<T, TileSource> tile)
         {
             Dictionary<string, int> place = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             foreach (string name in preferences.AppOrder ?? new string[0]) if (name != null && !place.ContainsKey(name)) place[name] = place.Count;
-            int known;
-            return all.Select((item, index) => new { Item = item, Index = index }).OrderBy(one => place.TryGetValue(key(one.Item), out known) ? known : Int32.MaxValue)
-                .ThenBy(one => one.Index).Select(one => one.Item).ToList();
+            Func<T, int> at = item => { string key = tile(item).Keys.FirstOrDefault(place.ContainsKey); return key == null ? Int32.MaxValue : place[key]; };
+            return all.Select((item, index) => new { Item = item, Index = index }).OrderBy(one => at(one.Item)).ThenBy(one => one.Index).Select(one => one.Item).ToList();
         }
     }
 }

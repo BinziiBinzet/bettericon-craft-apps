@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """BetterIcon's Linux desktop entry point."""
+import base64
 import errno
 import hashlib
 import json
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, replace
 from functools import partial
 import os
 import re
@@ -27,15 +30,17 @@ import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("GdkX11", "3.0")
-from gi.repository import Gdk, GdkX11, Gio, GLib, Gtk
+from gi.repository import Gdk, GdkX11, Gio, GLib, Gtk, Pango
 
 
 def start_failure(cause):
-    """The message a start that fails ends with. No window is there for it to belong to."""
+    """The message a start that fails ends with. No window is there for it to belong to. A long cause is cut, so the message
+    fits on a small screen: the log has it whole."""
+    cause = cause.rstrip(".") + "." if len(cause) <= 200 else cause[:199].rstrip() + "…"
     dlg = Gtk.MessageDialog(message_type=Gtk.MessageType.ERROR, buttons=Gtk.ButtonsType.CLOSE, text="BetterIcon couldn’t start",
                             title="BetterIcon for ArtCraft", window_position=Gtk.WindowPosition.CENTER)
     dlg.format_secondary_text("Open BetterIcon again. If this message comes back, install BetterIcon again. Your settings, your packs "
-                              f"and the icons you applied stay as they are.\n\nWhat went wrong: {cause.rstrip('.')}.")
+                              f"and the icons you applied stay as they are.\n\nWhat went wrong: {cause}")
     return dlg
 
 
@@ -52,18 +57,21 @@ def import_failed(kind, exc, trace):
 sys.excepthook = import_failed
 gi.require_version("WebKit2", "4.1")
 
-from catalog import (CRAFT, CUSTOM, DEFAULT_ID, DEFAULT_KEY, EXTRA_APPS, LEAD, MORE_CUSTOM, OPENING_PACK, PROJECT, VERSION,
-                     Catalog, DesktopIcons, artcraft_apps, custom_key, is_program, locked, made_entry, other_apps, program_entries,
-                     program_name, use_apps, use_custom, use_known_apps, write_entry,
-                     developer_builds, developer_list, developer_packages, developer_root, developer_stamp,
-                     launch_entries, load_json, log, reason, short_path, with_developer_builds)
-from project_icons import ProjectIcons, ReviewChanged
+from catalog import (CRAFT, CUSTOM, DEFAULT_ID, DEFAULT_KEY, EXTRA_APPS, LEAD, MORE_CUSTOM, OPENING_PACK, OWN_ENTRY, PROJECT, VERSION,
+                     Added, Catalog, DesktopIcons, EntryChanged, Program, added_app, added_apps, added_records, artcraft_apps, custom_key,
+                     atomic, described, discover, entry_name, entry_rows, followed, free_key, is_program, locked, made_entry, other_apps,
+                     program_entries, program_name, programs, same_name, saved_records, settled, told_apart, use_apps, use_custom,
+                     use_known_apps, with_programs, without_app, write_entry, developer_builds, developer_list, developer_packages,
+                     developer_root, developer_stamp, launch_entries, load_json, log, reason, short_path,
+                     with_developer_builds)
+from project_icons import REVIEWED, ProjectIcons, ReviewChanged
+import switching
 import updates
 import webp
 from packs import (DAMAGED, FORMATS, GONE, LOST, MISSING, SHARED, UNNAMED, Packs, app_name, damaged_text, format_label,
-                   item_label, left_out_text, row_files)
+                   item_label, left_out_text, row_files, side, unused_text, writable)
 from shortcuts import KEYS, backend, label
-from window import Popup
+from window import STEPS, Popup
 
 RES = Path(__file__).resolve().parent.parent
 COLORS = ("clay", "copper", "mauve", "ochre", "sage", "slate", "stone", "teal", "grayscale", "contrast")
@@ -88,25 +96,30 @@ ENTRY_EVENTS = {Gio.FileMonitorEvent.CHANGED, Gio.FileMonitorEvent.CHANGES_DONE_
                 Gio.FileMonitorEvent.DELETED, Gio.FileMonitorEvent.MOVED_IN, Gio.FileMonitorEvent.MOVED_OUT,
                 Gio.FileMonitorEvent.RENAMED}
 ENTRY_FILES = ("mimeinfo.cache", "mimeapps.list", "defaults.list")
-# The status line when there is nothing to report.
-IDLE = "Changes are reviewed before they are applied."
+# How often, in milliseconds, a pack list that came by itself asks whether everything is closed, so that it can be shown.
+QUIET = 250
 # The guide that Help opens, beside each gear and at the right of the Settings page's foot.
 HELP = PROJECT + "/blob/main/docs/HELP.md"
+# BetterIcon's entry among the programs the desktop starts at login, and what turns such an entry off: the line of the specification,
+# or a desktop's own.
+LOGIN = Path(GLib.get_user_config_dir()) / "autostart" / OWN_ENTRY
+LOGIN_OFF = re.compile(r"^(?:Hidden\s*=\s*true|X-.*Autostart-enabled\s*=\s*false)\s*$", re.IGNORECASE | re.MULTILINE)
 # How often GitHub is asked about BetterIcon's own updates, and how soon again after an answer that can't be used.
 UPDATE_INTERVAL, UPDATE_RETRY = 4 * 3600, 15 * 60
+# How long an app that was asked to come to the front has for it, in milliseconds, before it is opened as ever.
+COME_FORWARD = 600
+# How long, in seconds, some work counts as under way after its end (BetterIcon.working). A click into another program while it
+# kept the main thread is heard of only then, and nobody has read yet what came of it.
+JUST_ENDED = 0.5
 
 
 class UT:
     """What the window says about BetterIcon's own updates: the Settings page, the dialog, and how an update goes."""
     TIP = "BetterIcon %s is available. Click to see what's new and to update."
-    HINT = "Look for a newer version when BetterIcon starts and every few hours. Nothing is installed until you choose it."
-    LATEST, OFFERED, SKIPPED = " You have the latest version.", " BetterIcon %s is available.", " You skipped BetterIcon %s."
-    NOT_READY, UNREACHED = " BetterIcon %s is out, but can't be installed yet.", " The last check got no answer."
+    LATEST, OFFERED, SKIPPED = "You have the latest version.", "Version %s is out.", "You skipped version %s."
+    NOT_READY, UNREACHED = "Version %s is out, but can't be installed yet.", "Couldn't reach GitHub."
     ON, OFF = "BetterIcon checks for its own updates.", "BetterIcon no longer checks for its own updates."
-    CHECK_NOW_HINT, CHECK_NOW_OFF = "Ask GitHub now instead of waiting for the next check.", "Turn on Check for BetterIcon updates to use this."
     CHECKING, NO_ANSWER = "Looking for a newer version of BetterIcon…", "GitHub didn't answer. Check your connection and try again."
-    VERSION_HINT = "You have %s. See what's new, and update when you like."
-    VERSION_SKIPPED = "You skipped this one. See what's new, and update when you like."
     HEADING, SINCE = "BetterIcon %s is available", "You have %s. What's new since your version:"
     GONE, NEWER = "BetterIcon %s is no longer offered", "BetterIcon %s has come out meanwhile, so this now offers that one."
     NOTES_LOADING, NOTES_FAILED = "Loading what's new…", "Couldn't load what's new. Read it on GitHub, or update anyway."
@@ -114,7 +127,7 @@ class UT:
     NOW = "Update now"
     NOW_TIP = "Downloads BetterIcon %s, closes BetterIcon, installs it and opens it again. Your settings, packs and icons stay as they are."
     DOWNLOAD, DOWNLOAD_TIP = "Open download page", "Opens the page with BetterIcon %s in your browser."
-    NOT_REPLACEABLE = "This copy wasn't set up by BetterIcon's installer, so it can't update itself."
+    NOT_REPLACEABLE = "This copy wasn't set up with install.sh, so it can't update itself."
     LATER, LATER_TIP, LATER_SKIPPED_TIP = "Later", "Closes this. Update available stays beside the version.", "Closes this. BetterIcon %s stays skipped."
     SKIP, SKIP_TIP = "Skip this update", "Hides Update available until a version after %s comes out. Settings still offers this one."
     UNSKIP, UNSKIP_TIP = "Stop skipping", "Closes this and shows Update available beside the version again."
@@ -122,45 +135,44 @@ class UT:
     CLOSE, CLOSE_TIP = "Close", "Closes this."
     CONNECTING, DOWNLOADING, DOWNLOADING_SOME = "Downloading BetterIcon %s…", "Downloading BetterIcon %s: %s of %s", "Downloading BetterIcon %s: %s"
     WAITING, INSTALLING = "Waiting for BetterIcon to finish with your icons…", "Installing BetterIcon %s. It closes and opens again by itself."
-    SETUP_SLOW = "The installer hasn't finished yet. Keep waiting, or cancel: nothing has changed so far."
+    SETUP_SLOW = "The installation hasn't finished yet. Keep waiting, or cancel: nothing has changed so far."
     DOWNLOAD_FAILED, TRY_AGAIN = "Couldn't download BetterIcon %s. %s", "Check your connection and try again."
     STILL_BUSY = "BetterIcon is still busy with your icons. Try again in a moment."
-    INSTALL_FAILED, NOT_INSTALLED = "Couldn't install BetterIcon %s: %s You still have %s.", "its installer stopped"
-    SETUP_STUCK = "The installer didn't finish, so you still have BetterIcon %s."
+    INSTALL_FAILED, NOT_INSTALLED = "Couldn't install BetterIcon %s: %s You still have %s.", "the installation stopped"
+    SETUP_STUCK = "The installation didn't finish, so you still have BetterIcon %s."
     UPDATED, NOT_UPDATED = "BetterIcon is now version %s.", "Couldn't install BetterIcon %s. You still have %s."
 
 
 class BT:
-    """What the window says about icons beyond ArtCraft's apps: the Windows app's words (BeyondTexts), with desktop entries
-    for its shortcuts and the applications menu for its Start menu."""
-    APPS_NONE = ("Add any app from your applications menu or Desktop, or any program file. It gets a tile in the "
-                 "Launcher, and packs can have an icon for it and one for the files it opens.")
-    SETTING_OFF = ("BetterIcon changes only ArtCraft apps. Turn this on to add other apps and to list the expanded icon "
-                   "packs, which have icons for many of them.")
+    """What the window says about icons beyond ArtCraft's apps: the Windows app's words (BeyondTexts), with menu entries for its
+    shortcuts and the applications menu for its Start menu."""
     TURNED_ON = "BetterIcon can now change the icons of other apps. Add one under Beyond ArtCraft."
     TURNED_ON_WITH = "Your added apps are back in BetterIcon. Apply your pack again to give them its icons."
     TURNED_OFF = "BetterIcon changes only ArtCraft apps again."
     OFF_TITLE, OFF_YES = "Turn off icons beyond ArtCraft?", "Turn off"
-    OFF_MANY = ("BetterIcon gives {0}, and the files they open, the icons they came with and leaves them alone. Nothing is "
-                "uninstalled, and BetterIcon remembers these apps for when you turn this on again.")
-    OFF_ONE = ("BetterIcon gives {0}, and the files it opens, the icons they came with and leaves it alone. Nothing is "
-               "uninstalled, and BetterIcon remembers this app for when you turn this on again.")
+    OFF_TIP = "Give your added apps their own icons back and leave them alone."
+    OFF_MANY = ("BetterIcon gives {0}, and the files they open, their own icons back. Nothing is uninstalled, and BetterIcon "
+                "remembers them for when you turn this on again.")
+    OFF_ONE = ("BetterIcon gives {0}, and the files it opens, their own icons back. Nothing is uninstalled, and BetterIcon "
+               "remembers it for when you turn this on again.")
+    # In the place of more names than three.
+    OFF_COUNT = "your {0} added apps"
     TURNING_OFF = "Giving your added apps their own icons back…"
     ADD_TITLE, ADD_ACCEPT, ADD_TIP = "Add an app", "Add", "BetterIcon gives this app a tile in the Launcher and can change its icon."
     PICK = ("Choose the app to add. These are the apps in your applications menu and on your Desktop that BetterIcon does "
             "not change yet.")
     PICK_NONE = ("BetterIcon found no other app in your applications menu or on your Desktop. Choose program… adds one by "
-                 "its program file. To look in one more folder, use Another applications folder in Settings.")
+                 "its program file. To look in one more folder, use Another apps folder in Settings.")
     SEARCH, SEARCH_TIP = "Search", "Type part of the app's name."
     ADDED = "Added {0}. Right-click its tile in the Launcher to choose an icon for it."
-    NO_NAME = ("BetterIcon can't add “{0}”. It tells added apps apart by the letters A to Z and the digits in their names, "
-               "and needs between 1 and 40 of them.")
+    NO_NAME = "BetterIcon can't add “{0}”. It needs a name with at least one letter or digit, and at most 40 of them."
     ALREADY_ADDED = "{0} is already one of your apps."
     ALREADY_ARTCRAFT = "{0} is one of ArtCraft's apps, which BetterIcon already changes."
     TOO_MANY = "BetterIcon keeps up to 64 added apps. Remove one first."
     REMOVE_TITLE, REMOVE_YES = "Remove {0} from BetterIcon?", "Remove"
-    REMOVE_QUESTION = ("This does not uninstall {0}. BetterIcon only stops changing its icons: its desktop entries and the "
-                       "files it opens get their own icons back, and it leaves BetterIcon's lists.")
+    REMOVE_TIP = "Give {0} its own icon back and take it off BetterIcon's lists."
+    REMOVE_QUESTION = ("This does not uninstall {0}. BetterIcon only stops changing its icons: the app and the files it opens "
+                       "get their own icons back, and it leaves BetterIcon's lists.")
     REMOVE_MADE = ("This does not uninstall {0}. BetterIcon only stops changing its icons and removes the menu entry it "
                    "made for {0}: the program file stays where it is, and the files it opens get their own icons back.")
     REMOVING = "Giving {0} its own icon back…"
@@ -175,18 +187,69 @@ class BT:
     ENTRY_TAKEN = "BetterIcon can't make a menu entry for {0}, because {1} is there already."
     ENTRY_FAILED = "BetterIcon can't make a menu entry for {0}: {1}."
     ENTRY_UNUSABLE = "BetterIcon can't make a menu entry that starts “{0}”, so it can't add it."
+    # What the file chooser says of the artwork that is chosen there: for which app, and in which pack it is saved.
+    CHANGE_TITLE, EDIT_TITLE = "Change {0} icon now (saved in {1})", "Edit {0} icon in {1}"
+    IN_COPY, ITEM_TITLE = "a copy of {0}", "Choose artwork for {0}"
     SAVING = "Saving icon for {0}…"
-    APPLIED_ONE, APPLIED_MANY = "{0} now has the icon you chose.", "{0} now has the icon you chose, on {1} desktop entries."
-    LEFT_ONE, LEFT_MANY = " 1 desktop entry was left as it is.", " {0} desktop entries were left as they are."
-    NO_ENTRIES = "The icon is saved in {1}, but no desktop entry of {0} could be changed."
+    APPLIED = "{0} now has the icon you chose."
+    IN_NEW = " It is saved in {0}, a new pack of your own."
+    LEFT_ONE, LEFT_MANY = " 1 menu entry was left as it is.", " {0} menu entries were left as they are."
+    NO_ENTRIES = "The icon is saved in {1}, but no menu entry of {0} could be changed."
     OWN_PACK, COPY = "My icon pack", "{0} custom"
     OFFER_TITLE = "Icons for more of your apps"
     OFFER_ONE = ("{0} also has an icon for {1}, which is on this computer.\n\nAdd {1} to BetterIcon, so that it gets its "
-                 "icon too? You can remove it again in Settings, under Beyond ArtCraft.")
-    OFFER_MANY = ("{0} also has icons for other apps on this computer: {1}.\n\nAdd them to BetterIcon, so that they get "
-                  "their icons too? You can remove any of them again in Settings, under Beyond ArtCraft.")
-    OFFER_YES_ONE, OFFER_YES_MANY, OFFER_NO = "Add it", "Add them", "Not now"
-    FOUND = "{0} found: {1} of ArtCraft's and {2} you added."
+                 "icon too? It stays added if you cancel the icon changes. You can remove it again in Settings, under Beyond ArtCraft.")
+    OFFER_MANY = ("{0} also has icons for these apps on this computer.{1}\n\nAdd them to BetterIcon, so that they get their "
+                  "icons too? They stay added if you cancel the icon changes. You can remove any of them again in Settings, under "
+                  "Beyond ArtCraft.")
+    OFFER_FILES_ONE = ("{0} also has artwork for the files of {1}, which is on this computer.\n\nAdd {1} to BetterIcon, so "
+                       "that its files get their icons too? It stays added if you cancel the icon changes. You can remove it again "
+                       "in Settings, under Beyond ArtCraft.")
+    OFFER_FILES_MANY = ("{0} also has artwork for the files of these apps on this computer.{1}\n\nAdd them to BetterIcon, so "
+                        "that their files get their icons too? They stay added if you cancel the icon changes. You can remove any "
+                        "of them again in Settings, under Beyond ArtCraft.")
+    OFFER_ROOM = " BetterIcon keeps up to 64 added apps, so there is room for {0} of these {1}."
+    OFFER_YES_ONE, OFFER_YES_MANY, OFFER_NO = "Add it", "Add {0}", "Not now"
+    OFFER_TIP, OFFER_NO_TIP = "Add the checked apps to BetterIcon.", "Go on without adding any. BetterIcon asks again after its next start."
+    OFFERED = "Added {0}."
+    # A pack that draws nothing here, since all of its art is for apps that are not added: what it has, and what to do or why
+    # nothing can be done. Of a pair the second is for several apps.
+    THIS_PACK, SAVED, IT_HAS = "This pack has", "Saved {0}. It has", "It has"
+    HAS_ICONS, HAS_FILES, HAS_BOTH = (" an icon for ", " icons for "), " artwork for the files of ", " artwork for "
+    NOT_HERE = ", which isn't on this computer.", ". None of these apps is on this computer."
+    SWITCH_OFF = (". Turn on icons beyond ArtCraft in Settings to use it.", ". Turn on icons beyond ArtCraft in Settings to use them.")
+    NOT_YET = (", which isn't one of your apps yet. Choose {0} to add it.", ", which aren't among your apps yet. Choose {0} to add them.")
+    ADD_YOURSELF = (", which isn't one of your apps. Add it in Settings, under Beyond ArtCraft.",
+                    ", which aren't among your apps. Add them in Settings, under Beyond ArtCraft.")
+    IMPORTED_BEFORE = "“{0}” is already one of your packs, with the same artwork, so it was not added again."
+    WHICH_TITLE, WHICH_YES = "Which {0} should BetterIcon change?", "Choose icon…"
+    WHICH_TIP = "Pick an image for the ones you checked. Their icon changes at once."
+    WHICH = ("This computer has more than one program of that name. BetterIcon changes the ones you check. It leaves the "
+             "others alone and gives them their own icons back.")
+
+
+class RT:
+    """What the window before Apply and Restore says, and the status line after it, of apps as of file types. {0} is the one that
+    changes, or how many do. Of a pair the second is for several."""
+    APPLY, RESTORE, RESTORE_ONE = "Apply {0}?", "Restore the original icons?", "Restore {0} icon?"
+    RESTORE_FILES = "Restore the original file icons?"
+    GETS = ("{0} gets its icon. You can put the original one back at any time.",
+            "{0} get its icons. You can put the original ones back at any time.")
+    GETS_OWN = "{0} gets its own icon back.", "{0} get their own icons back."
+    TIPS = {"Apply": "Change these icons now. BetterIcon keeps the original ones.", "Restore": "Put the original icons back now.",
+            "Cancel": "Close without changing any icons."}
+    HAS, HAS_OWN = ("{0} has {1} icon.", "{0} have {1} icons."), ("{0} has its own icon back.", "{0} have their own icons back.")
+    HAS_ALREADY, NOTHING = "{0} has its own icon already.", "No icons changed."
+    ORIGINALS, ORIGINAL_FILES = "The original icons are in use.", "The original file icons are in use."
+    NO_APPS, NO_FILES = "This pack has no icon for your apps.", "Your apps open none of this pack’s file types by default."
+    CHANGED = "Your apps changed while this window was open. No icons changed. Choose {0} again."
+    # An open window of Files goes on with the file types it knew.
+    RELOAD = "Press F5 in open Files windows."
+
+
+def of(name):
+    """Whose something is: PhotoCraft’s, and Squares’."""
+    return name + ("’" if name.lower().endswith("s") else "’s")
 
 
 def megabytes(count):
@@ -214,7 +277,11 @@ def latest_update(releases, running, known):
         except Exception as exc:  # noqa: BLE001 - without its notes the release is offered all the same
             log("BetterIcon release notes:", exc)
     return update
-LEFT_AS_THEY_ARE = "Left as they are, because the pack’s artwork for them can’t be used: "
+# Why the window before an Apply leaves something alone: as the pack has lost its artwork, and what else keeps an app as it is, by what
+# DesktopIcons.review calls it.
+NO_ARTWORK = "the pack’s artwork can’t be used"
+LEFT_ALONE = {"Skip unreadable artwork": NO_ARTWORK, "Skip externally changed entry": "changed outside BetterIcon",
+              "Skip missing entry": "can’t be found right now"}
 # Why a downloaded pack leaves an item out, where downloading its file again mends it.
 REPAIRABLE = (DAMAGED, webp.DAMAGED)
 # Words in the helper's error that mean GitHub could not be reached at all, as on the Mac: no connection, a name that
@@ -236,10 +303,18 @@ def series(items):
     return ", ".join(items[:-1]) + " and " + items[-1] if len(items) > 1 else "".join(items)
 
 
-def some(items, most=6):
-    """series for a list that can be long: its first six items and how many more there are."""
+def some(items, most=3):
+    """series for a list that can be long: its first items and how many more there are."""
     items = list(items)
     return series(items) if len(items) <= most else ", ".join(items[:most]) + f" and {len(items) - most} more"
+
+
+def found_text(apps, packs=0, updates=0):
+    """'Found 2 new apps, 1 new pack and updates for 3 packs.' for what a look brought, or '' for nothing, as on Windows."""
+    found = [plural(count, word) for count, word in ((apps, "new app"), (packs, "new pack")) if count]
+    if updates:
+        found.append(("an update for " if updates == 1 else "updates for ") + plural(updates, "pack"))
+    return f"Found {series(found)}." if found else ""
 
 
 def download_failure(exc):
@@ -290,11 +365,8 @@ def download_summary(done, total, failed, unreachable):
     titles = {}
     for title, cause in failed:
         titles.setdefault(cause, []).append(title)
-
-    def names(items):
-        return series(items) if len(items) <= 3 else ", ".join(items[:3]) + f" and {len(items) - 3} more"
     causes = list(titles)
-    parts += [f"Couldn’t download {names(titles[cause])}: {cause}." for cause in causes[:3]]
+    parts += [f"Couldn’t download {some(titles[cause])}: {cause}." for cause in causes[:3]]
     rest = sum(len(titles[cause]) for cause in causes[3:])
     if rest:
         parts.append(f"{rest} more {'pack' if rest == 1 else 'packs'} couldn’t be downloaded.")
@@ -314,34 +386,96 @@ def chooser_filter(title, patterns):
     return filt
 
 
-def unlisted_note(ready):
-    """The review's paragraphs about the file types outside the list an app opens by default, each with every glob."""
-    groups = {}
-    for row in ready.values():
-        if row.get("unlisted"):
-            groups.setdefault(row["app"], set()).add(row["label"])
-    return "".join(f"\n\n{app_name(app)} opens these other file types by default. Each icon changes for every file of "
-                   f"that type in your account: {'; '.join(sorted(labels))}." for app, labels in sorted(groups.items()))
+def files_text(labels, pack, soon=False):
+    """How many file types have a pack's icon, or with no pack their own. soon: they get it once the user says so."""
+    pair = (RT.GETS if pack else RT.GETS_OWN) if soon else (RT.HAS if pack else RT.HAS_OWN)
+    return pair[len(labels) > 1].format(plural(len(labels), "file type"), of(pack.short) if pack else "")
 
 
 def previews_note(suffixes):
-    """The review's paragraph about the file types GNOME Files shows previews for: up to five, then how many more."""
-    if not suffixes:
+    """What the window before an Apply adds for the file types GNOME Files shows previews of."""
+    return f" Files shows previews instead of these icons for {some(suffixes, 5)}." if suffixes else ""
+
+
+def program_line(program, tip=""):
+    """A line of a list of programs (catalog.Program): its picture and its name, and where it is when another in the list has
+    the same name. That can be cut short: when the pointer rests on it tip shows, or else the whole of it."""
+    line = Gtk.Box(spacing=10, border_width=6)
+    icon = program.info.get_icon() if program.info is not None else None
+    picture = (Gtk.Image.new_from_gicon(icon, Gtk.IconSize.LARGE_TOOLBAR) if icon is not None else
+               Gtk.Image.new_from_icon_name("application-x-executable", Gtk.IconSize.LARGE_TOOLBAR))
+    picture.set_pixel_size(24)
+    line.pack_start(picture, False, False, 0)
+    words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
+    words.pack_start(Gtk.Label(label=program.name, xalign=0, ellipsize=Pango.EllipsizeMode.END, max_width_chars=50), False, False, 0)
+    if program.where:
+        where = Gtk.Label(label=program.where, xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE, max_width_chars=50,
+                          tooltip_text=tip or program.where)
+        where.get_style_context().add_class("dim-label")
+        words.pack_start(where, False, False, 0)
+    line.pack_start(words, True, True, 0)
+    return line
+
+
+def review_list(groups):
+    """The apps of a review (BetterIcon.reviewed), or its file types by their names, as a list for its window. Where an app's entries
+    are shows when the pointer rests on it. A group that stays as it is has the reason over it."""
+    rows, heads = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE), {}
+    for why, found in groups:
+        if why and found:
+            heads[len(rows.get_children())] = f"Left as they are ({why}):"
+        for item in found:
+            if isinstance(item, Program):
+                tip, said = "\n".join(dict.fromkeys(filter(None, (item.where, *item.ids)))), (item.name, item.where, why)
+                line = program_line(item, tip)
+            else:
+                tip, said = item, (item, why)
+                line = Gtk.Label(label=item, xalign=0, ellipsize=Pango.EllipsizeMode.END, max_width_chars=50, margin=6)
+            row = Gtk.ListBoxRow(activatable=False, tooltip_text=tip)
+            row.add(line)
+            # A screen reader reads the row alone.
+            row.get_accessible().set_name(", ".join(filter(None, said)))
+            rows.add(row)
+
+    def head(row, _):
+        why = heads.get(row.get_index())
+        if why:
+            row.set_header(Gtk.Label(label=why, xalign=0, wrap=True, max_width_chars=50, margin=6, visible=True))
+    rows.set_header_func(head)
+    return rows
+
+
+def left_text(groups):
+    """'1 app was left as it is: FilmCraft (changed outside BetterIcon).' for the apps of a review (BetterIcon.reviewed) that stay as they
+    are, or ''. An app of which one menu entry changed is one that did. Its other entries are told of only where no app was left."""
+    def key(app):
+        return app.name.casefold(), app.command or app.file
+    changed, left = set(map(key, groups[0][1])), {}
+    for why, apps in groups[1:]:
+        for app in apps:
+            left.setdefault(key(app), (why, app))
+    whole = {one: about for one, about in left.items() if one not in changed}
+    count = len(whole) or sum(len(app.ids) for _, app in left.values())
+    if not count:
         return ""
-    named = ", ".join(suffixes[:5]) + f" and {len(suffixes) - 5} more" if len(suffixes) > 5 else series(suffixes)
-    return "\n\nFiles shows previews instead of these icons for " + named + "."
+    names = {}
+    for why, app in (whole or left).values():
+        names.setdefault(why, []).append(app.name)
+    one, several = ("app", "apps") if whole else ("menu entry", "menu entries")
+    return ((f"1 {one} was left as it is: " if count == 1 else f"{count} {several} were left as they are: ") +
+            ", ".join(f"{some(apps)} ({why})" for why, apps in names.items()) + ".")
 
 
 class AddAppDialog(Gtk.Dialog):
-    """The apps that can be added, to choose one from: every app a menu shows that BetterIcon does not change yet, by
-    name, under a field that narrows the list as a name is typed. Choose program… at the left adds an app that is not
+    """The programs that can be added as apps, to choose one from: every one a menu shows that BetterIcon does not change yet,
+    by name, under a field that narrows the list as a name is typed. Choose program… at the left adds an app that is not
     listed by its program file: the dialog then answers PROGRAM."""
     PROGRAM = 1
 
     def __init__(self, parent, apps):
         super().__init__(title=BT.ADD_TITLE, transient_for=parent, modal=True)
-        # A row's place among all the rows gives its app.
-        self.names = list(apps)
+        # A row's place among all the rows gives its program.
+        self.apps = apps
         self.set_default_size(440, 520)
         program = self.add_button(BT.PROGRAM, self.PROGRAM)
         program.set_tooltip_text(BT.PROGRAM_TIP)
@@ -358,22 +492,17 @@ class AddAppDialog(Gtk.Dialog):
         self.search = Gtk.SearchEntry(placeholder_text=BT.SEARCH, activates_default=True)
         self.search.set_tooltip_text(BT.SEARCH_TIP)
         self.rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE, activate_on_single_click=False)
-        for name, info in apps.items():
-            line = Gtk.Box(spacing=10, border_width=6)
-            icon = info.get_icon()
-            picture = (Gtk.Image.new_from_gicon(icon, Gtk.IconSize.LARGE_TOOLBAR) if icon is not None else
-                       Gtk.Image.new_from_icon_name("application-x-executable", Gtk.IconSize.LARGE_TOOLBAR))
-            picture.set_pixel_size(24)
-            line.pack_start(picture, False, False, 0)
-            line.pack_start(Gtk.Label(label=name, xalign=0), True, True, 0)
+        for program in apps:
             row = Gtk.ListBoxRow()
-            row.add(line)
+            row.add(program_line(program))
             self.rows.add(row)
         self.rows.set_filter_func(self.fits)
         self.rows.connect("row-selected", lambda *_: self.ready())
         self.rows.connect("row-activated", lambda *_: self.response(Gtk.ResponseType.OK))
         self.search.connect("changed", self.narrowed)
         self.search.connect("key-press-event", self.arrow)
+        # GTK's search field keeps Escape for itself.
+        self.search.connect("stop-search", lambda *_: self.response(Gtk.ResponseType.CANCEL))
         scroll = Gtk.ScrolledWindow(shadow_type=Gtk.ShadowType.IN)
         scroll.add(self.rows)
         area.pack_start(intro, False, False, 0)
@@ -385,16 +514,20 @@ class AddAppDialog(Gtk.Dialog):
 
     def fits(self, row):
         """Whether a row's app has what is typed in its name."""
-        return self.search.get_text().strip().casefold() in self.names[row.get_index()].casefold()
+        return self.search.get_text().strip().casefold() in self.apps[row.get_index()].name.casefold()
 
     def listed(self):
         """The names the list shows now."""
-        return [self.names[row.get_index()] for row in self.rows.get_children() if self.fits(row)]
+        return [self.apps[row.get_index()].name for row in self.rows.get_children() if self.fits(row)]
+
+    def choice(self):
+        """The program that is selected (catalog.Program), or None."""
+        row = self.rows.get_selected_row()
+        return self.apps[row.get_index()] if row is not None and self.fits(row) else None
 
     def chosen(self):
-        """The name of the app that is selected, or None."""
-        row = self.rows.get_selected_row()
-        return self.names[row.get_index()] if row is not None and self.fits(row) else None
+        """The name of the program that is selected, or None."""
+        return self.choice().name if self.choice() is not None else None
 
     def narrowed(self, *_):
         """What was typed narrows the list. The first app that is left is the one Return adds, as on Windows."""
@@ -421,10 +554,27 @@ class AddAppDialog(Gtk.Dialog):
         return True
 
 
+@dataclass
+class Tile:
+    """What a tile of the Launcher is named, hidden and arranged by."""
+    # Its name as it is shown: with the packaging while another tile has the same, as in Discord (Flatpak).
+    name: str
+    # The key of its name, which another tile can have too, and the one of its own, by its menu entry's desktop id.
+    plain: str
+    own: str
+    dev: bool
+    # The key the page has: its name's, or its own while another tile has that name.
+    key: str
+    # Where its program is, when the name alone does not tell it from another tile.
+    where: str = ""
+
+
 class BetterIcon(Gtk.Application):
     def __init__(self):
         super().__init__(application_id="com.omegadarling.BetterIcon", flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
-        self.status = IDLE
+        # The status line is empty until something has happened.
+        self.status_count = 0
+        self.status = ""
         self.key_error = ""
         self.shortcut = self.popup = None
         self.editing, self.files = None, {}
@@ -446,12 +596,15 @@ class BetterIcon(Gtk.Application):
         # The damaged personal packs the status line has named, and its last words on saved data that can't be read.
         self.told, self.unread = set(), ""
         self.tray_menu = None
-        self.catalog_busy = False
+        # Whether some work is under way that the window waits for, and whether it only downloads a pack or looks for something:
+        # the Launcher's tiles then go on opening their apps.
+        self.catalog_busy = self.light = False
         self.worker = ThreadPoolExecutor(max_workers=1)
         self.pack_check_timer = None
-        self.pack_check_active = self.pack_check_again = False
-        self.pack_check = None
-        self.pack_refresh_generation = 0
+        # Whether GitHub is being asked for new packs.
+        self.pack_check_active = False
+        # A pack list that came by itself and is not shown yet: (the list there was when it was read, the new one).
+        self.new_list = None
         # Several at once, so a strip that has to come from GitHub never holds up one that is on this computer.
         self.hover_worker = ThreadPoolExecutor(max_workers=4)
         self.hover_job = None
@@ -462,12 +615,16 @@ class BetterIcon(Gtk.Application):
         self.dev_builds = []
         self.dev_packages = {}
         self.dev_stamp = None
+        # The entry that opens BetterIcon at login, as the installer keeps it, and what the page shows of that.
+        self.login_entry, self.login_shown = updates.installation() / "login.desktop", None
         # GNOME's own interface settings, when that schema is installed. Files follows its icon theme.
         self.interface = None
         self.reconcile_timer = 0
         self.reconcile_reasons = []
         # When the last check started, so the periodic one runs only after half an hour without any.
         self.last_check = time.monotonic()
+        # When the last work ended that the window waits for (working).
+        self.work_ended = 0
         self.backstop_timer = None
         # Gio.FileMonitors on the applications folders, so BetterIcon's desktop entries follow app updates, and the
         # folders they watch.
@@ -494,8 +651,9 @@ class BetterIcon(Gtk.Application):
         self.download_summary = None
         # The timer for the removal of downloads that earlier updates left behind, and whether this start has done it.
         self.sweep_timer = None
-        # The keys of the Launcher's tiles in the user's order, the hidden ones too, as the last render had them.
-        self.tile_keys, self.usual_keys = [], []
+        # The Launcher's tiles as the last render had them, the hidden ones too, and their keys in the user's order and
+        # in the usual one.
+        self.tiles, self.tile_keys, self.usual_keys = [], [], []
         # BetterIcon's own updates: where the releases are read (None where nobody is asked), the last answer, and the
         # dialog with the update it runs. While the installer replaces this copy it may ask it to quit.
         self.releases, self.replaces, self.handover = None, False, None
@@ -532,11 +690,10 @@ class BetterIcon(Gtk.Application):
         # Before anything reads the apps: the further apps of ArtCraft Launcher's catalog and of main's list, which the
         # helper is told too. Then the apps the user added, while icons beyond ArtCraft are on.
         use_known_apps(self.catalog.data)
-        use_custom(self.added_names() if self.beyond_on() else ())
+        use_custom(self.added_names() if self.beyond_on() else (), self.added_records())
         # Asked before this start saves anything: no earlier BetterIcon left preferences, data or an installation.
         new = self.catalog.new_installation()
         self.packs = Packs(RES, self.catalog.data)
-        self.packs.expanded = self.beyond_on()
         changes = {} if self.catalog.prefs.get("appliedPack") else dict(appliedPack=self.catalog.applied_at_start())
         if new:
             # A new installation offers once, in its window, to download every pack. An upgraded one never does.
@@ -544,17 +701,20 @@ class BetterIcon(Gtk.Application):
         if changes:
             self.keep(**changes)
         self.migrate_pack_selections()
+        # What has come with a new version of BetterIcon.
+        self.note_packs()
         self.icons = DesktopIcons(self.catalog.data)
         self.projects = ProjectIcons(self.catalog.data, self.packs.formats)
         self.popup = Popup(self, self.catalog, RES, self.action, self.error)
-        # ArtCraft Launcher installs and removes developer builds at any time: its list is looked at before the window shows.
-        self.popup.before_show = self.show_current_dev_builds
+        self.popup.before_show = self.before_show
         self.tray = Gtk.StatusIcon()
         self.tray.set_title("BetterIcon for ArtCraft")
         self.tray.set_tooltip_text("BetterIcon for ArtCraft")
         self.tray.connect("activate", self.tray_click)
         self.tray.connect("popup-menu", self.menu)
         self.tray.set_visible(True)
+        # The added apps are settled by the first check (finish_reconcile). An update since the last run can have left a copy of
+        # BetterIcon's behind, and that hides its program from the menu until a check has brought it up to date.
         self.catalog.discover()
         self.read_dev_builds()
         try:
@@ -656,6 +816,8 @@ class BetterIcon(Gtk.Application):
             self.tray.set_visible(False)
         self.worker.shutdown(wait=False, cancel_futures=True)
         self.hover_worker.shutdown(wait=False, cancel_futures=True)
+        if self.popup:
+            self.popup.copies.pool.shutdown(wait=False, cancel_futures=True)
         Gtk.Application.do_shutdown(self)
 
     @property
@@ -675,8 +837,8 @@ class BetterIcon(Gtk.Application):
         return self.beyond_on() or not pack.expanded
 
     def keep(self, **changes):
-        """Save preferences while BetterIcon starts. Where they can't be saved, as on a full disk, they still count until
-        it quits."""
+        """Save preferences that the user did not change just now, as while BetterIcon starts. Where they can't be saved, as on
+        a full disk, they still count until it quits."""
         try:
             self.catalog.update(**changes)
         except OSError as exc:
@@ -714,7 +876,7 @@ class BetterIcon(Gtk.Application):
             self.unread += " " + note
         else:
             self.unread = note
-            self.status = note if self.status in ("", IDLE) else f"{self.status} {note}"
+            self.status = f"{self.status} {note}".strip()
 
     def after_unread(self, text):
         """text for the status line from work nobody asked for, such as the checks after a start. While the line still
@@ -729,9 +891,11 @@ class BetterIcon(Gtk.Application):
             dlg = Gtk.MessageDialog(transient_for=self.popup.win, message_type=Gtk.MessageType.WARNING,
                                     buttons=Gtk.ButtonsType.OK, text=title)
             dlg.format_secondary_text(details)
+            dlg.set_default_response(Gtk.ResponseType.OK)
             if not self.popup.win.get_visible():
                 # After a start in the tray there is no window to center it on.
                 dlg.set_position(Gtk.WindowPosition.CENTER)
+            self.popup.fit(dlg)
             dlg.connect("response", lambda dialog, _: dialog.destroy())
             dlg.present()
         return False
@@ -837,34 +1001,37 @@ class BetterIcon(Gtk.Application):
 
     @staticmethod
     def entries_note(synced, added=(), reload=False, lost=(), back=()):
-        """What a check did to BetterIcon's desktop entries, to the file types of newly installed apps, and to the file
-        types whose ArtCraft app stopped (lost) or started again (back) opening them by default, for the status line,
-        or ''. reload: the MIME data changed, so an open Files window needs F5."""
+        """What a check did for apps that were updated or are new, for the file types of new ones, and for those whose app stopped
+        (lost) or started again (back) opening them by default, for the status line, or ''. reload: the MIME data changed."""
         notes = []
-        if synced is not None and synced.updated:
-            notes.append(f"App entries brought up to date after app updates: {series(synced.updated)}.")
-        if synced is not None and synced.removed:
-            notes.append(f"App entries removed with their apps: {series(synced.removed)}.")
-        if synced is not None and synced.unthemed:
-            many = len(synced.unthemed) > 1
-            notes.append(f"An update replaced the app {'entries' if many else 'entry'} of {series(synced.unthemed)}. "
-                         "Apply icons again to change " + ("them." if many else "it."))
-        if synced is not None and synced.themed:
-            notes.append(f"Newly installed apps given the applied icon pack: {series(synced.themed)}.")
-        if synced is not None and getattr(synced, "placed", None):
-            # Launchers put on the Desktop, and entries that appear in a folder added in the tray menu.
-            notes.append(f"New desktop entries given the applied icon pack: {series(synced.placed)}.")
-        if added:
-            notes.append(f"File types of newly installed apps given the applied file icons: {', '.join(added)}." +
-                         (" In an open Files window, press F5 to see them." if reload else ""))
-        if lost:
-            notes.append(f"File types whose ArtCraft app no longer opens them by default lost the pack’s icon: "
-                         f"{'; '.join(lost)}. They get it back once that app opens them by default again.")
-        if back:
-            notes.append(f"File types their ArtCraft app opens by default again got the pack’s icon back: "
-                         f"{'; '.join(back)}.")
-        if (lost or back) and reload and not added:
-            notes.append("In an open Files window, press F5 to see the change.")
+
+        def note(names, one, several):
+            names = list(dict.fromkeys(names))
+            if names:
+                notes.append((one if len(names) == 1 else several).format(some(names)))
+        if synced is not None:
+            note(synced.updated, "{0} was updated. BetterIcon put its icon back.", "{0} were updated. BetterIcon put their icons back.")
+            note(synced.unthemed, "{0} was updated and has its own icon now. Choose Apply icons to give it your pack’s icon.",
+                 "{0} were updated and have their own icons now. Choose Apply icons to give them your pack’s icons.")
+            note(synced.themed, "{0} is new. BetterIcon gave it your pack’s icon.", "{0} are new. BetterIcon gave them your pack’s icons.")
+            # Launchers put on the Desktop, and entries that appear in a folder added in Settings.
+            note(synced.placed, "{0} has a new menu entry. BetterIcon gave it your pack’s icon.",
+                 "{0} have new menu entries. BetterIcon gave them your pack’s icons.")
+        # Entries an earlier version took for an added app with the same letters, and those the user said are not the app.
+        taken = {}
+        for name, app in synced.returned if synced is not None else ():
+            taken.setdefault(app, {})[name] = None
+        for app, names in taken.items():
+            many = len(names) > 1
+            notes.append(f"{series(names)} {'have their own icons' if many else 'has its own icon'} back" +
+                         (f": BetterIcon had taken {'them' if many else 'it'} for {app}." if app else "."))
+        note(added, "{0} files got your pack’s icon.", "{0} files got your pack’s icons.")
+        note(lost, "{0} files have their own icon back, because their app no longer opens them.",
+             "{0} files have their own icons back, because their apps no longer open them.")
+        note(back, "{0} files have your pack’s icon again, because their app opens them again.",
+             "{0} files have your pack’s icons again, because their apps open them again.")
+        if reload and (added or lost or back):
+            notes.append(RT.RELOAD)
         return " ".join(notes)
 
     def installed_apps(self):
@@ -912,8 +1079,18 @@ class BetterIcon(Gtk.Application):
         art = list(dict.fromkeys(path for pack in self.packs.all.values()
                                  for path in (*pack.documents.values(), *pack.app_files.values(),
                                               *pack.unlisted.values())))
+        fresh, folders = self.fresh(), list(self.catalog.prefs["folders"])
+
+        def check():
+            result = self.projects.reconcile(themes, art, fresh)
+            try:
+                # The Launcher follows the apps that were installed and removed, also those a check gives no icon.
+                result.apps = discover(self.catalog.apps_dir, folders)
+            except OSError as exc:
+                log("BetterIcon: the installed apps could not be looked for:", reason(exc))
+            return result
         try:
-            job = self.worker.submit(self.projects.reconcile, themes, art, self.fresh())
+            job = self.worker.submit(check)
         except RuntimeError:
             # The app is quitting.
             return False
@@ -925,6 +1102,11 @@ class BetterIcon(Gtk.Application):
     def finish_reconcile(self, future):
         if future.cancelled():
             return False
+        if self.popup.web is None and self.handover is None:
+            # The first check is the last of the start's own work. The page is made now, before anybody opens the window: made at
+            # the first opening, it keeps the Launcher waiting for a third of a second. Not after an update: how that went is
+            # told as soon as the page is there, and somebody has to see it.
+            self.popup.create_web_view()
         try:
             result = future.result()
         except Exception as exc:
@@ -936,7 +1118,8 @@ class BetterIcon(Gtk.Application):
         if result.desktop and not news:
             log(f"BetterIcon: the desktop database in {self.projects.apps} was older than BetterIcon's desktop entries "
                 "in it. It was rebuilt, so their apps open their file types again.")
-        if synced is not None and synced.changed:
+        moved = synced is not None and (self.settle_added() or synced.changed or self.apps_differ(result.apps))
+        if moved:
             # The Launcher shows the entries as they are now.
             self.catalog.discover()
         kept, looked = self.files_kept, False
@@ -977,9 +1160,15 @@ class BetterIcon(Gtk.Application):
             log("BetterIcon:", news)
             if self.popup.ready:
                 self.render()
-        elif synced is not None and synced.changed and self.popup.ready:
+        elif moved and self.popup.ready:
             self.render()
         return False
+
+    def apps_differ(self, found):
+        """Whether the apps a check found (discover) are others than those the Launcher shows."""
+        def told(entries):
+            return {key: (one.name, one.craft, one.command, one.info.get_string("Icon")) for key, one in entries.items()}
+        return found is not None and told(found) != told(self.catalog.entries)
 
     def files_current(self, result):
         """Whether the files on disk are still the ones result describes: no operation runs or ran since."""
@@ -1018,7 +1207,7 @@ class BetterIcon(Gtk.Application):
         again, as after each check that changes nothing, leaves the status alone. When a check that also looked at
         what GTK draws finds nothing wrong, a problem the status line still names is taken back."""
         if message and message != self.files_note:
-            solved, self.status = self.after_unread("") or IDLE, self.after_unread(message)
+            solved, self.status = self.after_unread(""), self.after_unread(message)
             self.files_status = (self.status, solved)
             log("BetterIcon:", message)
             if self.popup.ready:
@@ -1084,7 +1273,7 @@ class BetterIcon(Gtk.Application):
         self.dev_packages = developer_packages(root, records)
 
     def show_current_dev_builds(self):
-        """Before the window or the tray menu opens: the Launcher follows the developer builds ArtCraft Launcher has now."""
+        """The Launcher follows the developer builds there are now: ArtCraft Launcher installs and removes them at any time."""
         if developer_stamp(developer_root()) == self.dev_stamp:
             return
         # A build the launcher installed as a package is known by its menu entry, so the entries are looked for again.
@@ -1092,6 +1281,34 @@ class BetterIcon(Gtk.Application):
         self.read_dev_builds()
         if self.popup.ready:
             self.render()
+
+    def before_show(self):
+        """What may have changed outside BetterIcon since the page was drawn: the developer builds, and whether it opens at login."""
+        self.show_current_dev_builds()
+        if self.popup.ready and self.login_shown != self.opens_at_login():
+            self.render()
+
+    # ---- Opening at login: BetterIcon's entry among the programs the desktop starts then, which the installer makes with a first
+    # installation. The desktop's own settings can turn it off or delete it as well, so the switch shows what holds. ----
+    def opens_at_login(self):
+        """Whether the desktop starts BetterIcon at login, or None for a copy the installer did not set up."""
+        if not self.login_entry.is_file():
+            return None
+        try:
+            return LOGIN_OFF.search(LOGIN.read_text(encoding="utf-8", errors="replace")) is None
+        except OSError:
+            return False
+
+    def set_login(self, on):
+        try:
+            if on:
+                atomic(LOGIN, self.login_entry.read_bytes(), 0o644)
+            else:
+                LOGIN.unlink(missing_ok=True)
+            self.status = "BetterIcon opens at login." if on else "BetterIcon no longer opens at login."
+        except OSError as exc:
+            self.status = f"Couldn’t change Open at login: {reason(exc)}."
+        self.render()
 
     def has_dev_builds(self):
         return bool(self.dev_builds) or any(entry.dev for entry in self.catalog.entries.values())
@@ -1112,26 +1329,81 @@ class BetterIcon(Gtk.Application):
         self.render()
 
     # ---- Hiding and arranging the Launcher's apps. An app is known by its name in the Launcher, as on Windows: a
-    # developer build apart from its stable app. ----
+    # developer build apart from its stable app. While several tiles have one name, as an app does that is installed as a
+    # package and as a Flatpak, each has a key of its own instead. Both kinds of keys count wherever they are saved. ----
     @staticmethod
     def app_key(name, dev=False):
         return ("dev:" if dev else "") + (name or "").strip()
 
-    @staticmethod
-    def app_title(key):
-        return key[4:] + " (developer build)" if key.startswith("dev:") else key
+    def name_tiles(self, entries):
+        """The Tile of each of these entries and developer builds, in their order."""
+        groups, tiles = {}, {}
+        for entry in entries:
+            groups.setdefault(self.app_key(entry.name, entry.dev).casefold(), []).append(entry)
+        for alike in groups.values():
+            # A developer build that ArtCraft Launcher unpacked has its program and no menu entry.
+            marks = told_apart([(entry.command, entry.file) if hasattr(entry, "info") else
+                                ((str(entry.program),), entry.program) for entry in alike])
+            several = len(alike) > 1
+            for entry, (kind, place) in zip(alike, marks):
+                plain, own = self.app_key(entry.name, entry.dev), "id:" + writable(entry.id)
+                tiles[entry.id] = Tile(f"{entry.name} ({kind})" if several and kind else entry.name, plain, own, entry.dev,
+                                       own if several else plain, place)
+        return [tiles[entry.id] for entry in entries]
 
-    def launcher_names(self, pref):
+    def tile(self, key):
+        """The Launcher's tile that has this key, or None."""
+        return next((tile for tile in self.tiles if tile.key.casefold() == key.casefold()), None)
+
+    def app_title(self, key):
+        """The name of the tile with this key, as the status line writes it."""
+        tile = self.tile(key)
+        name = tile.name if tile is not None else "The app" if key.startswith("id:") else key.removeprefix("dev:")
+        return name + (" (developer build)" if (tile.dev if tile is not None else key.startswith("dev:")) else "")
+
+    def saved_names(self, pref):
+        """The names or IDs saved under a preference: none for anything else that is there."""
         saved = self.catalog.prefs.get(pref)
         return [key for key in saved if isinstance(key, str)] if isinstance(saved, list) else []
+
+    @staticmethod
+    def names_tile(keys, tile):
+        """Whether saved keys name a tile: by its name, which stands for every tile that has it, or by its own key."""
+        return any(key.casefold() in (tile.plain.casefold(), tile.own.casefold()) for key in keys)
+
+    def without_tile(self, keys, tile):
+        """Saved keys without a tile's. A name that other tiles have too gives way to their own keys, so they stay named."""
+        kept = []
+        for key in keys:
+            if key.casefold() == tile.plain.casefold():
+                kept += [other.own for other in self.tiles
+                         if other is not tile and other.plain.casefold() == tile.plain.casefold()]
+            elif key.casefold() != tile.own.casefold():
+                kept.append(key)
+        return list(dict.fromkeys(kept))
+
+    def current_keys(self, keys):
+        """Saved keys as the tiles have them now, for the order. A tile that shares its name since, or no longer does, was
+        saved by its other key. A name stands for each tile that has it and is not named by its own key. The key of an
+        app that is not here at the moment stays as it is."""
+        own, named, found = {tile.own.casefold(): tile for tile in self.tiles}, {key.casefold() for key in keys}, []
+        for key in keys:
+            alike = [tile for tile in self.tiles if tile.plain.casefold() == key.casefold()]
+            if key.casefold() in own:
+                found.append(own[key.casefold()].key)
+            elif alike:
+                found += [tile.key for tile in alike if tile.own.casefold() not in named]
+            else:
+                found.append(key)
+        return list(dict.fromkeys(found))
 
     def hide_app(self, key):
         if not key:
             return
-        hidden = self.launcher_names("hiddenApps")
+        hidden = self.saved_names("hiddenApps")
         changes = {}
         # Where there is an order of the user's own, it names every app: this one keeps the place it has now.
-        if self.launcher_names("appOrder"):
+        if self.saved_names("appOrder"):
             changes["appOrder"] = self.place_shown(self.saved_order(self.usual_keys) + self.tile_keys, [])
         if key.casefold() not in {name.casefold() for name in hidden}:
             changes["hiddenApps"] = hidden + [key]
@@ -1144,30 +1416,112 @@ class BetterIcon(Gtk.Application):
         """One hidden app back in the Launcher."""
         if not key:
             return
-        hidden = self.launcher_names("hiddenApps")
-        kept = [name for name in hidden if name.casefold() != key.casefold()]
-        if len(kept) == len(hidden):
+        hidden, tile = self.saved_names("hiddenApps"), self.tile(key)
+        if tile is None:
+            kept = [name for name in hidden if name.casefold() != key.casefold()]
+        else:
+            kept = self.without_tile(hidden, tile)
+        if kept == hidden:
             return
         changes = dict(hiddenApps=kept)
         # An order that 1.36 or earlier saved leaves the hidden apps out. They come back at the places the eye shows.
-        if self.launcher_names("appOrder"):
+        if self.saved_names("appOrder"):
             changes["appOrder"] = self.place_shown(self.saved_order(self.usual_keys) + self.tile_keys, [])
         self.catalog.update(**changes)
         self.status = f"{self.app_title(key)} is back in the Launcher."
         self.render()
 
+    def switches(self):
+        """Whether a tile brings its app to the front while the app is open, instead of opening it once more. On from the
+        start."""
+        return self.catalog.prefs.get("switchToOpen") is not False
+
+    def set_switching(self, on):
+        if on == self.switches():
+            return
+        self.catalog.update(switchToOpen=on)
+        self.status = ("The Launcher switches to apps that are already open." if on else
+                       "The Launcher opens an app each time, also while it is open.")
+        self.render()
+
+    def switch_to(self, item):
+        """Bring the app of a menu entry or a developer build to the front when it is open: its window or, where the X server
+        has none, the app itself, which some let others ask for by its name on the session bus. BetterIcon's window goes then.
+        Returns whether something was asked for. Where nothing is, and where nothing comes of it, the tile opens the app as
+        ever."""
+        if not self.switches():
+            return False
+        window = None
+
+        def everyone():
+            return switching.menu_apps(self.catalog.apps_dir, self.catalog.prefs["folders"], self.dev_builds)
+        try:
+            window = switching.show_window(item, everyone, GdkX11.x11_get_server_time(self.popup.win.get_window()))
+        except (OSError, ValueError, AttributeError) as exc:
+            log("BetterIcon: the open windows could not be looked at:", reason(exc))
+        if window is not None:
+            self.popup.hide()
+            self.open_unless(item, lambda: switching.in_front(window))
+            return True
+        # An entry that says it is opened by that name is asked so by its launch.
+        if not hasattr(item, "info") or item.info.get_boolean("DBusActivatable"):
+            return False
+
+        begun = []
+
+        def startup():
+            context = self.launch_context()
+            begun[:] = context, context.get_startup_notify_id(item.info, [])
+            # The app shows it to the desktop, which has to have it by then.
+            Gdk.Display.get_default().sync()
+            return begun[1]
+
+        def nothing_came():
+            """The desktop stops showing that something starts."""
+            if begun and begun[1]:
+                begun[0].launch_failed(begun[1])
+        if not switching.call(item.id, startup):
+            nothing_came()
+            return False
+
+        def came():
+            """BetterIcon's window goes once the app's has the keys: were it gone first, the desktop would look for the next
+            window itself, and could keep that one. An app can answer and show nothing, as GNOME's Terminal does: BetterIcon
+            still has them then."""
+            if self.popup.win.get_visible() and self.popup.win.is_active():
+                return False
+            self.popup.hide()
+            return True
+        self.open_unless(item, came, nothing_came)
+        return True
+
+    def open_unless(self, item, came, nothing_came=lambda: None):
+        """An app was asked to come to the front. Not every window manager does what it is asked, and not every app: one that
+        did not come (came) in a moment is opened as ever."""
+        end = time.monotonic() + COME_FORWARD / 1000
+
+        def look():
+            if came():
+                return GLib.SOURCE_REMOVE
+            if time.monotonic() < end:
+                return GLib.SOURCE_CONTINUE
+            nothing_came()
+            self.action("launch", dict(id=item.id, again=True))
+            return GLib.SOURCE_REMOVE
+        GLib.timeout_add(50, look)
+
     def order_apps(self, keys):
         """The page sends the apps it shows, in their new order. The hidden ones keep their places among them."""
         shown = [key for key in keys if isinstance(key, str) and key] if isinstance(keys, list) else []
         keys = self.place_shown(self.saved_order(self.usual_keys) + self.tile_keys, shown) if shown else []
-        if not keys or keys == self.launcher_names("appOrder"):
+        if not keys or keys == self.saved_names("appOrder"):
             return
         self.catalog.update(appOrder=keys)
         self.status = "The Launcher keeps your order. Settings resets it."
         self.render()
 
     def reset_order(self):
-        if not self.launcher_names("appOrder"):
+        if not self.saved_names("appOrder"):
             return
         self.catalog.update(appOrder=[])
         self.status = "The Launcher's apps are back in their usual order."
@@ -1227,16 +1581,16 @@ class BetterIcon(Gtk.Application):
         Thread(target=watch, daemon=True).start()
 
     def dev_start_failed(self, name):
-        self.status = f"{name} closed as soon as it started."
-        self.render()
         self.tell(f"{name} did not stay open", "It closed as soon as it started. Open it from ArtCraft Launcher to see why.")
         return False
 
     def tell(self, title, details):
-        """A message for something the Launcher tab has no line for, such as a developer build that would not open."""
+        """A message for what goes wrong once the window is closed, as when a developer build stops at once."""
         dlg = Gtk.MessageDialog(transient_for=self.popup.win, modal=True, message_type=Gtk.MessageType.WARNING,
                                 buttons=Gtk.ButtonsType.OK, text=title)
         dlg.format_secondary_text(details)
+        dlg.set_default_response(Gtk.ResponseType.OK)
+        self.popup.fit(dlg)
         self.popup.native, self.message = True, dlg
         try:
             dlg.run()
@@ -1254,9 +1608,10 @@ class BetterIcon(Gtk.Application):
         return context
 
     def art(self, path):
-        # The page keeps what an address showed, so a file that was repaired or replaced gets another.
+        # The page keeps what an address showed, so a file that was repaired or replaced gets another (Copies.place).
         try:
-            changed = os.stat(path).st_mtime_ns
+            now = os.stat(path)
+            changed = now.st_mtime_ns, now.st_size
         except OSError:
             changed = 0
         key = hashlib.sha256(os.fsencode(path) + b"\0" + str(changed).encode()).hexdigest()
@@ -1298,13 +1653,14 @@ class BetterIcon(Gtk.Application):
         return ordered
 
     def saved_order(self, usual):
-        """The saved order. One that 1.36 or earlier saved leaves out the apps that were hidden at the time: each takes its
-        place after the app that usually comes before it, or the eye would show them all at the end. It is saved along
-        with the next choice."""
-        order = [key for key in self.launcher_names("appOrder") if key]
+        """The saved order, by the keys the tiles have now. One that 1.36 or earlier saved leaves out the apps that were
+        hidden at the time: each takes its place after the app that usually comes before it, or the eye would show them all
+        at the end. It is saved along with the next choice."""
+        order = self.current_keys([key for key in self.saved_names("appOrder") if key])
         if not order:
             return order
-        named, hidden, before = {key.casefold() for key in order}, {key.casefold() for key in self.launcher_names("hiddenApps")}, None
+        off, named, before = self.saved_names("hiddenApps"), {key.casefold() for key in order}, None
+        hidden = {tile.key.casefold() for tile in self.tiles if self.names_tile(off, tile)}
         for key in usual:
             if key.casefold() in hidden and key.casefold() not in named:
                 named.add(key.casefold())
@@ -1331,21 +1687,21 @@ class BetterIcon(Gtk.Application):
         return bool(self.app_update and skipped and self.app_update["version"] <= skipped)
 
     def update_found(self):
-        """What the last check found, as the switch's line ends with it. Empty while the checks are off or none has ended."""
+        """How things stand after the last check, in one short sentence: the Settings page has it beside the switch, and the
+        status line after Check now. Empty while the checks are off or none has ended. A version that is on offer stays so
+        when a later check gets no answer."""
         v = updates.version_text(self.app_update["version"]) if self.app_update else ""
-        return "" if not self.checks_updates() or self.update_reached is None else UT.UNREACHED if self.update_reached is False else \
+        return "" if not self.checks_updates() or self.update_reached is None else UT.UNREACHED if not (self.update_reached or self.update_ready()) else \
             UT.LATEST if not self.app_update else \
             (UT.NOT_READY if not self.app_update["sha256"] else UT.SKIPPED if self.update_skipped() else UT.OFFERED) % v
 
     def update_settings(self):
-        """What the Settings page says about updates. Check now works while the checks are on, and while a question is
-        under way it says so."""
-        on, v = self.checks_updates(), updates.version_text(self.app_update["version"]) if self.app_update else ""
-        row = dict(on=on, hint=UT.HINT + self.update_found(), checkNowHint=UT.CHECK_NOW_HINT if on else UT.CHECK_NOW_OFF,
-                   checking=self.update_checking, checkable=self.releases is not None)
+        """The updates' row on the Settings page. Its button is What's new… while there is a version to offer, and else Check
+        now, which works while the checks are on and says so while a question is under way."""
+        row = dict(on=self.checks_updates(), line=self.update_found(), checking=self.update_checking,
+                   checkable=self.releases is not None)
         if self.update_ready():
-            row["version"] = "BetterIcon " + v
-            row["versionHint"] = UT.VERSION_SKIPPED if self.update_skipped() else UT.VERSION_HINT % VERSION
+            row["version"] = "BetterIcon " + updates.version_text(self.app_update["version"])
         return row
 
     def start_update_checks(self):
@@ -1377,7 +1733,7 @@ class BetterIcon(Gtk.Application):
             if not reached or (self.app_update and not self.app_update["sha256"]):
                 self.next_update_check = time.monotonic() + UPDATE_RETRY
             if told:
-                self.status = self.update_found().strip() if reached else UT.NO_ANSWER
+                self.status = self.update_found() if reached else UT.NO_ANSWER
             self.render()
             # An update that just failed is offered again at once, with the reason.
             if self.update_problem and self.update_ready() and self.popup.ready and self.popup.win.get_visible():
@@ -1503,12 +1859,15 @@ class BetterIcon(Gtk.Application):
         self.popup.js("updateDialog", state)
 
     def close_update(self):
+        # Closed from here on: an answer of GitHub's that comes before the page says so would open it again.
+        self.update_open = False
         self.popup.js("updateDialog", None)
 
     def update_closed(self):
         """The page closed the dialog: Later, Close or Escape. An update under way can't be closed so; it stops all the
         same."""
-        self.update_open = False
+        # Said back to the page, as an answer that crossed with this has opened it there again.
+        self.close_update()
         if self.update_cancel is not None and not self.update_closing:
             self.update_cancel.set()
         self.update_step = self.update_message = self.shown_update = None
@@ -1746,7 +2105,12 @@ class BetterIcon(Gtk.Application):
             self.brand_shown = brand
         brands = {f"{c}_{v}": self.art(RES / "Brand/32px" / f"betterIcon_icon_{c}_{v}.png") for c in COLORS for v in ("dark", "light")}
         records = self.icons.known_records()
-        apps, originals = [], {}
+        apps, originals, pictures = [], {}, []
+
+        def picture(path):
+            # The address of an app's picture.
+            pictures.append(Path(path))
+            return self.art(path)
         # The Launcher shows the pack that was last applied, never the one being browsed.
         # The artwork recorded at Apply stays in use after the pack is edited, updated or removed.
         applied = self.packs.all.get(p.get("appliedPack"))
@@ -1762,7 +2126,9 @@ class BetterIcon(Gtk.Application):
         # ones that are packages.
         with_dev = self.dev_builds_shown()
         listed = [entry for entry in launch_entries(list(self.catalog.entries.values())) if with_dev or not entry.dev]
-        for entry in with_developer_builds(listed, self.dev_builds if with_dev else []):
+        listed = with_developer_builds(listed, self.dev_builds if with_dev else [])
+        self.tiles = self.name_tiles(listed)
+        for entry, tile in zip(listed, self.tiles):
             if not hasattr(entry, "info"):
                 # A developer build looks like its app: the applied pack's artwork for it, or its own picture with the
                 # original icons, and while every entry of the stable app was given its own icon back.
@@ -1772,9 +2138,10 @@ class BetterIcon(Gtk.Application):
                 if p.get("appliedPack") != DEFAULT_ID and entry.craft and not kept:
                     saved = recorded.get(entry.craft)
                     art = Path(saved) if saved and Path(saved).is_file() else applied_icons.get(entry.craft)
-                apps.append(dict(id=entry.id, name=entry.name, craft=entry.craft, dev=True, key=self.app_key(entry.name, True),
+                apps.append(dict(id=entry.id, name=tile.name, craft=entry.craft, dev=True, key=tile.key,
                                  hint=f"{entry.name}\nDeveloper build {entry.version}",
-                                 image=self.art(art or entry.badge or self.generic_icon())))
+                                 image=picture(art or entry.badge or self.generic_icon()),
+                                 **({"where": tile.where} if tile.where else {})))
                 continue
             original = own[entry.id]
             art = None
@@ -1786,16 +2153,19 @@ class BetterIcon(Gtk.Application):
                 art = Path(saved) if saved and Path(saved).is_file() else applied_icons.get(entry.craft)
                 # When the pack's artwork is not on this computer, the entry's own icon is the one that was applied.
                 art = art or self.system_icon(entry)
-            apps.append(dict(id=entry.id, name=entry.name, craft=entry.craft, hint=str(entry.file), dev=entry.dev,
-                             key=self.app_key(entry.name, entry.dev), image=self.art(art or original),
+            # What a tile starts tells it from another of its name. The files of both can be BetterIcon's copies.
+            hint = [str(entry.file)] if tile.key == tile.plain else [described(entry.command, entry.file), str(entry.file)]
+            apps.append(dict(id=entry.id, name=tile.name, craft=entry.craft, hint="\n".join(dict.fromkeys(hint)),
+                             dev=entry.dev, key=tile.key, image=picture(art or original),
                              # An added app's tile restores its own icon, and can leave BetterIcon again.
-                             **({"added": True} if entry.craft in CUSTOM else {})))
+                             **({"added": True} if entry.craft in CUSTOM else {}),
+                             **({"where": tile.where} if tile.where else {})))
         # Every tile takes the user's order, the hidden ones too: the page shows them, faintly, while the Launcher's eye
         # is open. An app the order does not name, such as one installed since, follows those it names, in its usual
         # place among such.
         found = sum(1 for tile in apps if not tile.get("dev"))
-        hidden_apps, app_order = self.launcher_names("hiddenApps"), self.launcher_names("appOrder")
-        gone = {key.casefold() for key in hidden_apps}
+        hidden_apps, app_order = self.saved_names("hiddenApps"), self.saved_names("appOrder")
+        gone = {tile.key for tile in self.tiles if self.names_tile(hidden_apps, tile)}
         self.usual_keys = [tile["key"] for tile in apps]
         order = self.saved_order(self.usual_keys)
         place = {}
@@ -1803,40 +2173,56 @@ class BetterIcon(Gtk.Application):
             place.setdefault(key.casefold(), index)
         apps = sorted(apps, key=lambda tile: place.get(tile["key"].casefold(), len(order)))
         for tile in apps:
-            tile["hidden"] = tile["key"].casefold() in gone
+            tile["hidden"] = tile["key"] in gone
         self.tile_keys = [tile["key"] for tile in apps]
         # ArtCraft Launcher leads the pack's icons when the pack draws it.
         drawn = sorted((originals if pack.id == DEFAULT_ID else pack.icons).items(), key=lambda item: (item[0] != LEAD, item[0]))
-        preview = [dict(id=k, name=app_name(k), craft=k, image=self.art(v), **({"added": True} if k in CUSTOM else {}))
+        preview = [dict(id=k, name=app_name(k), craft=k, image=picture(v), **({"added": True} if k in CUSTOM else {}))
                    for k, v in drawn]
+        # The icon size ends at the largest of them. An app's own icon that is a drawing says nothing of a size.
+        largest = max([256, *(side(path) for path in pictures if path.suffix != ".svg" or self.catalog.data in path.parents)])
         choices = sorted((x for x in self.packs.all.values() if x.id not in p["hidden"] and self.shows(x)), key=lambda x: x.order)
-        file_pack = self.file_pack
+        # What BetterIcon has changed and can put back, by its own records. The original icons can be chosen while a pack is in use as
+        # well: each app can have its own icon back by itself, and new ones still get the pack's.
+        changed = dict(apps=self.icons.changed(records), files=self.projects.changed())
+        applied = self.packs_in_use(changed)
+        # crafts: the apps with an icon of BetterIcon's.
+        can_restore = dict({group: there or applied[group] != DEFAULT_ID for group, there in changed.items()},
+                           crafts=sorted({entry.craft for entry in self.catalog.entries.values() if str(entry.target) in records}))
+        file_pack, fresh = self.file_pack, self.saved_names("freshPacks")
+        self.login_shown = self.opens_at_login()
         tiles = [dict(name=t["name"], hint=t["hint"], image=self.art(t["path"])) for t in self.packs.file_tiles(file_pack)]
         state = dict(filePack=file_pack.model(), fileCount=len(self.packs.file_art(file_pack)), filePreview=tiles,
                      theme=THEMES[color]["dark" if dark else "light"],
-                     prefs=p, pack=pack.model(), packs=[x.model() for x in choices], apps=apps,
-                     packUpdateCount=self.pack_check["count"] if self.pack_check else 0,
-                     preview=preview, brands=brands, dark=dark, maxSize=4096, version=VERSION, projectURL=PROJECT,
-                     status=self.shown_status(), shortcut=label(p["hotkey"]) + (" (unavailable)" if self.key_error else ""),
-                     emptyMessage="No ArtCraft apps found. Open Settings to look again or to add an applications folder.",
+                     prefs=p, pack=pack.model(), packs=[dict(x.model(), fresh=x.id in fresh) for x in choices], apps=apps,
+                     applied=applied, canRestore=can_restore,
+                     preview=preview, brands=brands, dark=dark, maxSize=largest, iconSteps=STEPS, version=VERSION, projectURL=PROJECT,
+                     status=self.shown_status(), statusLine=self.status, statusCount=self.status_count,
+                     shortcut=label(p["hotkey"]) + (" (unavailable)" if self.key_error else ""),
                      # Update available beside the version, while a newer release is offered.
                      appUpdate=dict(offered=self.update_ready() and not self.update_skipped(),
                                     tip=UT.TIP % (updates.version_text(self.app_update["version"]) if self.app_update else "")),
-                     # What the Settings page shows: how many apps and packs there are, the two developer build
-                     # switches while a developer build is installed, and the row for another applications folder.
-                     settings=dict(apps=found, ordered=bool(app_order), updates=self.update_settings(),
-                                   packs=sum(1 for choice in choices if choice.id != DEFAULT_ID),
+                     loginItem=None if self.login_shown is None else dict(on=self.login_shown, place="tray"),
+                     # What the Settings page shows: how many apps and packs there are, how many packs the user took off the
+                     # lists, the two developer build switches while a developer build is installed, and the row for another
+                     # applications folder.
+                     settings=dict(apps=found, ordered=bool(app_order), updates=self.update_settings(), switching=self.switches(),
+                                   packs=sum(1 for choice in choices if choice.id != DEFAULT_ID), removedPacks=self.removed_packs(),
                                    devBuilds=dict(shown=with_dev, tag=self.dev_tag_shown()) if self.has_dev_builds() else None,
-                                   folder=dict(name="Another applications folder",
-                                               hint="Also look for ArtCraft apps' desktop entries in a folder you choose."),
+                                   folder=dict(name="Another apps folder", hint="Also look for apps in a folder you choose."),
                                    # Icons beyond ArtCraft: the switch, and while it is on the apps the user added.
-                                   beyond=dict(on=self.beyond_on(), none=BT.APPS_NONE,
-                                               apps=[dict(key=key, name=name) for key, name in CUSTOM.items()])))
-        # The count line when the file type pack also draws file types outside the list, as on the Mac: the page then
-        # names them and offers Apply file icons also for a pack of such art alone, for an app without listed formats.
+                                   beyond=dict(on=self.beyond_on(), none="None yet.",
+                                               apps=[dict(key=key, name=app_name(key)) for key in CUSTOM])))
+        # The line of a file type pack that draws no listed file type: the page then offers Apply file icons for it too.
         summary = self.packs.file_summary(file_pack)
         if summary:
             state["fileSummary"] = summary
+        # A pack can have icons for nothing but apps that are not added. What it has stands in the empty preview's place
+        # then, and Apply icons is there while it can offer to add some of them.
+        if pack.id != DEFAULT_ID and not pack.icons and pack.beyond:
+            here = self.others_here(pack.others())
+            note = self.others_text(pack, False, here) or left_out_text(self.others_lost(pack, False) if pack.personal else {})
+            state.update(previewNote=note, applyOffers=bool(self.offered(here)))
         # The offer a new installation makes once, under the tabs, and then how the downloads it started go, until the
         # user closes the outcome. The page shows both as on the Mac.
         offer = self.download_offer()
@@ -1847,9 +2233,30 @@ class BetterIcon(Gtk.Application):
             state["downloads"] = dict(line=line, done=self.download_progress is None)
         self.popup.js("update", state)
 
+    @property
+    def status(self):
+        """The latest news on the status line, without the downloads (shown_status)."""
+        return self._status
+
+    @status.setter
+    def status(self, text):
+        # The page tells by the count when what was begun on the Launcher has come to something: the same words can be news twice.
+        self._status, self.status_count = text, self.status_count + 1
+
     def shown_status(self):
         """The status line as shown: the latest news, then the progress or the outcome of the offer's downloads."""
         return " ".join(part for part in (self.status, self.download_progress or self.download_summary or "") if part)
+
+    def packs_in_use(self, changed):
+        """The pack that was last applied to the apps and to the files, by its ID: the default's while the original icons are in
+        use, and None where nobody knows, as after the settings were lost. changed: whether BetterIcon has changed icons there."""
+        p = self.catalog.prefs
+        apps, files = p.get("appliedPack") or DEFAULT_ID, p.get("fileApplied") if changed["files"] else DEFAULT_ID
+        return dict(apps=None if apps == DEFAULT_ID and changed["apps"] else apps, files=files)
+
+    def removed_packs(self):
+        """How many published packs the user took off the lists that Show again brings back."""
+        return sum(1 for key in self.catalog.prefs["hidden"] if key in self.packs.all and self.shows(self.packs.all[key]))
 
     def offered_packs(self, apps=True, files=True):
         """The published packs, shown in the lists, that are not on this computer yet: those with app icons, those with
@@ -1907,24 +2314,18 @@ class BetterIcon(Gtk.Application):
 
     def show_downloads(self):
         """Show the downloads' progress: the status line beside the latest news, and the place of the offer."""
-        if not self.popup.ready:
-            return
-        if self.catalog_busy:
-            self.popup.js("showError", "status", self.shown_status())
-        else:
+        if self.popup.ready:
             self.render()
 
     def run_downloads(self, keys):
         """Download these packs through the helper's acquire, one at a time on a thread of their own, as on the Mac, so
-        refreshing the list, choosing a pack, importing, saving and Apply start at once while a pack downloads. A pack
+        looking for packs, choosing one, importing, saving and Apply start at once while a pack downloads. A pack
         the user chose meanwhile is not fetched again (see Packs.acquire). A pack that fails is skipped and downloads
         when it is chosen later. When GitHub cannot be reached at all, the downloads end at once with one plain
         sentence. The thread does not hold up a quit: the packs not downloaded yet stay saved for the next start."""
         self.downloading, self.download_summary = True, None
         total = len(keys)
         titles = {key: self.packs.all[key].model()["title"] if key in self.packs.all else key for key in keys}
-        if self.status == IDLE:
-            self.status = ""
         self.download_progress = f"Downloading {plural(total, 'icon pack')}…"
         self.show_downloads()
         tally = dict(done=0, failed=[], unreachable=False, at=0, unsaved=None)
@@ -1980,9 +2381,7 @@ class BetterIcon(Gtk.Application):
                         finished(key)
                 else:
                     tally["done"] += 1
-                    # Only this pack's row: other packs may have been chosen and downloaded meanwhile.
-                    self.packs.use_rows(rows, [key])
-                    self.prune_packs([key])
+                    self.use_downloads(rows, [key])
                     finished(key)
             finally:
                 tally["at"] += 1
@@ -2009,17 +2408,16 @@ class BetterIcon(Gtk.Application):
         self.popup.open("tray", rect if ok else None, orientation)
 
     def menu(self, icon, button, timestamp):
-        # The Settings page follows the developer builds there are now.
-        self.show_current_dev_builds()
+        self.before_show()
         menu = self.tray_menu = Gtk.Menu()
         # What the menu held beyond these is on the Settings page, which the window shows.
-        choices = [("Open Launcher", lambda: self.popup.open()), ("Manage Icons…", lambda: self.popup.open("manage")),
+        choices = [("Open BetterIcon", lambda: self.popup.open()), ("Manage Icons…", lambda: self.popup.open("manage")),
                    ("Settings…", self.popup.open_settings), None, ("Exit BetterIcon", self.safe_quit)]
         # What each item does, shown when the pointer rests on it.
         tips = {
-            "Open Launcher": "Open the Launcher with your installed ArtCraft apps.",
-            "Manage Icons…": "Choose icon packs for your apps and files, apply them, or put the original icons back.",
-            "Settings…": "The Launcher shortcut, refreshing your apps and icon packs, and more.",
+            "Open BetterIcon": "Open the BetterIcon window.",
+            "Manage Icons…": "Open the Manage Icons tab.",
+            "Settings…": "Settings: the Launcher shortcut, updates, looking for new apps and packs, and more.",
             "Exit BetterIcon": "Close BetterIcon. Applied icons stay, but they are not put back after app updates until "
                                "BetterIcon runs again.",
         }
@@ -2040,83 +2438,167 @@ class BetterIcon(Gtk.Application):
         # reach the 'changed' signal, and with it the file icon check, every 30 minutes.
         Gtk.IconTheme.get_default().rescan_if_needed()
         self.backstop()
-        self.count_new_packs()
+        self.look_for_packs()
         return GLib.SOURCE_CONTINUE
 
-    def count_new_packs(self):
-        """Ask GitHub, on a thread, how many packs in the lists are new or updated."""
-        if self.catalog_busy or self.pack_check_active:
+    def look_for_packs(self):
+        """Ask GitHub, on a thread, for the pack list as it is now. One with new or updated packs is shown by itself as soon as
+        nothing is open (take_packs)."""
+        if self.pack_check_active:
             return
-        self.pack_check_active, self.pack_check_again = True, False
-        generation = self.pack_refresh_generation
+        self.pack_check_active, known = True, self.packs.rows
 
-        def complete(result, error=None):
+        def complete(rows, error):
             self.pack_check_active = False
-            if self.pack_check_again and self.pack_check_timer is not None:
-                # The switch for icons beyond ArtCraft was turned meanwhile, and with it which packs count.
-                self.count_new_packs()
-                return GLib.SOURCE_REMOVE
-            if self.pack_check_timer is None or generation != self.pack_refresh_generation:
+            if self.pack_check_timer is None:
                 return GLib.SOURCE_REMOVE
             if error is not None:
                 log("BetterIcon pack update check:", error)
             else:
-                self.pack_check = result
-                self.popup.js("packUpdateCount", result["count"])
-                # The check keeps main's lists of apps and file types too. A new app is then found without a refresh.
-                if self.use_lists() and not self.catalog_busy:
-                    self.relist()
-                    self.catalog.discover()
-                    self.render()
+                waiting, self.new_list = self.new_list is not None, (known, rows)
+                if not waiting:
+                    self.when_quiet(self.take_packs)
             return GLib.SOURCE_REMOVE
 
-        def check(previous):
+        def check():
+            rows = error = None
             try:
-                result = self.packs.check_updates(previous)
+                rows = self.packs.run("refresh")
             except (OSError, ValueError) as exc:
-                GLib.idle_add(complete, None, str(exc))
-            else:
-                GLib.idle_add(complete, result)
+                error = str(exc)
+            GLib.idle_add(complete, rows, error)
 
         # A metadata request can still be waiting for GitHub when the tray app quits.
-        Thread(target=check, args=(self.pack_check,), daemon=True).start()
+        Thread(target=check, daemon=True).start()
+
+    def when_quiet(self, then):
+        """Call then once the user is in the middle of nothing: no work is under way, and no dialog, menu, pack list or editor
+        is open, neither one of GTK's nor one of the page's own."""
+        pop = self.popup
+
+        def busy():
+            return (self.catalog_busy or self.reviewing or self.downloading or pop.modal or pop.native or
+                    self.tray_menu is not None and self.tray_menu.get_visible())
+
+        def look():
+            if pop.ready and pop.win.get_visible() and not busy():
+                pop.at_rest(answered)
+            else:
+                answered(True)
+            return GLib.SOURCE_REMOVE
+
+        def answered(rests):
+            if rests and not busy():
+                then()
+            else:
+                GLib.timeout_add(QUIET, look)
+        look()
+
+    def take_packs(self):
+        """Show what the regular check found, without a word: a pack list with new or updated packs, and further apps and file
+        types of main's lists, which the check keeps as well. The chosen packs stay chosen, and nothing is downloaded."""
+        (known, rows), self.new_list = self.new_list, None
+        lists = self.use_lists()
+        if lists or self.packs.rows is not known:
+            # It was read without these apps, or without a pack that was downloaded or cleared since.
+            self.relist()
+        elif rows != known:
+            self.take_list(rows)
+        else:
+            return
+        if lists:
+            self.catalog.discover()
+        self.render()
+
+    def listed(self, key):
+        """Whether a pack is in the lists: neither those the user took off them are, nor the expanded ones while icons beyond
+        ArtCraft are off."""
+        return key in self.packs.all and key not in self.catalog.prefs["hidden"] and self.shows(self.packs.all[key])
+
+    def take_list(self, rows, anew=False):
+        """Use another pack list. The chosen packs stay chosen, under the IDs they have now. anew: also where it is the same, as
+        after the apps changed that the packs have icons for. Returns what note_packs does."""
+        if anew or rows != self.packs.rows:
+            self.packs.use_catalog(rows)
+        self.migrate_pack_selections()
+        return self.note_packs()
+
+    def use_downloads(self, rows, keys):
+        """Take these packs, which were downloaded just now, from the list that the helper gave then. Only these: others may have
+        come meanwhile."""
+        self.packs.use_rows(rows, keys)
+        self.note_packs(keys)
+        self.prune_packs(keys)
+
+    def note_packs(self, downloaded=()):
+        """A pack that has come to the lists, or got an update, counts as new until the user opens a list that has it (packs_seen).
+        Of the first list there is nothing does. All published packs that were ever there are saved, {ID: whether it has an
+        update}, as a new version of BetterIcon brings a list of its own, which can be older than the last one. An update stays
+        noted until its pack is downloaded. Returns how many packs are new, and how many got an update."""
+        saved = self.catalog.prefs.get("knownPacks")
+        saved = saved if isinstance(saved, dict) else {}
+        known = {self.packs.previous_ids.get(key, key): bool(due) and key not in downloaded for key, due in saved.items()}
+        now = {pack.id: pack.status == "Update available" for pack in self.packs.all.values()
+               if not pack.personal and pack.id != DEFAULT_ID}
+        new = [key for key in now if known and key not in known and self.listed(key)]
+        updated = [key for key, due in now.items() if due and known.get(key) is False and self.listed(key)]
+        noted = {**known, **{key: due or known.get(key, False) for key, due in now.items()}}
+        changes = dict(knownPacks=noted) if noted != saved else {}
+        if new or updated:
+            changes["freshPacks"] = list(dict.fromkeys(self.saved_names("freshPacks") + new + updated))
+        if changes:
+            self.keep(**changes)
+        return len(new), len(updated)
+
+    def packs_seen(self, group):
+        """The user opened a pack list: what is new in it has been seen."""
+        def lists(pack):
+            return pack.can_files if group == "files" else pack.can_apps
+        fresh = self.saved_names("freshPacks")
+        left = [key for key in fresh if not self.listed(key) or not lists(self.packs.all[key])]
+        if left != fresh:
+            self.keep(freshPacks=left)
+            self.render()
 
     def backstop(self):
         """After half an hour without a check, one runs anyway, for changes no folder watch reports, such as an entry in
-        a subfolder of an applications folder, on the Desktop or in a folder added in the tray menu. Its timer looks
+        a subfolder of an applications folder, on the Desktop or in a folder added in Settings. Its timer looks
         every minute, so the check follows half an hour after the last one began, whenever in the pack check's cycle
         that was, and not sooner."""
         if not self.reconcile_timer and time.monotonic() - self.last_check >= PACK_CHECK_INTERVAL:
             self.reconcile_files("the periodic check")
         return GLib.SOURCE_CONTINUE
 
-    def refresh_packs(self):
+    def look_again(self):
+        """Look now, on the Settings page: the installed apps, then what GitHub has of packs, and in one sentence on the status
+        line what came of both."""
+        found = self.refresh()
+
         def work():
             try:
-                return self.packs.run("refresh")
+                return self.packs.run("refresh"), ""
             except (OSError, ValueError) as exc:
-                raise ValueError(network_failure("Couldn’t refresh the icon packs", exc, "refresh")) from exc
-        self.catalog_operation("Refreshing available icon packs…", work,
-                               lambda rows: self.finish_catalog(rows, "Available icon packs refreshed."))
+                return None, network_failure("Couldn’t look for icon packs", exc, "choose Look now")
 
-    def finish_catalog(self, rows, message):
-        # A refresh keeps main's lists of apps and file types: the pack list it read already has their art.
-        if self.use_lists():
-            self.catalog.discover()
-        self.packs.use_catalog(rows)
-        self.migrate_pack_selections()
-        self.pack_refresh_generation += 1
-        self.pack_check = None
-        self.status = message
-        # A refresh shows that GitHub can be reached, so try again for a chosen pack that is not here yet.
-        GLib.idle_add(self.restore_chosen_packs)
+        def done(result):
+            (rows, failure), apps, packs, updates = result, found, 0, 0
+            if rows is not None:
+                # The list was read with the apps and file types of main's lists, which come with it.
+                lists = self.use_lists()
+                packs, updates = self.take_list(rows, lists)
+                if lists:
+                    apps += self.refresh()
+                # GitHub can be reached, so try again for a chosen pack that is not here yet.
+                GLib.idle_add(self.restore_chosen_packs)
+            self.status = f"{found_text(apps, packs, updates)} {failure}".strip() or "No new apps or packs."
+        self.catalog_operation("Looking for icon packs…", work, done, light=True)
 
     def restore_chosen_packs(self):
         """Download the chosen packs again when they are not on the computer.
 
         A build that carried every pack kept them inside the app. After an upgrade the choices are
         still saved, so they are fetched once and the app opens as it was left. A failure is not
-        shown as an error: the choices stay saved, and the next start or pack refresh tries again.
+        shown as an error: the choices stay saved, and the next start or Look now tries again.
         """
         prefs, wanted = self.catalog.prefs, []
         for key, files in ((prefs.get("selected"), False), (prefs.get("fileSelected"), True)):
@@ -2126,8 +2608,8 @@ class BetterIcon(Gtk.Application):
                 wanted.append(key)
         if not wanted or self.catalog_busy:
             return False
-        self.catalog_busy = True
-        self.popup.js("busy", "Downloading " + self.packs.all[wanted[0]].model()["title"] + "…")
+        self.catalog_busy = self.light = True
+        self.popup.js("busy", "Downloading " + self.packs.all[wanted[0]].model()["title"] + "…", True)
 
         def work():
             rows, failed = None, False
@@ -2144,16 +2626,14 @@ class BetterIcon(Gtk.Application):
             try:
                 rows, failed = future.result()
                 if rows is not None:
-                    # Only these packs' rows: the offer's downloads may have brought others meanwhile.
-                    self.packs.use_rows(rows, wanted)
-                    self.prune_packs(wanted)
+                    self.use_downloads(rows, wanted)
                 if failed:
                     self.status = self.after_unread("Couldn’t download your chosen icon pack. "
                                                     "BetterIcon will try again the next time it starts.")
             except Exception as exc:
                 log("BetterIcon chosen pack download:", exc)
             finally:
-                self.catalog_busy = False
+                self.catalog_busy, self.work_ended = False, time.monotonic()
                 self.popup.js("busy", "")
                 self.render()
             return False
@@ -2175,6 +2655,7 @@ class BetterIcon(Gtk.Application):
         def work():
             for key, cause in self.packs.prune(keys).items():
                 log(f"BetterIcon: an earlier download of {key} could not be removed:", cause)
+            self.popup.copies.tidy()
         try:
             self.worker.submit(work)
         except RuntimeError:
@@ -2237,6 +2718,7 @@ class BetterIcon(Gtk.Application):
             else:
                 if gone:
                     log(f"BetterIcon: deleted {plural(gone, 'image')} no pack uses any more.")
+            self.popup.copies.tidy()
         try:
             self.worker.submit(work)
         except RuntimeError:
@@ -2245,7 +2727,7 @@ class BetterIcon(Gtk.Application):
 
     def verify_chosen_packs(self):
         """Read the files of the chosen and applied packs that are on this computer in full, on the worker, as a selection
-        does, then take the list again on the main thread, so an item whose file is damaged behind a valid header gives
+        does, then make these packs again on the main thread, so an item whose file is damaged behind a valid header gives
         way to its next one, or is left out, before anything is applied."""
         p = self.catalog.prefs
         keys = {p.get(name) for name in ("selected", "fileSelected", "appliedPack", "fileApplied")}
@@ -2265,7 +2747,11 @@ class BetterIcon(Gtk.Application):
 
         def done(future):
             if not future.cancelled() and future.exception() is None:
-                self.packs.use_catalog(self.packs.rows)
+                for row in self.packs.rows:
+                    if row["ID"] in keys:
+                        self.packs.use_pack(self.packs.build(row))
+                if personal:
+                    self.packs.reload()
                 self.keep_in_view(self.chosen_left_out())
                 if self.popup.ready:
                     self.render()
@@ -2287,7 +2773,7 @@ class BetterIcon(Gtk.Application):
 
     def migrate_pack_selections(self):
         changes = {}
-        for key in ("selected", "fileSelected", "appliedPack"):
+        for key in ("selected", "fileSelected", "appliedPack", "fileApplied"):
             current = self.packs.previous_ids.get(self.catalog.prefs.get(key))
             if current:
                 changes[key] = current
@@ -2298,20 +2784,25 @@ class BetterIcon(Gtk.Application):
         if changes:
             self.keep(**changes)
 
-    def catalog_operation(self, message, work, done, field=None):
+    def working(self):
+        """Whether something is under way that the status line tells the end of, or has just ended."""
+        return self.catalog_busy or time.monotonic() - self.work_ended < JUST_ENDED
+
+    def catalog_operation(self, message, work, done, field=None, light=False):
         """Run work on the worker while the window shows message, then done(result) on the main thread. An error
-        shows in field, the status line by default."""
+        shows in field, the status line by default. light: the work changes no icons, no pack and no setting before it is
+        done, so the Launcher stays alive meanwhile (action)."""
         if self.catalog_busy:
             return
-        self.catalog_busy = True
-        self.popup.js("busy", message)
+        self.catalog_busy, self.light = True, light
+        self.popup.js("busy", message, light)
         def complete(future):
             try:
                 done(future.result())
             except Exception as exc:
                 self.error(exc, field)
             finally:
-                self.catalog_busy = False
+                self.catalog_busy, self.work_ended = False, time.monotonic()
                 self.popup.js("busy", "")
                 self.render()
             return False
@@ -2322,6 +2813,7 @@ class BetterIcon(Gtk.Application):
         if not pack or not (pack.can_files if group == "files" else pack.can_apps):
             return
         download, title = pack.status in ("Download", "Update available"), pack.model()["title"]
+        before = self.status_count
         def work():
             # The offer's downloads run beside this. A pack one of them brought since the click is not fetched again,
             # and one being fetched now is waited for (Packs.acquire).
@@ -2332,7 +2824,7 @@ class BetterIcon(Gtk.Application):
             except (OSError, ValueError) as exc:
                 raise ValueError(network_failure(f"Couldn’t download {title}", exc, "choose the pack")) from exc
             if rows is not None:
-                GLib.idle_add(self.popup.js, "busy", "Loading " + title + "…")
+                GLib.idle_add(self.popup.js, "busy", "Loading " + title + "…", True)
             row = next((row for row in (rows if rows is not None else self.packs.rows) if row["ID"] == key), None)
             rebuilt, remedy = None, ""
             if row is not None:
@@ -2342,7 +2834,7 @@ class BetterIcon(Gtk.Application):
                 self.packs.verify([row])
                 if rows is None and self.packs.incomplete(row):
                     # Downloaded artwork was damaged since: the damaged files are fetched again and the others stay.
-                    GLib.idle_add(self.popup.js, "busy", "Repairing " + title + "…")
+                    GLib.idle_add(self.popup.js, "busy", "Repairing " + title + "…", True)
                     try:
                         rows = self.packs.acquire(key)
                     except (OSError, ValueError) as exc:
@@ -2366,24 +2858,18 @@ class BetterIcon(Gtk.Application):
         def done(result):
             rows, rebuilt, remedy = result
             if rows is not None:
-                # Only this pack's row: the offer's downloads may have brought others meanwhile.
-                self.packs.use_rows(rows, [key])
-                self.prune_packs([key])
+                self.use_downloads(rows, [key])
             elif rebuilt is not None:
                 # verify judged only this pack's files, so only this pack is built again, as the worker built it.
                 self.packs.use_pack(rebuilt)
             chosen = self.packs.all.get(key, pack)
-            if group == "files":
-                self.catalog.update(fileSelected=key)
-                self.status = "Original file icons selected." if key == DEFAULT_ID else "File type icon pack selected."
-            else:
-                self.catalog.update(selected=key)
-                self.status = "App icon pack selected."
+            self.catalog.update(**{"fileSelected" if group == "files" else "selected": key})
             # The items none of whose files can be used, with the cause of the first and what repairs it.
             note = left_out_text(chosen.left_out.get(group, {}))
-            if note:
-                self.status = " ".join(filter(None, (self.status, note, remedy)))
-        self.catalog_operation(("Downloading " if download else "Loading ") + title + "…", work, done)
+            # What the line said before the click goes. What came meanwhile, as of an app that couldn’t be opened, stays.
+            said = "" if self.status_count == before else self.status
+            self.status = " ".join(filter(None, (said, note, note and remedy)))
+        self.catalog_operation(("Downloading " if download else "Loading ") + title + "…", work, done, light=True)
 
     def load_preview(self, key, display, file_list=False):
         if key not in self.packs.all or not self.packs.all[key].model()["hasFilePreview" if file_list else "hasPreview"]:
@@ -2410,43 +2896,62 @@ class BetterIcon(Gtk.Application):
         else:
             self.catalog.update(selected=key)
 
-    def review_files(self, restore, attempt=0):
-        """Apply file icons, or Restore them with restore, through a review. Apply writes only the file types the review
-        listed: when another program changes a default app, or an update changes a type's globs, while the review is
-        open, Apply writes nothing and the review is shown again, with what would change now, up to three times. With
-        icons beyond ArtCraft on, Apply first offers the apps on this computer that the pack has art for and that are not
-        added yet."""
+    def take_import(self, key):
+        """An imported pack becomes the choice in the app list when it has icons for apps that are BetterIcon's here, and else
+        in the file type list when it has artwork for their files. One that has neither, only art for apps that are not
+        added, leaves both choices as they are, and the status says what it has and what to do. A pack that is here already,
+        with the same name, author and artwork, stays the only one, and is chosen in the same way. Returns the status."""
+        pack, before = self.packs.all[key], ""
+        twins = self.packs.twins(pack)
+        if twins:
+            self.packs.remove(pack)
+            chosen = self.catalog.prefs.get("selected"), self.catalog.prefs.get("fileSelected")
+            pack = self.packs.all[next((twin for twin in twins if twin.id in chosen), twins[0]).id]
+            before = BT.IMPORTED_BEFORE.format(pack.name)
+        if pack.icons:
+            self.catalog.update(selected=pack.id)
+        elif pack.documents or pack.unlisted:
+            self.catalog.update(fileSelected=pack.id)
+        else:
+            return " ".join(filter(None, (before, self.others_text(pack, None, subject=BT.IT_HAS if before else
+                                                                   BT.SAVED.format(pack.name), most=3))))
+        return before or "Icon pack imported."
+
+    def review_files(self, restore, attempt=0, added=""):
+        """Apply file icons, or Restore them with restore, through the window that says what changes. Apply writes only the
+        file types it listed: when another program changes a default app, or an update changes a type's globs, while the
+        window is open, Apply writes nothing and it is shown again, with what would change now, up to three times. With
+        icons beyond ArtCraft on, Apply first offers the apps on this computer whose files the pack has art for and that
+        are not added yet. added: what the status line says of those once the window is cancelled, or where there is none."""
         if not restore and attempt == 0:
-            self.offer_added(self.file_pack)
+            added = self.offer_added(self.file_pack, True)
         pack = self.file_pack
         restore = restore or pack.id == DEFAULT_ID
-        ready = {}
-        listed = []
+        ready, skipped = {}, []
         if restore:
             # Also offered while a registration of BetterIcon's own is there but its record is gone.
-            changes, skipped = self.projects.restorable(), []
-            listed = changes
+            changes = self.projects.restorable()
         else:
             ready, skipped = self.projects.targets(pack.documents, pack.app_files, unlisted=pack.unlisted, lost=pack.lost)
-            listed = sorted({row["label"] for row in ready.values() if not row.get("unlisted")})
-            changes = listed + sorted({row["label"] for row in ready.values() if row.get("unlisted")})
+            # The types outside the list, which have longer names, come last.
+            changes = [label for _, label in sorted({(bool(row.get("unlisted")), row["label"]) for row in ready.values()})]
         if not changes:
-            self.status = ("No file icons to restore." if restore else " ".join(filter(None, (
-                "No file types to change. A common file type changes while an ArtCraft app opens it by default.",
-                left_out_text(pack.left_out["files"])))))
+            # A pack that draws nothing here says why, when that is for want of an app.
+            wanting = "" if restore or pack.documents or pack.app_files or pack.unlisted else self.others_text(pack, True, most=3)
+            left = left_out_text(pack.left_out["files"])
+            self.status = RT.ORIGINAL_FILES if restore else " ".join(filter(None, (
+                added and BT.OFFERED.format(added), wanting or RT.NOTHING, left or (not wanting and RT.NO_FILES))))
             self.render()
             return
-        # A file type outside the list is named with every glob that gives it: its icon changes for all of its files.
-        details = (", ".join(listed) + unlisted_note(ready)).lstrip("\n")
-        if skipped:
-            details += "\n\nLeft alone, because another app opens them: " + ", ".join(skipped)
-        if not restore and pack.left_out["files"]:
-            details += "\n\n" + LEFT_AS_THEY_ARE + ", ".join(pack.left_out["files"])
-        # previewed() reads GSettings, so it runs here on the main thread.
-        note = previews_note(self.projects.previewed(ready)) if ready else ""
-        if not self.confirm("Restore original file icons?" if restore else "Apply file icons?", details,
-                            "Restore" if restore else "Apply", note, plural(len(changes), "file type")):
-            return
+        # Where all of them have the pack's icons already there is nothing to ask. Apply then only mends what is missing.
+        held = not restore and self.projects.holds(ready)
+        if not held:
+            # previewed() reads GSettings, so it runs here on the main thread.
+            text = files_text(changes, None if restore else pack, True) + previews_note(self.projects.previewed(ready))
+            rows = review_list([("", changes), ("your apps don’t open them", skipped), (NO_ARTWORK, [] if restore else list(pack.left_out["files"]))])
+            if not self.confirm(RT.RESTORE_FILES if restore else RT.APPLY.format(pack.short), rows, "Restore" if restore else "Apply", text):
+                self.cancelled(added)
+                return
         # Planning, image work, the MIME database and the icon caches take a second or more, so they run on the worker.
         themes = self.current_themes()
         if restore:
@@ -2468,26 +2973,23 @@ class BetterIcon(Gtk.Application):
             if result is None:
                 # The file types changed while the review was open. Nothing was written; the new review shows them.
                 if attempt < 2:
-                    GLib.idle_add(self.review_files, restore, attempt + 1)
+                    GLib.idle_add(self.review_files, restore, attempt + 1, added)
                 else:
-                    self.status = "The file types kept changing while you reviewed them. Review the changes again."
+                    self.status = REVIEWED
                 return
             # Which pack the file icons came from, so a later check can give such file types that pack's icons.
             self.catalog.update(fileApplied=None if restore else pack.id)
-            self.finish_files(result, restore, changes)
+            self.finish_files(result, None if restore else pack, changes, added if held else "")
         self.catalog_operation("Restoring file icons…" if restore else "Applying file icons…", work, done)
 
-    def finish_files(self, result, restore, changes):
-        """The status after Apply or Restore, with what GTK 3 draws now under the icon themes in use."""
+    def finish_files(self, result, pack, changes, added=""):
+        """The status after Apply, or after Restore where pack is None, with what GTK 3 draws now under the icon themes in use. added: the
+        apps that were added just before, where nothing was asked."""
         # (sentence, whether a later check can find it solved)
-        parts = [(("Original file icons restored. " if restore else "File icons applied. ") +
-                  plural(len(changes), "file type") + ".", False)]
-        kept = {}
-        if restore:
-            parts.append((" In an open Files window, press F5 to see the change.", False))
-        else:
-            if result.reload:
-                parts.append((" In an open Files window, press F5 to see them.", False))
+        parts, kept = [((BT.OFFERED.format(added) + " " if added else "") + files_text(changes, pack), False)], {}
+        if pack is not None:
+            if pack.left_out["files"]:
+                parts.append((" " + left_out_text(pack.left_out["files"]), False))
             # When a check on the worker changed the files again after Apply, the next check looks at them.
             current = self.files_current(result)
             self.files_check_due = not current
@@ -2495,21 +2997,21 @@ class BetterIcon(Gtk.Application):
             parts += [(f" The {theme} icon theme keeps its own icons for {', '.join(suffixes)}.", True)
                       for theme, suffixes in kept.items() if suffixes]
             if result.overridden:
-                parts.append((" " + ", ".join(self.file_labels(result.overridden, result.types)) +
-                              " keep the icon another app registered for them.", False))
+                parts.append((f" Another app keeps its own icons for {', '.join(self.file_labels(result.overridden, result.types))}.",
+                              False))
             if result.nosvg:
-                parts.append((" This computer can’t draw SVG icons, so your icon theme may keep its own file icons.", False))
+                parts.append((" This computer can’t draw SVG icons, so your icon theme may keep its own.", False))
         if result.preserved:
-            parts.append((f" {plural(result.preserved, 'icon file')} changed outside BetterIcon "
-                          f"{'was' if result.preserved == 1 else 'were'} left in place.", False))
+            parts.append((f" {plural(result.preserved, 'icon file')} changed outside BetterIcon stay"
+                          f"{'s' if result.preserved == 1 else ''}.", False))
         if result.stuck:
-            parts.append((f" {plural(result.stuck, 'icon file')} BetterIcon may not delete "
-                          f"{'was' if result.stuck == 1 else 'were'} left in place. It tries again at its next check.",
-                          False))
+            parts.append((f" BetterIcon may not delete {plural(result.stuck, 'icon file')}. It tries again at its next check.", False))
         if result.failed:
             parts.append((" " + self.failed_note(result.failed), True))
         if result.spared:
             parts.append((" " + self.spared_note(result.spared), False))
+        if result.reload:
+            parts.append((" " + RT.RELOAD, False))
         text = "".join(sentence for sentence, _ in parts)
         # A later check that finds the themes written and drawn takes those sentences back.
         solved = "".join(sentence for sentence, problem in parts if not problem)
@@ -2528,34 +3030,35 @@ class BetterIcon(Gtk.Application):
 
     def use_lists(self):
         """The apps and file types beyond BetterIcon's own: those of ArtCraft Launcher's catalog, and those main's lists
-        add as the helper last kept them, at a refresh or the update check. True when either changed."""
+        add as the helper last kept them, at a look for packs. True when either changed."""
         apps = use_known_apps(self.catalog.data)
         return self.packs.use_published_formats() or apps
 
     def relist(self):
         """The helper's pack list again, now told of the apps and file types: their art is in it."""
         try:
-            self.packs.use_catalog(self.packs.run("list"))
+            self.take_list(self.packs.run("list"), anew=True)
         except (OSError, ValueError) as exc:
             log("BetterIcon pack list:", exc)
 
-    def refresh(self, tell=False):
+    def refresh(self):
+        """Look for the installed apps. Returns how many the Launcher did not have: tiles whose name was not there as often."""
+        def names():
+            return Counter(tile.plain.casefold() for tile in self.tiles)
+        before = names()
         # ArtCraft may have added an app. The pack list reads it as soon as its art is in a pack.
         if self.use_lists():
             self.relist()
         self.catalog.discover()
+        self.settle_added()
         self.read_dev_builds()
-        if tell:
-            # Asked for on the Settings page, which shows the status line: how many apps the Launcher has now.
-            tiles = [entry for entry in launch_entries(list(self.catalog.entries.values())) if not entry.dev]
-            found, added = len(tiles), sum(1 for entry in tiles if entry.craft in CUSTOM)
-            self.status = (BT.FOUND.format(plural(found, "app"), found - added, added) if added else
-                           "1 ArtCraft app found." if found == 1 else f"{found} ArtCraft apps found.")
         self.render()
+        return sum((names() - before).values())
 
-    def choose_file(self, title, kind, patterns=(), name=None):
+    def choose_file(self, title, kind, patterns=(), name=None, files=None):
         """The file or folder picked in GTK's file chooser, or None for Cancel. name is what a file to save is called at
-        first; GTK asks before one that is there is replaced."""
+        first; GTK asks before one that is there is replaced. files: what the chooser calls the files of these patterns, where
+        that is not the title."""
         dialog = Gtk.FileChooserDialog(title=title, transient_for=self.popup.win, action=kind)
         self.popup.native = True
         try:
@@ -2565,7 +3068,8 @@ class BetterIcon(Gtk.Application):
                 dialog.set_current_name(name)
                 dialog.set_do_overwrite_confirmation(True)
             if patterns:
-                dialog.add_filter(chooser_filter(title, patterns))
+                dialog.add_filter(chooser_filter(files or title, patterns))
+            self.popup.hold(dialog)
             picked = dialog.get_filename() if dialog.run() == Gtk.ResponseType.OK else None
             return Path(picked) if picked else None
         finally:
@@ -2574,41 +3078,35 @@ class BetterIcon(Gtk.Application):
             self.popup.win.present()
 
     def remove_pack(self, target):
-        """Remove app pack and Remove file pack. A published pack downloaded to this computer asks whether to clear only
+        """Remove pack… in the menu of a pack list. A published pack downloaded to this computer asks whether to clear only
         its local copy, so it stays listed and downloads again when chosen, or also to take it off the list. The copy of
-        the applied app or file type pack stays: BetterIcon gives new apps the pack, and new default apps' file types the
-        pack's file icons, from its files. A personal pack, and a published one with nothing downloaded, has one choice."""
-        p = self.catalog.prefs
-        title = target.model()["title"]
-        note = "\nIt leaves both the app and the file type list." if target.can_apps and target.can_files else ""
-        # Applied file icons come from BetterIcon's own copies, so they outlive any pack with file artwork, also
-        # one of both kinds removed from the app list.
-        if target.can_files and self.projects.applied():
-            note += "\nFile icons you applied stay until you restore the original file icons."
-        local = not target.personal and target.status in ("Downloaded", "Update available")
-        if target.personal:
-            note = ("\nIts images are deleted from this computer once nothing uses them. Export the pack first if you want "
-                    "to keep it." + note)
-        if not local:
-            if self.confirm("Remove this icon pack?", title + note, "Remove"):
-                self.hide_pack(target)
+        a pack that is in use stays: BetterIcon gives new apps the pack, and new default apps' file types the pack's file
+        icons, from its files. A personal pack, and a published one with nothing downloaded, has one choice."""
+        p, title, both = self.catalog.prefs, target.short, target.can_apps and target.can_files
+        leaves = " It leaves both the app and the file type list." if both else ""
+
+        def asked(details, *answers):
+            return self.ask(f"Remove {title}?", details, answers, ("Cancel", "Keep the pack as it is."))
+        if target.personal or target.status not in ("Downloaded", "Update available"):
+            details = ("Applied icons keep their artwork. Its images are deleted from this computer once nothing uses them. Export the pack "
+                       "first if you want to keep it." if target.personal else "Take this pack off the list. Show again in Settings brings it back.")
+            if asked(details + leaves, ("Remove pack", "Take the pack off the list. Icons you applied stay.")) == 0:
+                self.hide_pack(target, "Pack removed.")
             return
         if target.id in (p.get("appliedPack"), p.get("fileApplied")):
-            details = (title + " is applied. BetterIcon keeps its files to give new apps and file types its icons, so its "
-                       "local copy can't be cleared. Apply another pack or restore the original icons first. You can still "
-                       "take it off the list; its files stay." + note)
-            if self.ask("Remove this icon pack?", details, ["Remove from list"],
-                        ["Take the pack off the list and keep its files. Restore built-in packs brings it back."]) == 0:
-                self.status = "Pack removed from the list. Its files stay while it is applied."
-                self.hide_pack(target)
+            if asked(f"{title} is in use. BetterIcon keeps its files to give new apps and file types its icons, so its local copy can't "
+                     "be cleared. Apply another pack or restore the original icons first. You can still take it off the list; its files "
+                     "stay." + leaves,
+                     ("Remove from list", "Take the pack off the list and keep its files. Show again in Settings brings it back.")) == 0:
+                self.hide_pack(target, "Pack removed from the list. Its files stay while it is in use.")
             return
-        details = (title + "\n\nClear local copy deletes its downloaded files. The pack stays in the list and downloads again "
-                   "when you choose it. Remove from list deletes them too and takes the pack off the list until you choose "
-                   "Restore built-in packs. Icons you applied stay as they are." + note)
-        choice = self.ask("Remove this icon pack?", details, ["Clear local copy", "Remove from list"], [
-            "Delete the pack's downloaded files from this computer. It stays in the list and downloads again when you "
-            "choose it.",
-            "Delete the pack's downloaded files and take it off the list. Restore built-in packs brings it back."])
+        choice = asked(
+            "Clear local copy deletes its downloaded files. The pack stays in the list and downloads again when you choose it. Remove "
+            "from list deletes them too and takes the pack off the list until you choose Show again in Settings. Icons you applied "
+            "stay as they are." + (" The pack is in both the app and the file type list." if both else ""),
+            ("Clear local copy", "Delete the pack's downloaded files from this computer. It stays in the list and downloads again when "
+                                 "you choose it."),
+            ("Remove from list", "Delete the pack's downloaded files and take it off the list. Show again in Settings brings it back."))
         if choice < 0:
             return
         # A list that shows the pack moves to the original icons first: its preview reads the files that go.
@@ -2625,14 +3123,14 @@ class BetterIcon(Gtk.Application):
             self.render()
             self.error(f"Could not clear the local copy of {title}: {exc}")
             return
+        self.worker.submit(self.popup.copies.tidy)
         if choice == 1:
-            self.status = "Pack removed from the list, and its local copy deleted."
-            self.hide_pack(target)
+            self.hide_pack(target, "Pack removed from the list, and its local copy deleted.")
         else:
             self.status = f"Cleared the local copy of {title}. It downloads again when you choose it."
             self.render()
 
-    def hide_pack(self, target):
+    def hide_pack(self, target, told):
         p = self.catalog.prefs
         changes = {}
         if target.personal:
@@ -2644,54 +3142,66 @@ class BetterIcon(Gtk.Application):
         if p.get("fileSelected") == target.id:
             changes["fileSelected"] = DEFAULT_ID
         self.catalog.update(**changes)
+        self.status = told
         self.render()
         if target.personal:
             self.clean_artwork()
 
-    def ask(self, title, details, answers, tips):
-        """A question with several answers, each a button with its tooltip, and Cancel. Returns the index of the chosen
-        answer, or -1 for Cancel. Cancel is the default."""
+    def ask(self, title, details, answers, no=("Cancel", "Close without changing anything.")):
+        """A question with its answers, each (the words of its button, its tooltip), and no, which is what Escape gives. Return
+        presses the first answer, as on Windows and the Mac. Returns the place of the one that was chosen, or -1 for no."""
         dlg = Gtk.MessageDialog(transient_for=self.popup.win, modal=True, message_type=Gtk.MessageType.QUESTION, text=title)
         dlg.format_secondary_text(details)
-        cancel = dlg.add_button("Cancel", Gtk.ResponseType.CANCEL)
-        cancel.set_tooltip_text("Keep the pack as it is.")
-        for index, (answer, tip) in enumerate(zip(answers, tips)):
-            dlg.add_button(answer, index).set_tooltip_text(tip)
-        dlg.set_default_response(Gtk.ResponseType.CANCEL)
-        self.popup.native = True
-        try:
-            response = dlg.run()
-            return response if isinstance(response, int) and 0 <= response < len(answers) else -1
-        finally:
-            dlg.destroy()
-            self.popup.native = False
-            self.popup.win.present()
+        dlg.add_button(no[0], Gtk.ResponseType.CANCEL).set_tooltip_text(no[1])
+        for place, (answer, tip) in enumerate(answers):
+            dlg.add_button(answer, place).set_tooltip_text(tip)
+        dlg.set_default_response(0)
+        self.popup.fit(dlg)
+        return max(-1, self.wait_for(dlg))
 
-    def confirm(self, title, details, verb, note="", count=""):
-        """A question with verb and Cancel, the default. details is the list of what changes and note what there is to say
-        about it. A list too long for the screen scrolls in an area of its own, under count and note (Popup.fit)."""
+    def confirm(self, title, rows, verb, text):
+        """The window before an Apply or a Restore: what changes, in a sentence and as a list (review_list). verb is the button that
+        does it, which Return presses."""
         dlg = Gtk.MessageDialog(transient_for=self.popup.win, modal=True, message_type=Gtk.MessageType.QUESTION, text=title)
-        dlg.format_secondary_text(details + note)
-        dlg.add_buttons("Cancel", Gtk.ResponseType.CANCEL, verb, Gtk.ResponseType.OK)
-        dlg.set_default_response(Gtk.ResponseType.CANCEL)
-        self.popup.fit(dlg, details, (count + ". " if count else "") + "Scroll or use the arrow keys to see the whole list." + note)
+        dlg.format_secondary_text(text)
+        for answer, response in (("Cancel", Gtk.ResponseType.CANCEL), (verb, Gtk.ResponseType.OK)):
+            dlg.add_button(answer, response).set_tooltip_text(RT.TIPS[answer])
+        dlg.set_default_response(Gtk.ResponseType.OK)
+        self.add_rows(dlg, rows)
+        return self.wait_for(dlg) == Gtk.ResponseType.OK
+
+    def wait_for(self, dlg):
+        """Show a question and return its answer. BetterIcon's window stays meanwhile, and has the keys again then."""
         self.popup.native = True
         try:
-            return dlg.run() == Gtk.ResponseType.OK
+            return dlg.run()
         finally:
             dlg.destroy()
             self.popup.native = False
             self.popup.win.present()
+            # Asked for now: app icons are written on this thread, and after that the window would take the keys from a program
+            # that the user clicked into meanwhile.
+            Gdk.Display.get_default().flush()
+
+    def add_rows(self, dlg, rows):
+        """Put the rows of a list under a question's text, in an area that scrolls, and keep the whole on the screen."""
+        area = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_width=True, propagate_natural_height=True,
+                                  max_content_height=240, overlay_scrolling=False)
+        area.add(rows)
+        dlg.get_message_area().pack_start(area, True, True, 0)
+        area.show_all()
+        self.popup.fit_rows(dlg, rows, area)
 
     def folder(self):
         """Another folder of desktop entries to look for ArtCraft apps in, asked for on the Settings page."""
         directory = self.choose_file("Choose an applications folder", Gtk.FileChooserAction.SELECT_FOLDER)
         if directory and str(directory) not in self.catalog.prefs["folders"]:
             self.catalog.update(folders=self.catalog.prefs["folders"] + [str(directory)])
-            self.refresh(tell=True)
+            self.status = found_text(self.refresh()) or "No new apps in that folder."
+            self.render()
 
-    def choose_image(self):
-        return self.choose_file("Choose icon artwork", Gtk.FileChooserAction.OPEN, ["*" + ext for ext in FORMATS])
+    def choose_image(self, title):
+        return self.choose_file(title, Gtk.FileChooserAction.OPEN, ["*" + ext for ext in FORMATS], files="Icon artwork")
 
     def editor(self, mode, pack=None, group="apps"):
         pack = pack or self.pack
@@ -2712,7 +3222,7 @@ class BetterIcon(Gtk.Application):
         # An app the user added has one item for all the files it opens, in every pack.
         others = sorted(others | {SHARED + app for app in CUSTOM})
         # A published pack without a name of its own goes by its author, and so does a copy of it at first.
-        name = "" if mode == "new" else pack.author if pack.rooted else pack.name
+        name = "" if mode == "new" else pack.short
         files = {k: self.packs.file_name(v) or self.names.get(k) or UNNAMED for k, v in self.files.items()}
         if mode == "edit":
             files.update(dict.fromkeys(self.lost, MISSING))
@@ -2734,8 +3244,8 @@ class BetterIcon(Gtk.Application):
         added here, which the editor has no rows for; a personal pack's own record keeps that art by itself."""
         items = {**pack.icons, **self.packs.file_art(pack), **{SHARED + app: art for app, art in pack.unlisted.items()}}
         if copy:
-            items.update({key: art for key, art in pack.beyond.items() if art})
-            items.update({SHARED + key: art for key, art in pack.beyond_files.items() if art})
+            items.update(pack.others())
+            items.update({SHARED + key: art for key, art in pack.others(True).items()})
         return items
 
     # ---- Icons beyond ArtCraft: the apps the user added. The setting is off until it is turned on in Settings. While
@@ -2748,6 +3258,25 @@ class BetterIcon(Gtk.Application):
         saved = self.catalog.prefs.get("customApps")
         return [name for name in saved if isinstance(name, str)] if isinstance(saved, list) else []
 
+    def added_records(self):
+        """What is remembered of those apps beside their names: which programs they are (catalog.Added)."""
+        return added_records(self.catalog.prefs.get("addedApps"))
+
+    def settle_added(self):
+        """Save what the menu entries tell now of the added apps that the settings don't have yet (catalog.settled). No entry
+        changes its app by it. Returns whether there was anything."""
+        before, apps = added_apps(), settled(self.catalog.apps_dir, self.catalog.prefs["folders"])
+        if apps is None:
+            return False
+        self.keep(addedApps=saved_records(apps))
+        if use_custom(self.added_names(), apps):
+            self.relist()
+        if any(app.ids and not before[app.key].ids for app in apps):
+            # Which entries an earlier version took for such an app by mistake can be told only now: the next check gives them their
+            # own icons back.
+            self.reconcile_files("the added apps of an earlier version")
+        return True
+
     def use_added(self):
         """Take the added apps from the settings: all of them while icons beyond ArtCraft are on, and else none. The
         apps are looked for again, and the packs are listed again, since the helper gives an added app's art among each
@@ -2756,7 +3285,7 @@ class BetterIcon(Gtk.Application):
         installed and gives them the applied pack by itself. Returns whether the apps changed."""
         before = set(CUSTOM)
         with locked(self.icons.file):
-            changed = use_custom(self.added_names() if self.beyond_on() else ())
+            changed = use_custom(self.added_names() if self.beyond_on() else (), self.added_records())
             self.catalog.discover()
             new = [key for key, entry in self.catalog.entries.items() if entry.craft in CUSTOM and entry.craft not in before]
             if new:
@@ -2764,24 +3293,44 @@ class BetterIcon(Gtk.Application):
                     self.icons.acknowledge(new)
                 except OSError as exc:
                     log("BetterIcon: the entries of the added apps could not be noted:", reason(exc))
+        self.settle_added()
         if changed:
             self.relist()
         return changed
 
-    def question(self, title, details, yes, no="Cancel"):
-        """A question with its two answers in words. no is the default, and what Escape gives. Returns whether yes was
-        chosen."""
+    def pick(self, title, details, found, yes, tip, no=("Cancel", "Close without changing anything."), most=None):
+        """A question about some programs (catalog.Program), each with a check box. They are checked at first, but for those
+        past the number that can be checked at once, most, where there is one. yes gives the words of its button for so many
+        checked ones, of which it takes one at least, and tip its tooltip. Returns the places of the checked ones when it is
+        pressed, by Return too, or None for no, which is what Escape gives."""
         dlg = Gtk.MessageDialog(transient_for=self.popup.win, modal=True, message_type=Gtk.MessageType.QUESTION, text=title)
         dlg.format_secondary_text(details)
-        dlg.add_buttons(no, Gtk.ResponseType.CANCEL, yes, Gtk.ResponseType.OK)
-        dlg.set_default_response(Gtk.ResponseType.CANCEL)
-        self.popup.native = True
-        try:
-            return dlg.run() == Gtk.ResponseType.OK
-        finally:
-            dlg.destroy()
-            self.popup.native = False
-            self.popup.win.present()
+        dlg.add_button(no[0], Gtk.ResponseType.CANCEL).set_tooltip_text(no[1])
+        go = dlg.add_button("", Gtk.ResponseType.OK)
+        go.set_tooltip_text(tip)
+        dlg.set_default_response(Gtk.ResponseType.OK)
+        rows, boxes = Gtk.Box(orientation=Gtk.Orientation.VERTICAL), []
+
+        def checked():
+            return [place for place, box in enumerate(boxes) if box.get_active()]
+
+        def count(*_):
+            number = len(checked())
+            go.set_label(yes(number))
+            go.set_sensitive(number > 0)
+            for box in boxes:
+                box.set_sensitive(box.get_active() or most is None or number < most)
+        for place, program in enumerate(found):
+            box = Gtk.CheckButton(active=most is None or place < most)
+            box.add(program_line(program))
+            # A screen reader would say the name alone, which another one can have too.
+            box.get_accessible().set_name(", ".join(filter(None, (program.name, program.where))))
+            box.connect("toggled", count)
+            rows.pack_start(box, False, False, 0)
+            boxes.append(box)
+        count()
+        self.add_rows(dlg, rows)
+        return checked() if self.wait_for(dlg) == Gtk.ResponseType.OK else None
 
     def set_beyond(self, on):
         """The switch for icons beyond ArtCraft on the Settings page. Turned on, the apps added earlier are BetterIcon's
@@ -2791,55 +3340,82 @@ class BetterIcon(Gtk.Application):
         if on == self.beyond_on():
             self.render()
             return
-        names = list(CUSTOM.values())
+        names = [app_name(key) for key in CUSTOM]
 
         def switch():
             self.catalog.update(beyondArtCraft=on)
             self.use_added()
-            # Expanded packs come and go with the switch, and so do the new ones among them. A check that is under way
-            # counts for the switch as it was, so another follows it.
-            self.packs.expanded = on
-            self.pack_refresh_generation += 1
-            self.pack_check = None
-            self.pack_check_again = self.pack_check_active
-            self.count_new_packs()
             self.status = (BT.TURNED_ON_WITH if self.added_names() else BT.TURNED_ON) if on else BT.TURNED_OFF
         if on or not names:
             switch()
             self.render()
-        elif self.question(BT.OFF_TITLE, (BT.OFF_ONE if len(names) == 1 else BT.OFF_MANY).format(some(names)), BT.OFF_YES):
+        elif self.ask(BT.OFF_TITLE, (BT.OFF_ONE if len(names) == 1 else BT.OFF_MANY).format(
+                series(names) if len(names) <= 3 else BT.OFF_COUNT.format(len(names))), [(BT.OFF_YES, BT.OFF_TIP)]) == 0:
             self.leave_added(list(CUSTOM), BT.TURNING_OFF, switch)
         else:
             # The page's switch goes back to where it was.
             self.render()
 
-    def add_problem(self, name):
-        """Why no app can be added under a name, or None when one can."""
+    def add_problem(self, name, program=None):
+        """Why no app can be added under a name, or None when one can. program: what a menu offers under it (catalog.Program).
+        Another app can have the name or its letters already: which is which is told by the programs."""
         key = custom_key(name)
         if key is None:
             return BT.NO_NAME.format(name)
-        if key in CUSTOM:
-            return BT.ALREADY_ADDED.format(CUSTOM[key])
-        own = next((craft for craft in list(CRAFT) if craft.lower() == key), None)
+        own = next((craft for craft in list(CRAFT) if craft not in CUSTOM and craft.lower() == key), None)
         if own is not None:
             return BT.ALREADY_ARTCRAFT.format(app_name(own))
-        names = self.added_names()
-        if any(custom_key(added) == key for added in names):
-            return BT.ALREADY_ADDED.format(name)
-        return BT.TOO_MANY if len(names) >= MORE_CUSTOM else None
+        if program is not None and program.added in CUSTOM:
+            return BT.ALREADY_ADDED.format(app_name(program.added))
+        return BT.TOO_MANY if len(self.added_names()) >= MORE_CUSTOM else None
 
-    def add_app(self, name):
-        """Add the app a menu entry names. Its entries and files stay as they are until the user applies a pack or
-        chooses an icon for it. Returns why it could not be added, which the status line says, or None."""
-        problem = BT.SETTING_OFF if not self.beyond_on() else self.add_problem(name)
+    def new_key(self, name, further=()):
+        """The key an app added now under this name has. further: keys that were given just before."""
+        return free_key(custom_key(name), {key.lower() for key in list(CRAFT)} | set(further))
+
+    def save_added(self, chosen):
+        """Save further apps, each given by the programs it is, all of one name, and return their keys. Raises OSError when
+        the settings can't be saved. Of several programs, as in an offer, the user can say later which are meant
+        (ask_which)."""
+        names, apps, new = self.added_names(), list(added_apps().values()), []
+        for found in chosen:
+            app = with_programs(Added(self.new_key(found[0].name, new), found[0].name), found, len(found) > 1)
+            names, apps, new = names + [app.name], apps + [app], new + [app.key]
+        self.catalog.update(customApps=names, addedApps=saved_records(apps))
+        return new
+
+    def save_programs(self, changed):
+        """Save an added app that is other programs from now on. Raises OSError when the settings can't be saved."""
+        self.catalog.update(addedApps=saved_records(changed if app.key == changed.key else app for app in added_apps().values()))
+
+    def gone_app(self, name):
+        """The key of the added app of exactly this name that has no program here any more, or None. An update can have changed
+        its entries since the last check, so they are looked at first."""
+        self.settle_added()
+        return added_app(None, name, None)
+
+    def add_app(self, program, key=None):
+        """Add an app: a program that a menu offers (catalog.Program), that one alone. Its entries and files stay as they are
+        until the user applies a pack or chooses an icon for it. An added app of that name whose program is gone, as after a
+        move from a package to a Flatpak, is this one from now on, in the place of a further one, and has its icon again after
+        a check, as one that is newly installed. key: that app, where the program got its menu entry just now (add_program).
+        Returns why it could not be added, which the status line says, or None."""
+        problem = None
+        if key is None:
+            key = self.gone_app(program.name) if program.added is None else None
+            problem = self.add_problem(program.name, program) if key is None else None
         if problem is None:
             try:
-                self.catalog.update(customApps=self.added_names() + [name])
+                if key is None:
+                    key, = self.save_added([[program]])
+                else:
+                    self.save_programs(followed(added_apps()[key], [program]))
+                    self.reconcile_files("an added app that has a program again")
             except OSError as exc:
                 problem = f"BetterIcon can’t save its settings: {reason(exc)}."
         if problem is None:
             self.use_added()
-        self.status = problem or BT.ADDED.format(name)
+        self.status = problem or BT.ADDED.format(app_name(key))
         self.render()
         return problem
 
@@ -2850,8 +3426,9 @@ class BetterIcon(Gtk.Application):
         dialog = AddAppDialog(self.popup.win, other_apps(self.catalog.apps_dir, self.catalog.prefs["folders"]))
         self.popup.native = True
         try:
+            self.popup.hold(dialog)
             answer = dialog.run()
-            name = dialog.chosen() if answer == Gtk.ResponseType.OK else None
+            choice = dialog.choice() if answer == Gtk.ResponseType.OK else None
         finally:
             dialog.destroy()
             self.popup.native = False
@@ -2860,31 +3437,31 @@ class BetterIcon(Gtk.Application):
             program = self.choose_file(BT.PROGRAM_TITLE, Gtk.FileChooserAction.OPEN)
             if program:
                 self.add_program(program)
-        elif name:
-            self.add_app(name)
+        elif choice:
+            self.add_app(choice)
 
     def add_program(self, program):
         """Choose program… in the list of apps to add: an app added by its program file, such as an AppImage. When a menu
         entry runs that program and nothing else, its app is added as if it had been chosen in the list. Else BetterIcon
         writes a menu entry for it in the user's applications folder, named after the file, and adds that; Remove takes
-        the entry away again. Returns why it could not be added, which the status line says, or None."""
+        the entry away again. An added app of that name whose program is gone, as after its file was moved, is this one
+        from then on. Returns why it could not be added, which the status line says, or None."""
         problem, written = None, None
-        if not self.beyond_on():
-            problem = BT.SETTING_OFF
-        elif not is_program(program):
+        if not is_program(program):
             problem = BT.NOT_PROGRAM.format(Path(program).name)
         else:
             found = program_entries(self.catalog.apps_dir, program, self.catalog.prefs["folders"])
             if found:
-                free = [name for name, _ in found if self.add_problem(name) is None]
-                return self.add_app(free[0] if free else found[0][0])
+                free = [one for one in found if self.add_problem(one.name, one) is None]
+                return self.add_app(free[0] if free else found[0])
             name = program_name(program)
-            problem = self.add_problem(name)
+            again = self.gone_app(name)
+            problem = self.add_problem(name) if again is None else None
             if problem is None:
-                key = custom_key(name)
+                key = again or self.new_key(name)
                 new = made_entry(self.catalog.apps_dir, key) is None
                 try:
-                    written = write_entry(self.catalog.apps_dir, name, program)
+                    written = write_entry(self.catalog.apps_dir, name, program, key)
                 except FileExistsError as exc:
                     problem = BT.ENTRY_TAKEN.format(name, short_path(Path(exc.args[0])))
                 except ValueError:
@@ -2892,9 +3469,9 @@ class BetterIcon(Gtk.Application):
                 except OSError as exc:
                     problem = BT.ENTRY_FAILED.format(name, reason(exc))
                 if problem is None:
-                    problem = self.add_app(name)
+                    problem = self.add_app(written, again)
                     if problem is not None and new:
-                        written.unlink(missing_ok=True)
+                        written.file.unlink(missing_ok=True)
                     return problem
         self.status = problem
         self.render()
@@ -2905,14 +3482,18 @@ class BetterIcon(Gtk.Application):
         that nothing is uninstalled. The app's entries and the files it opens get their own icons back, and the app
         leaves BetterIcon's lists. An app added by its program file also loses the menu entry BetterIcon made for it,
         once that entry has its own icon back; an entry BetterIcon did not write stays."""
-        name = CUSTOM.get(key) if isinstance(key, str) else None
+        name = app_name(key) if isinstance(key, str) and key in CUSTOM else None
         made = made_entry(self.catalog.apps_dir, key) if name is not None else None
-        if name is None or not self.question(BT.REMOVE_TITLE.format(name),
-                                             (BT.REMOVE_MADE if made else BT.REMOVE_QUESTION).format(name), BT.REMOVE_YES):
+        if made is not None and added_apps()[key].ids and made.name not in added_apps()[key].ids:
+            # Another program of that name has it.
+            made = None
+        if name is None or self.ask(BT.REMOVE_TITLE.format(name), (BT.REMOVE_MADE if made else BT.REMOVE_QUESTION).format(name),
+                                    [(BT.REMOVE_YES, BT.REMOVE_TIP.format(name))]) != 0:
             return
 
         def gone():
-            self.catalog.update(customApps=[added for added in self.added_names() if custom_key(added) != key])
+            names, apps = without_app(key)
+            self.catalog.update(customApps=names, addedApps=saved_records(apps))
             told = BT.REMOVED.format(name)
             if made is not None and made_entry(self.catalog.apps_dir, key) == made:
                 try:
@@ -2968,49 +3549,136 @@ class BetterIcon(Gtk.Application):
         if changes:
             self.catalog.update(**changes)
 
-    def offer_added(self, pack):
-        """With icons beyond ArtCraft on: the apps on this computer that a pack has art for and that are not added yet
-        are offered before the pack is applied. Not now is remembered for those apps until BetterIcon quits. Returns
-        whether they were added: the apps and the packs were then read again, and the pack has their art."""
-        if not self.beyond_on() or pack.id == DEFAULT_ID:
-            return False
-        wanted = (set(pack.beyond) | set(pack.beyond_files)) - self.declined
-        room = MORE_CUSTOM - len(self.added_names())
-        if not wanted or room <= 0:
-            return False
-        found = [name for name in other_apps(self.catalog.apps_dir, self.catalog.prefs["folders"])
-                 if custom_key(name) in wanted and self.add_problem(name) is None][:room]
+    def others_here(self, keys):
+        """The apps on this computer that are not added and have the letters a pack names artwork by, in the order of their
+        names: {key: [the programs with these letters]}."""
+        here = {}
+        for one in other_apps(self.catalog.apps_dir, self.catalog.prefs["folders"]) if keys else ():
+            if custom_key(one.name) in keys:
+                here.setdefault(custom_key(one.name), []).append(one)
+        return here
+
+    def offered(self, here):
+        """The apps among those of others_here that Apply can offer to add now, each as its programs: none while icons beyond
+        ArtCraft are off or there is no room for one more, and none the user said Not now to. Programs of one name are one
+        app. Where programs of several names have the letters nobody can tell whose the art is, and Add app… has them all."""
+        if not self.beyond_on() or len(self.added_names()) >= MORE_CUSTOM:
+            return []
+        return [found for key, found in here.items() if key not in self.declined and
+                len({one.name.casefold() for one in found}) == 1]
+
+    def others_text(self, pack, files, here=None, subject=BT.THIS_PACK, most=12):
+        """For a pack that draws nothing here, as all of its art is for apps that are not added: "This pack has an icon for
+        Blender, which isn't one of your apps yet. Choose Apply icons to add it.", or why there is nothing to do; '' for
+        one without such art. files: whether its art for files counts, its icons, or with None both, as after an import.
+        here: what others_here finds for it. It names the apps something can be done for, as they are called here, and else
+        what the pack calls them: most of them at most."""
+        icons, art = {} if files else pack.others(), {} if files is False else pack.others(True)
+        if not icons and not art:
+            return ""
+        here = self.others_here({**icons, **art}) if here is None else here
+        offered = {custom_key(found[0].name): found for found in self.offered(here)}
+        # Apply icons offers the apps the pack has an icon for. The others wait for Apply file icons.
+        offered = {key: found for key, found in offered.items() if key in icons} or offered
+        # A program is named as a menu has it. Where the letters are those of several, any of them can be meant.
+        names = {key: " or ".join(dict.fromkeys(one.name for one in found)) for key, found in (offered or here).items()} or {
+            key: key for key in sorted({**icons, **art})}
+        many, drawn = len(names) > 1, [key for key in names if key in icons]
+        if not here:
+            rest = BT.NOT_HERE[many]
+        elif not self.beyond_on():
+            rest = BT.SWITCH_OFF[many]
+        elif len(self.added_names()) >= MORE_CUSTOM:
+            rest = ". " + BT.TOO_MANY
+        elif offered:
+            rest = BT.NOT_YET[many].format(("the pack and " if files is None else "") + ("Apply icons" if drawn else "Apply file icons"))
+        else:
+            rest = BT.ADD_YOURSELF[many]
+        has = BT.HAS_FILES if not drawn else BT.HAS_BOTH if any(key in art for key in names) else BT.HAS_ICONS[many]
+        return subject + has + some(names.values(), most) + rest
+
+    def others_lost(self, pack, files=None):
+        """{name: cause} of the art for apps that are not added whose image is gone or damaged, as Pack.left_out has the others:
+        of the icons, of the art for files, or with None of both. The app is named as it is called here, where it is here."""
+        icons, art = ({key for key, image in kept.items() if image is None} for kept in (pack.beyond, pack.beyond_files))
+        icons, art = set() if files else icons, set() if files is False else art
+        here = self.others_here(icons | art)
+        names = {key: here[key][0].name if key in here else key for key in sorted(icons | art)}
+        return dict.fromkeys([*(names[key] for key in sorted(icons)), *(names[key] + " files" for key in sorted(art))], GONE)
+
+    def offer_added(self, pack, files=False):
+        """With icons beyond ArtCraft on: the apps on this computer that a pack has an icon for, or with files art for the
+        files they open, and that are not added yet are offered before the pack is applied. Several are a list to choose
+        from. Those the user does not take are not offered again until BetterIcon quits. When any were added, the apps and the
+        packs were read again, and the pack has their art. Returns their name or number then, for the status line, and else ''."""
+        found = self.offered(self.others_here(pack.others(files))) if self.beyond_on() else []
         if not found:
-            return False
-        one, title = len(found) == 1, pack.author if pack.rooted else pack.name
-        if not self.question(BT.OFFER_TITLE, (BT.OFFER_ONE if one else BT.OFFER_MANY).format(title, some(found)),
-                             BT.OFFER_YES_ONE if one else BT.OFFER_YES_MANY, BT.OFFER_NO):
-            self.declined.update(custom_key(name) for name in found)
-            return False
-        self.catalog.update(customApps=self.added_names() + found)
+            return ""
+        room, no = MORE_CUSTOM - len(self.added_names()), (BT.OFFER_NO, BT.OFFER_NO_TIP)
+        if len(found) == 1:
+            text = (BT.OFFER_FILES_ONE if files else BT.OFFER_ONE).format(pack.short, found[0][0].name)
+            taken = [0] if self.ask(BT.OFFER_TITLE, text, [(BT.OFFER_YES_ONE, BT.ADD_TIP)], no) == 0 else []
+        else:
+            text = (BT.OFFER_FILES_MANY if files else BT.OFFER_MANY).format(
+                pack.short, BT.OFFER_ROOM.format(room, len(found)) if room < len(found) else "")
+            # Which program of a name is meant is asked later (ask_which).
+            taken = self.pick(BT.OFFER_TITLE, text, [replace(group[0], where="") for group in found],
+                              lambda number: BT.OFFER_YES_MANY.format(plural(number, "app")), BT.OFFER_TIP, no, room) or []
+        self.declined.update(custom_key(group[0].name) for place, group in enumerate(found) if place not in taken)
+        if not taken:
+            return ""
+        self.save_added([found[place] for place in taken])
         self.use_added()
+        return found[taken[0]][0].name if len(taken) == 1 else plural(len(taken), "app")
+
+    def cancelled(self, added):
+        """A review was cancelled. The apps that the offer before it added (offer_added) are here all the same."""
+        if added:
+            self.status = f"{BT.OFFERED.format(added)} {RT.NOTHING}"
+            self.render()
+
+    def ask_which(self, key):
+        """Before an icon is chosen on the tile of an added app that was taken for several programs of one name: which of
+        them BetterIcon should change. The others leave the app, and a check gives them their own icons back. Asked until it
+        is answered. Returns whether the icon is to be chosen, which Cancel ends."""
+        app = added_apps().get(key)
+        if app is None or not app.ask:
+            return True
+        self.catalog.discover()
+        found = programs(entry_rows([entry for entry in self.catalog.entries.values() if entry.craft == key]))
+        if len(found) < 2:
+            return True
+        meant = self.pick(BT.WHICH_TITLE.format(app.name), BT.WHICH, found, lambda _: BT.WHICH_YES, BT.WHICH_TIP)
+        if meant is None:
+            return False
+        self.save_programs(with_programs(added_apps()[key], [found[place] for place in meant]))
+        self.use_added()
+        if len(meant) < len(found):
+            self.reconcile_files("an answer about an added app")
+        self.render()
         return True
 
-    def choose_now(self, craft, path):
-        """An icon chosen on a Launcher tile. It is saved in the pack that is applied, which is the one the Launcher
-        shows, and goes onto that one app at once (apply_to_app). A published pack gets a personal copy with the icon
-        in it, and with the original icons applied the icon starts a pack of the user's own. The pack with the icon
-        is then the chosen app pack in Manage Icons too."""
+    def tile_pack(self):
+        """Where an icon chosen on a Launcher tile is saved, by the pack that is applied, which is the one the Launcher shows:
+        (that pack or None, the name of the one that gets the icon). A pack of the user's own gets it itself, a published pack
+        a personal copy, and with the original icons applied the icon starts a pack of the user's own."""
         basis = self.packs.all.get(self.catalog.prefs.get("appliedPack"))
-        if basis is not None and (basis.id == DEFAULT_ID or basis.status == "Download"):
-            basis = None
-        if basis is not None and basis.personal:
+        if basis is None or basis.id == DEFAULT_ID or basis.status == "Download":
+            return None, self.packs.free_name(BT.OWN_PACK)
+        if basis.personal:
             basis = self.packs.checked(basis)
+            return basis, basis.name
+        return basis, self.packs.free_name(BT.COPY.format(basis.short)[:64])
+
+    def choose_now(self, craft, path):
+        """An icon chosen on a Launcher tile. It is saved in the pack that tile_pack names, and goes onto that one app at once
+        (apply_to_app). The pack with the icon is then the chosen app pack in Manage Icons too."""
+        basis, title = self.tile_pack()
         editing = basis.id if basis is not None and basis.personal else None
-        items, names, lost = {}, {}, {}
-        if basis is None:
-            title, author = self.packs.free_name(BT.OWN_PACK), ""
-        else:
-            items, names = self.pack_items(basis, not editing), dict(basis.names)
+        items, names, lost, author = {}, {}, {}, ""
+        if basis is not None:
+            items, names, author = self.pack_items(basis, not editing), dict(basis.names), basis.author
             lost = basis.gone if editing else {}
-            title, author = basis.name, basis.author
-            if not editing:
-                title = self.packs.free_name(BT.COPY.format(basis.author if basis.rooted else basis.name)[:64])
         items[craft] = path
         names.pop(craft, None)
         lost.pop(craft, None)
@@ -3022,15 +3690,15 @@ class BetterIcon(Gtk.Application):
             self.catalog.update(selected=key)
             if editing:
                 self.clean_artwork()
-            self.apply_to_app(self.packs.all[key], craft)
+            self.apply_to_app(self.packs.all[key], craft, not editing)
         self.catalog_operation(BT.SAVING.format(app_name(craft)), lambda: self.packs.save(
             title, author, files, editing, unlisted, False, names, lost), saved)
 
-    def apply_to_app(self, pack, craft):
+    def apply_to_app(self, pack, craft, new):
         """A pack's icon for one app onto that app's desktop entries, at once and with no review: choosing the icon was
         the decision. The other apps' entries stay as they are. Once an entry has the icon, the pack is the applied
         one, which the Launcher shows, with the icon recorded for the app; what the other tiles showed, they keep
-        showing."""
+        showing. new: the pack was made for the icon, which the status line says."""
         name, image, seen, counts = app_name(craft), pack.icons.get(craft), [], [0, 0]
 
         def items():
@@ -3063,9 +3731,9 @@ class BetterIcon(Gtk.Application):
         self.catalog.discover()
         got, left = counts
         if not got:
-            self.status = BT.NO_ENTRIES.format(name, pack.author if pack.rooted else pack.name)
+            self.status = BT.NO_ENTRIES.format(name, pack.short)
         else:
-            self.status = ((BT.APPLIED_ONE.format(name) if got == 1 else BT.APPLIED_MANY.format(name, got)) +
+            self.status = (BT.APPLIED.format(name) + (BT.IN_NEW.format(pack.name) if new else "") +
                            ("" if not left else BT.LEFT_ONE if left == 1 else BT.LEFT_MANY.format(left)) +
                            (" " + self.icons.problem if self.icons.problem else ""))
 
@@ -3085,83 +3753,123 @@ class BetterIcon(Gtk.Application):
         self.name_lost()
 
     def review(self, restore, only):
-        """Apply icons, or Restore app defaults with restore, for every app or only one. Checks wait while this runs,
+        """Apply icons, or with restore their own icons again, for every app or only one. Checks wait while this runs,
         and the entries are reviewed again under the lock of BetterIcon's records before anything is written, as a
         check that was already running may have changed one since: that review is written when it names the same
         entries and actions, or whatever it names for a Restore of every entry, and otherwise it is shown to the user
         again. The preferences that go with the entries written are saved under that lock too, also when the run stops
-        part way. The installed apps' WebP icons are converted to PNG on the worker first, however the pack came to
-        this computer (chosen in the list, downloaded by the offer or again at start), so the review and Apply on the
-        main thread convert none; the copies are written only for the entries Apply writes. With icons beyond ArtCraft
-        on, Apply icons first offers the apps on this computer that the pack has art for and that are not added yet."""
-        if not restore and only is None and not self.reviewing:
-            self.offer_added(self.pack)
-        installed = set(self.installed_apps())
-        webps = {} if restore else {craft: path for craft, path in self.pack.icons.items()
-                                    if (only is None or craft == only) and craft in installed
-                                    and Path(path).suffix.lower() == ".webp"}
-        if webps and not self.reviewing:
-            def prepared(_):
-                self.popup.js("busy", "")
-                self.review_now(restore, only)
-            self.catalog_operation("Preparing icons…", lambda: self.icons.prepare(webps), prepared)
-            return
-        self.review_now(restore, only)
-
-    def review_now(self, restore, only):
+        part way. With icons beyond ArtCraft on, Apply icons first offers the apps on this computer that the pack has
+        icons for and that are not added yet."""
+        added = "" if restore or only is not None or self.reviewing else self.offer_added(self.pack)
         self.reviewing = True
         try:
             for _ in range(3):
-                if self.review_once(restore, only):
+                if self.review_once(restore, only, added):
                     break
             else:
-                self.status = "The app entries kept changing while you reviewed them. Review the changes again."
+                # What was chosen, by the name it has in the window.
+                self.status = RT.CHANGED.format(
+                    "Apply icons" if not restore else "Restore original icon" if only in CUSTOM else "Restore ArtCraft default" if only else
+                    "Restore ArtCraft defaults" if self.pack.id == DEFAULT_ID else "Restore app defaults")
         finally:
             self.reviewing = False
             self.icons.forget()
         self.render()
 
-    def review_once(self, restore, only):
-        """One review and its Apply or Restore. Returns False when the entries changed while the review was open, so
-        the new review is shown."""
+    def reviewed(self, items, lost=()):
+        """The apps that a review is about (DesktopIcons.review), as a person knows them: [('', the ones that change), then (why
+        they stay as they are, the ones that do)…], each a list of catalog.Program by name. An app's menu entry and its copy on
+        the Desktop are one. Where several have one name, what each starts tells them apart (where). ids are the entries as
+        paths. An entry without a tile, as one that is left over from an app that is gone, is none of the apps. lost: the menu
+        entries of the apps whose artwork the pack has lost."""
+        entries, groups = {str(entry.target): entry for entry in self.catalog.entries.values()}, {"": {}}
+        records = self.icons.known_records()
+        for path, how, task in [*items, *((entry.target, "Skip unreadable artwork", None) for entry in lost)]:
+            entry = entries.get(str(path))
+            if entry is not None:
+                name, command, info = entry.name, entry.command, entry.info
+            elif how == "Skip missing entry":
+                # Its app is away, as with a drive, and comes back with it.
+                record, command, info = records.get(str(path), {}), None, None
+                name = entry_name(base64.b64decode(record.get("original") or ""), record.get("craft") or path.stem)
+            else:
+                continue
+            found = groups.setdefault("" if task is not None else LEFT_ALONE[how], {})
+            found.setdefault((name.casefold(), command or path), Program(name, command, info, path, [])).ids.append(short_path(path))
+        every = [program for found in groups.values() for program in found.values()]
+        for program in every:
+            alike = [described(other.command, other.file) for other in every if same_name(other.name, program.name)]
+            if len(alike) > 1:
+                # An app's menu entry and its copy start the same, and one can change while the other stays. Their paths differ.
+                place = described(program.command, program.file)
+                program.where = place if alike.count(place) == 1 else ", ".join(program.ids)
+        return [(why, sorted(found.values(), key=lambda program: program.name.casefold())) for why, found in groups.items()]
+
+    def review_once(self, restore, only, added=""):
+        """One review and its Apply or Restore. Where nothing is to be changed there is no window. added: what the status line says
+        of the apps that were added just before, once the window is cancelled, or where there is none. Returns False when the
+        entries changed while the window was open, so the new review is shown."""
         self.catalog.discover()
-        pack = self.pack
-        items = self.icons.review(self.catalog.entries, pack.icons, restore, only)
-        verb = "Restore" if restore else "Apply"
-        whole = restore and only is None
+        pack, whole = self.pack, restore and only is None
+        # A pack can be in use with nothing left to put back, and Restore ends that too.
+        ends = whole and self.catalog.prefs.get("appliedPack") != DEFAULT_ID
         # Every entry back to its own icon: the original icons are applied, and no entry counts as restored on its own.
         originals = dict(appliedPack=DEFAULT_ID, appliedArt=None, restored=[])
-        # The apps here whose artwork the pack has lost keep the icon they have.
-        there = {app_name(e.craft): pack.left_out["apps"][app_name(e.craft)] for e in self.catalog.entries.values()
-                 if e.craft in pack.lost["icons"] and only in (None, e.craft)} if not restore else {}
-        left = {name: cause for name, cause in pack.left_out["apps"].items() if name in there}
-        if not items:
-            self.status = " ".join(filter(None, ("No desktop entries need to change.", left_out_text(left))))
+
+        def look():
+            """The review as things are now, and the apps it is about. An Apply is also about those that have the pack's icon
+            already, and about those whose artwork the pack has lost, which stay as they are. A developer build only counts where
+            it changes."""
+            items = self.icons.review(self.catalog.entries, pack.icons, restore, only)
+            named = {str(path) for path, _, _ in items}
+            others = [] if restore else [entry for entry in self.catalog.entries.values() if not entry.dev and str(entry.target) not in named]
+            have = [(entry.target, "", ()) for entry in others if entry.craft in pack.icons and not entry.target.is_symlink()]
+            return items, self.reviewed([*items, *have], [entry for entry in others if entry.craft in pack.lost["icons"]])
+
+        def told(pair, several="{} apps"):
+            """A sentence about the apps that change."""
+            apps = groups[0][1]
+            return pair[len(apps) > 1].format(apps[0].name if len(apps) == 1 else several.format(len(apps)), of(pack.short))
+        items, groups = look()
+        changes = any(task for _, _, task in items)
+        if not changes and (restore or not groups[0][1]):
+            stay = left_text(groups)
+            if restore:
+                said = RT.ORIGINALS if whole else RT.NOTHING if stay else RT.HAS_ALREADY.format(app_name(only))
+            else:
+                # A pack that has nothing for the apps here says why, when that is for want of an app.
+                here = any(entry.craft in pack.icons for entry in self.catalog.entries.values())
+                said = not pack.icons and self.others_text(pack, False, most=3) or RT.NOTHING + ("" if stay or here else " " + RT.NO_APPS)
+            self.status = " ".join(filter(None, (added and BT.OFFERED.format(added), said, stay)))
             # Asking for every default returns the Launcher to the original icons as well.
-            if whole and (self.catalog.prefs.get("appliedPack") != DEFAULT_ID or self.catalog.prefs.get("restored")):
+            if ends or whole and self.catalog.prefs.get("restored"):
                 self.catalog.update(**originals)
             return True
-        note = "\n\n" + LEFT_AS_THEY_ARE + ", ".join(left) if left else ""
-        if not self.confirm(verb + " icons for the current user?", "\n".join(f"{how}  ·  {path}" for path,how,_ in items), verb,
-                            note, f"{len(items)} desktop entries"):
-            return True
+        # What is left over from apps that are gone has its own icon back without a question.
+        if changes and groups[0][1]:
+            question = RT.APPLY.format(pack.short) if not restore else RT.RESTORE if whole else RT.RESTORE_ONE.format(of(app_name(only)))
+            text = told(RT.GETS_OWN) if restore else told(RT.GETS, "{} of your apps")
+            if not self.confirm(question, review_list(groups), "Restore" if restore else "Apply", text):
+                self.cancelled(added)
+                return True
 
         def again():
             self.catalog.discover()
-            return self.icons.review(self.catalog.entries, pack.icons, restore, only)
+            now, groups[:] = look()
+            return now
 
         def settle(done):
             touched = {str(path) for path in done}
             ids = {k for k, e in self.catalog.entries.items() if str(e.target) in touched}
             previous = set(self.catalog.prefs.get("restored") or [])
             if whole:
-                changes = dict(originals)
+                saved = originals
             else:
-                changes = dict(restored=sorted(previous | ids if restore else previous - ids))
-                # The Launcher adopts a pack once it was applied to at least one entry.
-                if not restore and done:
-                    changes.update(appliedPack=pack.id, appliedArt={craft: str(path) for craft, path in pack.icons.items()})
-            self.catalog.update(**changes)
+                saved = dict(restored=sorted(previous | ids if restore else previous - ids))
+                # The Launcher adopts a pack once an entry got its icon, or where all of them have it already.
+                if not restore and (done or not changes):
+                    saved.update(appliedPack=pack.id, appliedArt={craft: str(path) for craft, path in pack.icons.items()})
+            self.catalog.update(**saved)
             if not restore:
                 # Apps installed from now on get the applied pack at the next check; the ones here now were reviewed.
                 try:
@@ -3170,14 +3878,22 @@ class BetterIcon(Gtk.Application):
                     log("BetterIcon: the apps installed now could not be noted:", reason(exc))
         try:
             changed = self.icons.apply(items, again, whole, settle)
+        except EntryChanged:
+            # Other apps can have their icons by now. The new review has the rest.
+            return False
         except Exception as exc:  # noqa: BLE001 - shown in the status line, as Popup.message would
             # The entries written before the run stopped keep the preferences that go with them.
             self.catalog.discover()
             self.error(reason(exc))
             return True
+        finally:
+            self.work_ended = time.monotonic()
         if changed is None:
             return False
-        self.status = f"{changed} desktop entries changed." + (" " + self.icons.problem if self.icons.problem else "")
+        self.status = " ".join(filter(None, (
+            added and not changes and BT.OFFERED.format(added),
+            told(RT.HAS_OWN if restore else RT.HAS) if groups[0][1] else RT.ORIGINALS if whole else RT.NOTHING,
+            left_text(groups), self.icons.problem)))
         self.catalog.discover()
         return True
 
@@ -3212,10 +3928,11 @@ class BetterIcon(Gtk.Application):
             self.load_preview(v.get("id"), lambda path: pop.js("packPreview", v.get("id"), v.get("token"), self.art(path)),
                               file_list=v.get("group") == "files")
             return
-        if self.catalog_busy:
+        if name == "packsSeen":
+            self.packs_seen(v.get("group"))
             return
-        if name == "refreshPacks":
-            self.refresh_packs()
+        # The Launcher goes on while a pack downloads or BetterIcon looks for something, and so do the tabs. All else waits.
+        if self.catalog_busy and not (self.light and name in ("launch", "hide", "tab", "size")):
             return
         if name == "select":
             self.select_pack(v.get("id"), v.get("group", "apps"))
@@ -3235,7 +3952,6 @@ class BetterIcon(Gtk.Application):
         if name == "closeDownloads":
             if self.download_summary is not None:
                 self.download_summary = None
-                self.status = self.status or IDLE
                 self.render()
             return
         if name == "tab":
@@ -3249,6 +3965,9 @@ class BetterIcon(Gtk.Application):
             # A developer build that is a package has a menu entry, which would start it with other settings than
             # ArtCraft Launcher does.
             package = self.dev_packages.get(entry.file.name) if entry and entry.dev and not build else None
+            # again: the page asks for one more window of an app that its tile would switch to.
+            if (build or entry) and not v.get("again") and self.switch_to(build or entry):
+                return
             if build or package:
                 name = (build or entry).name
                 try:
@@ -3257,15 +3976,21 @@ class BetterIcon(Gtk.Application):
                     else:
                         self.launch_dev_package(package, name)
                 except OSError as exc:
-                    # The Launcher follows what is there now, and says why nothing opened: its tab has no status line.
+                    # The Launcher follows what is there now, and says at its foot why nothing opened.
                     self.status = f"Couldn't open {name}: {reason(exc)}."
                     self.read_dev_builds()
                     self.render()
-                    self.tell(f"Couldn't open {name}", reason(exc))
                     return
                 pop.hide()
             elif entry:
-                entry.info.launch([], self.launch_context())
+                try:
+                    entry.info.launch([], self.launch_context())
+                except GLib.Error as exc:
+                    # As above. An entry whose program is gone leaves the Launcher.
+                    self.status = f"Couldn't open {entry.name}: {sentence(exc.message)}"
+                    self.catalog.discover()
+                    self.render()
+                    return
                 pop.hide()
         elif name == "changeHotkey" and not pop.modal:
             pop.modal, self.error_field = True, "keyError"
@@ -3313,7 +4038,7 @@ class BetterIcon(Gtk.Application):
                 if self.lost.pop(craft, None) or self.lacking.pop(craft, None):
                     self.name_lost()
             else:
-                path = self.choose_image()
+                path = self.choose_image(BT.ITEM_TITLE.format(item_label(craft)))
                 if path:
                     self.assign(craft, path)
         elif name == "savePack":
@@ -3336,44 +4061,53 @@ class BetterIcon(Gtk.Application):
             self.catalog_operation("Saving the icon pack…", lambda: self.packs.save(
                 v["name"], v["author"], files, editing, unlisted, False, names, lost), saved, "editorError")
         elif name == "chooseIcon" and v.get("craft") in CRAFT:
-            path = self.choose_image()
-            if path and v.get("now"):
+            if v.get("now"):
                 # On a Launcher tile: into the applied pack and onto the app at once.
-                self.choose_now(v["craft"], path)
-            elif path:
-                # In a pack's preview: into the chosen pack, which Apply icons puts to use.
-                pack = self.pack
+                if self.ask_which(v["craft"]):
+                    path = self.choose_image(BT.CHANGE_TITLE.format(of(app_name(v["craft"])), self.tile_pack()[1]))
+                    if path:
+                        self.choose_now(v["craft"], path)
+                return
+            # In a pack's preview: into the chosen pack, which Apply icons puts to use.
+            pack = self.pack
+            path = self.choose_image(BT.EDIT_TITLE.format(of(app_name(v["craft"])), pack.name if pack.personal else BT.IN_COPY.format(pack.short)))
+            if path:
                 self.editor("edit" if pack.personal else "customize")
                 self.assign(v["craft"], path)
         elif name == "import":
             path = (self.choose_file("Import icon pack", Gtk.FileChooserAction.OPEN, ["*.zip"]) if v["zip"] else
                     self.choose_file("Import icon folder", Gtk.FileChooserAction.SELECT_FOLDER))
             if path:
+                unused = []
+
                 def imported(key):
                     self.packs.reload()
-                    self.select_personal(key)
-                    self.status = "Icon pack imported."
-                self.catalog_operation("Importing the icon pack…", lambda: self.packs.import_from(path, reload=False),
+                    self.status = " ".join(filter(None, (self.take_import(key), unused_text(unused, self.packs.formats))))
+                self.catalog_operation("Importing the icon pack…", lambda: self.packs.import_from(path, reload=False, unused=unused),
                                        imported)
         elif name == "export" and target.personal:
             path = self.choose_file("Export icon pack", Gtk.FileChooserAction.SAVE, ["*.zip"], target.name.replace("/", "-") + ".zip")
             if path:
-                written = self.packs.export(target, path)
-                note = left_out_text({**written.left_out["apps"], **written.left_out["files"]})
-                self.status = f"Exported {path.name}." + (" " + note if note else "")
-                self.render()
+                def exported(written):
+                    left, others = {**written.left_out["apps"], **written.left_out["files"]}, self.others_lost(written)
+                    # The editor, which the others' cause leads to, has no rows for apps that are not added.
+                    note = left_out_text(dict.fromkeys([*left, *others], GONE) if others else left)
+                    self.status = f"Exported {path.name}." + (" " + note if note else "")
+                self.catalog_operation("Exporting the icon pack…", lambda: self.packs.export(target, path), exported)
         elif name == "remove" and target.id != DEFAULT_ID:
             self.remove_pack(target)
+        # The rows of the Settings page. It does not show the lists, so the status line tells.
         elif name == "unhide":
-            # Also asked for on the Settings page, which does not show the lists: the status line tells.
-            back = len(p.get("hidden") or [])
+            back = self.removed_packs()
             self.catalog.update(hidden=[])
-            self.status = ("Every built-in pack is already on the lists." if not back else
-                           "1 built-in pack is back on the lists." if back == 1 else f"{back} built-in packs are back on the lists.")
+            self.status = "1 pack is back on the lists." if back == 1 else f"{back} packs are back on the lists."
             self.render()
-        # The rows of the Settings page that the tray menu held before it.
-        elif name == "refreshApps":
-            self.refresh(tell=True)
+        elif name == "lookAgain":
+            self.look_again()
+        elif name == "switching":
+            self.set_switching(bool(v.get("value")))
+        elif name == "openAtLogin":
+            self.set_login(bool(v.get("value")))
         elif name == "addFolder" and not pop.modal:
             self.folder()
         elif name == "hideApp":
