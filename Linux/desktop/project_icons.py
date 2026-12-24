@@ -10,10 +10,11 @@ from xml.etree import ElementTree as ET
 
 from gi.repository import GdkPixbuf, Gio, GLib
 
+import webp
 from catalog import (BLOCKED_TYPES, CRAFT, CUSTOM, DEFAULT_GROUP, DesktopIcons, asides, atomic, canonical, digest, locked,
                      log, owner, save_json, set_aside)
 from icon_themes import PNG, IconThemes, fit, refresh, svg, unwrap
-from packs import format_label, read_image, stored_image
+from packs import artwork, format_label, read_image, stored_image
 
 NS = "http://www.freedesktop.org/standards/shared-mime-info"
 ET.register_namespace("", NS)
@@ -600,13 +601,22 @@ class ProjectIcons:
         result.desktop, result.desktop_note, result.entries, result.error = entries.rebuilt, entries.note, entries, error
         return result
 
-    @staticmethod
-    def _name(row, image):
-        """BetterIcon's name for a design: the format and the first 16 hex of the art's sha256. A WebP is named by the
-        WebP file's own sha256, as the PNG made from it may differ between decoders."""
-        source = Path(row["source"])
-        tail = digest(source.read_bytes()) if source.suffix.lower() == ".webp" else digest(image)
-        return "bettericon-project-" + row["key"][1:] + "-" + tail[:16]
+    def _drawn(self, ready, prior):
+        """({kind: what the record keeps of its row}, {name: image}) for the designs of ready. BetterIcon's name for a design is
+        the format and the first 16 hex of the art's sha256. A WebP is named by the WebP file's own sha256, as the PNG made
+        from it may differ between decoders. The image is the one in the store where it is there, and only else made."""
+        def draw(design):
+            (key, source), is_webp = design, design[1].suffix.lower() == ".webp"
+            data = artwork(source) if is_webp else stored_image(source)
+            name = "bettericon-project-" + key[1:] + "-" + digest(data)[:16]
+            stored = self._read(self.store / (name + ".png"))
+            if stored and digest(stored) == prior.get("art", {}).get(name):
+                return name, stored
+            return name, fit(webp.pixbuf(data) if is_webp else data)
+        designs = dict.fromkeys((row["key"], Path(row["source"])) for row in ready.values())
+        drawn = dict(zip(designs, webp.side_by_side(draw, designs)))
+        return ({kind: self._record_row(row, drawn[row["key"], Path(row["source"])][0]) for kind, row in sorted(ready.items())},
+                dict(drawn.values()))
 
     @staticmethod
     def _record_row(row, name):
@@ -639,14 +649,7 @@ class ProjectIcons:
         if reviewed is not None and keys != sorted(set(reviewed)):
             # A file type the review did not list, or one with other globs, would change for every file of that type.
             raise ReviewChanged()
-        types, art = {}, {}
-        for kind, row in sorted(ready.items()):
-            b = stored_image(row["source"])
-            name = self._name(row, b)
-            types[kind] = self._record_row(row, name)
-            if name not in art:
-                stored = self._read(self.store / (name + ".png"))
-                art[name] = stored if stored and digest(stored) == prior.get("art", {}).get(name) else fit(b)
+        types, art = self._drawn(ready, prior)
         missing = ()
         if len(ready) < len(designs):
             # The types of artwork that is gone keep the icon they have, if any: nobody asked for another one or for none.
@@ -745,15 +748,7 @@ class ProjectIcons:
             sources = [*documents.values(), *apps.values(), *unlisted.values()]
             if not new or len(self._sources(tails, sources)) != len(tails):
                 return {}, {}, []
-            rows, images = {}, {}
-            for kind, row in sorted(new.items()):
-                image = stored_image(row["source"])
-                name = self._name(row, image)
-                rows[kind] = self._record_row(row, name)
-                if name not in images:
-                    stored = self._read(self.store / (name + ".png"))
-                    images[name] = stored if stored and digest(stored) == prior.get("art", {}).get(name) else fit(image)
-            return rows, images, sorted({row["label"] for row in new.values()})
+            return (*self._drawn(new, prior), sorted({row["label"] for row in new.values()}))
         except (OSError, ValueError, GLib.Error) as exc:
             log("BetterIcon: the file types of newly installed apps could not be added:", str(exc) or type(exc).__name__)
             return {}, {}, []

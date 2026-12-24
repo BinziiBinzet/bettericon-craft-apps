@@ -147,7 +147,7 @@ namespace BetterIcon.Tray
             buttons.Controls.Add(cancel); buttons.Controls.Add(save); layout.Controls.Add(buttons, 0, 6);
             ToolTip tips = new ToolTip(); Disposed += delegate { tips.Dispose(); };
             tips.SetToolTip(packName, "The name your pack has in the lists.");
-            tips.SetToolTip(packAuthor, "Who made the pack. It shows after the pack name.");
+            tips.SetToolTip(packAuthor, "Who made the pack. The lists and the preview say it.");
             tips.SetToolTip(find, "Type part of an app's name or a file extension to see only those rows. The down arrow goes to the first one.");
             tips.SetToolTip(assigned, "Show only the apps and file types that have artwork in this pack.");
             tips.SetToolTip(grid, "Click Choose... to pick an SVG, PNG, ICO or WebP image for an app or file type, or Clear to leave it out so it keeps its original icon.");
@@ -256,7 +256,7 @@ namespace BetterIcon.Tray
             public const string ApplyFiles = "Give your files the chosen file type pack's icons. BetterIcon says what changes and asks first.";
             public const string RestoreOriginalFiles = "Put your files' original icons back. BetterIcon says what changes and asks first.";
             public const string AppTile = "Click to open. Right-click to change its icon, restore its own or hide it. Drag it to another place.";
-            public const string PreviewTile = "Right-click to edit this app's icon in the pack or restore its default.";
+            public const string PreviewTile = "Right-click to edit this app's icon in the pack or restore its own.";
             // An icon the user picks for one app. From a Launcher tile it goes onto the app at once, from the pack preview it waits
             // for Apply icons. Each says so, and in which pack it is kept.
             public const string ChangeIcon = "Change icon now...", EditIcon = "Edit icon in pack...";
@@ -331,7 +331,8 @@ namespace BetterIcon.Tray
         readonly CheckBox showAppNames = new CheckBox();
         readonly TableLayoutPanel displayRow = SettingsTable(2), sizingRow = SettingsTable(5), applyRow = SettingsTable(3);
         readonly LinkLabel appVersion = new LinkLabel();
-        readonly string fullVersion = "Better Icon for ArtCraft version " + typeof(LauncherForm).Assembly.GetName().Version.ToString(3);
+        static readonly string programVersion = typeof(LauncherForm).Assembly.GetName().Version.ToString(3);
+        readonly string fullVersion = "Better Icon for ArtCraft version " + programVersion;
         bool arrangingManageIcons;
         int iconWheelDelta;
         PackLibrary library;
@@ -414,18 +415,20 @@ namespace BetterIcon.Tray
             finally { if (hold) SendTabMessage(pages.Handle, 0x000B, new IntPtr(1), IntPtr.Zero); }
             pages.Invalidate(true);
         }
-        // Manage Icons' controls get their windows, and their places at the size the tab will have, shortly after
-        // BetterIcon's window first shows on the Launcher, not at the first switch to the tab, which then takes as
-        // long as every later one.
-        System.Windows.Forms.Timer manageReady;
+        // Shortly after BetterIcon's window first shows on the Launcher Manage Icons gets ready, a step at a time: its grids are drawn
+        // if they waited, and its controls get their windows and their places at the size the tab will have. The first
+        // switch to the tab then takes as long as every later one. The timer stops with the window, and goes on as it shows again.
+        readonly System.Windows.Forms.Timer manageReady = new System.Windows.Forms.Timer { Interval = 150 };
+        bool manageIsReady;
         void PrepareManageIcons()
         {
-            if (manageReady != null || !IsHandleCreated) return;
-            manageReady = new System.Windows.Forms.Timer { Interval = 400 };
+            Task decoded = null;
             manageReady.Tick += delegate {
-                if (IsDisposed || !IsHandleCreated) { manageReady.Stop(); return; }
-                if (busy || !Visible) return;
-                manageReady.Stop();
+                if (busy) return;
+                if (decoded == null) decoded = DecodeWaiting();
+                if (!decoded.IsCompleted) return;
+                if (GridsWait) { DrawWaiting(true); return; }
+                manageReady.Stop(); manageIsReady = true;
                 if (settingsPage.Visible || pages.SelectedTab != launcherPage || WindowState != FormWindowState.Normal) return;
                 CreateWindows(settingsPage);
                 if (settingsPage.Controls.Count != 1) return;
@@ -440,7 +443,7 @@ namespace BetterIcon.Tray
                 finally { settingsPage.ResumeLayout(false); }
                 arrangedAt[settingsPage] = tab;
             };
-            manageReady.Start();
+            VisibleChanged += delegate { manageReady.Enabled = Visible && !manageIsReady; };
         }
         static void CreateWindows(Control control)
         {
@@ -466,17 +469,17 @@ namespace BetterIcon.Tray
             bool dragging = SliderHeld;
             if (dragging && !iconSizeDragged) iconSizeBeforeDrag = previous;
             if (iconSizeBefore == 0 && (dragging || iconSizeSlider.Parent.ContainsFocus)) iconSizeBefore = previous;
-            if (!ResizeAllIcons(previous, dragging)) return;
+            if (!ResizeSeenIcons(previous, dragging)) return;
             // Show the new size now. A turning wheel or a dragged thumb keeps sending messages, and a paint waits behind them.
             apps.Update(); packPreview.Update(); filePreview.Update();
             iconSizeDragged = dragging;
-            if (!dragging) SaveIconSize();
+            iconSizeKept.Stop(); if (!dragging) iconSizeKept.Start();
         }
         void FinishIconSizeDrag()
         {
             if (!iconSizeDragged || IsDisposed || Disposing) return;
             iconSizeDragged = false;
-            if (ResizeAllIcons(iconSizeBeforeDrag, false)) SaveIconSize();
+            if (ResizeSeenIcons(iconSizeBeforeDrag, false)) SaveIconSize();
             OfferReset();
         }
         // Reset is there only while the icons have another size than the default. It comes and goes once the slider is let go,
@@ -508,9 +511,14 @@ namespace BetterIcon.Tray
             if (!held || began == iconSizeBefore) iconSizeBefore = 0;
             return true;
         }
-        bool ResizeAllIcons(int previous, bool keepArtwork)
+        // The icons of the tab that is seen take a new size at once, and those of the other tab as it opens (ReadyPage).
+        bool ResizeSeenIcons(int previous, bool keepArtwork) { return ResizeIcons(pages.SelectedTab, previous, keepArtwork); }
+        bool ResizeIcons(TabPage page, int previous, bool keepArtwork)
         {
-            try { ResizeAppIcons(keepArtwork); ResizePackIcons(keepArtwork); ResizeFileIcons(keepArtwork); return true; }
+            try {
+                if (page == launcherPage) ResizeAppIcons(keepArtwork); else { ResizePackIcons(keepArtwork); ResizeFileIcons(keepArtwork); }
+                return true;
+            }
             catch (Exception error) {
                 if (!(error is OutOfMemoryException) && !(error is System.Runtime.InteropServices.ExternalException)) throw;
                 previous = Math.Min(previous, iconSizeSlider.Maximum);
@@ -518,8 +526,20 @@ namespace BetterIcon.Tray
                 TellSizeTrouble("Could not display that size. Try a smaller size."); return false;
             }
         }
+        // Before a tab opens: its grids are drawn if they waited, and have the icon size.
+        void ReadyPage(TabPage page)
+        {
+            if (page == settingsPage) DrawWaiting();
+            int size = page == launcherPage ? apps.IconSize : packPreview.IconSize == preferences.IconSize ? filePreview.IconSize : packPreview.IconSize;
+            if (size != preferences.IconSize) ResizeIcons(page, size, false);
+        }
+        // A new size is saved once it has stood for a moment, and not at each step of the wheel. Whatever saves the settings before that
+        // saves it too. Hiding the window and work that begins don't wait for the moment.
+        readonly System.Windows.Forms.Timer iconSizeKept = new System.Windows.Forms.Timer { Interval = 400 };
+        void KeepIconSize() { if (iconSizeKept.Enabled) SaveIconSize(); }
         void SaveIconSize()
         {
+            iconSizeKept.Stop();
             try { WritePreferences(); SizeIsRight(); }
             catch (IOException) { TellSizeTrouble("Launcher icon size changed for this session, but could not be saved."); }
             catch (UnauthorizedAccessException) { TellSizeTrouble("Launcher icon size changed for this session, but could not be saved."); }
@@ -757,7 +777,7 @@ namespace BetterIcon.Tray
             // Enter is the user's word for the size: Escape no longer goes back from it.
             ((IconSizeTextBox)iconSizeValue).CommitRequested += delegate { CommitIconSizeValue(); iconSizeBefore = 0; };
             ((IconSizeTextBox)iconSizeValue).CancelRequested += CancelIconSizeValue;
-            iconSizeSlider.ValueChanged += delegate { ChangeIconSize(); };
+            iconSizeSlider.ValueChanged += delegate { ChangeIconSize(); }; iconSizeKept.Tick += delegate { SaveIconSize(); };
             iconSizeSlider.MouseCaptureChanged += delegate { if (!iconSizeSlider.Capture) FinishIconSizeDrag(); };
             iconSizeSlider.MouseUp += delegate { FinishIconSizeDrag(); };
             sizingRow.Leave += delegate { iconSizeBefore = 0; };
@@ -816,8 +836,7 @@ namespace BetterIcon.Tray
             settingsContent.Layout += delegate { LayoutManageIcons(); };
             // The hover previews' decoder is prepared in the background as Manage Icons opens, well before a pack list does.
             settingsPage.VisibleChanged += delegate { if (settingsPage.Visible) { LayoutManageIcons(); previewStore.WarmUp(); } else iconSizeBefore = 0; };
-            VisibleChanged += delegate { if (Visible) PrepareManageIcons(); };
-            FormClosed += delegate { if (manageReady != null) { manageReady.Stop(); manageReady.Dispose(); } };
+            PrepareManageIcons();
         }
         // The status line, and the line under a list, take a second line when their text needs one. after is the width of what
         // stands behind the words.
@@ -982,11 +1001,12 @@ namespace BetterIcon.Tray
         void RenderFilePack()
         {
             ThemeEntry theme = SelectedFileTheme;
+            filesWait = false;
             filePreview.BeginUpdate();
             try {
                 DrawPack(filePreview, fileArtwork, fileSources, theme, true, FileRequests(theme));
                 NotePreview(filePreview, theme, true);
-                if (!renderingArtwork) { UpdateIconSizeLimit(); ResizeFileIcons(); }
+                if (!renderingArtwork) ResizeForNewArtwork(false, true);
             }
             finally { filePreview.EndUpdate(); }
             ShowFilePreview(theme != null);
@@ -994,6 +1014,7 @@ namespace BetterIcon.Tray
         }
         void DisplayFilePack(ThemeEntry theme, PreparedArtwork prepared)
         {
+            filesWait = false;
             filePreview.BeginUpdate();
             try {
                 Display(filePreview, fileArtwork, fileSources, prepared);
@@ -1017,11 +1038,12 @@ namespace BetterIcon.Tray
         void RenderPack()
         {
             ThemeEntry theme = SelectedTheme;
+            packWaits = false;
             packPreview.BeginUpdate();
             try {
                 DrawPack(packPreview, packArtwork, packSources, theme, false, theme == null ? new List<ArtworkRequest>() : PackRequests(theme, catalog.Apps));
                 NotePreview(packPreview, theme, false);
-                if (!renderingArtwork) { UpdateIconSizeLimit(); ResizePackIcons(); }
+                if (!renderingArtwork) ResizeForNewArtwork(true, false);
             }
             finally { packPreview.EndUpdate(); }
             UpdatePackButtons();
@@ -1029,7 +1051,8 @@ namespace BetterIcon.Tray
         // Draws a pack's grid at once, as after a start. Choosing a pack prepares it off the window thread (PrepareChosen).
         void DrawPack(IconGridView grid, List<Bitmap> images, List<ArtworkSource> sources, ThemeEntry theme, bool files, List<ArtworkRequest> tiles)
         {
-            DecodeAhead(tiles.Select(tile => new KeyValuePair<string, int>(tile.Path, tile.Index)));
+            // The same icons with the same names stay as they are, as after an Apply, which changes the Launcher's.
+            if (HasArtwork(sources, tiles) && grid.Items.Cast<ListViewItem>().Zip(tiles, (item, tile) => item.Text == tile.Name && item.ToolTipText == tile.Tooltip && Equals(item.Tag, tile.Tag)).All(same => same)) return;
             // The same pack is drawn again when a new list comes in by itself, for one. The icon the keys were on keeps them.
             string chosen = grid.SelectedItems.Count == 1 && theme != null && theme.Id == (files ? renderedFileThemeId : renderedThemeId) ? grid.SelectedItems[0].Text : null;
             using (PreparedArtwork prepared = Prepare(tiles, preferences.IconSize, Icon, thumbnails)) {
@@ -1177,23 +1200,35 @@ namespace BetterIcon.Tray
             catch (UnauthorizedAccessException) { return true; }
             catch (System.Security.SecurityException) { return true; }
         }
+        // The digest of each of those shortcuts, by its stamp: a list, a button or a menu that asks reads none again that hasn't changed.
+        readonly Dictionary<string, KeyValuePair<string, string>> recordedDigests = new Dictionary<string, KeyValuePair<string, string>>(StringComparer.OrdinalIgnoreCase);
+        string RecordedDigest(string path)
+        {
+            string stamp = ThumbnailCache.Stamp(path);
+            KeyValuePair<string, string> known;
+            if (stamp != null && recordedDigests.TryGetValue(path, out known) && known.Key == stamp) return known.Value;
+            string now = FileDigest(path);
+            if (stamp != null && now != null) recordedDigests[path] = new KeyValuePair<string, string>(stamp, now);
+            return now;
+        }
         bool StillChanged(RecordedShortcut one)
         {
             if (!File.Exists(one.Path)) return false;
-            string now = FileDigest(one.Path);
+            string now = RecordedDigest(one.Path);
             return (now == null || (now != one.Original && (now == one.Applied || now == one.Pending))) && Stands(one.Path);
         }
         // The original icons can be chosen while there is something to put back, and as long as a pack is in use: its apps may be
         // gone, or have got their icons back one at a time, and a new app would still get its icon.
-        bool CanRestore(bool files) { return AnythingChanged(files) || AppliedEntry(files) != ThemeEntry.DefaultThemeId; }
+        bool CanRestore(bool files) { return AppliedEntry(files) != ThemeEntry.DefaultThemeId || AnythingChanged(files); }
         // The pack that was last applied on a side, by its ID, or the first entry's while the original icons are in use. Null
         // when it is not known: nothing says that a pack was applied, and the records say that something was changed.
         string AppliedEntry(bool files)
         {
             string id = files ? preferences.AppliedFileTheme : preferences.AppliedTheme;
-            bool changed = AnythingChanged(files);
-            if (String.IsNullOrEmpty(id) || (files && !changed)) return changed ? null : ThemeEntry.DefaultThemeId;
-            return catalog == null ? id : catalog.CurrentPackId(id);
+            bool known = !String.IsNullOrEmpty(id);
+            // Of file types the pack last applied counts only while one of them has its icon.
+            if ((files || !known) && !AnythingChanged(files)) return ThemeEntry.DefaultThemeId;
+            return !known ? null : catalog == null ? id : catalog.CurrentPackId(id);
         }
         // What the lists say of their packs: on screen, in their tooltips and to assistive technology.
         void DescribeLists()
@@ -1281,9 +1316,18 @@ namespace BetterIcon.Tray
         {
             if (busy || !PackLibrary.Applications.Contains(target.Application)) return;
             using (OpenFileDialog picker = new OpenFileDialog { Title = IconPickerTitle(target.Application, applyNow), Filter = "Icon artwork (*.svg;*.png;*.ico;*.webp)|*.svg;*.png;*.ico;*.webp", CheckFileExists = true, Multiselect = false, RestoreDirectory = true }) {
-                if (picker.ShowDialog(this) != DialogResult.OK) return;
-                await ChangeAppIconAndApply(target, picker.FileName, applyNow);
+                if (applyNow) iconWorker = ReadyFor(target.Application);
+                try { if (picker.ShowDialog(this) == DialogResult.OK) await ChangeAppIconAndApply(target, picker.FileName, applyNow); }
+                finally { if (iconWorker != null) iconWorker.Dispose(); iconWorker = null; }
             }
+        }
+        // The worker that will put the icon on the app's shortcuts gets ready while it is chosen: with the pack as it is, since the icon is
+        // not in it yet (ApplyToApp).
+        ReadyWorker iconWorker;
+        ReadyWorker ReadyFor(string application)
+        {
+            ThemeEntry pack = AppliedPack();
+            return new ReadyWorker(worker, new WorkerRequest { Action = "Apply", Scope = "CurrentUser", Application = application, Theme = pack == null ? null : pack.Id, PackFolder = pack == null ? null : PackFolder(pack) });
         }
         internal async Task ChangeAppIconAndApply(AppEntry target, string path, bool applyNow)
         {
@@ -1310,7 +1354,7 @@ namespace BetterIcon.Tray
             ThemeEntry basis = onApplied ? AppliedPack() : SelectedTheme;
             SetBusy(true, "Saving icon for " + AppNames.Display(target.Application) + "...");
             try {
-                ThemeEntry saved = await Task.Run(() => library.ReplaceAppIcon(basis, target.Application, path));
+                ThemeEntry saved = await SavePack(() => library.ReplaceAppIcon(basis, target.Application, path));
                 // A freshly chosen image replaces this app's remembered default
                 // preview, while unrelated apps and shortcut files stay intact.
                 HashSet<string> shortcuts = new HashSet<string>(catalog.Apps.Where(app => app.Application == target.Application).Select(app => app.Shortcut), StringComparer.OrdinalIgnoreCase);
@@ -1341,10 +1385,16 @@ namespace BetterIcon.Tray
             if (source == null) return;
             await ImportPackFrom(source);
         }
+        // Away from the window: a pack is saved, and its artwork, all of it in new files, decoded for the grids that show it next.
+        Task<ThemeEntry> SavePack(Func<ThemeEntry> save)
+        {
+            int size = preferences.IconSize; ThumbnailCache cache = thumbnails;
+            return Task.Run(() => { ThemeEntry pack = save(); DecodeAhead(() => PackRequests(pack, new AppEntry[0]).Concat(FileRequests(pack)), size, cache); return pack; });
+        }
         async Task ImportPackFrom(string source)
         {
             SetBusy(true, "Importing icon pack...");
-            try { ThemeEntry added = await Task.Run(() => library.Import(source)); ShowSavedPack(added); }
+            try { ThemeEntry added = await SavePack(() => library.Import(source)); ShowSavedPack(added); }
             // A pack whose WebP this PC can't read offers WebP support beside the status line.
             catch (Exception error) { NoteWebPFailure(error); Report(error); }
             finally { SetBusy(false, null); }
@@ -1430,7 +1480,7 @@ namespace BetterIcon.Tray
             }
             catch (Exception error) { Report(error); }
         }
-        // Deletes a published pack's downloaded files, which the worker removes with their receipt, so the pack is listed as
+        // Deletes a published pack's downloaded files with their record, so the pack is listed as
         // Download again. A list that shows the pack moves to the original icons first: its preview reads the files that go,
         // and a chosen pack that is not on this PC would download again at the next start. Answers whether it was cleared.
         async Task<bool> ClearDownloadedPack(ThemeEntry pack)
@@ -1441,9 +1491,7 @@ namespace BetterIcon.Tray
             int left;
             SetBusy(true, "Clearing the local copy of " + name + "...");
             try {
-                await PackSweepEnded();
-                WorkerReply reply = await worker.Run(new WorkerRequest { Action = "ClearPack", Theme = pack.Id }, false);
-                left = reply.PackCopiesLeft;
+                left = await Task.Run(() => worker.Packs().Clear(pack.Id));
             }
             catch (Exception error) { if (!IsDisposed && !Disposing) { SetBusy(false, null); Report(error); } return false; }
             if (IsDisposed || Disposing) return false;

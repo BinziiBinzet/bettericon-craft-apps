@@ -2,19 +2,21 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha1"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -22,27 +24,63 @@ import (
 const api = "https://api.github.com/repos/BinziiBinzet/bettericon-craft-apps/git"
 const raw = "https://raw.githubusercontent.com/BinziiBinzet/bettericon-craft-apps/"
 
-var client = &http.Client{Timeout: 45 * time.Second}
+var client = newClient(30 * time.Second)
+
+// patient is a connection that is given up when nothing at all arrives on it for as long as its patience. The files of a
+// download come over one connection, so on a slow line each may take its time while the others come.
+type patient struct {
+	net.Conn
+	patience time.Duration
+}
+
+func (c patient) Read(b []byte) (int, error) {
+	c.SetReadDeadline(time.Now().Add(c.patience))
+	return c.Conn.Read(b)
+}
+
+// newClient makes the client of all requests. GitHub answers those of a download over one connection. Where something on the
+// way lets only HTTP/1.1 through, which carries one file at a time, up to eight connections share them. No request goes on for
+// ever, however slowly something still arrives.
+func newClient(patience time.Duration) *http.Client {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.MaxConnsPerHost = 8
+	// One that nothing was asked over for a while has little patience left for the next answer.
+	t.IdleConnTimeout = patience / 2
+	t.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		c, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, network, address)
+		return patient{c, patience}, err
+	}
+	return &http.Client{Transport: t, Timeout: 30 * time.Minute}
+}
 
 func fetch(address string, limit int64) ([]byte, error) {
-	req, err := http.NewRequest("GET", address, nil)
+	b, _, err := request(context.Background(), address, limit)
+	return b, err
+}
+
+// request is one try to fetch a file. A failure is passing when the file may come if it is asked for again: the request or its
+// answer broke off or stalled, or GitHub was busy.
+func request(ctx context.Context, address string, limit int64) (b []byte, passing bool, err error) {
+	reached := false
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { reached = true }})
+	req, err := http.NewRequestWithContext(ctx, "GET", address, nil)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	req.Header.Set("User-Agent", "BetterIcon-pack-catalog")
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, reached, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("Artwork service returned HTTP %d", resp.StatusCode)
+		return nil, resp.StatusCode >= 500, fmt.Errorf("Artwork service returned HTTP %d", resp.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if int64(len(data)) > limit {
-		return nil, errors.New("Artwork service response exceeds its limit")
+	b, err = io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if int64(len(b)) > limit {
+		return nil, false, errors.New("Artwork service response exceeds its limit")
 	}
-	return data, err
+	return b, err != nil, err
 }
 func rawURL(rev, file string) string {
 	u := url.URL{Path: file}
@@ -69,8 +107,8 @@ func atomic(file string, b []byte) error {
 	return os.Rename(tmp.Name(), file)
 }
 func head(branch string) (string, error) {
-	if revision := listedHead(branch); revision != "" {
-		return revision, nil
+	if revision, err := listedHead(branch); revision != "" || err != nil {
+		return revision, err
 	}
 	var r struct{ Object struct{ SHA, Type string } }
 	b, e := fetch(api+"/ref/heads/"+branch, 65536)
@@ -147,54 +185,9 @@ func (l *library) fetchPublishedSnapshot(revision string) (snapshot, []byte, err
 	return published, data, err
 }
 
-type updateCheck struct {
-	Revision string `json:"revision"`
-	Baseline string `json:"baseline"`
-	Count    int    `json:"count"`
-}
-
-// checkUpdates counts the packs that are new or changed on main. Expanded packs count only while the app lists them,
-// which it says in BETTERICON_EXPANDED. The baseline says so too, so an answer kept from before the setting changed is
-// not used again.
-func (l *library) checkUpdates(previous updateCheck) (updateCheck, error) {
-	expanded := os.Getenv("BETTERICON_EXPANDED") == "1"
-	revision, err := head("main")
-	if err != nil {
-		return updateCheck{}, err
-	}
-	// A new app or file type on main reaches this computer with the update check, without a refresh by hand.
-	l.updatePublishedLists(revision)
-	known := make(map[string]string, len(l.latest.Packs))
-	rows := make([]string, 0, len(l.latest.Packs))
-	for id, p := range l.latest.Packs {
-		signature := p.signature()
-		known[id] = signature
-		rows = append(rows, id+"\t"+signature)
-	}
-	sort.Strings(rows)
-	if expanded {
-		rows = append(rows, expandedFolder)
-	}
-	result := updateCheck{Revision: revision, Baseline: checksum([]byte(strings.Join(rows, "\n")))}
-	if revision == l.latest.Revision {
-		return result, nil
-	}
-	if previous.Revision == revision && previous.Baseline == result.Baseline && previous.Count >= 0 && previous.Count < 20000 {
-		return previous, nil
-	}
-	published, _, err := l.fetchPublishedSnapshot(revision)
-	if err != nil {
-		return updateCheck{}, err
-	}
-	for id, p := range l.visiblePacks(published.Packs) {
-		// The picker may retain a downloaded Modern Flat when it is no longer published.
-		if _, present := published.Packs[id]; present && (expanded || !p.Expanded) && known[id] != p.signature() {
-			result.Count++
-		}
-	}
-	return result, nil
-}
-
+// refresh takes main's pack list in. The list that run answers with then tells an app all it needs: a new pack has an ID that
+// was not there, one with an update says so in its Status, and with nothing new the answer is the one before, byte for byte.
+// While Git's listing can be read, GitHub's API is asked for the file list alone, and only when main has moved.
 func (l *library) refresh() error {
 	rev, err := head("main")
 	if err != nil {
@@ -224,8 +217,9 @@ func (l *library) refresh() error {
 			return e
 		}
 	}
+	// The pictures of new packs can wait for the next time. The list is new without them.
 	if err = l.refreshPreviews(); err != nil {
-		return fmt.Errorf("Pack list refreshed. Preview index unavailable: %w", err)
+		fmt.Fprintln(os.Stderr, "Preview index unavailable:", err)
 	}
 	return nil
 }
@@ -238,19 +232,19 @@ func sameBlob(b []byte, a asset) bool {
 
 // fetchArtwork reads one published file. Tests set BETTERICON_PACK_SOURCE to a local folder laid out like the published
 // artwork tree, so no request reaches GitHub; the file is checked against its checksum either way.
-func fetchArtwork(revision, source string) ([]byte, error) {
+func fetchArtwork(ctx context.Context, revision, source string) (b []byte, passing bool, err error) {
 	local := os.Getenv("BETTERICON_PACK_SOURCE")
 	if local == "" {
-		return fetch(rawURL(revision, source), 16<<20)
+		return request(ctx, rawURL(revision, source), 16<<20)
 	}
-	b, err := os.ReadFile(filepath.Join(local, filepath.FromSlash(source)))
+	b, err = os.ReadFile(filepath.Join(local, filepath.FromSlash(source)))
 	if err != nil {
-		return nil, errors.New("Artwork is missing from the local pack source")
+		return nil, false, errors.New("Artwork is missing from the local pack source")
 	}
 	if len(b) > 16<<20 {
-		return nil, errors.New("Artwork service response exceeds its limit")
+		return nil, false, errors.New("Artwork service response exceeds its limit")
 	}
-	return b, nil
+	return b, false, nil
 }
 
 // signatureFolders lists the folders in downloads that are named by a signature: one per download of a pack.
@@ -567,23 +561,16 @@ func run(args []string) (any, error) {
 	if len(args) < 3 {
 		return nil, errors.New("Expected resources, cache and command")
 	}
-	l, err := openLibrary(args[0], args[1])
+	// The apps ask for a picture as the pointer moves over a list. It needs no pack list.
+	open := openLibrary
+	if args[2] == "preview" {
+		open = openPreviews
+	}
+	l, err := open(args[0], args[1])
 	if err != nil {
 		return nil, err
 	}
 	switch args[2] {
-	case "check-updates":
-		var previous updateCheck
-		switch len(args) {
-		case 3:
-		case 6:
-			if count, e := strconv.Atoi(args[5]); e == nil {
-				previous = updateCheck{Revision: args[3], Baseline: args[4], Count: count}
-			}
-		default:
-			return nil, errors.New("Expected previous revision, baseline and count")
-		}
-		return l.checkUpdates(previous)
 	case "refresh":
 		err = l.refresh()
 		if err == nil {
@@ -618,7 +605,7 @@ func run(args []string) (any, error) {
 		if len(args) != 4 && (len(args) != 5 || (args[4] != "files" && args[4] != "strip")) {
 			return nil, errors.New("Missing preview")
 		}
-		key := l.currentID(args[3])
+		key := args[3]
 		if len(args) == 5 && args[4] == "files" {
 			key += fileSet
 		}

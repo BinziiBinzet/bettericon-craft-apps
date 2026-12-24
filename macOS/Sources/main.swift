@@ -165,8 +165,4 @@ func startBetterIcon() throws {
     ns.delegate = delegate
     withExtendedLifetime(delegate) { ns.run() }
 }
-do { try startBetterIcon() } catch {
-    let place = (error as? DamagedFile).map { "\n" + $0.url.path } ?? ""
-    FileHandle.standardError.write(Data(("BetterIcon: " + error.localizedDescription + place + "\n").utf8))
-    exit(1)
-}
+do { try startBetterIcon() } catch { endStart(error) }

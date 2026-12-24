@@ -9,13 +9,25 @@ private let finder = "com.apple.FinderInfo"
 let resourceFork = "com.apple.ResourceFork"
 /// NSWorkspace.setIcon writes through the Carbon Resource Manager, which is not thread-safe: calls from two threads at once
 /// corrupt its state, which crashed a probe on macOS 27 and left files without the icon they were given. BetterIcon changes
-/// icons from several queues (Apply and Restore, putting app icons back, folder passes and the folder watcher), so every
-/// icon change goes through here, one at a time.
+/// icons from several queues (Apply and Restore, putting app icons back, folder passes and the folder watcher), so every call
+/// goes through here, one at a time. Most icons need none: FinderIcon.write puts them on.
 private let iconChanges = NSLock()
 func setFinderIcon(_ image: NSImage?, _ path: String) -> Bool {
     iconChanges.lock()
     defer { iconChanges.unlock() }
     return NSWorkspace.shared.setIcon(image, forFile: path, options: [])
+}
+/// The answer for each of these, all worked out at once on every processor.
+func together<T, U>(_ items: [T], _ work: (T) -> U) -> [U] {
+    var answers = [U?](repeating: nil, count: items.count)
+    let lock = NSLock()
+    DispatchQueue.concurrentPerform(iterations: items.count) { at in
+        let answer = autoreleasepool { work(items[at]) }
+        lock.lock()
+        answers[at] = answer
+        lock.unlock()
+    }
+    return answers.map { $0! }
 }
 func attribute(_ name: String, _ file: URL) throws -> Data? {
     let n = getxattr(file.path, name, nil, 0, 0, XATTR_NOFOLLOW)
@@ -107,13 +119,17 @@ func iconFamily(inFork fork: Data) -> Data? {
 
 // A folder's custom icon lives outside Contents. Finder aliases store it in
 // their own resource fork, which can also contain alias information.
-private struct FinderIcon: Codable, Equatable {
+struct FinderIcon: Codable, Equatable {
     let custom: Bool
     let file: Data?
     let fork: Data?
     let flags: Data?
     /// No custom icon at all.
     static let none = FinderIcon(custom: false, file: nil, fork: nil, flags: nil)
+    /// An app's custom icon: the fork of an empty, invisible Icon\r.
+    static func made(_ fork: Data) -> FinderIcon {
+        FinderIcon(custom: true, file: Data(), fork: fork, flags: Data(count: 8) + [0x40] + Data(count: 23))
+    }
     static func capture(_ target: URL, alias: Bool) throws -> FinderIcon {
         let flag = try customFlag(target)
         if alias {
@@ -175,16 +191,33 @@ private struct FinderIcon: Codable, Equatable {
         }
         return fingerprint(data)
     }
+    /// Where an app's next icon is made. macOS takes an app for a damaged one while there is anything but Icon\r beside its Contents.
+    static func aside(_ app: URL) -> URL { app.appendingPathComponent(".BetterIcon-Icon") }
+    /// Give an item this icon. When that fails, as on a disk without room, the item keeps the one it had.
     func write(_ target: URL, alias: Bool) throws {
+        let before = try Self.capture(target, alias: alias)
+        do { try put(target, alias: alias) } catch {
+            if (try? Self.capture(target, alias: alias)) != before { try? before.put(target, alias: alias) }
+            throw error
+        }
+    }
+    private func put(_ target: URL, alias: Bool) throws {
         if alias {
+            // The flag alone is known as the part of a change that was cut short (drift), and an icon alone is not.
+            if custom { try setFlag(true, target) }
             // A document's or a Finder alias's own icon is often smaller than the one BetterIcon put there.
             try putResourceFork(fork, target)
         } else {
-            let child = target.appendingPathComponent("Icon\r")
+            // BetterIcon can be ended at any moment. A part of an icon is known as such while the app's flag is off (drift). With the
+            // flag on it would seem to be the user's own: the next icon is made whole beside the one that shows, and takes its place.
+            let child = target.appendingPathComponent("Icon\r"), aside = Self.aside(target), next = try customFlag(target) ? aside : child
+            unlink(aside.path)
+            defer { unlink(aside.path) }
             if let file {
-                try file.write(to: child, options: .atomic)
-                try putAttribute(resourceFork, fork, child)
-                try putAttribute(finder, flags, child)
+                try file.write(to: next)
+                try putResourceFork(fork, next)
+                try putAttribute(finder, flags, next)
+                guard next == child || rename(next.path, child.path) == 0 else { throw fileError(child) }
             } else if fm.fileExists(atPath: child.path) {
                 try fm.removeItem(at: child)
             }
@@ -253,6 +286,8 @@ struct ReviewRow: Equatable {
     var preserved = false
     /// Whether a Restore finds an icon of BetterIcon's on it, also one that has to stay for now.
     var isOurs: Bool { change || stays == .unread || stays != nil && !record.isEmpty && !preserved }
+    /// Whether the icon it has now becomes its original one, as BetterIcon has no record that describes it.
+    var isNew: Bool { record.isEmpty || stale != nil }
 }
 private struct IconRecord: Codable {
     var identity: String
@@ -390,6 +425,8 @@ struct Review {
     let only: String?
     /// The places that did not answer when the apps were looked for. The rows have none of their apps.
     var left = [AppCatalog.Place]()
+    /// What AppIcons.pictures gives for the rows.
+    var pictures = [String: Later<Data?>]()
 }
 /// The apps or files, or their icons, are not as they were when the user was asked. Nothing was changed.
 struct AppsChanged: LocalizedError {
@@ -425,9 +462,12 @@ private enum Intent: String {
 
 final class AppIcons {
     let root: URL
-    /// Writes an icon on the app itself. The checks replace it to stand in for macOS refusing the change, as
-    /// it does when BetterIcon is not allowed under App Management.
-    var writeIcon: (NSImage?, String) -> Bool = { setFinderIcon($0, $1) }
+    /// Writes an icon on the app itself, or on a file, by its path. The checks replace it to stand in for macOS refusing the
+    /// change, as it does when BetterIcon is not allowed under App Management.
+    var writeIcon: (FinderIcon, String) -> Bool = { icon, path in
+        let target = URL(fileURLWithPath: path)
+        return (try? icon.write(target, alias: !target.hasDirectoryPath)) != nil
+    }
     /// Whether artwork goes on apps at the size of the system's app icons. The checks turn it off to stand in for a
     /// version up to 1.36.1.
     var sizesArtwork = true
@@ -882,7 +922,7 @@ final class AppIcons {
     func review(
         apps: [AppEntry], pack: Pack, scope: Scope?, restore: Bool, only: String? = nil, left: [AppCatalog.Place] = []
     ) -> Review {
-        let rows = apps.filter { (scope == nil || $0.scope == scope) && (only == nil || $0.craft == only) }.map { app -> ReviewRow in
+        let rows = together(apps.filter { (scope == nil || $0.scope == scope) && (only == nil || $0.craft == only) }) { app -> ReviewRow in
             var row = ReviewRow(app: app, message: "")
             func stays(_ why: Stays, _ message: String) -> Problem {
                 row.stays = why
@@ -959,38 +999,54 @@ final class AppIcons {
         }
         return Review(rows: rows, scope: scope, restore: restore, only: only, left: left)
     }
-    private func backup(_ snapshot: FinderIcon, _ app: AppEntry, _ identity: String) throws -> IconRecord {
+    /// `picture`: the icon the app has now, as a PNG.
+    private func backup(_ snapshot: FinderIcon, _ picture: Data, _ identity: String) throws -> IconRecord {
         let url = stateURL(snapshot.signature)
         try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         try encoder.encode(snapshot).write(to: url, options: .atomic)
-        let png = try Artwork.png(NSWorkspace.shared.icon(forFile: app.url.path), pixels: 1024)
-        let preview = digest(png)
-        try png.write(to: previewURL(preview), options: .atomic)
+        let preview = digest(picture)
+        try picture.write(to: previewURL(preview), options: .atomic)
         return IconRecord(
             identity: identity, original: snapshot.signature, current: snapshot.signature, preview: preview)
     }
-    /// The icon macOS makes of an image, as it is or, with `sized`, as large as the system's app icons.
-    private func stagedIcon(_ data: Data, before: FinderIcon, app: AppEntry, sized: Bool = false) throws -> (NSImage, FinderIcon) {
-        guard let source = NSImage(data: data),
-            let image = try NSImage(data: Artwork.png(source, pixels: 1024, fill: sized ? Artwork.appIconFill : nil))
-        else { throw Problem("Could not render the chosen artwork.") }
-        let stage = fm.temporaryDirectory.appendingPathComponent("BetterIcon-" + UUID().uuidString)
-        if app.isDocument {
-            guard fm.createFile(atPath: stage.path, contents: nil) else { throw Problem("Could not prepare a document icon.") }
-            try before.write(stage, alias: true)
-        } else if app.isAlias {
-            try fm.copyItem(at: app.url, to: stage)
-        } else {
-            try fm.createDirectory(at: stage, withIntermediateDirectories: false)
+    /// The custom icon an image makes, as it is or, with `sized`, as large as the system's app icons.
+    private func stagedIcon(_ data: Data, before: FinderIcon, app: AppEntry, sized: Bool = false) throws -> FinderIcon {
+        guard let source = NSImage(data: data) else { throw Problem("Could not render the chosen artwork.") }
+        let picture = try Artwork.square(source, pixels: 1024, fill: sized ? Artwork.appIconFill : nil)
+        guard app.usesFileFork else { return .made(try Artwork.iconFork(picture)) }
+        guard let own = before.fork, !iconOnlyResourceFork(own) else {
+            return FinderIcon(custom: true, file: nil, fork: try Artwork.iconFork(picture), flags: nil)
         }
+        // A file that has other resources, as a Finder alias does, keeps them. macOS puts the icon among them.
+        let stage = fm.temporaryDirectory.appendingPathComponent("BetterIcon-" + UUID().uuidString)
+        guard fm.createFile(atPath: stage.path, contents: nil) else { throw Problem("Could not prepare a document icon.") }
         defer { try? fm.removeItem(at: stage) }
-        if !app.usesFileFork && (before.file != nil || before.custom) { try before.write(stage, alias: false) }
-        guard setFinderIcon(image, stage.path) else {
+        try before.write(stage, alias: true)
+        guard setFinderIcon(NSImage(data: try Artwork.png(picture)), stage.path) else {
             throw Problem("macOS could not prepare this custom icon.")
         }
-        return (image, try FinderIcon.capture(stage, alias: app.usesFileFork))
+        return try FinderIcon.capture(stage, alias: true)
+    }
+    /// What an Apply draws for an app before any app changes: its new icon, and a picture of the one it has where BetterIcon
+    /// has no record of it. A Restore draws nothing.
+    private func drawn(_ row: ReviewRow, _ pictures: [String: Later<Data?>]) throws -> (icon: FinderIcon, picture: Data?) {
+        let app = row.app, before = try FinderIcon.capture(app.url, alias: app.usesFileFork)
+        guard before.signature == row.before else { throw Problem("It changed in the meantime.") }
+        guard let art = row.art else { throw Problem("The pack’s artwork for it is missing.") }
+        let data = try Artwork.load(art)
+        guard digest(data) == row.artHash else { throw Problem("The pack’s artwork for it changed in the meantime.") }
+        let icon = try stagedIcon(data, before: before, app: app, sized: sizesArtwork && !app.isDocument)
+        // The app keeps this artwork after an update, whatever happens to the pack.
+        if !app.isDocument { _ = try keepArtwork(data, ext: art.pathExtension) }
+        return (icon, row.isNew ? try pictures[app.url.path]?.value ?? picture(app) : nil)
+    }
+    private func picture(_ app: AppEntry) throws -> Data { try Artwork.png(NSWorkspace.shared.icon(forFile: app.url.path), pixels: 1024) }
+    /// The pictures an Apply needs of the icons apps have now, by path, each drawn when it is first asked for. macOS draws one after
+    /// another, in 40 ms each, so the window asks for them while the user reads what will change.
+    func pictures(_ rows: [ReviewRow]) -> [String: Later<Data?>] {
+        Dictionary(rows.filter { $0.change && $0.isNew }.map { row in (row.app.url.path, Later { try? self.picture(row.app) }) }) { first, _ in first }
     }
     /// Apply or restore what was reviewed. With `wait`, another operation that holds the lock, such as BetterIcon
     /// putting an icon back after an update, may finish first.
@@ -1015,7 +1071,12 @@ final class AppIcons {
         let intent = plan.restore ? Intent.restore : chosen ?? .apply
         var result = IconResult()
         var forgot = false
-        for row in plan.rows {
+        var ahead = [Result<(icon: FinderIcon, picture: Data?), Error>?]()
+        for (at, row) in plan.rows.enumerated() {
+            // Drawing takes nearly all of the time: it goes ahead for some apps at once.
+            if at % 32 == 0 {
+                ahead = together(Array(plan.rows[at...].prefix(32))) { row in row.change && !plan.restore ? Result { try self.drawn(row, plan.pictures) } : nil }
+            }
             // Another icon is in place: BetterIcon leaves it, also after the app's updates.
             if row.preserved { giveWay(row.app, "icon") }
             if plan.restore && row.alreadyDefault && !row.record.isEmpty {
@@ -1033,6 +1094,7 @@ final class AppIcons {
                         try identity(app) == row.identity
                     else { throw Problem("It changed in the meantime.") }
                     if fm.fileExists(atPath: recordURL(app).path) { try fm.removeItem(at: recordURL(app)) }
+                    unlink(FinderIcon.aside(app.url).path)
                     forgot = true
                     result.defaults.append(app.url.path)
                 } catch {
@@ -1063,32 +1125,11 @@ final class AppIcons {
                 }
                 // A stale record describes a copy that is gone or a change that was undone. The app as it is
                 // now becomes the original, with a new preview of its own icon.
-                var rec = try (row.stale == nil ? readRecord(app) : nil) ?? backup(before, app, row.identity)
+                let new = try ahead[at % 32]?.get()
+                var rec = try (row.stale == nil ? readRecord(app) : nil) ?? backup(before, new?.picture ?? picture(app), row.identity)
                 // Another copy of the same app may still carry BetterIcon's icon. The record follows it.
                 rec.identity = row.identity
-                let desired: FinderIcon
-                let image: NSImage?
-                if plan.restore {
-                    desired = try original(rec)
-                    if desired.custom {
-                        let bytes = try Data(contentsOf: previewURL(rec.preview))
-                        guard digest(bytes) == rec.preview else {
-                            throw Problem("BetterIcon’s copy of the original icon is damaged.")
-                        }
-                        let staging = try stagedIcon(bytes, before: before, app: app)
-                        image = staging.0
-                        rec.intermediate = staging.1.artworkSignature
-                    } else {
-                        image = nil
-                    }
-                } else {
-                    guard let art = row.art else { throw Problem("The pack’s artwork for it is missing.") }
-                    let data = try Artwork.load(art)
-                    guard digest(data) == row.artHash else { throw Problem("The pack’s artwork for it changed in the meantime.") }
-                    (image, desired) = try stagedIcon(data, before: before, app: app, sized: sizesArtwork && !app.isDocument)
-                    // The app keeps this artwork after an update, whatever happens to the pack.
-                    if !app.isDocument { _ = try keepArtwork(data, ext: art.pathExtension) }
-                }
+                let desired = try new?.icon ?? original(rec)
                 // Durably record both sides before touching the application. A
                 // restart can recognize a completed or unapplied write.
                 rec.current = before.signature
@@ -1117,8 +1158,7 @@ final class AppIcons {
                 guard try identity(app) == row.identity,
                     try FinderIcon.capture(app.url, alias: app.usesFileFork) == before
                 else { throw Problem("It changed in the meantime.") }
-                // With only the flag left there may be nothing for macOS to remove. The original bytes are written below.
-                guard writeIcon(image, path) || (plan.restore && before.unfinished) else {
+                guard writeIcon(desired, path) else {
                     result.declined.append(path)
                     // App Management is about apps alone.
                     result.failed[path] = app.isDocument ? .because(Stays.refused.words) : .refused
@@ -1126,12 +1166,7 @@ final class AppIcons {
                         "macOS declined the icon change. Check write access and App Management in System Settings."
                     )
                 }
-                if plan.restore, try FinderIcon.capture(app.url, alias: app.usesFileFork) != desired {
-                    // setIcon notifies Icon Services; restore original resource
-                    // bytes as well (including older Finder formats/aliases).
-                    try desired.write(app.url, alias: app.usesFileFork)
-                    ws.noteFileSystemChanged(path)
-                }
+                ws.noteFileSystemChanged(path)
                 let actual = try FinderIcon.capture(app.url, alias: app.usesFileFork)
                 guard plan.restore ? actual == desired : actual.artworkSignature == desired.artworkSignature else {
                     try before.write(app.url, alias: app.usesFileFork)
@@ -1293,7 +1328,7 @@ final class AppIcons {
         // gets that pack back after an update.
         guard rec.art == nil, let snapshot, let family = snapshot.family else { return }
         if let path = appliedArt?[app.craft], let data = try? Artwork.load(URL(fileURLWithPath: path)),
-            (try? stagedIcon(data, before: .none, app: app))?.1.family == family
+            (try? stagedIcon(data, before: .none, app: app))?.family == family
         {
             rec.art = try? keepArtwork(data, ext: URL(fileURLWithPath: path).pathExtension)
         } else {

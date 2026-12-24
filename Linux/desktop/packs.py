@@ -18,7 +18,7 @@ from xml.etree import ElementTree
 from gi.repository import GdkPixbuf, GLib
 
 import webp
-from catalog import (APP_NAMES, CRAFT, CUSTOM, DEFAULT_ID, EXCLUDED, EXTRA_APPS, LEAD, atomic, beyond_key, canonical,
+from catalog import (APP_NAMES, CRAFT, CUSTOM, DEFAULT_ID, EXCLUDED, EXTRA_APPS, LEAD, VERSION, atomic, beyond_key, canonical,
                      custom_key, digest, further_formats, list_entries, load_json, log, reason, save_json, short_path,
                      spare, spelling, told_names)
 from icon_themes import PNG
@@ -110,8 +110,9 @@ class Pack:
 
     @property
     def short(self):
-        """The name without the author's. A pack that has none of its own goes by the author."""
-        return self.author if self.rooted else self.name
+        """The name without the author's. A pack that has none of its own goes by the author. The folder of a published file
+        type pack says so, as Skewd_filetypes does. Its list does too."""
+        return self.author if self.rooted else self.name if self.personal else self.name.removesuffix("_filetypes")
 
     @property
     def gone(self):
@@ -346,10 +347,15 @@ def image_bytes(data, ext):
     return bytes(pixbuf.save_to_bufferv("png", [], [])[1])
 
 
-def read_image(path):
+def artwork(path):
+    """The bytes of an artwork file as it is."""
     if path.is_symlink() or not path.is_file() or path.stat().st_size > LIMIT:
         raise ValueError("Choose a regular artwork file up to 16 MB.")
-    return image_bytes(path.read_bytes(), path.suffix.lower())
+    return path.read_bytes()
+
+
+def read_image(path):
+    return image_bytes(artwork(path), path.suffix.lower())
 
 
 def stored_image(path):
@@ -388,9 +394,13 @@ def side(path):
     try:
         state = _state(path)
         if state not in _sides:
+            with path.open("rb") as stream:
+                head = stream.read(30)
             if path.suffix.lower() == ".webp":
-                with path.open("rb") as stream:
-                    size = webp.header(stream.read(30), state[1])[1:]
+                size = webp.header(head, state[1])[1:]
+            elif head[:8] == PNG and len(head) == 30:
+                # A PNG says it at its start. GdkPixbuf takes over a millisecond for a large one, and the window waits for all of them.
+                size = struct.unpack(">II", head[16:24])
             else:
                 size = GdkPixbuf.Pixbuf.get_file_info(str(path))[1:]
             _sides[state] = max(0, *size)
@@ -501,6 +511,12 @@ class Packs:
         # change: packs are removed on the main thread, and saved and cleaned up after on the worker.
         self.unused = data / "unused-artwork.json"
         self._changing = threading.Lock()
+        # For each published pack whose files all were fine when they were last read in full, what they were like then (verify).
+        self.verified_file = data / "verified-packs.json"
+        try:
+            self.verified = dict(load_json(self.verified_file, {}))
+        except (OSError, ValueError, TypeError):
+            self.verified = {}
         self.resources = resources
         self.cache = data / "pack-cache"
         arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine(), platform.machine())
@@ -511,9 +527,6 @@ class Packs:
         self.use_published_formats()
         # Each published pack's download size, for the offer a new installation makes.
         self.sizes = pack_sizes(resources / "Catalog/pack-sizes.tsv", webp.available())
-        # Whether the lists show expanded packs, as the setting for icons beyond ArtCraft says (BetterIcon.use_added). The
-        # helper's update check then counts them among the new ones.
-        self.expanded = False
         # The packs being downloaded now, each with an event set when its download ends (see acquire).
         self._acquiring, self._acquiring_lock = {}, threading.Lock()
         self.rows = []
@@ -537,7 +550,7 @@ class Packs:
         # The helper also gives icons to the further apps ArtCraft Launcher's catalog names, and to the apps the user
         # added beyond ArtCraft's: their art is then among each pack's own.
         env = dict(os.environ, BETTERICON_WEBP_READABLE="1" if readable else "0", BETTERICON_APPS="\n".join(EXTRA_APPS),
-                   BETTERICON_CUSTOM_APPS=told_names(), BETTERICON_EXPANDED="1" if self.expanded else "0")
+                   BETTERICON_CUSTOM_APPS=told_names())
         proc = subprocess.run([self.helper, self.resources, self.cache, action, *args],
                               capture_output=True, text=True, encoding="utf8", env=env)
         if proc.returncode:
@@ -547,15 +560,14 @@ class Packs:
     def _webp_fails(self, rows, key):
         """Whether a downloaded WebP of this pack fails its full decode while its icon has no other file here, so that its
         PNG twin, which a download where this computer reads WebP leaves out, must be fetched."""
+        rows = [row for row in rows if row.get("ID") == key or key in row.get("PreviousIDs", [])]
+        self.verify(rows)
         for row in rows:
-            if row.get("ID") != key and key not in row.get("PreviousIDs", []):
-                continue
             fallbacks = row.get("Fallbacks") or {}
             for name in ("Icons", "FileIcons", "AppFileIcons"):
                 for first in (row.get(name) or {}).values():
                     if Path(first).suffix.lower() == ".webp" and not fallbacks.get(first):
-                        cause = webp.verify(first)
-                        if cause and cause != webp.NO_DECODER:
+                        if webp.verdict(first) not in (None, webp.NO_DECODER):
                             return True
         return False
 
@@ -649,18 +661,14 @@ class Packs:
         return True
 
     def use_rows(self, rows, keys):
-        """Take these packs' rows from a list the helper gave after downloading them, and keep every other row as it is.
-        Downloads run beside each other, and a list taken during one does not show the pack that one fetches yet, so a
-        list that arrives later must not take back what an earlier one showed."""
-        wanted = set(keys)
-        fresh = {row["ID"]: row for row in rows if row["ID"] in wanted}
-        merged = [fresh.pop(row["ID"], row) for row in self.rows]
-        self.use_catalog(merged + list(fresh.values()))
-
-    def check_updates(self, previous):
-        if previous is None:
-            return self.run("check-updates")
-        return self.run("check-updates", previous["revision"], previous["baseline"], str(previous["count"]))
+        """Take these packs' rows from a list the helper gave after downloading them, and keep every other row, and the pack
+        made of it, as it is. Downloads run beside each other, and a list taken during one does not show the pack that one
+        fetches yet, so a list that arrives later must not take back what an earlier one showed."""
+        fresh = {row["ID"]: row for row in rows if row["ID"] in keys}
+        built = {key: self.build(row) for key, row in fresh.items()}
+        self.previous_ids.update({old: key for key, row in fresh.items() for old in row.get("PreviousIDs", [])})
+        self.rows = [fresh.pop(row["ID"], row) for row in self.rows] + list(fresh.values())
+        self.builtin, self.all = {**self.builtin, **built}, {**self.all, **built}
 
     def use_catalog(self, rows):
         """The helper's pack list, with the file each item uses: the first of its files, best first, that can be used.
@@ -751,10 +759,23 @@ class Packs:
     def verify(self, rows):
         """Decode every file of rows in full, once while it stays the same, on the worker thread. The next use_catalog
         then gives way to the next file of an item whose first one fails, and leaves out an item none of whose files can
-        be used."""
+        be used. The user waits for the last file. So a pack whose files are all fine is noted with their size and time, and
+        while they stay so this version of BetterIcon decodes none of them again, after a restart either."""
         for row in rows or ():
-            for file in row_files(row):
-                verify_file(file)
+            files, like = list(dict.fromkeys(row_files(row))), ""
+            try:
+                like = digest(repr([VERSION, webp.decoder(), *map(_state, files)]).encode())
+            except OSError:
+                pass
+            if self.verified.get(row["ID"]) != like or self.incomplete(row):
+                found = None if any(webp.side_by_side(verify_file, files)) else like
+                if self.verified.get(row["ID"]) != found:
+                    self.verified[row["ID"]] = found
+                    try:
+                        save_json(self.verified_file, self.verified)
+                    except OSError:
+                        # It is read again after the next start.
+                        pass
 
     def incomplete(self, row):
         """Whether verify found a file of this download that can't be used. acquire then fetches the ones that no longer
@@ -804,19 +825,16 @@ class Packs:
         return {key: path for key, path in art.items() if path}
 
     def file_summary(self, pack):
-        """The file type pack's count line in Manage Icons when it also draws file types outside the list, worded as on
-        the Mac: "27 file types, plus other PhotoCraft files", "Other LightCraft files" for such art alone, as for an
-        app without listed formats, or None when it draws none. A pack with art only for the files of apps that are not
-        added here has "Files of 2 other apps": Apply file icons, which this line turns on, offers to add them."""
+        """What a pack that draws no listed file type has, for its line in Manage Icons, worded as on the Mac: "Other LightCraft
+        files", or, when all of it is for the files of apps that are not added here, "Files of 2 other apps": Apply file icons,
+        which this line turns on, offers to add them. None for any other pack: its line counts the file types."""
+        if self.file_art(pack):
+            return None
         apps = sorted((app_name(app) for app in pack.unlisted), key=str.casefold)
-        count = len(self.file_art(pack))
         if not apps:
-            found = 0 if count else len(pack.others(True))
+            found = len(pack.others(True))
             return f"Files of {found} other app{'' if found == 1 else 's'}" if found else None
-        others = f"other files of {len(apps)} apps" if len(apps) > 2 else "other " + " and ".join(apps) + " files"
-        if not count:
-            return others[:1].upper() + others[1:]
-        return f"{count} file {'type' if count == 1 else 'types'}, plus {others}"
+        return f"Other files of {len(apps)} apps" if len(apps) > 2 else "Other " + " and ".join(apps) + " files"
 
     def file_tiles(self, pack):
         """The designs in a file type pack, by app: the one for all of an app's files, then each format's own."""
@@ -1185,14 +1203,16 @@ class Packs:
                 # Art named <App>-files also draws the file types outside the list that the app opens by default. Of format
                 # twins, every file must be named so, as the catalog helper rules.
                 whole[craft] = whole.get(craft, True) and every
-            files, shared, unlisted, names, used = {}, {}, {}, {}, {}
-            for craft, found in candidates.items():
+            files, shared, unlisted, names, used, reading = {}, {}, {}, {}, {}, threading.Lock()
+
+            def convert(craft):
+                """The first of an item's files that converts, WebP first, as PNG, its file's name, and the words that the images of
+                this item have in their names."""
                 # Where a format has one file with the item's own name, only the formats with that name count: beside PhotoCraft.png,
                 # "PhotoCraft with Roodini.svg" was not meant for PhotoCraft, also when PhotoCraft.png is damaged.
+                found, cause = candidates[craft], None
                 own = words(craft[1:] + "-files" if craft.startswith(SHARED) else craft)
                 named = {ext: [words(path.stem) for path, _ in art].count(own) for ext, art in found.items()}
-                # Each item keeps the first of its files that converts, WebP first. WebP is stored as PNG.
-                data, cause = None, None
                 for ext in sorted((ext for ext in found if named[ext] or 1 not in named.values()), key=ORDER.index):
                     if len(found[ext]) > 1:
                         raise ValueError(f"Multiple {ext} icons for {app_name(craft.lstrip(SHARED))}.")
@@ -1202,13 +1222,14 @@ class Packs:
                         cause = cause or "An icon exceeds 16 MB."
                         continue
                     try:
-                        data = image_bytes(zip_member(archive, item), ext)
-                        names[craft], used[craft] = path.name, (own, words(path.stem))
-                        break
+                        with reading:
+                            data = zip_member(archive, item)
+                        return image_bytes(data, ext), path.name, (own, words(path.stem))
                     except ValueError as exc:
                         cause = cause or str(exc)
-                if data is None:
-                    raise ValueError(f"{item_label(craft)}: {webp.chooser_cause(cause)}")
+                raise ValueError(f"{item_label(craft)}: {webp.chooser_cause(cause)}")
+            for craft, (data, file, taken) in zip(candidates, webp.side_by_side(convert, candidates)):
+                names[craft], used[craft] = file, taken
                 if craft.startswith(SHARED):
                     app = craft[1:]
                     shared[app] = data
@@ -1245,7 +1266,8 @@ class Packs:
         art for an app that is not added here is None in beyond and beyond_files."""
         pack = self.checked(pack)
         data = io.BytesIO()
-        with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as archive:
+        # The images are PNG, which hold compressed data already.
+        with zipfile.ZipFile(data, "w") as archive:
             meta = dict(Format="BetterIcon.IconPack", Version=1, Name=pack.name, Author=pack.author)
             cleared = self.cleared(pack)
             if cleared:

@@ -59,11 +59,12 @@ namespace BetterIcon.Tray
         public const string LeftFile = "1 file type was left as it is.", LeftFiles = "{0} file types were left as they are.";
         public const string Refused = "Without permission, the shared shortcuts stay as they are.", SharedFailed = "The shared shortcuts were not changed: {0}";
         public const string Left = "Show", LeftTip = "Show lists what was left as it is, and why.", LeftTitle = "Left as they are";
-        // What an Apply or a Restore was to change is no longer as the window showed it. After the sentence that says so comes what to
-        // do. again: the button or the menu item that was chosen.
+        // What an Apply or a Restore was to change is no longer as the window showed it, or a Restore couldn't write its records in the
+        // end. After the sentence that says so comes what to do. again: the button or the menu item that was chosen.
         public static Exception Changed(Exception error, string again)
         {
-            return error.Message.EndsWith(" changed while this window was open. No icons changed.", StringComparison.Ordinal) ? new IOException(error.Message + " Choose " + again.TrimEnd('.') + " again.", error) : error;
+            bool more = new[] { " changed while this window was open. No icons changed.", " Your icons changed." }.Any(end => error.Message.EndsWith(end, StringComparison.Ordinal));
+            return more ? new IOException(error.Message + " Choose " + again.TrimEnd('.') + " again.", error) : error;
         }
         // "PhotoCraft's", and "Squares'".
         public static string Of(string name) { return name + (name.EndsWith("s", StringComparison.OrdinalIgnoreCase) ? "'" : "'s"); }
@@ -331,30 +332,11 @@ namespace BetterIcon.Tray
         protected override void Dispose(bool disposing) { if (disposing) tips.Dispose(); base.Dispose(disposing); }
     }
 
-    // The C# twin of the module's Get-AppName, for the shortcut names the tray watches. Like it and the shared helper, it
-    // separates words by a literal ASCII space, underscore, dot or hyphen, never a Unicode space, and matches letters as Go
-    // folds them (Fold).
+    // Names of apps in the window's texts, and the app that a shortcut the tray watches can be by its name. An app the user added is
+    // told by its whole name, whatever words it has. Which of two with the same letters a shortcut is, only its program says.
     public static class AppNames
     {
-        static readonly Regex Excluded = new Regex(@"(^|[^0-9a-z])(uninstall|uninstaller|remove|setup|help|documentation)([^0-9a-z]|\z)", RegexOptions.CultureInvariant);
-        // A-Z as a-z, the Kelvin sign as k and the long s as s: the letters Go's case folding pairs with ASCII letters.
-        public static string Fold(string name)
-        {
-            StringBuilder folded = new StringBuilder(name.Length);
-            foreach (char c in name) folded.Append(c >= 'A' && c <= 'Z' ? (char)(c + 32) : c == 'K' ? 'k' : c == 'ſ' ? 's' : c);
-            return folded.ToString();
-        }
-        public static string Match(string name)
-        {
-            if (String.IsNullOrEmpty(name)) return null;
-            // An app the user added is told by its whole name, whatever words it has. Which of two with the same letters a
-            // shortcut is, only its program says.
-            string added = ArtCraftApps.MatchAdded(name);
-            if (added != null) return added;
-            string folded = Fold(name);
-            if (Excluded.IsMatch(folded)) return null;
-            return ArtCraftApps.Match(folded);
-        }
+        public static string Match(string name) { return ArtCraftApps.MatchAdded(name) ?? ArtCraftApps.Known.Named(name, true); }
         public static string Display(string application) { return ArtCraftApps.Title(application); }
         // "A", "A and B", "A, B and C", or for four or more "A, B and N more".
         public static string Join(IList<string> names)
@@ -479,6 +461,9 @@ namespace BetterIcon.Tray
         public int Schema { get; set; }
         public Dictionary<string, ReapplyItem> Items { get; set; }
         public string SharedBalloon { get; set; }
+        // When a check last found nothing to do, and what it went by (LauncherForm.QuietStamp).
+        public DateTime Quiet { get; set; }
+        public string QuietStamp { get; set; }
     }
     sealed class ReapplyStore
     {
@@ -515,7 +500,7 @@ namespace BetterIcon.Tray
             try {
                 Directory.CreateDirectory(Path.GetDirectoryName(path));
                 File.WriteAllText(temporary, text, new UTF8Encoding(false));
-                if (File.Exists(path)) File.Replace(temporary, path, null); else File.Move(temporary, path);
+                BetterIcon.Windows.FileFacts.Put(temporary, path);
                 saved = text;
             }
             catch (IOException error) { Trace.WriteLine("BetterIcon re-apply state: " + error.Message); }
@@ -595,8 +580,8 @@ namespace BetterIcon.Tray
         public const string BalloonMany = "App updates replaced {0} shared shortcuts. Open BetterIcon to put your icons back.";
         public const string BalloonOneNew = "An app install or update changed a shared shortcut. Open BetterIcon to give it your icon.";
         public const string BalloonManyNew = "App installs or updates changed {0} shared shortcuts. Open BetterIcon to give them your icons.";
-        public const string LoginOn = "BetterIcon will open at login, in the tray.";
-        public const string LoginOff = "BetterIcon won't open at login.";
+        public const string LoginOn = "BetterIcon opens at login.";
+        public const string LoginOff = "BetterIcon no longer opens at login.";
         public const string LoginFailed = "Couldn't change Open at login. {0}";
     }
 
@@ -625,7 +610,7 @@ namespace BetterIcon.Tray
         // The text ShowNotice put on the status line, which keeps its tooltip.
         string noticeText;
         Task reapplyTask;
-        bool reconciling, sharedRunning, autoSharedOff, trayMenuStale;
+        bool reconciling, sharedRunning, autoSharedOff;
         bool? silentElevation;
         ReapplyStore reapplyStore;
         ResultItem[] pendingShared = new ResultItem[0];
@@ -853,12 +838,17 @@ namespace BetterIcon.Tray
         {
             if (reapplyTimer != null || reapplyStore == null || IsDisposed || Disposing) return;
             foreach (string root in WatchRoots()) AddWatcher(root);
-            trayMenu.Closed += delegate { if (trayMenuStale && !IsDisposed && IsHandleCreated) { trayMenuStale = false; BeginInvoke(new Action(BuildTrayMenu)); } };
-            reapplyTimer = new System.Windows.Forms.Timer { Interval = Math.Max(100, (int)BackgroundTime(1).TotalMilliseconds) };
-            reapplyTimer.Tick += delegate { ReapplyTick(); };
+            reapplyTimer = new System.Windows.Forms.Timer();
+            reapplyTimer.Tick += delegate { ReapplyTick(); PaceReapply(); };
             nextSweep = reapplyClock.Elapsed + TimeSpan.FromMinutes(30);
             reconcileDue = reapplyClock.Elapsed;
-            reapplyTimer.Start();
+            PaceReapply(); reapplyTimer.Start();
+        }
+        // The clock is looked at every second while a check is due, and once a minute for the half-hourly one.
+        void PaceReapply()
+        {
+            int pace = Math.Max(100, (int)BackgroundTime(reconcileDue.HasValue ? 1 : 60).TotalMilliseconds);
+            if (reapplyTimer != null && reapplyTimer.Interval != pace) reapplyTimer.Interval = pace;
         }
         void StopUpdateWatch()
         {
@@ -970,6 +960,7 @@ namespace BetterIcon.Tray
             if (reapplyTimer == null) return;
             TimeSpan due = reapplyClock.Elapsed + delay;
             if (restart || !reconcileDue.HasValue || due < reconcileDue.Value) reconcileDue = due;
+            PaceReapply();
         }
         void ReapplyTick()
         {
@@ -995,11 +986,7 @@ namespace BetterIcon.Tray
         bool InstallerRunning()
         {
             if (fixtureSettings != null) return !String.IsNullOrEmpty(fixtureSettings.InstallerBusyFile) && File.Exists(fixtureSettings.InstallerBusyFile);
-            Mutex installer = null;
-            try { return Mutex.TryOpenExisting(@"Global\_MSIExecute", out installer); }
-            catch (UnauthorizedAccessException) { return true; }
-            catch (Exception) { return false; }
-            finally { if (installer != null) installer.Dispose(); }
+            return BetterIcon.Windows.ShortcutReader.Installing();
         }
         async Task ReconcileUpdates()
         {
@@ -1013,12 +1000,26 @@ namespace BetterIcon.Tray
                 if (IsDisposed || Disposing) return;
                 AddedApp[] asked = AppsWithStrays();
                 WorkerRequest request = new WorkerRequest { Action = "Reapply", Scope = "CurrentUser", Skip = SkipList(), SkipApps = KeptApps(), ThemeNew = ThemesNewShortcuts(), ReturnStrays = asked.Length > 0 };
-                TraceFixture("Reapply started (skip " + request.Skip.Length + ")");
-                WorkerReply reply = await worker.Run(request, false);
+                string stamp = asked.Length > 0 || reapplyStore == null ? null : await QuietStamp(request);
                 if (IsDisposed || Disposing) return;
-                string returned = StraysText(TakeStrays(asked, reply));
-                if (returned != null) notices.Add(Note(0, returned));
-                notices.AddRange(HandleReapplyReply(reply));
+                // Mostly nothing has changed since a check that found nothing to do, and no worker is needed to find that again. Once a
+                // day one looks all the same. The apps are read each time: one whose shortcut couldn't be read is back then.
+                WorkerReply reply = null;
+                if (stamp == null || stamp != reapplyStore.Data.QuietStamp || Math.Abs((DateTime.UtcNow - reapplyStore.Data.Quiet).TotalHours) > 24) {
+                    TraceFixture("Reapply started (skip " + request.Skip.Length + ")");
+                    reply = await worker.Run(request, false);
+                }
+                AppEntry[] fresh = await worker.Apps();
+                if (IsDisposed || Disposing) return;
+                UpdateApps(fresh);
+                if (reply != null) {
+                    string returned = StraysText(TakeStrays(asked, reply));
+                    if (returned != null) notices.Add(Note(0, returned));
+                    // Shortcuts that somebody changed are told of once and stay as they are.
+                    bool quiet = stamp != null && (reply.Results ?? new ResultItem[0]).All(row => row.Status == "Changed" || row.Status == "Stale" || row.Status == "Moved");
+                    if (reapplyStore != null) { reapplyStore.Data.QuietStamp = quiet ? stamp : null; if (quiet) reapplyStore.Data.Quiet = DateTime.UtcNow; }
+                    notices.AddRange(HandleReapplyReply(reply));
+                }
                 TraceFixture("Reapply finished");
             }
             catch (Exception error) { Trace.WriteLine("BetterIcon check for app updates: " + error.Message); TraceFixture("Reapply failed"); }
@@ -1034,6 +1035,28 @@ namespace BetterIcon.Tray
             // The pass may have changed what there is to put back.
             UpdatePackButtons();
             ShowNotices(notices);
+        }
+        // Everything a check goes by, as one digest: what it is asked, this build, the shortcuts and pins, which of their programs are
+        // there, the records of both places and the packs on this PC. While it stays the same, a check finds what the last one found.
+        // Null where something can't be read, and for ten minutes after a shortcut was written: its installer can say later what it did.
+        async Task<string> QuietStamp(WorkerRequest request)
+        {
+            string[] working = await worker.Working();
+            if (working == null) return null;
+            string asked = new JavaScriptSerializer().Serialize(new { request.Skip, request.SkipApps, request.ThemeNew, ArtCraftApps.Further, ArtCraftApps.Added });
+            string[] links = WatchRoots().Concat(fixtureSettings == null ? new[] { BetterIcon.Windows.ShortcutPlaces.Taskbar } : new string[0]).Where(Directory.Exists).ToArray();
+            string[] states = new[] { stateDirectory, fixtureSettings == null ? BetterIcon.Windows.ShortcutPlaces.Records("AllUsers") : stateDirectory };
+            return await Task.Run(delegate {
+                try {
+                    FileInfo[] shortcuts = links.SelectMany(root => BetterIcon.Windows.FileFacts.Find(root, new[] { ".lnk" }, false)).ToArray();
+                    DateTime recent = DateTime.UtcNow.AddMinutes(-10);
+                    if (shortcuts.Any(file => file.LastWriteTimeUtc > recent || file.CreationTimeUtc > recent)) return null;
+                    IEnumerable<string> packs = new[] { @"pack-catalog\installed", "packs" }.Select(name => Path.Combine(stateDirectory, name)).Where(Directory.Exists).SelectMany(folder => Directory.GetFiles(folder, "*", SearchOption.AllDirectories));
+                    return MessageDigest(String.Join("\n", new[] { asked, StartupCatalog.BuildOf(sourceDirectory) }.Concat(working).Concat(shortcuts.Select(file => file.CreationTimeUtc.Ticks + ThumbnailCache.Stamp(file.FullName)))
+                        .Concat(states.Select(folder => ThumbnailCache.Stamp(Path.Combine(folder, "manifest.json")))).Concat(packs.Select(ThumbnailCache.Stamp))));
+                }
+                catch (Exception error) { Trace.WriteLine("BetterIcon check for app updates: " + error.Message); return null; }
+            });
         }
         // A user operation lets a running check finish instead of failing on the state lock.
         async Task WaitForReconcile()
@@ -1150,7 +1173,6 @@ namespace BetterIcon.Tray
         void PackArtworkChanged() { if (waitsForArtwork) { waitsForArtwork = false; ScheduleReconcile(TimeSpan.FromSeconds(1), false); } }
         List<Notice> HandleReapplyReply(WorkerReply reply)
         {
-            UpdateAppsFromReply(reply.Apps);
             ResultItem[] rows = reply.Results ?? new ResultItem[0];
             var notices = new List<Notice>();
             DateTime now = DateTime.UtcNow;
@@ -1277,7 +1299,7 @@ namespace BetterIcon.Tray
             noticeText = null;
             appearanceTips.SetToolTip(status, null);
         }
-        void UpdateAppsFromReply(AppEntry[] fresh)
+        void UpdateApps(AppEntry[] fresh)
         {
             if (fresh == null || catalog == null) return;
             string before = AppsSignature(catalog.Apps);
@@ -1287,22 +1309,16 @@ namespace BetterIcon.Tray
                 runningTaskbarIcons.Update(catalog.Apps);
             }
             if (AppsSignature(catalog.Apps) != before) RenderApps();
-            RebuildTrayMenu();
+            BuildTrayMenu();
         }
         string AppsSignature(IEnumerable<AppEntry> entries)
         {
             return String.Join("\n", (entries ?? new AppEntry[0]).Select(a => String.Join("|", a.Application, a.Shortcut, a.Target, a.Arguments, a.IconPath, a.IconIndex, a.AppliedIconPath, a.Change))) +
                 "\n" + String.Join("|", preferences.DefaultShortcuts ?? new string[0]);
         }
-        void RebuildTrayMenu()
+        async Task RefreshInstalledApps() { await RefreshCatalog(); LookAtShortcuts(); }
+        void LookAtShortcuts()
         {
-            // An open menu is rebuilt when it closes. The Settings page shows the same things and need not wait.
-            if (trayMenu.Visible) { trayMenuStale = true; UpdateAppSettings(); return; }
-            BuildTrayMenu();
-        }
-        async Task RefreshInstalledApps()
-        {
-            await RefreshCatalog();
             // Not now lasts until the shortcuts change, or until the user asks to look again.
             if (reapplyStore != null) {
                 foreach (ReapplyItem item in reapplyStore.Data.Items.Values) item.DismissedHash = null;
@@ -1392,7 +1408,7 @@ namespace BetterIcon.Tray
             if (offer) EnsureSharedActions();
             // Set every time: Visible reads false while the window is hidden, and a row that ended then must not come back.
             if (sharedActions != null) sharedActions.Visible = offer;
-            RebuildTrayMenu();
+            BuildTrayMenu();
             if (!offer || reapplyStore == null) return;
             // One balloon for each new set, and only while the window is hidden.
             string digest;
@@ -1443,8 +1459,9 @@ namespace BetterIcon.Tray
                     if (IsDisposed || Disposing) return notices;
                     WorkerRequest request = new WorkerRequest { Action = "ReapplyShared", Scope = "AllUsers", Skip = SkipList(), SkipApps = KeptApps(), ThemeNew = ThemesNewShortcuts() };
                     WorkerReply reply = await worker.Run(request, !IsAdministrator());
+                    AppEntry[] fresh = await worker.Apps();
                     if (IsDisposed || Disposing) return notices;
-                    UpdateAppsFromReply(reply.Apps);
+                    UpdateApps(fresh);
                     rows = reply.Results ?? new ResultItem[0];
                 }
                 notices = HandleSharedRows(rows, !automatic);

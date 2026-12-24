@@ -31,7 +31,8 @@ final class FolderIcons {
     static let unlistedMarker = "com.omegadarling.bettericon.file-icon.unlisted"
     /// Extension, lowercased with its dot, to the design that draws it.
     private let designs: [String: String]
-    private var images = [String: NSImage]()
+    /// The icon each artwork makes, for the files that come next in the same round (letGo).
+    private(set) var icons = [String: Data]()
     private var checksums = [String: String]()
     private let lock = NSLock()
     /// Held while a pass changes one file. Apply, Restore, the catch-up at start and the folder watcher change files in
@@ -224,7 +225,8 @@ final class FolderIcons {
                     }
                     if !dry {
                         try keepingDate(file) {
-                            guard setFinderIcon(nil, file.path) else { throw Self.refused }
+                            // macOS also says no where no icon is left: the user took it off, or BetterIcon was ended midway.
+                            guard try setFinderIcon(nil, file.path) || attribute(resourceFork, file).flatMap(iconFamily) == nil else { throw Self.refused }
                             try dropEmptyFork(file)
                             try putAttribute(Self.marker, nil, file)
                             if carriesUnlisted(file) { try putAttribute(Self.unlistedMarker, nil, file) }
@@ -276,12 +278,8 @@ final class FolderIcons {
         }
         if mark == checksum, print != nil, try customFlag(file), hasFork(file) { return .current }
         if dry { return .changed }
-        let image = try self.image(art)
-        try keepingDate(file) {
-            try setIcon(image, file)
-            try putAttribute(Self.marker, Data(checksum.utf8), file)
-            try putAttribute(Self.unlistedMarker, Data(iconPrint(file).utf8), file)
-        }
+        let icon = try self.icon(art)
+        try keepingDate(file) { try setIcon(icon, file, checksum, unlisted: true) }
         return .changed
     }
 
@@ -360,25 +358,27 @@ final class FolderIcons {
             return .kept
         }
         if dry { return .changed }
-        let image = try self.image(art)
-        try keepingDate(file) {
-            try setIcon(image, file)
-            try putAttribute(Self.marker, Data(checksum.utf8), file)
-            if stale { try putAttribute(Self.unlistedMarker, nil, file) }
-        }
+        let icon = try self.icon(art)
+        try keepingDate(file) { try setIcon(icon, file, checksum, unlisted: false) }
         return .changed
     }
 
-    /// Put an icon on a file. When macOS declines, a resource fork it left empty is taken off again: BetterIcon puts icons
-    /// only on files without resource data or with its own icon, so an empty one is that attempt's, and it would make the
-    /// file look as if it had resource data of its own at the next pass.
-    private func setIcon(_ image: NSImage, _ file: URL) throws {
-        guard setFinderIcon(image, file.path) else {
-            if let fork = try? attribute(resourceFork, file), iconOnlyResourceFork(fork), iconFamily(inFork: fork) == nil {
-                try? putAttribute(resourceFork, nil, file)
-            }
+    /// Put an icon on a file that has no resource data or an icon of BetterIcon's, and BetterIcon's marks. A mark that names no
+    /// artwork is there first: BetterIcon can be ended at any moment, and an icon without one would pass for the user's own. When
+    /// macOS declines, the file is as it was.
+    private func setIcon(_ icon: Data, _ file: URL, _ checksum: String, unlisted: Bool) throws {
+        let mark = try attribute(Self.marker, file), print = try attribute(Self.unlistedMarker, file)
+        do {
+            try putAttribute(Self.marker, Data("changing".utf8), file)
+            try putAttribute(Self.unlistedMarker, nil, file)
+            try FinderIcon(custom: true, file: nil, fork: icon, flags: nil).write(file, alias: true)
+        } catch {
+            try? putAttribute(Self.unlistedMarker, print, file)
+            try? putAttribute(Self.marker, mark, file)
             throw Self.refused
         }
+        if unlisted { try putAttribute(Self.unlistedMarker, Data(iconPrint(file).utf8), file) }
+        try putAttribute(Self.marker, Data(checksum.utf8), file)
     }
     /// What macOS says no to a file for is most often that it is locked, or that this account may not change it.
     private static let refused = Problem("macOS didn’t allow it.")
@@ -396,8 +396,14 @@ final class FolderIcons {
         defer { lock.unlock() }
         for file in art {
             checksums[file.path] = nil
-            images[file.path] = nil
+            icons[file.path] = nil
         }
+    }
+    /// A round over files is over. Its icons, of about a megabyte each and up to one for every type of file, are not kept.
+    func letGo() {
+        lock.lock()
+        defer { lock.unlock() }
+        icons = [:]
     }
 
     private func checksum(_ art: URL) throws -> String {
@@ -414,10 +420,10 @@ final class FolderIcons {
         do { return try body() } catch { throw Problem("The pack’s image for it can’t be used. " + error.localizedDescription) }
     }
 
-    private func image(_ art: URL) throws -> NSImage {
+    private func icon(_ art: URL) throws -> Data {
         lock.lock()
         defer { lock.unlock() }
-        if let known = images[art.path] { return known }
+        if let known = icons[art.path] { return known }
         let data = try usable { () -> Data in
             let data = try Artwork.load(art)
             try Artwork.validate(data, ext: art.pathExtension.lowercased())
@@ -425,12 +431,9 @@ final class FolderIcons {
         }
         guard let source = NSImage(data: data), source.isValid else { throw Problem("The artwork could not be read.") }
         // One bitmap large enough for every size the Finder draws.
-        let pixels = min(1024, max(256, Artwork.dimension(art)))
-        guard let image = NSImage(data: try Artwork.png(source, pixels: pixels)) else {
-            throw Problem("The artwork could not be drawn.")
-        }
-        images[art.path] = image
-        return image
+        let icon = try Artwork.iconFork(Artwork.square(source, pixels: min(1024, max(256, Artwork.dimension(art)))))
+        icons[art.path] = icon
+        return icon
     }
 }
 

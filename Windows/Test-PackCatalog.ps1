@@ -5,8 +5,8 @@ $ErrorActionPreference='Stop'
 $root=Join-Path $ArtifactDirectory ('refresh-qa-'+[guid]::NewGuid().ToString('N'))
 $win=Join-Path $root 'Windows'; $state=Join-Path $root 'state'
 [void][IO.Directory]::CreateDirectory($win)
-foreach ($file in 'BetterIcon.Windows.psm1','BetterIcon.ShellLink.cs','BetterIcon.OnDemand.ps1','BetterIcon.Catalog.ps1','ProjectFileTypes.json','ArtCraftApps.json','PreviewArtworkRevision.txt',
-    'BetterIcon.WebP.cs','LibWebP.ini','BetterIcon.TrayWorker.ps1') {
+foreach ($file in 'BetterIcon.Windows.psm1','BetterIcon.ShellLink.cs','BetterIcon.Catalog.ps1','ProjectFileTypes.json','ArtCraftApps.json','PreviewArtworkRevision.txt',
+    'BetterIcon.WebP.cs','BetterIcon.ArtworkScale.cs','BetterIcon.Icons.cs','BetterIcon.Plan.cs','BetterIcon.PackList.cs','BetterIcon.PackDownloads.cs','LibWebP.ini','BetterIcon.TrayWorker.ps1') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $win
 }
 function Check([bool]$Ok,[string]$Name) { if (!$Ok) { throw $Name }; Write-Output ('PASS ' + $Name) }
@@ -54,46 +54,37 @@ try {
         & $module { param($r,$j) $script:TestRef=$r; $script:TestTree=$j } $Rev $json
     }
     SetTree ('2'*40) @($updated,$new,$ignore)
-    $observed=Get-BetterIconPackUpdates
-    Check ($observed.Count -eq 2 -and $observed.Revision -ceq ('2'*40) -and $observed.Baseline -cmatch '^[a-f0-9]{64}$') 'Background check detects both changed artwork and a new file-only pack'
-    Check (!(Test-Path -LiteralPath $state)) 'Background check leaves the catalog and artwork caches untouched'
-    $beforeReads=& $module { $script:TestTreeReads }
-    $repeated=Get-BetterIconPackUpdates -Previous $observed
-    Check ($repeated.Count -eq 2 -and (& $module { $script:TestTreeReads }) -eq $beforeReads) 'Matching revision and baseline reuse the result without a second tree fetch'
-    $wrongBaseline=[pscustomobject]@{ Revision=$observed.Revision; Baseline=('0'*64); Count=99 }
-    $rechecked=Get-BetterIconPackUpdates -Previous $wrongBaseline
-    Check ($rechecked.Count -eq 2 -and (& $module { $script:TestTreeReads }) -eq ($beforeReads+1)) 'Mismatched baseline forces an artwork comparison'
-    $beforeReads=& $module { $script:TestTreeReads }
-    $invalidCount=[pscustomobject]@{ Revision=$observed.Revision; Baseline=$observed.Baseline; Count=-1 }
-    $rechecked=Get-BetterIconPackUpdates -Previous $invalidCount
-    Check ($rechecked.Count -eq 2 -and (& $module { $script:TestTreeReads }) -eq ($beforeReads+1)) 'Invalid cached count forces an artwork comparison'
+    # Whether the lists here are main's at a commit, which the window asks before it has anything fetched (PackStore.IsCurrent).
+    function Test-Current([string]$Rev) { & $module { param($r) $script:PackStore=$null; (Get-PackStore).IsCurrent($r) } $Rev }
+    $offline=''; & $module { $script:TestOffline=$true }; try { Update-BetterIconPackCatalog } catch { $offline=$_.Exception.Message }; & $module { $script:TestOffline=$false }
+    Check ($offline -ceq "Couldn't look for icon packs: fixture is offline. Choose Look now again to retry." -and !(Test-Current ('2'*40)) -and !(Test-Path -LiteralPath (Join-Path $state 'pack-catalog/latest.tsv'))) 'A look without a connection says so and leaves no list'
 
     $snapshot=Join-Path $state 'pack-catalog/latest.tsv'
-    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $snapshot))
     $wrongSeedRows=@(& $module { param($items) ConvertTo-PackCatalogRows $items } @($updated,$new))
     [IO.File]::WriteAllLines($snapshot,[string[]](@(('2'*40) + [char]9 + ('9'*40)) + $wrongSeedRows))
-    $unchangedSnapshot=(Get-FileHash $snapshot).Hash
-    $rechecked=Get-BetterIconPackUpdates
-    Check ($rechecked.Count -eq 2 -and (Get-FileHash $snapshot).Hash -eq $unchangedSnapshot) 'A snapshot from another seed is ignored without being rewritten'
+    & $module { Write-PackSnapshot (Join-Path (Get-PackState) 'pack-catalog/latest-lists.txt') @((Get-PackList).Known); Write-PackSnapshot (Join-Path (Get-PackState) 'pack-catalog/published/revision.txt') @('2'*40) }
+    Check (!(Test-Current ('2'*40)) -and @(Get-BetterIconTheme).Count -eq 1) 'A list that was refreshed for another installed list is not used'
 
     Update-BetterIconPackCatalog
     $beforeReads=& $module { $script:TestTreeReads }
-    $acknowledged=Get-BetterIconPackUpdates -Previous $observed
-    Check ($acknowledged.Count -eq 0 -and $acknowledged.Baseline -cne $observed.Baseline -and
-           (& $module { $script:TestTreeReads }) -eq $beforeReads) 'Manual refresh acknowledges the pending revision even with a previous positive check'
+    $states=[ordered]@{ refreshed=(Test-Current ('2'*40)); moved=(Test-Current ('6'*40)) }
+    & $module { Use-BetterIconApplications 'WidgetCraft' }; $states.app=Test-Current ('2'*40); & $module { Use-BetterIconApplications $env:BETTERICON_APPS }
+    & $module { Use-BetterIconApplications '' 'Blender' }; $states.added=Test-Current ('2'*40); & $module { Use-BetterIconApplications $env:BETTERICON_APPS }
+    foreach ($name in 'published/revision.txt','latest.tsv') {
+        $file=Join-Path $state "pack-catalog/$name"; $bytes=[IO.File]::ReadAllBytes($file)
+        if ($name -eq 'latest.tsv') { [IO.File]::WriteAllText($file,[IO.File]::ReadAllText($file) + 'cut sho'); $states.damaged=Test-Current ('2'*40); [IO.File]::WriteAllText($file,'') } else { [IO.File]::Delete($file) }
+        $states[$name]=Test-Current ('2'*40); $states.listed=@(Get-BetterIconTheme).Count; [IO.File]::WriteAllBytes($file,$bytes)
+    }
+    $said=@($states.Keys | ForEach-Object { "$_ $($states[$_])" }) -join ', '
+    Check ($said -ceq 'refreshed True, moved False, app False, added True, published/revision.txt False, listed 1, damaged False, latest.tsv False' -and (Test-Current ('2'*40)) -and (& $module { $script:TestTreeReads }) -eq $beforeReads) `
+        "The lists count as main's at the commit they were made for, with the ArtCraft apps they were made with, and while they can be read ($said)"
     $digest=(Get-FileHash $snapshot).Hash
-    SetTree ('6'*40) @($updated,$new,$ignore)
-    $beforeReads=& $module { $script:TestTreeReads }
-    $unrelatedCheck=Get-BetterIconPackUpdates -Previous $observed
-    Check ($unrelatedCheck.Count -eq 0 -and $unrelatedCheck.Revision -ceq ('6'*40) -and
-           (& $module { $script:TestTreeReads }) -eq ($beforeReads+1)) 'An unrelated commit with the same pack artwork does not raise the badge'
-    SetTree ('7'*40) @($new)
-    $removedCheck=Get-BetterIconPackUpdates -Previous $unrelatedCheck
-    Check ($removedCheck.Count -eq 0 -and (Get-FileHash $snapshot).Hash -eq $digest) 'Removal-only changes do not raise the badge or overwrite the acknowledged list'
+    [IO.File]::Delete((Join-Path $state 'pack-catalog/published/revision.txt')); Update-BetterIconPackCatalog; $reads=(& $module { $script:TestTreeReads }) - $beforeReads
+    Check ($reads -eq 0 -and !(Test-Current ('2'*40)) -and (Get-FileHash $snapshot).Hash -eq $digest) "The pack list is not fetched again while main is where it was, also when main's lists of apps and file types can't be had ($reads times)"
     & $module { $script:TestOffline=$true }
-    $offline=$false; try { $null=Get-BetterIconPackUpdates -Previous $observed } catch { $offline=$true }
+    $offline=$false; try { Update-BetterIconPackCatalog } catch { $offline=$true }
     & $module { $script:TestOffline=$false }
-    Check ($offline -and (Get-FileHash $snapshot).Hash -eq $digest) 'An offline check reports failure and keeps the acknowledged list'
+    Check ($offline -and (Get-FileHash $snapshot).Hash -eq $digest) 'A later look without a connection keeps the list'
 
     $themes=@(Get-BetterIconTheme); $old=$themes | Where-Object Id -eq 'Craft-Icons-Example/Ink'
     $other=$themes | Where-Object Id -eq 'Craft-Icons-Other Artist/New theme'
@@ -101,11 +92,11 @@ try {
     Check ($other.Status -eq 'Download' -and !$other.IconCount -and $other.FileIcons.ContainsKey('.pcraft')) 'A new file-only pack is discoverable and unrelated preview sheets are ignored'
     Check (!(Test-Path (Join-Path $state 'downloads'))) 'Checking the list creates no full-pack cache'
     SetTree ('3'*40) @($new) $true
-    $failed=$false; try { $null=Get-BetterIconPackUpdates -Previous $observed } catch { $failed=$true }
-    Check ($failed -and (Get-FileHash $snapshot).Hash -eq $digest) 'A truncated background check rejects partial metadata without changing the acknowledged list'
     $failed=$false; try { Update-BetterIconPackCatalog } catch { $failed=$true }
     Check ($failed -and (Get-FileHash $snapshot).Hash -eq $digest) 'A truncated server tree leaves the saved catalog intact'
-    $target=& $module { (Get-DownloadCatalog)['Craft-Icons-Example/Ink'] }
+    & $module { $script:TestTree='<html><body>Sign in</body></html>' }; $page=''; try { Update-BetterIconPackCatalog } catch { $page=$_.Exception.Message }
+    Check ($page -ceq "Couldn't look for icon packs: BetterIcon couldn't reach GitHub. Check your internet connection, then choose Look now again." -and (Get-FileHash $snapshot).Hash -eq $digest) "A page in the place of the server tree counts as no answer ($page)"
+    $target=& $module { (Get-PackStore).Offered['Craft-Icons-Example/Ink'] }
     [void][IO.Directory]::CreateDirectory($target.Path)
     [IO.File]::WriteAllText((Join-Path $target.Path 'PhotoCraft.png'),'after')
     [IO.File]::WriteAllText((Join-Path $target.Path '.complete'),$target.Revision)
@@ -147,7 +138,7 @@ try {
             [IO.File]::WriteAllText((Join-Path $pack.Path '.complete'),$rev)
             $name = (Get-PathId (Join-Path $state $pack.Id)) + '.tsv'
             Write-PackSnapshot (Join-Path (Join-Path $state 'pack-catalog/installed') $name) $lines
-            $script:DownloadCatalog = $null
+            $script:PackStore = $null
         } $entry $Content $seed
     }
     Add-OldDownload 'Spark - Sliders' 'spark'
@@ -173,7 +164,7 @@ try {
     [IO.File]::WriteAllLines((Join-Path $win 'OnDemand.tsv'), [string[]](@($seed) + $rows))
     & $module {
         param($items,$rev)
-        $script:DownloadCatalog = $null; $script:AvailableCatalog = $null
+        $script:PackStore = $null
         $state = Get-PackState
         foreach ($item in $items) {
             $lines = [string[]](@($rev) + @(ConvertTo-PackCatalogRows @($item)))
@@ -222,16 +213,17 @@ try {
     Check ($pngPack.Signature -cne $twinPack.Signature) 'WebP twins change the pack signature'
     $blobFile = Join-Path $root 'downloaded.webp'
     [IO.File]::WriteAllBytes($blobFile, $webpRed)
-    $verified = & $module { param($p, $a) Test-PackAsset $p $a } $blobFile ([pscustomobject]@{ Hash='-'; Blob=$webpApp.sha })
+    $published = [BetterIcon.Windows.PackAsset]@{ Hash='-'; Blob=$webpApp.sha }
+    $verified = [BetterIcon.Windows.PackStore]::Whole($blobFile, $published); $byDigest = [BetterIcon.Windows.PackAsset]@{ Hash=(Get-FileHash $blobFile).Hash.ToLowerInvariant(); Blob=('0'*40) }; $verified = $verified -and [BetterIcon.Windows.PackStore]::Whole($blobFile, $byDigest)
     [IO.File]::WriteAllBytes($blobFile, $webpDamaged)
-    $tampered = & $module { param($p, $a) Test-PackAsset $p $a } $blobFile ([pscustomobject]@{ Hash='-'; Blob=$webpApp.sha })
-    Check ($verified -and !$tampered) 'Downloaded WebP rows verify by Git blob'
+    $tampered = [BetterIcon.Windows.PackStore]::Whole($blobFile, $published) -or [BetterIcon.Windows.PackStore]::Whole($blobFile, $byDigest)
+    Check ($verified -and !$tampered) 'Downloaded files are verified by their SHA-256, or by Git blob where the list has none'
     # One twin per icon: a PNG gives way to its WebP where the PC reads WebP, a WebP to its PNG where it can't. An icon in one
     # format, WebP alone or SVG alone, is fetched either way.
     $choiceLines = [string[]](@($seed) + @(& $module { param($items) ConvertTo-PackCatalogRows $items } @($webpApp, $pngApp, $webpFile, $pngFile,
         (Item 'Craft-Icons-Webp/Set/FileTypes/FilmCraft-files.svg' 'svg alone'), (ItemBytes 'Craft-Icons-Webp/Set/FileTypes/WordCraft-files.webp' $webpRed))))
     $choicePack = @((& $module { param($lines, $state) Read-PackSnapshot $lines $state } $choiceLines $env:BETTERICON_DOWNLOAD_STATE).Values)[0]
-    $chosenFiles = foreach ($readable in $true, $false) { (@(& $module { param($p, $w) Get-PackDownloadAssets $p $w } $choicePack $readable | ForEach-Object File | Sort-Object)) -join ',' }
+    $chosenFiles = foreach ($readable in $true, $false) { (@([BetterIcon.Windows.PackStore]::Wanted($choicePack, $readable) | ForEach-Object File | Sort-Object)) -join ',' }
     Check ($chosenFiles[0] -ceq 'FileTypes/FilmCraft-files.svg,FileTypes/pcraft.webp,FileTypes/WordCraft-files.webp,PhotoCraft.webp' -and
         $chosenFiles[1] -ceq 'FileTypes/FilmCraft-files.svg,FileTypes/pcraft.png,FileTypes/WordCraft-files.webp,PhotoCraft.png') 'A download fetches one twin per icon: the WebP where this PC reads WebP, else the PNG, and an icon in one format either way'
 
@@ -239,7 +231,7 @@ try {
     [IO.File]::WriteAllLines((Join-Path $win 'OnDemand.tsv'), $pngLines)
     & $module {
         param($lines)
-        $script:DownloadCatalog = $null; $script:AvailableCatalog = $null
+        $script:PackStore = $null
         $state = Get-PackState
         $pack = @((Read-PackSnapshot $lines $state).Values)[0]
         [void][IO.Directory]::CreateDirectory((Join-Path $pack.Path 'FileTypes'))
@@ -272,12 +264,12 @@ try {
     }
     Remove-Item -LiteralPath (Join-Path $env:BETTERICON_DOWNLOAD_STATE 'pack-catalog') -Recurse -Force
     [IO.File]::WriteAllLines((Join-Path $win 'OnDemand.tsv'), [string[]](@($seed) + @(& $module { param($items) ConvertTo-PackCatalogRows $items } @($broken + $late + $light))))
-    & $module { $script:DownloadCatalog = $null; $script:AvailableCatalog = $null }
+    & $module { $script:PackStore = $null }
     $priorSource = $env:BETTERICON_PACK_SOURCE
     $env:BETTERICON_PACK_SOURCE = $source
     try {
         function Pack-Files($Pack) { @(Get-ChildItem -LiteralPath $Pack.Path -File -Recurse | ForEach-Object { $_.FullName.Substring($Pack.Path.Length + 1).Replace('\', '/') } | Sort-Object) -join ',' }
-        function Fresh-Pack([string]$Id) { & $module { $script:DownloadCatalog = $null; $script:AvailableCatalog = $null }; @(Get-BetterIconTheme | Where-Object Id -eq $Id)[0] }
+        function Fresh-Pack([string]$Id) { & $module { $script:PackStore = $null }; @(Get-BetterIconTheme | Where-Object Id -eq $Id)[0] }
         $priorDecoder = $env:BETTERICON_WEBP_DECODER
         # Without a decoder a download fetches an icon's PNG twin alone. Once Windows' decoder is there, the pack stays complete
         # and keeps its PNG files; the WebP twins, damaged here, are never fetched or chosen.
@@ -290,10 +282,10 @@ try {
         finally { $env:BETTERICON_WEBP_DECODER = $priorDecoder }
         $lateLater = Fresh-Pack 'Craft-Icons-Webp/Late'
         $withDecoder = @(Get-BetterIconThemeIcon -InputObject $lateLater)
-        $lateFiles = & $module { param($p) Resolve-PackFileArtwork $p } $lateLater
+        $lateFiles = & $module { param($p) (Get-PackStore).Listed($p) } $lateLater
         Check ($withoutDecoder.Count -eq 1 -and $withoutDecoder[0].Path.EndsWith('PhotoCraft.png') -and (Pack-Files $latePack) -ceq '.complete,FileTypes/pcraft.png,PhotoCraft.png' -and
             $lateLater.Downloaded -and !$lateLater.UpdateAvailable -and $withDecoder.Count -eq 1 -and $withDecoder[0].Path.EndsWith('PhotoCraft.png') -and
-            $lateFiles.Formats['.pcraft'].EndsWith('pcraft.png') -and !$lateFiles.Problems.Count) 'Downloaded while this PC can''t read WebP, a pack fetches its PNG twins alone and stays complete with them once it can'
+            $lateFiles.FileIcons['.pcraft'].EndsWith('pcraft.png') -and !$lateFiles.LeftOut.Count) 'Downloaded while this PC can''t read WebP, a pack fetches its PNG twins alone and stays complete with them once it can'
 
         if (!((& $module { Get-WebpArtworkType })::SystemDecoderAvailable)) { Write-Output 'SKIP Twin downloads where this PC reads WebP (no system WebP decoder)' }
         else {
@@ -308,10 +300,10 @@ try {
             Install-BetterIconDownloadedPack -Theme 'Craft-Icons-Webp/Light'
             $lightPack = Fresh-Pack 'Craft-Icons-Webp/Light'
             $lightIcons = @(Get-BetterIconThemeIcon -InputObject $lightPack)
-            $lightFiles = & $module { param($p) Resolve-PackFileArtwork $p } $lightPack
+            $lightFiles = & $module { param($p) (Get-PackStore).Listed($p) } $lightPack
             $lightRecord = & $module { param($id) $state = Get-PackState; [IO.File]::ReadAllLines((Join-Path (Join-Path $state 'pack-catalog/installed') ((Get-PathId (Join-Path $state $id)) + '.tsv'))) } 'Craft-Icons-Webp/Light'
             Check ($lightPack.Downloaded -and !$lightPack.UpdateAvailable -and (Pack-Files $lightPack) -ceq '.complete,FileTypes/pcraft.webp,PhotoCraft.webp' -and $lightIcons.Count -eq 1 -and
-                $lightIcons[0].Path.EndsWith('PhotoCraft.webp') -and $lightFiles.Formats['.pcraft'].EndsWith('pcraft.webp') -and $lightRecord.Count -eq 5) 'Where this PC reads WebP, a download fetches the WebP twins alone and its record keeps every row'
+                $lightIcons[0].Path.EndsWith('PhotoCraft.webp') -and $lightFiles.FileIcons['.pcraft'].EndsWith('pcraft.webp') -and $lightRecord.Count -eq 5) 'Where this PC reads WebP, a download fetches the WebP twins alone and its record keeps every row'
 
             # The same pack where this PC no longer reads WebP: it needs its PNG twins, and a download fetches those alone.
             $env:BETTERICON_WEBP_DECODER = 'none'
@@ -325,14 +317,14 @@ try {
             Check ($lost.Status -eq 'Download' -and $regained.Downloaded -and (Pack-Files $regained) -ceq '.complete,FileTypes/pcraft.png,PhotoCraft.png' -and
                 $regainedIcons.Count -eq 1 -and $regainedIcons[0].Path.EndsWith('PhotoCraft.png')) 'A pack downloaded as WebP needs downloading again where this PC no longer reads WebP, and then fetches its PNG twins'
         }
-        $blocked = & $module { (Get-DownloadCatalog)['Craft-Icons-Webp/Blocked'] }
+        $blocked = & $module { (Get-PackStore).Offered['Craft-Icons-Webp/Blocked'] }
         $parent = Split-Path -Parent $blocked.Path
         [void][IO.Directory]::CreateDirectory($parent)
         # A file where the pack folder goes makes the last step fail after the WebP check wrote its record.
         [IO.File]::WriteAllText($blocked.Path, 'in the way')
         $interrupted = $false
         try { Install-BetterIconDownloadedPack -Theme 'Craft-Icons-Webp/Blocked' } catch { $interrupted = $true }
-        Check ($interrupted -and @(Get-ChildItem -LiteralPath $parent -Directory -Filter '.loading-*').Count -eq 0) 'An interrupted download with WebP problems leaves no stage folder'
+        Check ($interrupted -and @(Get-ChildItem -LiteralPath (Join-Path $env:BETTERICON_DOWNLOAD_STATE 'downloads') -Force | Where-Object Name -like '.*').Count -eq 0 -and @(Get-ChildItem -LiteralPath $parent -Force).Count -eq 1) 'An interrupted download with WebP problems leaves nothing behind'
     } finally { $env:BETTERICON_PACK_SOURCE = $priorSource }
 
     # ---- Updates: files the computer already has are not fetched, and the copies an update supersedes are removed ----
@@ -343,7 +335,7 @@ try {
     function Offer([string]$Folder, [string]$Path, [string]$Content) {
         $file = Join-Path $Folder $Path.Replace('/', '\'); [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file)); [IO.File]::WriteAllText($file, $Content)
     }
-    function Keep-Pack { & $module { $script:DownloadCatalog = $null; $script:AvailableCatalog = $null }; @(Get-BetterIconTheme | Where-Object Id -eq $keepId)[0] }
+    function Keep-Pack { & $module { $script:PackStore = $null }; @(Get-BetterIconTheme | Where-Object Id -eq $keepId)[0] }
     function Keep-Files([string]$Path) { @(Get-ChildItem -LiteralPath $Path -File -Recurse | ForEach-Object { $_.FullName.Substring($Path.Length + 1).Replace('\', '/') } | Sort-Object) -join ',' }
     # Every folder under downloads that is a copy of the pack, whatever its signature folder or leftover name.
     function Keep-Copies { @(Get-ChildItem -LiteralPath (Join-Path $keepState 'downloads') -Directory -Recurse | Where-Object { $_.Name -like 'Set*' -and $_.Parent.Name -eq 'Craft-Icons-Keep' } | ForEach-Object FullName) }
@@ -352,7 +344,7 @@ try {
     $film = Item ($kp + 'FilmCraft.png') 'film'; $doc = Item ($kp + 'FileTypes/pcraft.png') 'document'; $word = Item ($kp + 'WordCraft.png') 'word'
     $keepLines = [string[]](@($seed) + @(& $module { param($items) ConvertTo-PackCatalogRows $items } @($photoOne, $film, $doc)))
     [IO.File]::WriteAllLines((Join-Path $win 'OnDemand.tsv'), $keepLines)
-    & $module { $script:DownloadCatalog = $null; $script:AvailableCatalog = $null; $script:TestOffline = $false }
+    & $module { $script:PackStore = $null; $script:TestOffline = $false }
     $priorSource = $env:BETTERICON_PACK_SOURCE; $priorDecoder = $env:BETTERICON_WEBP_DECODER
     try {
         $firstSource = Join-Path $root 'keep source 1'
@@ -457,7 +449,7 @@ try {
         $env:BETTERICON_DOWNLOAD_STATE = Join-Path $root 'supersede-flat'
         $flatArt = Item "$flat/EffectCraft.png" 'combined'
         [IO.File]::WriteAllLines((Join-Path $win 'OnDemand.tsv'), [string[]](@($seed) + @(& $module { param($items) ConvertTo-PackCatalogRows $items } @($flatArt))))
-        & $module { $script:DownloadCatalog = $null; $script:AvailableCatalog = $null }
+        & $module { $script:PackStore = $null }
         Add-OldDownload 'Spark - Sliders' 'spark'; Add-OldDownload 'Wand - Knob' 'wand'
         $flatSource = Join-Path $root 'flat source'
         Offer $flatSource "$flat/EffectCraft.png" 'combined'
@@ -466,7 +458,7 @@ try {
         $flatReceipts = Join-Path $env:BETTERICON_DOWNLOAD_STATE 'pack-catalog\installed'
         $receiptsBefore = @(Get-ChildItem -LiteralPath $flatReceipts -File).Count
         Install-BetterIconDownloadedPack -Theme $flat
-        & $module { $script:DownloadCatalog = $null; $script:AvailableCatalog = $null }
+        & $module { $script:PackStore = $null }
         $flatAfter = @(Get-BetterIconTheme | Where-Object Id -eq $flat)[0]
         $flatFolders = @(Get-ChildItem -LiteralPath (Join-Path $env:BETTERICON_DOWNLOAD_STATE 'downloads') -Directory -Recurse | Where-Object { $_.Name -like 'Modern Flat*' } | ForEach-Object FullName)
         Check ($flatBefore.UpdateAvailable -and $receiptsBefore -eq 2 -and $flatAfter.Downloaded -and !$flatAfter.UpdateAvailable -and $flatFolders.Count -eq 1 -and $flatFolders[0] -eq $flatAfter.Path -and
@@ -481,8 +473,8 @@ try {
         $firstItems = @(foreach ($name in $updated) { Item ($sw + $name + '/PhotoCraft.png') ($name + ' one') }) + @($legacyArt)
         $secondItems = @(foreach ($name in $updated) { Item ($sw + $name + '/PhotoCraft.png') ($name + ' two') }) + @($legacyArt)
         [IO.File]::WriteAllLines((Join-Path $win 'OnDemand.tsv'), [string[]](@($seed) + @(& $module { param($items) ConvertTo-PackCatalogRows $items } $firstItems)))
-        & $module { $script:DownloadCatalog = $null; $script:AvailableCatalog = $null }
-        function Sweep-Pack([string]$Name) { & $module { $script:DownloadCatalog = $null; $script:AvailableCatalog = $null }; @(Get-BetterIconTheme | Where-Object Id -eq ($sw + $Name))[0] }
+        & $module { $script:PackStore = $null }
+        function Sweep-Pack([string]$Name) { & $module { $script:PackStore = $null }; @(Get-BetterIconTheme | Where-Object Id -eq ($sw + $Name))[0] }
         $sweepSource = Join-Path $root 'sweep source'
         foreach ($name in $updated) { Offer $sweepSource ($sw + $name + '/PhotoCraft.png') ($name + ' one') }
         $env:BETTERICON_PACK_SOURCE = $sweepSource
@@ -521,25 +513,18 @@ try {
         # Beside the leftover of Left: another pack in its signature folder, and a folder that only looks like a copy.
         $beside = Join-Path (Split-Path -Parent $earlier['Left']) 'Other'; $lookalike = $earlier['Left'] + ' extra'
         foreach ($folder in $beside, $lookalike) { [void][IO.Directory]::CreateDirectory($folder); [IO.File]::WriteAllText((Join-Path $folder 'PhotoCraft.png'), 'kept') }
-        function Sweep-Request {
-            $request = Join-Path $root 'sweep-request.json'; $response = Join-Path $root 'sweep-response.json'
-            if ([IO.File]::Exists($response)) { [IO.File]::Delete($response) }
-            [IO.File]::WriteAllText($request, (@{ Action = 'RemoveSupersededPacks'; Scope = 'CurrentUser'; Theme = ''; ShortcutDirectory = @(); StateDirectory = $sweepState } | ConvertTo-Json))
-            & (Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe') -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $win 'BetterIcon.TrayWorker.ps1') -RequestPath $request -ResponsePath $response | Out-Null
-            $answer = Get-Content -LiteralPath $response -Raw | ConvertFrom-Json
-            if ($answer.Success -and $answer.PSObject.Properties['RemovedPackCopies']) { [int]$answer.RemovedPackCopies } else { -1 }
-        }
+        function Sweep-Packs { & $module { $script:PackStore = $null; (Get-PackStore).Sweep() } }
         function Sweep-Left { @(foreach ($name in $updated) { [IO.File]::Exists((Join-Path $earlier[$name] 'PhotoCraft.png')) }) -join ',' }
         # While another BetterIcon process downloads Busy, it holds the lock of the copy in use.
         $guard = [IO.File]::Open($inUse['Busy'] + '.lock', 'OpenOrCreate', 'ReadWrite', 'None')
-        try { $firstSweep = Sweep-Request; $afterFirst = Sweep-Left } finally { $guard.Dispose() }
+        try { $firstSweep = Sweep-Packs; $afterFirst = Sweep-Left } finally { $guard.Dispose() }
         $left = Sweep-Pack 'Left'
         if ($firstSweep -ne 1 -or $afterFirst -cne 'False,True,True') { Write-Output ('  First sweep: ' + $firstSweep + ' / ' + $afterFirst) }
         Check ($firstSweep -eq 1 -and $afterFirst -cne 'True,True,True' -and !(Test-Path -LiteralPath $earlier['Left']) -and !(Test-Path -LiteralPath ($earlier['Left'] + '.lock')) -and
-            $left.Downloaded -and !$left.UpdateAvailable -and $left.Path -eq $inUse['Left'] -and [IO.File]::ReadAllText((Join-Path $left.Path 'PhotoCraft.png')) -ceq 'Left two') 'Asked once per start, the worker removes the copy an earlier update left behind and reports it, and the pack stays as it is'
-        $secondSweep = Sweep-Request; $afterSecond = Sweep-Left
+            $left.Downloaded -and !$left.UpdateAvailable -and $left.Path -eq $inUse['Left'] -and [IO.File]::ReadAllText((Join-Path $left.Path 'PhotoCraft.png')) -ceq 'Left two') 'The look once per start removes the copy an earlier update left behind and says so, and the pack stays as it is'
+        $secondSweep = Sweep-Packs; $afterSecond = Sweep-Left
         Check ($afterFirst -ceq 'False,True,True' -and $secondSweep -eq 1 -and $afterSecond -ceq 'False,False,True' -and (Sweep-Pack 'Busy').Downloaded) 'A pack whose lock another BetterIcon process holds is passed over, and its leftover goes the next time'
-        $thirdSweep = Sweep-Request
+        $thirdSweep = Sweep-Packs
         $partial = Sweep-Pack 'Partial'; $legacyPack = Sweep-Pack 'Legacy'
         Check ($thirdSweep -eq 0 -and (Sweep-Left) -ceq 'False,False,True' -and $partial.Status -eq 'Download' -and $legacyUsed -eq $legacyFolder -and [IO.Path]::GetFullPath($legacyPack.Path) -eq $legacyFolder -and
             [IO.File]::ReadAllText((Join-Path $legacyFolder 'PhotoCraft.png')) -ceq 'legacy art' -and [IO.File]::ReadAllText((Join-Path $recorded 'PhotoCraft.png')) -ceq 'another edition') 'A pack whose copy in use is incomplete, or for which the pack list uses another copy than its receipt names, loses nothing'
@@ -551,8 +536,8 @@ try {
         $raceState = $env:BETTERICON_DOWNLOAD_STATE; $raceId = 'Craft-Icons-Race/Set'
         $raceOne = Item ($raceId + '/PhotoCraft.png') 'race one'; $raceTwo = Item ($raceId + '/PhotoCraft.png') 'race two'
         [IO.File]::WriteAllLines((Join-Path $win 'OnDemand.tsv'), [string[]](@($seed) + @(& $module { param($items) ConvertTo-PackCatalogRows $items } @($raceOne))))
-        & $module { $script:DownloadCatalog = $null; $script:AvailableCatalog = $null }
-        function Race-Pack { & $module { $script:DownloadCatalog = $null; $script:AvailableCatalog = $null }; @(Get-BetterIconTheme | Where-Object Id -eq $raceId)[0] }
+        & $module { $script:PackStore = $null }
+        function Race-Pack { & $module { $script:PackStore = $null }; @(Get-BetterIconTheme | Where-Object Id -eq $raceId)[0] }
         $raceSource = Join-Path $root 'race source'
         Offer $raceSource ($raceId + '/PhotoCraft.png') 'race one'
         $env:BETTERICON_PACK_SOURCE = $raceSource
@@ -572,12 +557,12 @@ try {
             Install-BetterIconDownloadedPack -Theme $raceId
             $raceSecond = Race-Pack
             # The removal goes on with what it read before the update.
-            $raceRemoved = & $module { param($pack, $state) Remove-SupersededPackCopies $pack $state $false } $stale $raceState
+            $raceRemoved = & $module { param($pack) (Get-PackStore).RemoveSuperseded($pack) } $stale
         } finally { $guard.Dispose() }
         $raceAfter = Race-Pack
         $raceLeft = Test-Path -LiteralPath $raceFirst.Path
         # The next removal, as after the next start, takes the first copy.
-        $raceNext = & $module { $script:DownloadCatalog = $null; $script:AvailableCatalog = $null; Remove-SupersededPacks }
+        $raceNext = Sweep-Packs
         if ($raceRemoved -ne 0 -or $raceNext -ne 1) { Write-Output ('  Removal with an earlier receipt: ' + $raceRemoved + ', the next: ' + $raceNext) }
         Check ($raceSecond.Downloaded -and !$raceSecond.UpdateAvailable -and $raceSecond.Path -ne $raceFirst.Path -and $raceRemoved -eq 0 -and $raceAfter.Downloaded -and !$raceAfter.UpdateAvailable -and
             $raceAfter.Path -eq $raceSecond.Path -and [IO.File]::Exists((Join-Path $raceSecond.Path 'PhotoCraft.png')) -and [IO.File]::ReadAllText((Join-Path $raceSecond.Path 'PhotoCraft.png')) -ceq 'race two' -and
@@ -604,11 +589,11 @@ try {
         SetTree ('9' * 40) @(Item ($otherId + '/PhotoCraft.png') 'another pack'); Update-BetterIconPackCatalog
         $withdrawn = Race-Pack
         $otherPack = @(Get-BetterIconTheme | Where-Object Id -eq $otherId)
-        $stillNamed = & $module { param($id) $null = Get-DownloadCatalog; $script:DownloadCatalog.Contains($id) } $raceId
+        $stillNamed = & $module { param($id) (Get-PackStore).Offered.Contains($id) } $raceId
         Check ($null -ne $withdrawn -and $withdrawn.Downloaded -and $withdrawn.Withdrawn -and !$stillNamed -and [IO.File]::Exists($clearReceipt) -and
             $otherPack.Count -eq 1 -and !$otherPack[0].Withdrawn -and $otherPack[0].Status -eq 'Download') 'A downloaded pack that the pack list no longer names stays listed and is marked as withdrawn'
         $withdrawnLeft = [int](Clear-BetterIconDownloadedPack -Theme $raceId)
-        & $module { $script:DownloadCatalog = $null; $script:AvailableCatalog = $null }
+        & $module { $script:PackStore = $null }
         Check ($withdrawnLeft -eq 0 -and @(Get-BetterIconTheme | Where-Object Id -eq $raceId).Count -eq 0 -and !(Test-Path -LiteralPath $withdrawn.Path) -and ![IO.File]::Exists($clearReceipt) -and
             @(Get-BetterIconTheme | Where-Object Id -eq $otherId).Count -eq 1) 'Clearing the local copy of a withdrawn pack deletes its download and receipt, and the pack leaves the list'
         $refused = ''
@@ -621,8 +606,8 @@ try {
         $lockedOne = Item ($lk + 'PhotoCraft.png') 'locked one'; $lockedTwo = Item ($lk + 'PhotoCraft.png') 'locked two'
         $lockedFilm = Item ($lk + 'FilmCraft.png') 'locked film'; $lockedWord = Item ($lk + 'WordCraft.png') 'locked word'
         [IO.File]::WriteAllLines((Join-Path $win 'OnDemand.tsv'), [string[]](@($seed) + @(& $module { param($items) ConvertTo-PackCatalogRows $items } @($lockedOne, $lockedFilm))))
-        & $module { $script:DownloadCatalog = $null; $script:AvailableCatalog = $null }
-        function Locked-Pack { & $module { $script:DownloadCatalog = $null; $script:AvailableCatalog = $null }; @(Get-BetterIconTheme | Where-Object Id -eq $lockedId)[0] }
+        & $module { $script:PackStore = $null }
+        function Locked-Pack { & $module { $script:PackStore = $null }; @(Get-BetterIconTheme | Where-Object Id -eq $lockedId)[0] }
         function Locked-Stages { @(Get-ChildItem -LiteralPath (Join-Path $lockedState 'downloads') -Directory -Recurse -Filter '.loading-*').Count }
         function Lock-Files([string]$Path, [bool]$ReadOnly) { foreach ($file in @(Get-ChildItem -LiteralPath $Path -File -Recurse -Force)) { $file.IsReadOnly = $ReadOnly } }
         $lockedSource = Join-Path $root 'locked source'
@@ -652,9 +637,10 @@ try {
         $env:BETTERICON_PACK_SOURCE = $lockedEmptySource
         $lockedFailure = ''
         try { Install-BetterIconDownloadedPack -Theme $lockedId } catch { $lockedFailure = $_.Exception.Message }
-        $lockedTarget = & $module { param($id) $script:DownloadCatalog = $null; $script:AvailableCatalog = $null; (Get-DownloadCatalog)[$id].Path } $lockedId
-        $lockedFree = $false
-        try { $probe = [IO.File]::Open($lockedTarget + '.lock', 'OpenOrCreate', 'ReadWrite', 'None'); $probe.Dispose(); $lockedFree = $true } catch [IO.IOException] { Write-Output '  The failed update still holds its lock.' }
+        $lockedTarget = & $module { param($id) $script:PackStore = $null; (Get-PackStore).Offered[$id].Path } $lockedId
+        # The lock's file goes with whoever holds it.
+        $lockedFree = ![IO.File]::Exists($lockedTarget + '.lock')
+        if (!$lockedFree) { Write-Output '  The failed update still holds its lock.' }
         $lockedHeld = Locked-Pack
         $lockedStages = Locked-Stages
         Lock-Files $lockedState $false
@@ -662,11 +648,11 @@ try {
         if ($lockedFailure -cne $unreached) { Write-Output ('  Failed update from a read-only copy: ' + $lockedFailure) }
         Check ($lockedFailure -ceq $unreached -and $lockedFree -and $lockedStages -eq 0 -and $lockedHeld.Downloaded -and $lockedHeld.UpdateAvailable -and
             $lockedHeld.Path -eq $lockedSecond.Path) 'An update that fails after taking read-only files reports its own error, leaves no download folder and releases its lock'
-        # A repair, whose new files would be in place but for another program that has one of the old ones open.
+        # A repair of a file that another program has open.
         SetTree ('7' * 40) @($lockedTwo, $lockedFilm); Update-BetterIconPackCatalog
         $env:BETTERICON_PACK_SOURCE = $lockedSecondSource
         $lockedPhoto = Join-Path $lockedSecond.Path 'PhotoCraft.png'; [IO.File]::WriteAllText($lockedPhoto, 'damaged')
-        $lockedOpen = [IO.File]::Open((Join-Path $lockedSecond.Path 'FilmCraft.png'), 'Open', 'Read', 'Read')
+        $lockedOpen = [IO.File]::Open($lockedPhoto, 'Open', 'Read', 'Read')
         $lockedRepair = ''
         try { Install-BetterIconDownloadedPack -Theme $lockedId } catch { $lockedRepair = $_.Exception.Message } finally { $lockedOpen.Dispose() }
         $lockedKept = [IO.File]::ReadAllText($lockedPhoto); $lockedLeft = Locked-Stages
@@ -674,7 +660,7 @@ try {
         if ($lockedRepair) { Write-Output ('  Repair while a file is open: ' + $lockedRepair) }
         Check ($lockedRepair -ceq "Couldn't download Set / Locked: another program may have one of its files open. Choose the pack again to retry." -and $lockedKept -ceq 'damaged' -and $lockedLeft -eq 0 -and
             [IO.File]::ReadAllText($lockedPhoto) -ceq 'locked two' -and [IO.File]::ReadAllText((Join-Path $lockedSecond.Path 'FilmCraft.png')) -ceq 'locked film') 'A repair that another program''s open file stops says so in plain words, leaves the pack as it was, and works once the file is closed'
-        $fileCause = { param($code) & $module { param($code) $record = $null; try { throw [IO.IOException]::new('Access to the path D:\somewhere is denied.', $code) } catch { $record = $_ }; Get-FileCause $record } $code }
+        $fileCause = { param($code) [BetterIcon.Windows.PackStore]::Cause([InvalidOperationException]::new('outside', [IO.IOException]::new('Access to the path D:\somewhere is denied.', $code))) }
         Check ((& $fileCause 0x80070070) -ceq 'the disk is full' -and (& $fileCause 0x80070027) -ceq 'the disk is full' -and (& $fileCause 0x80070005) -ceq (& $fileCause 0x80070020) -and (& $fileCause 0x80070005) -notlike '*path*') 'A full disk and a file that is in use are named in plain words, not in Windows'' own'
     } finally { $env:BETTERICON_PACK_SOURCE = $priorSource; $env:BETTERICON_WEBP_DECODER = $priorDecoder }
 
@@ -684,7 +670,7 @@ try {
     $plainInk = Item 'Craft-Icons-OmegaDarling/Ink/PhotoCraft.png' 'plain ink'
     $expandedInk = @((Item ($ex + 'Ink Expanded/PhotoCraft.png') 'ink'), (Item ($ex + 'Ink Expanded/Beyond/Blender.png') 'ink blender'), (Item ($ex + 'Ink Expanded/Beyond/7-Zip File Manager.png') 'ink zip'))
     $expandedPop = Item ($ex + 'Pop Expanded/PhotoCraft.png') 'pop'
-    $notPacks = & $module { param($paths) @(foreach ($path in $paths) { [int][bool](Get-CatalogAsset $path) }) -join '' } @(($ex + 'PhotoCraft.png'), ($ex + 'Beyond/Blender.png'), 'Expanded-Icons-/Ink/PhotoCraft.png', 'expanded-icons-Someone/Ink/PhotoCraft.png', 'Expanded-Icons-Someone/Ink/PhotoCraft.png')
+    $notPacks = & $module { param($paths) @(foreach ($path in $paths) { [int][bool](Get-PackList).Asset($path) }) -join '' } @(($ex + 'PhotoCraft.png'), ($ex + 'Beyond/Blender.png'), 'Expanded-Icons-/Ink/PhotoCraft.png', 'expanded-icons-Someone/Ink/PhotoCraft.png', 'Expanded-Icons-Someone/Ink/PhotoCraft.png')
     # Another author's two folders with one pack name: the pack every version lists has the name, whichever row comes first.
     $sameRegular = Item 'Craft-Icons-Someone/Twin/PhotoCraft.png' 'regular'; $sameExpanded = Item 'Expanded-Icons-Someone/Twin/PhotoCraft.png' 'expanded'
     $expandedLines = [string[]](@($seed) + @(& $module { param($items) ConvertTo-PackCatalogRows $items } (@($plainInk, $expandedPop, $sameRegular, $sameExpanded) + $expandedInk)))
@@ -693,21 +679,12 @@ try {
         [string]$twin.Expanded + ' ' + $twin.Folder + ' ' + $twin.Assets.Count
     }
     [IO.File]::WriteAllLines((Join-Path $win 'OnDemand.tsv'), $expandedLines)
-    & $module { $script:DownloadCatalog = $null; $script:AvailableCatalog = $null; $script:TestOffline = $false }
+    & $module { $script:PackStore = $null; $script:TestOffline = $false }
     $listedPacks = @(Get-BetterIconTheme)
     $ink = $listedPacks | Where-Object Id -ceq 'Craft-Icons-Zach/Ink Expanded'; $regularInk = $listedPacks | Where-Object Id -ceq 'Craft-Icons-Zach/Ink'
     Check ($listedPacks.Count -eq 4 -and $ink.Expanded -and !$regularInk.Expanded -and $ink.Author -ceq 'OmegaDarling' -and $ink.Pack -ceq 'Craft-Icons-Zach' -and $ink.Name -ceq 'Ink Expanded' -and $ink.IconCount -eq 1 -and
         (@($ink.BeyondApps) -join ',') -ceq 'app7zipfilemanager,blender' -and $ink.Status -ceq 'Download' -and $notPacks -ceq '00001' -and (@($either) -join '|') -ceq 'False Craft-Icons-Someone 1|False Craft-Icons-Someone 1') `
         "A pack in an author's Expanded-Icons folder is marked as expanded under an ID like any pack's, needs a name of its own, and never takes a regular pack's"
-    # The worker hands the mark to the tray, and its update check counts them only for lists that show them.
-    $expandedNews = Item ($ex + 'Edgework Expanded/PhotoCraft.png') 'edgework'
-    SetTree ('5' * 40) (@($plainInk, $sameRegular, $sameExpanded, $expandedNews, (Item $expandedPop.path 'pop two')) + $expandedInk)
-    $quietCheck = Get-BetterIconPackUpdates; $loudCheck = Get-BetterIconPackUpdates -Expanded
-    $beforeReads = & $module { $script:TestTreeReads }
-    $switched = Get-BetterIconPackUpdates -Previous $quietCheck -Expanded; $switchedBack = Get-BetterIconPackUpdates -Previous $loudCheck
-    $repeatedLoud = Get-BetterIconPackUpdates -Previous $loudCheck -Expanded
-    Check ($quietCheck.Count -eq 0 -and $loudCheck.Count -eq 2 -and $switched.Count -eq 2 -and $switchedBack.Count -eq 0 -and $repeatedLoud.Count -eq 2 -and (& $module { $script:TestTreeReads }) -eq ($beforeReads + 2)) `
-        'New and changed expanded packs count only while the lists show them, and a kept answer is not used once that changed'
     # A download has the Beyond folder too, and one that fails leaves nothing of it behind.
     $priorSource = $env:BETTERICON_PACK_SOURCE
     try {
@@ -719,32 +696,29 @@ try {
         $leftBehind = @(Get-ChildItem -LiteralPath (Join-Path $env:BETTERICON_DOWNLOAD_STATE 'downloads') -Directory -Recurse -Filter '.loading-*' -ErrorAction SilentlyContinue).Count
         $env:BETTERICON_PACK_SOURCE = $wholeSource
         Install-BetterIconDownloadedPack -Theme $ink.Id
-        & $module { $script:DownloadCatalog = $null; $script:AvailableCatalog = $null }
+        & $module { $script:PackStore = $null }
         $here = @(Get-BetterIconTheme | Where-Object Id -ceq $ink.Id)[0]
         $hereFiles = @(Get-ChildItem -LiteralPath $here.Path -File -Recurse | ForEach-Object { $_.FullName.Substring($here.Path.Length + 1).Replace('\', '/') } | Sort-Object) -join ','
     } finally { $env:BETTERICON_PACK_SOURCE = $priorSource }
     Check ($stopped -and $leftBehind -eq 0 -and $here.Downloaded -and $here.Expanded -and $hereFiles -ceq '.complete,Beyond/app7zipfilemanager.png,Beyond/blender.png,PhotoCraft.png' -and $here.Path -like '*\Expanded-Icons-OmegaDarling\Ink Expanded') `
         'An expanded pack downloads with its icons for other apps, and a download that fails leaves nothing of it behind'
-    # The worker's answer to a download has the files of that art too, for a copy of the pack that is made at once. Where this PC
-    # can't read WebP, they are the PNG files, which are all it downloads.
+    # As the lists show it after a download, a pack has the files of that art too, for a copy of the pack that is made at once. Where
+    # this PC can't read WebP, they are the PNG files, which are all it downloads.
     $env:BETTERICON_DOWNLOAD_STATE = Join-Path $root 'expanded plain'
     $plainItems = @((Item ($ex + 'Plain Expanded/PhotoCraft.png') 'plain'), (Item ($ex + 'Plain Expanded/Beyond/Blender.png') 'plain blender'), (ItemBytes ($ex + 'Plain Expanded/Beyond/Blender.webp') $webpRed),
         (Item ($ex + 'Plain Expanded/FileTypes/Krita-files.png') 'plain krita'), (ItemBytes ($ex + 'Plain Expanded/FileTypes/Krita-files.webp') $webpRed))
     [IO.File]::WriteAllLines((Join-Path $win 'OnDemand.tsv'), [string[]](@($seed) + @(& $module { param($items) ConvertTo-PackCatalogRows $items } $plainItems)))
     $plainSource = Join-Path $root 'expanded source plain'
     Offer $plainSource $plainItems[0].path 'plain'; Offer $plainSource $plainItems[1].path 'plain blender'; Offer $plainSource $plainItems[3].path 'plain krita'
-    $priorDecoder = $env:BETTERICON_WEBP_DECODER; $request = Join-Path $root 'plain-request.json'; $response = Join-Path $root 'plain-response.json'
-    [IO.File]::WriteAllText($request, (@{ Action = 'DownloadPack'; Scope = 'CurrentUser'; Theme = 'Craft-Icons-Zach/Plain Expanded'; ShortcutDirectory = @(); StateDirectory = $env:BETTERICON_DOWNLOAD_STATE } | ConvertTo-Json))
+    $priorDecoder = $env:BETTERICON_WEBP_DECODER
     try {
         $env:BETTERICON_WEBP_DECODER = 'none'; $env:BETTERICON_PACK_SOURCE = $plainSource
-        & (Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe') -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $win 'BetterIcon.TrayWorker.ps1') -RequestPath $request -ResponsePath $response | Out-Null
+        $answer = & $module { $script:PackStore = $null; $packs = Get-PackStore; $packs.Listed($packs.Download('Craft-Icons-Zach/Plain Expanded', $null, [Threading.CancellationToken]::None)) }
     } finally { $env:BETTERICON_WEBP_DECODER = $priorDecoder; $env:BETTERICON_PACK_SOURCE = $priorSource }
-    $answer = Get-Content -LiteralPath $response -Raw | ConvertFrom-Json
-    $answered = @(foreach ($table in 'DownloadedBeyondIcons', 'DownloadedBeyondFileIcons') {
-        if (!$answer.Success -or !$answer.PSObject.Properties[$table]) { $table + ' missing ' + $answer.Error; continue }
-        foreach ($icon in $answer.$table.PSObject.Properties) { $icon.Name + ' ' + (Split-Path -Leaf $icon.Value) + ' ' + $(if ([IO.File]::Exists($icon.Value)) { [IO.File]::ReadAllText($icon.Value) } else { 'not here' }) }
+    $answered = @(foreach ($table in $answer.BeyondIcons, $answer.BeyondFileIcons) {
+        foreach ($app in $table.Keys) { $app + ' ' + (Split-Path -Leaf $table[$app]) + ' ' + $(if ([IO.File]::Exists($table[$app])) { [IO.File]::ReadAllText($table[$app]) } else { 'not here' }) }
     }) -join ', '
-    Check ($answered -ceq 'blender blender.png plain blender, krita krita-files.png plain krita') "The worker's answer to a download names the files of its art for apps that are not added, the PNG files where only those were fetched ($answered)"
+    Check ($answered -ceq 'blender blender.png plain blender, krita krita-files.png plain krita' -and $answer.Downloaded -and !$answer.NeedsDownload) "A download answers with the files of the pack's art for apps that are not added, the PNG files where only those were fetched ($answered)"
 
     # Setup's optional downloads: only packs that are not on this computer, with the sizes the package measured.
     $env:BETTERICON_DOWNLOAD_STATE = Join-Path $root 'setup'
@@ -754,7 +728,7 @@ try {
     [IO.File]::WriteAllLines((Join-Path $win 'OnDemand.tsv'), $setupLines)
     & $module {
         param($lines)
-        $script:DownloadCatalog = $null; $script:AvailableCatalog = $null
+        $script:PackStore = $null
         $state = Get-PackState
         $pack = (Read-PackSnapshot $lines $state)['Craft-Icons-Setup/AppOne']
         $mine = [string[]]@($lines[0], ($lines | Where-Object { $_ -like '*AppOne*' }))
@@ -765,27 +739,22 @@ try {
     $sha = [Security.Cryptography.SHA256]::Create()
     try { $catalogHash = ([BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes((Join-Path $win 'OnDemand.tsv'))))).Replace('-','').ToLowerInvariant() } finally { $sha.Dispose() }
     $sizes = @('# sizes', ('#catalog' + [char]9 + $catalogHash), ('Craft-Icons-Setup/AppOne' + [char]9 + '100' + [char]9 + '1'), ('Craft-Icons-Setup/AppTwo' + [char]9 + '200' + [char]9 + '1'), ('Craft-Icons-Setup/Files' + [char]9 + '300' + [char]9 + '1'))
-    function Get-SetupStatus {
-        $request = Join-Path $root 'setup-request.json'; $response = Join-Path $root 'setup-response.json'
-        [IO.File]::WriteAllText($request, (@{ Action = 'SetupStatus'; Scope = 'CurrentUser'; Theme = ''; ShortcutDirectory = @(); StateDirectory = $env:BETTERICON_DOWNLOAD_STATE } | ConvertTo-Json))
-        & (Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe') -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $win 'BetterIcon.TrayWorker.ps1') -RequestPath $request -ResponsePath $response | Out-Null
-        (Get-Content -LiteralPath $response -Raw | ConvertFrom-Json).SetupStatus
-    }
+    function Get-SetupOffer { & $module { $script:PackStore = $null; foreach ($files in $false, $true) { (Get-PackStore).Offer($files) } } }
     [IO.File]::WriteAllLines((Join-Path $win 'PackSizes.tsv'), [string[]]$sizes)
-    $status = Get-SetupStatus
-    Check ((@($status.AppPacks) -join ',') -ceq 'Craft-Icons-Setup/AppTwo' -and $status.AppBytes -eq 200 -and (@($status.FilePacks) -join ',') -ceq 'Craft-Icons-Setup/Files' -and $status.FileBytes -eq 300 -and
-        $status.AppUnknown -eq 0 -and $status.FileUnknown -eq 0) 'Setup''s optional downloads offer only packs that are not on this computer, with the sizes the package measured'
+    $apps, $files = Get-SetupOffer
+    Check (($apps.Packs -join ',') -ceq 'Craft-Icons-Setup/AppTwo' -and $apps.Bytes -eq 200 -and ($files.Packs -join ',') -ceq 'Craft-Icons-Setup/Files' -and $files.Bytes -eq 300 -and
+        $apps.Unknown -eq 0 -and $files.Unknown -eq 0) 'Setup''s optional downloads offer only packs that are not on this computer, with the sizes the package measured'
     # A table with a fourth column has the size of a download without WebP there, for a PC that can't read WebP.
     $twinSizes = @($sizes[0], $sizes[1], ('Craft-Icons-Setup/AppOne' + [char]9 + '100' + [char]9 + '1' + [char]9 + '150'), ('Craft-Icons-Setup/AppTwo' + [char]9 + '200' + [char]9 + '1' + [char]9 + '250'), ('Craft-Icons-Setup/Files' + [char]9 + '300' + [char]9 + '1' + [char]9 + '350'))
     [IO.File]::WriteAllLines((Join-Path $win 'PackSizes.tsv'), [string[]]$twinSizes)
     $priorDecoder = $env:BETTERICON_WEBP_DECODER
     $env:BETTERICON_WEBP_DECODER = 'none'
-    try { $plainStatus = Get-SetupStatus } finally { $env:BETTERICON_WEBP_DECODER = $priorDecoder }
-    Check ($plainStatus.AppBytes -eq 250 -and $plainStatus.FileBytes -eq 350 -and $plainStatus.AppUnknown -eq 0) 'Where this PC can''t read WebP, Setup offers the sizes of downloads without WebP'
+    try { $plainApps, $plainFiles = Get-SetupOffer } finally { $env:BETTERICON_WEBP_DECODER = $priorDecoder }
+    Check ($plainApps.Bytes -eq 250 -and $plainFiles.Bytes -eq 350 -and $plainApps.Unknown -eq 0) 'Where this PC can''t read WebP, Setup offers the sizes of downloads without WebP'
     $sizes[1] = '#catalog' + [char]9 + ('0' * 64)
     [IO.File]::WriteAllLines((Join-Path $win 'PackSizes.tsv'), [string[]]$sizes)
-    $stale = Get-SetupStatus
-    Check ($stale.AppBytes -eq 0 -and $stale.AppUnknown -eq 1 -and $stale.FileUnknown -eq 1) 'A size table written for another catalog is not used'
+    $staleApps, $staleFiles = Get-SetupOffer
+    Check ($staleApps.Bytes -eq 0 -and $staleApps.Unknown -eq 1 -and $staleFiles.Unknown -eq 1) 'A size table written for another catalog is not used'
     [IO.File]::Delete((Join-Path $win 'PackSizes.tsv'))
 
     # ---- File types outside the index: the opt-in, from the catalog's source names ---------------------------------
@@ -832,7 +801,7 @@ try {
     [IO.File]::WriteAllLines((Join-Path $win 'OnDemand.tsv'), $optLines)
     & $module {
         param($items, $rev)
-        $script:DownloadCatalog = $null; $script:AvailableCatalog = $null
+        $script:PackStore = $null
         $state = Get-PackState
         $lines = [string[]](@($rev) + @(ConvertTo-PackCatalogRows $items))
         foreach ($pack in @((Read-PackSnapshot $lines $state).Values)) {
@@ -873,7 +842,7 @@ try {
     # Whose file art it is goes by the whole name before "files", so an app beyond ArtCraft's keeps its art when its name starts
     # with an ArtCraft app's or ends in Files, and one without Latin letters has a key as well.
     $chinese = [string][char]0x5FAE + [char]0x4FE1
-    $otherApps = @(& $module { param($names) foreach ($name in $names) { $asset = Read-CatalogAsset ('Craft-Icons-Optin/Others/' + $name); if ($asset) { $asset.File + '=' + $asset.App } else { 'none' } } } @('FileTypes/PhotoCraft-files.png',
+    $otherApps = @(& $module { param($names) foreach ($name in $names) { $asset = (Get-PackList).Asset('Craft-Icons-Optin/Others/' + $name); if ($asset) { $asset.File + '=' + $asset.App } else { 'none' } } } @('FileTypes/PhotoCraft-files.png',
         'FileTypes/PhotoCraft with Roodini-files.png', 'FileTypes/PhotoCraft Files-files.png', 'FileTypes/Blender Files.png', 'FileTypes/PhotoCraft with Roodini.png', 'FileTypes/Blender.png', ('FileTypes/' + $chinese + '-files.png'), ('Beyond/' + $chinese + '.png'))) -join ' '
     Check ($otherApps -ceq ('FileTypes/PhotoCraft-files.png=PhotoCraft FileTypes/photocraftwithroodini-files.png=photocraftwithroodini FileTypes/photocraftfiles-files.png=photocraftfiles FileTypes/blender-files.png=blender ' +
         'FileTypes/PhotoCraft-files.png=PhotoCraft none FileTypes/u5faeu4fe1-files.png=u5faeu4fe1 Beyond/u5faeu4fe1.png=u5faeu4fe1')) "Published art for all the files of an app is that app's by its whole name, also when the name holds an ArtCraft app's or no Latin letter ($otherApps)"
@@ -899,7 +868,7 @@ try {
     # The two Held packs were downloaded from the installed list, before any refresh.
     & $module {
         param($lines)
-        $script:DownloadCatalog = $null; $script:AvailableCatalog = $null; $script:TestOffline = $false
+        $script:PackStore = $null; $script:TestOffline = $false
         $state = Get-PackState
         foreach ($pack in @((Read-PackSnapshot $lines $state).Values | Where-Object { $_.Id -like '*/Held*' })) {
             foreach ($asset in $pack.Assets.Values) { $file = Join-Path $pack.Path $asset.File; [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file)); [IO.File]::WriteAllText($file, 'art') }
@@ -958,20 +927,15 @@ try {
             There = $elsewhere['Craft-Icons-Bulk/Pack 9'].Path.StartsWith($other, [StringComparison]::OrdinalIgnoreCase) }
     } $longLines $state (Join-Path $root 'another state')
     Check ($longLines.Count -gt 500 -and $twice.Count -eq 300 -and $twice.Status -ceq 'Download' -and $twice.Kept -and !$twice.Same -and $twice.Signature -and $twice.Icons -eq 2 -and $twice.Here -and $twice.There) 'A long pack list read twice gives each reader packs of its own, under the state folder it asked for'
-    $fetchNames = & $module { @(foreach ($name in 'PhotoCraft.png','FileTypes/psd.png','Beyond/blender.png','Beyond/app7zipfilemanager.svg','Beyond/FileTypes/psd.png','beyond/blender.png','Other/blender.png','Beyond/','Beyond/../x.png') { [int](Test-PackFetchName $name) }) -join '' }
-    Check ($fetchNames -ceq '111100000') "One run of curl fetches a pack's own icons, its file type icons and its icons for other apps, and names no other folder"
-    $fetchFolder = Join-Path $root 'fetch refused'; [void][IO.Directory]::CreateDirectory($fetchFolder)
-    $refused = & $module {
-        param($folder)
-        $good = 'https://raw.githubusercontent.com/BinziiBinzet/bettericon-craft-apps/' + ('a' * 40) + '/Craft-Icons-Example/Ink/PhotoCraft.png'
-        @(foreach ($file in @(
-            [pscustomobject]@{ Url = $good; File = '..\PhotoCraft.png' }, [pscustomobject]@{ Url = $good; File = 'Deeper/FileTypes/psd.png' },
-            [pscustomobject]@{ Url = $good; File = 'Photo"Craft.png' }, [pscustomobject]@{ Url = $good; File = '.hidden.png' },
-            [pscustomobject]@{ Url = 'https://example.com/PhotoCraft.png'; File = 'PhotoCraft.png' },
-            [pscustomobject]@{ Url = $good + '" --output "C:\Windows\x.png'; File = 'PhotoCraft.png' },
-            [pscustomobject]@{ Url = 'http://raw.githubusercontent.com/a/b/c.png'; File = 'PhotoCraft.png' })) { [bool](Invoke-PackFetch $folder @($file)) })
-    } $fetchFolder
-    Check (@($refused | Where-Object { $_ }).Count -eq 0 -and $refused.Count -eq 7 -and @([IO.Directory]::GetFileSystemEntries($fetchFolder)).Count -eq 0) 'One run of curl is not asked for a file or an address its list cannot carry safely, and leaves nothing behind'
+    # Each start reads the installed list, the refreshed one and the record of every download, which name the same thousands of files.
+    $work = & $module {
+        param($lines, $state)
+        $count = @{ Asked = 0 }; function Get-AppName { $count.Asked++ }; function Get-FileArtOwner { $count.Asked++ }
+        $null = Read-PackSnapshot $lines $state
+        $list = Get-PackList; $again = @($lines | Select-Object -Skip 1 | ForEach-Object { $_.Split([char]9)[2] } | Where-Object { ![object]::ReferenceEquals($list.Asset($_), $list.Asset($_)) }).Count
+        "$($count.Asked) asked, $again looked at again"
+    } $longLines $state
+    Check ($work -ceq '0 asked, 0 looked at again') "Reading a pack list calls none of the module's functions for its files, and looks at each published path once ($work of 600)"
 
     # ---- The lists of apps and file types: BetterIcon's own, and main's newer ones ------------------------------------
     $listed = @((Get-Content -LiteralPath (Join-Path $win 'ArtCraftApps.json') -Raw | ConvertFrom-Json) | ForEach-Object { $_.Name })
@@ -982,10 +946,10 @@ try {
     $photo = Item 'Craft-Icons-Lists/Pack/PhotoCraft.png' 'photo app'
     $types = & $module {
         param($paths)
-        $read = { param($further) Use-BetterIconFileTypes $further; (@($script:ProjectExtensions | Select-Object -Skip $script:BuiltinProjectExtensions.Count) -join ',') + ' ' + [bool](Get-CatalogAsset $paths[0]) }
+        $read = { param($further) Use-BetterIconFileTypes $further; (@($script:ProjectExtensions | Select-Object -Skip $script:BuiltinProjectExtensions.Count) -join ',') + ' ' + [bool](Get-PackList).Asset($paths[0]) }
         $before = & $read ''
         $taken = & $read ((@('.widget', '.exe', '.js', '.lnk', 'widget', '.WIDE', '.psd', '.widget', '.wi dget', ('.' + ('a' * 25)), '.w+x-y_z') -join "`n"))
-        $asset = Get-CatalogAsset $paths[0]
+        $asset = (Get-PackList).Asset($paths[0])
         $kind = [string]$asset.Document + '/' + [string]$asset.AppFiles + '/' + $asset.File
         $after = & $read ''
         [pscustomobject]@{ Before = $before; Taken = $taken; Kind = $kind; After = $after }
@@ -1013,13 +977,13 @@ try {
     if ([IO.Directory]::Exists($kept)) { [IO.Directory]::Delete($kept, $true) }
     $keptText = { param($name) $file = Join-Path $kept $name; if ([IO.File]::Exists($file)) { ([IO.File]::ReadAllText($file)).Trim() } else { '' } }
     SetTree ('a' * 40) @($photo, $widgetApp, $widget)
-    $null = Get-BetterIconPackUpdates
+    Update-BetterIconPackCatalog
     $firstReads = & $module { $script:TestListReads }
     $checked = (& $keptText 'ArtCraftApps.json') + '|' + (& $keptText 'ProjectFileTypes.json') + '|' + (& $keptText 'revision.txt')
-    $null = Get-BetterIconPackUpdates
+    Update-BetterIconPackCatalog
     $secondReads = & $module { $script:TestListReads }
     if ($checked -cne ($publishedApps + '|' + $publishedTypes + '|' + ('a' * 40)) -or $secondReads -ne 2) { Write-Output ('  Kept: ' + $checked + '; reads ' + $firstReads + ', ' + $secondReads) }
-    Check ($checked -ceq ($publishedApps + '|' + $publishedTypes + '|' + ('a' * 40)) -and $firstReads -eq 2 -and $secondReads -eq 2) 'A background check keeps the lists of apps and file types main has, and asks for them once per revision'
+    Check ($checked -ceq ($publishedApps + '|' + $publishedTypes + '|' + ('a' * 40)) -and $firstReads -eq 2 -and $secondReads -eq 2) 'A refresh keeps the lists of apps and file types main has, and asks for them once per revision'
     # A list that is no list, one too long, and no connection: what was kept stays, and nothing fails.
     $unchanged = @(foreach ($case in @(@('b', '{"Name":"WidgetCraft"}', $false), @('c', ('[' + ((1..5000 | ForEach-Object { '{"Name":"PhotoCraft"}' }) -join ',') + ']'), $false), @('d', '[1,2]', $false), @('e', $publishedApps, $true))) {
         & $module { param($rev, $apps, $offline) $script:TestRef = $rev * 40; $script:TestLists['ArtCraftApps.json'] = $apps; $script:TestOffline = $offline } $case[0] $case[1] $case[2]
@@ -1047,30 +1011,43 @@ try {
 
     # ---- The published revision without GitHub's API ---------------------------------------------------------------
     $asked = & $module {
-        $script:TestAsked = [Collections.Generic.List[string]]::new(); $script:TestRefs = $null; $script:TestRef = '9' * 40
+        $listing = "001e# service=git-upload-pack`n00000159" + ('1' * 40) + " HEAD" + [char]0 + "multi_ack symref=HEAD:refs/heads/main`n003f" + ('1' * 40) + " refs/heads/main`n" +
+            "0052" + ('2' * 40) + " refs/heads/artwork/pack-hover-previews-v1`n0044" + ('3' * 40) + " refs/heads/main-old`n003e" + ('4' * 40) + " refs/pull/9/head`n0000"
+        $script:TestAsked = [Collections.Generic.List[string]]::new()
+        foreach ($case in @($listing, 'commit', 'main', 'artwork/pack-hover-previews-v1'), @($listing, 'commit', 'no-such-branch'), @('<html>Not the listing</html>', 'commit', 'main'), @($null, 'commit', 'main'), @($null, 'tag', 'main'), @($null, $null, 'main')) {
+            $script:TestCase = $case; $script:TestAsked.Clear()
+            $branches = [BetterIcon.Windows.Branches]::new({ param($url)
+                $script:TestAsked.Add($url.Replace([BetterIcon.Windows.GitHub]::Listing, 'listing').Replace([BetterIcon.Windows.GitHub]::Api + '/ref/heads/', 'api '))
+                if ($url -ceq [BetterIcon.Windows.GitHub]::Listing) { if ($script:TestCase[0]) { $script:TestCase[0] } else { throw 'No listing in this fixture.' } }
+                elseif ($script:TestCase[1]) { @{ object = @{ type = $script:TestCase[1]; sha = '9' * 40 } } | ConvertTo-Json } else { throw 'No answer in this fixture.' } })
+            $commits = foreach ($branch in $case[2..($case.Count - 1)]) { try { $commit = $branches.At($branch); $commit[0] + $commit.Length } catch { Get-FailureText $_ } }
+            ($commits -join ' ') + ' | ' + ($script:TestAsked -join ',')
+        }
+    }
+    $said = $asked -join '; '
+    Check ($said -ceq '140 240 | listing; 940 | listing,api no-such-branch; 940 | listing,api main; 940 | listing,api main; Invalid published artwork revision. | listing,api main; No answer in this fixture. | listing,api main') "The published revision comes from one listing of the branches, without GitHub's API, which is asked only when the listing cannot be had or does not name the branch ($said)"
+
+    # ---- The index of the sample pictures ----------------------------------------------------------------------------
+    $env:BETTERICON_DOWNLOAD_STATE = Join-Path $root 'pictures'
+    SetTree ('0' * 40) @($photo)
+    $indexes = & $module {
         function script:Get-PublishedPackText([string]$Url) {
-            if ($Url -ceq $script:PublishedPackRefs) { $script:TestAsked.Add('listing'); if ($null -eq $script:TestRefs) { throw 'No listing in this fixture.' }; return $script:TestRefs }
-            if ($Url.StartsWith($script:PublishedPackApi + '/ref/heads/')) { $script:TestAsked.Add('api ' + $Url.Substring(($script:PublishedPackApi + '/ref/heads/').Length)); return (@{object=@{type='commit';sha=$script:TestRef}} | ConvertTo-Json) }
+            if ($Url -ceq [BetterIcon.Windows.GitHub]::Listing) { return "003d$($script:TestRef) refs/heads/main`n0052$($script:TestPictures) refs/heads/artwork/pack-hover-previews-v1`n0000" }
+            if ($Url -like '*/trees/*') { return $script:TestTree }
+            if ($Url -like "*/$($script:TestPictures)/PackPreviews/*catalog.tsv") { $script:TestAsked.Add($Url); return "Craft-Icons-Lists/Pack`tPack.webp`t$('f' * 64)`t100`t" + $(if ($Url -like '*LargeApps*') { 'e' * 64 } else { 'PhotoCraft' }) }
             throw 'No such address in this fixture.'
         }
-        $forget = { $script:PublishedRefsText = $null; $script:PublishedRefsRead = [DateTime]::MinValue; $script:TestAsked.Clear() }
-        $nul = [string][char]0
-        $script:TestRefs = "001e# service=git-upload-pack`n00000159" + ('1' * 40) + " HEAD" + $nul + "multi_ack symref=HEAD:refs/heads/main`n003f" + ('1' * 40) + " refs/heads/main`n" +
-            "0052" + ('2' * 40) + " refs/heads/artwork/pack-hover-previews-v1`n0044" + ('3' * 40) + " refs/heads/main-old`n003e" + ('4' * 40) + " refs/pull/9/head`n0000"
-        & $forget
-        $listed = (Get-PublishedPackRevision) + ' ' + (Get-PublishedBranchRevision 'artwork/pack-hover-previews-v1') + ' | ' + ($script:TestAsked -join ',')
-        & $forget
-        $unnamed = (Get-PublishedBranchRevision 'no-such-branch') + ' | ' + ($script:TestAsked -join ',')
-        $script:TestRefs = '<html>Not the listing</html>'; & $forget
-        $other = (Get-PublishedPackRevision) + ' | ' + ($script:TestAsked -join ',')
-        $script:TestRefs = $null; & $forget
-        $none = (Get-PublishedPackRevision) + ' | ' + ($script:TestAsked -join ',')
-        & $forget
-        [pscustomobject]@{ Listed = $listed; Unnamed = $unnamed; Other = $other; None = $none }
+        $own = [IO.File]::ReadAllLines((Get-SeedCatalogPath))[0]
+        foreach ($case in @($own, 'a'), @($own, 'a'), @($own, 'b'), @(('2' * 40), 'c'), @(('2' * 40), 'd')) {
+            $script:TestRef = $case[0]; $script:TestPictures = $case[1] * 40; $script:PackStore = $null; $script:TestAsked.Clear()
+            $before = (Get-PackStore).HasPictures($script:TestPictures)
+            Update-BetterIconPackCatalog
+            $script:PackStore = $null; $first = foreach ($name in 'previews.tsv', 'large-app-previews.tsv') { [IO.File]::ReadAllLines((Join-Path (Get-PackState) "pack-catalog/$name"))[0][0] }
+            "$before $(-join $first) $($script:TestAsked.Count) $((Get-PackStore).HasPictures($script:TestPictures))"
+        }
     }
-    if ($asked.Listed -cne (('1' * 40) + ' ' + ('2' * 40) + ' | listing')) { Write-Output ('  Asked: ' + $asked.Listed + ' / ' + $asked.Unnamed + ' / ' + $asked.Other + ' / ' + $asked.None) }
-    Check ($asked.Listed -ceq (('1' * 40) + ' ' + ('2' * 40) + ' | listing') -and $asked.Unnamed -ceq (('9' * 40) + ' | listing,api no-such-branch') -and
-        $asked.Other -ceq (('9' * 40) + ' | listing,api main') -and $asked.None -ceq (('9' * 40) + ' | listing,api main')) 'The published revision comes from one listing of the branches, without GitHub''s API, which is asked only when the listing cannot be had or does not name the branch'
+    $said = $indexes -join ', '
+    Check ($said -ceq 'False aa 2 True, True aa 0 True, False bb 2 True, False cc 2 True, False dd 2 True') "A newer index of the sample pictures comes with every refresh, also where the list is the installed one's or stays as it was, and once ($said)"
 } finally {
     if ($module) { Remove-Module $module -ErrorAction SilentlyContinue }
     $env:BETTERICON_DOWNLOAD_STATE=$priorState

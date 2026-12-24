@@ -2,9 +2,11 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$OutputDirectory)
 $ErrorActionPreference = 'Stop'
+$output = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory))
+# The module takes its types from a program beside it, and one in use can't be replaced.
+if ([IO.Directory]::Exists($output)) { [IO.File]::Delete((Join-Path $output 'BetterIcon-Tray.exe')) }
 Import-Module (Join-Path $PSScriptRoot 'BetterIcon.Windows.psm1') -Force
 . (Join-Path $PSScriptRoot 'Build-AppIcon.ps1')
-$output = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory))
 $null = [IO.Directory]::CreateDirectory($output)
 $compiler = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe'
 if (-not (Test-Path -LiteralPath $compiler)) { $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe' }
@@ -31,6 +33,12 @@ $projectSources += (Join-Path $PSScriptRoot 'BetterIcon.DevBuilds.cs')
 $projectSources += (Join-Path $PSScriptRoot 'BetterIcon.Eye.cs')
 # Icons beyond ArtCraft's apps: the apps the user adds.
 $projectSources += (Join-Path $PSScriptRoot 'BetterIcon.Beyond.cs')
+# What the window reads of the shortcuts by itself.
+$projectSources += (Join-Path $PSScriptRoot 'BetterIcon.OwnReading.cs')
+# What the worker's module uses as well: the scaler of all artwork, the icons made with it, the readers of the shortcuts and of the
+# pack list, and the downloads of packs.
+$projectSources += @('BetterIcon.ArtworkScale.cs', 'BetterIcon.Icons.cs', 'BetterIcon.Plan.cs', 'BetterIcon.PackList.cs', 'BetterIcon.PackDownloads.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ })
+$resources += @('/reference:System.Xml.dll', '/reference:System.Xml.Linq.dll', '/reference:System.Runtime.Serialization.dll')
 # BetterIcon's own updates: the release pages, what is new, and the update in place.
 $projectSources += @((Join-Path $PSScriptRoot 'BetterIcon.Updates.cs'), (Join-Path $PSScriptRoot 'BetterIcon.Updates.UI.cs'))
 $resources += '/reference:' + ($svgDependencies | Where-Object Name -EQ 'SixLabors.ImageSharp').Path

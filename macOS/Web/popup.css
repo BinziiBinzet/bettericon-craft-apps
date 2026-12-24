@@ -1206,6 +1206,8 @@ dialog p {
 /* The loading bar is drawn over the bottom of the window, so showing it never moves the page. */
 #busy {position:absolute; left:8px; right:8px; bottom:8px; z-index:4; background:var(--surface); box-shadow:0 -1px 0 var(--border)}
 :root[data-rounded="true"] #busy {border-radius:0 0 24px 24px}
+/* Letters that are typed while a pack downloads stay in view: of the bar, which lies over them, only its line is left. */
+#launcher:not([hidden], [inert]):has(#filter:not(:empty)) ~ #busy span {display:none}
 
 /* The eye beside the Launcher's gear: a closed lid at rest, and an open eye on the accent color while the hidden apps are
    shown. As large as the gear, and drawn the same way. */

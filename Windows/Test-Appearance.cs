@@ -1059,6 +1059,8 @@ static class AppearanceTests
             // The main button has the accent color while its list shows a pack that is not in use.
             pref.AppliedTheme = "Craft-Icons-Zach/Another"; Invoke(form, "UpdatePackButtons"); Invoke(form, "BuildPackMenu", false);
             string[] expectedChoices = new[] { "Match app theme" }.Concat(AppBranding.Styles.SelectMany(style => new[] { AppBranding.Title(style) + " Dark", AppBranding.Title(style) + " Light" })).ToArray();
+            // As it opens: its pictures are drawn then.
+            Invoke(form, "ShowAppIconMenu"); iconChoices.Close();
             check(iconChoices.Items.Cast<ToolStripItem>().Select(item => item.Text).SequenceEqual(expectedChoices) && iconChoices.Items.OfType<ToolStripMenuItem>().All(item => item.Image != null && item.DropDownItems.Count == 0), "The app-icon menu is one image-and-name list with all twenty variants and automatic pairing");
             check(!Descendants(form).OfType<ComboBox>().Any(control => control.AccessibleName == "App theme" || control.AccessibleName == "BetterIcon icon style" || control.AccessibleName == "BetterIcon icon variant"), "Appearance dropdowns are replaced by the two footer buttons");
             SelectMode(form, "Dark");

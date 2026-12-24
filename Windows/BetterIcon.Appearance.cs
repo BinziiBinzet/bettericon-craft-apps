@@ -1374,8 +1374,7 @@ namespace BetterIcon.Tray
             foreach (string color in AppBranding.Styles) foreach (string shade in new[] { "Dark", "Light" }) {
                 string style = color, variant = shade;
                 ToolStripMenuItem item = new ToolStripMenuItem(AppBranding.Title(style) + " " + variant) {
-                    Tag = style + "/" + variant, Image = AppBranding.Preview(style, variant.ToLowerInvariant(), 32),
-                    ImageScaling = ToolStripItemImageScaling.None
+                    Tag = style + "/" + variant, ImageScaling = ToolStripItemImageScaling.None
                 };
                 // The app takes the chosen icon's color scheme, so a Dark or Light icon also sets that theme.
                 item.Click += delegate { if (!busy) { preferences.AppIconStyle = style; preferences.AppIconVariant = variant; preferences.AppearanceMode = variant; ChangeAppearance(); } };
@@ -1404,6 +1403,11 @@ namespace BetterIcon.Tray
         {
             if (busy || !Enabled) return;
             if (appIconMenu.Visible) { appIconMenu.Close(); return; }
+            // Its pictures are drawn as it first opens. Most sessions never see them.
+            foreach (ToolStripItem item in appIconMenu.Items) {
+                string[] look = ((string)item.Tag).Split('/');
+                if (item.Image == null && look.Length == 2) item.Image = AppBranding.Preview(look[0], look[1].ToLowerInvariant(), 32);
+            }
             Rectangle anchor = appIconButton.RectangleToScreen(appIconButton.ClientRectangle), work = Screen.FromControl(appIconButton).WorkingArea;
             int above = anchor.Top - work.Top - 8, below = work.Bottom - anchor.Bottom - 8;
             bool upward = above >= 120 || above >= below;
@@ -1454,6 +1458,8 @@ namespace BetterIcon.Tray
                 if (previous != null) previous.Dispose();
                 if (previousSmall != null) previousSmall.Dispose();
                 Image old = appIconButton.Image; appIconButton.Image = AppBranding.Preview(preferences.AppIconStyle, variant, 32); if (old != null) old.Dispose();
+                // In the Launcher it stands in for the icon of an app that has none.
+                if (appSources.Any(source => source.StandIn)) { appSources.Clear(); RenderApps(); }
             }
             string description = AppBranding.Title(preferences.AppIconStyle) + " " + (variant == "dark" ? "Dark" : "Light");
             appIconButton.AccessibleDescription = description + (preferences.AppIconVariant == "Auto" ? "; matches the app theme." : "; fixed icon variant.");

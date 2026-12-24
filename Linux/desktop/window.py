@@ -1,11 +1,15 @@
 """The two-tab WebKit window and its screen-space divider."""
 import json
 import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from gi.repository import Gdk, GdkX11, Gio, GLib, Gtk, WebKit2
+from gi.repository import Gdk, GdkPixbuf, GdkX11, Gio, GLib, Gtk, WebKit2
 
+import webp
 from catalog import MINIMUM, PROJECT, frame_at, larger, log, reason, tab_size
+from packs import scaled
 
 # The app runs as an X11 client. In a Wayland session that is XWayland.
 WAYLAND = os.environ.get("XDG_SESSION_TYPE") == "wayland" or bool(os.environ.get("WAYLAND_DISPLAY"))
@@ -17,6 +21,91 @@ SPARE, LEAST, INSET = (24, 72), 72, 8
 # How much wider than at first GTK's file chooser can be at its least, once it shows folders with long names, and the width
 # its list of places gets where there is no room for that.
 NAMES, PLACES = 200, 160
+# The sizes of the pictures the page asks for, in pixels: the next larger one for the size its tiles have. For the first four it
+# gets a copy of that size (Copies), and above them the file itself.
+STEPS = (64, 96, 128, 256, 512, 1024, 4096)
+
+
+class Copies:
+    """Small copies of the pictures on the page's tiles. Artwork has a thousand pixels a side and more, and the page would read
+    and shrink all of them each time it draws a tile. A copy is made when it is first asked for, apart from the main thread, and
+    kept on the disk (place). All of them together take up to LIMIT bytes (tidy)."""
+    LIMIT = 64 * 1024 * 1024
+
+    def __init__(self, folder):
+        self.folder, self.pool = folder, ThreadPoolExecutor(webp.THREADS)
+
+    def place(self, path, side):
+        """Where the copy of a file for tiles of up to side pixels is: in a folder for that size, at the file's path, and named by the
+        file's time and size, so it counts only while the file is the same. The time alone doesn't tell: all files from Flatpak
+        have the same one."""
+        now = os.stat(path)
+        # Without .. in it, which an app's own icon can have in its path, the copy stays inside the folder.
+        return self.folder / side / os.path.normpath(path).lstrip("/") / f"{now.st_mtime_ns}-{now.st_size}.png"
+
+    def find(self, path, side, then):
+        """Call then(file) with what to draw a tile of up to side pixels from, at once where the copy is there. One is empty where the
+        computer lost its power before the disk had it."""
+        try:
+            copy = self.place(path, side)
+            if copy.stat().st_size:
+                then(copy)
+                return
+        except OSError:
+            pass
+        def answer(made):
+            if not made.cancelled():
+                GLib.idle_add(then, made.result())
+        self.pool.submit(self.make, Path(path), side).add_done_callback(answer)
+
+    def make(self, path, side):
+        """Make a copy and return it, or else the file itself: of a picture that is small already, of one that has no size of its
+        own, as an SVG, and of one that can't be read, which is told as the page asks for it."""
+        try:
+            copy, side = self.place(path, side), int(side)
+            if path.suffix.lower() == ".png":
+                # An app's own icon can have any size.
+                found, *size = GdkPixbuf.Pixbuf.get_file_info(str(path))
+                if found is None or not side < max(size) <= STEPS[-1]:
+                    return path
+            elif path.suffix.lower() != ".webp":
+                return path
+            image = scaled(path)
+            size = image.get_width(), image.get_height()
+            if max(size) <= side:
+                return path
+            image = image.scale_simple(*(max(1, round(n * side / max(size))) for n in size), GdkPixbuf.InterpType.HYPER)
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            fresh = copy.with_name(f".{threading.get_ident()}")
+            fresh.write_bytes(image.save_to_bufferv("png", ["compression"], ["3"])[1])
+            os.replace(fresh, copy)
+            return copy
+        except (OSError, ValueError, GLib.Error):
+            return path
+
+    def tidy(self):
+        """Take away the copies of files that are gone or others by now, as after an update or the removal of a pack, and those
+        made longest ago while all of them together take more than LIMIT."""
+        kept, room = [], self.LIMIT
+        for folder, _, names in os.walk(self.folder, topdown=False):
+            for copy in (Path(folder, name) for name in names):
+                try:
+                    side, *path, _ = copy.relative_to(self.folder).parts
+                    if copy == self.place(Path("/", *path), side):
+                        kept.append((copy.stat().st_ctime_ns, copy.stat().st_size, copy))
+                        continue
+                except (OSError, ValueError):
+                    pass
+                copy.unlink(missing_ok=True)
+            try:
+                os.rmdir(folder)
+            except OSError:
+                # There are copies in it.
+                pass
+        for _, size, copy in sorted(kept, reverse=True):
+            room -= size
+            if room < 0:
+                copy.unlink(missing_ok=True)
 
 
 class Popup:
@@ -35,6 +124,7 @@ class Popup:
         # What an edge is dragged from, and whether Escape has given up a drag whose button is still held.
         self.drag, self.dropped = None, False
         self.assets = {}
+        self.copies = Copies(catalog.data / "pictures")
         # The cause for each picture that can't be read, by its key: the log names it once, not each time the page asks.
         self.unreadable = {}
         self.probe = None
@@ -77,12 +167,21 @@ class Popup:
         if self.rounded:
             self.web.set_background_color(Gdk.RGBA(0, 0, 0, 0))
         self.web.connect("decide-policy", self.navigation)
+        # Later, since WebKit is not done with the view yet.
+        self.web.connect("web-process-terminated", lambda *_: GLib.idle_add(self.lost))
         overlay = Gtk.Overlay()
         overlay.add(self.web)
         self.add_resize_handles(overlay)
         self.win.add(overlay)
         overlay.show_all()
         self.web.load_uri(self.source)
+
+    def lost(self):
+        """The page's process has ended, as for want of memory, and with it what was open there. The next opening, which would
+        show nothing, makes the page anew."""
+        self.win.remove(self.win.get_child())
+        self.web, self.ready = None, False
+        self.action("dialogClosed", {"id": "update"})
 
     def add_resize_handles(self, overlay):
         start, end, fill = Gtk.Align.START, Gtk.Align.END, Gtk.Align.FILL
@@ -115,10 +214,18 @@ class Popup:
         return False
 
     def art(self, request):
-        """A picture for the page, by the key that BetterIcon.art gave its file. One that can't be read is answered as an
-        error, and the page asks for it once more. The page is not told why, so the log names the file and the cause."""
-        key = request.get_uri().split("?", 1)[0].rsplit("/", 1)[-1]
+        """A picture for the page, by the key that BetterIcon.art gave its file, and for a tile by its size too (STEPS)."""
+        address, _, side = request.get_uri().partition("?size=")
+        key = address.rsplit("/", 1)[-1]
         path = self.assets.get(key)
+        if path is not None and side in map(str, STEPS[:4]):
+            self.copies.find(path, side, lambda file: self.answer(request, key, file))
+        else:
+            self.answer(request, key, path)
+
+    def answer(self, request, key, path):
+        """Give the page a picture. One that can't be read is answered as an error, and the page asks for it once more. The page is
+        not told why, so the log names the file and the cause."""
         try:
             if path is None:
                 raise ValueError("Unknown artwork")

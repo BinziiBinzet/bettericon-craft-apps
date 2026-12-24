@@ -1,5 +1,5 @@
 # Download size in bytes and file count of each pack in the installer's catalog where the computer reads WebP, then the size where it can't. Written by macOS/pack-sizes.py.
-#catalog	4f1d7d95e957e04c39c0388a48b6e5543dc40218552cc4a020a3f214e1c6cb4b
+#catalog	e457a08a2b5ac9ddd9e1ce60f0c38958ab6b2b3219825d6c11aff315b99e2a4d
 Craft-Icons-4NovemberKilo/Mascots	1401282	9	56021705
 Craft-Icons-Aliasfoxkde/WebOS	145438	8	519559
 Craft-Icons-Antoine Baudrimont/Monochrome Icons	341310	7	574974
@@ -116,7 +116,7 @@ Craft-Icons-Zach/Pop_filetypes	2514884	104	13840782
 Craft-Icons-Zach/Skewd	4917980	24	35127642
 Craft-Icons-Zach/Skewd Expanded	8684802	114	121283532
 Craft-Icons-Zach/Skewd on Circles	3927522	24	32223966
-Craft-Icons-Zach/Skewd on Circles Expanded	7409818	114	102205752
+Craft-Icons-Zach/Skewd on Circles Expanded	7411728	114	102028603
 Craft-Icons-Zach/Skewd on Squares	3342326	24	27546931
 Craft-Icons-Zach/Skewd on Squares Expanded	7254950	114	98529989
 Craft-Icons-Zach/Skewd_filetypes	3284358	22	20009325

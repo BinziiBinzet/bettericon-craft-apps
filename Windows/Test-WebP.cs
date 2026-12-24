@@ -101,12 +101,11 @@ static class WebPTests
                         LoadingTests.Wait((Task)Field(form, "setupDownloadsTask"));
                         ComboBox themes = (ComboBox)Field(form, "themes");
                         Label status = (Label)Field(form, "status");
-                        ContextMenuStrip tray = (ContextMenuStrip)Field(form, "trayMenu");
                         Func<FlowLayoutPanel> offerRow = () => (FlowLayoutPanel)Field(form, "webpActions");
                         Func<bool> offered = () => offerRow() != null && offerRow().Visible;
                         // What the tray menu offered by these names, the Settings page offers now. The menu no longer has them.
                         Func<string, bool> inSettings = name => SettingsPage.Offered(form, name == "WebPSupportItem" ? "WebPSupportSetting" : "SetupDownloadsSetting") &&
-                            !tray.Items.Cast<ToolStripItem>().Any(item => item.Name == name);
+                            !TrayTests.TrayMenu(form).Items.Cast<ToolStripItem>().Any(item => item.Name == name);
                         ThemeEntry original = (ThemeEntry)themes.SelectedItem;
                         PngIcon(state, "PhotoCraft");
                         ThemeEntry fixture = new ThemeEntry { Id = "Craft-Icons-Fixture/WebP Only", Name = "WebP Only", Pack = "Craft-Icons-Fixture", Author = "Fixture", IconCount = 1, Downloaded = true,
@@ -316,13 +315,12 @@ static class WebPTests
                         LoadingTests.Wait((Task)Field(form, "setupDownloadsTask"));
                         ComboBox themes = (ComboBox)Field(form, "themes"), fileThemes = (ComboBox)Field(form, "fileThemes");
                         Label status = (Label)Field(form, "status");
-                        ContextMenuStrip tray = (ContextMenuStrip)Field(form, "trayMenu");
                         TabControl pages = (TabControl)Field(form, "pages");
                         Func<FlowLayoutPanel> offerRow = () => (FlowLayoutPanel)Field(form, "webpActions");
                         Func<string, LinkLabel> offerLink = name => offerRow() == null ? null : offerRow().Controls.OfType<LinkLabel>().FirstOrDefault(control => control.Name == name);
                         // What the tray menu offered by these names, the Settings page offers now. The menu no longer has them.
                         Func<string, bool> inSettings = name => SettingsPage.Offered(form, name == "WebPSupportItem" ? "WebPSupportSetting" : "SetupDownloadsSetting") &&
-                            !tray.Items.Cast<ToolStripItem>().Any(item => item.Name == name);
+                            !TrayTests.TrayMenu(form).Items.Cast<ToolStripItem>().Any(item => item.Name == name);
                         Func<bool> idle = () => ((Task)Field(form, "packLoadTask")).IsCompleted && !(bool)Field(form, "busy");
                         ThemeEntry apps = themes.SelectedItem as ThemeEntry, files = fileThemes.SelectedItem as ThemeEntry;
                         bool chosen = apps != null && apps.Id == AppsPack && files != null && files.Id == FilesPack;

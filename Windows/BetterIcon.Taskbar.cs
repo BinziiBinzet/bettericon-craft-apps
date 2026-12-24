@@ -28,10 +28,23 @@ namespace BetterIcon.Tray
         Dictionary<string, string> desired = new Dictionary<string, string>(Paths);
         bool stopping;
         long revision;
+        // New windows are looked for every two seconds for ten seconds after somebody changed to another window: that may be a new
+        // one, and can still change its icon for a moment. Without such a change a look every half minute is enough. Windows calls on
+        // the thread that made this object, which has a message loop.
+        const int Soon = 2000, Rest = 30000;
+        readonly WinEvent changed;
+        readonly IntPtr hook;
+        long lookUntil;
+        // Windows of other programs, by their process: each is asked for its program once.
+        readonly Dictionary<IntPtr, uint> others = new Dictionary<IntPtr, uint>();
+        static long After(int milliseconds) { return Stopwatch.GetTimestamp() + milliseconds / 1000 * Stopwatch.Frequency; }
 
         public RunningTaskbarIcons()
         {
             using (WindowsIdentity identity = WindowsIdentity.GetCurrent()) user = identity.User;
+            lookUntil = After(10000);
+            changed = delegate { lock (gate) { lookUntil = After(10000); revision++; Monitor.Pulse(gate); } };
+            hook = SetWinEventHook(3, 3, IntPtr.Zero, changed, 0, 0, 2); // EVENT_SYSTEM_FOREGROUND, not of this process
             worker = new Thread(Watch) { IsBackground = true, Name = "BetterIcon running window icons" };
             worker.Start();
         }
@@ -81,17 +94,21 @@ namespace BetterIcon.Tray
                 desired = new Dictionary<string, string>(Paths);
                 Monitor.Pulse(gate);
             }
+            if (hook != IntPtr.Zero) UnhookWinEvent(hook);
             worker.Join(2000);
         }
 
         void Watch()
         {
+            Dictionary<string, string> before = null; long next = 0;
             for (;;) {
                 Dictionary<string, string> targets;
-                long observed;
-                bool final;
-                lock (gate) { targets = desired; observed = revision; final = stopping; }
-                if (targets.Count > 0) Discover(targets);
+                long observed, now = Stopwatch.GetTimestamp();
+                bool final, soon;
+                lock (gate) { targets = desired; observed = revision; final = stopping; soon = hook == IntPtr.Zero || now < lookUntil; }
+                // Other programs count now, or there have been thousands of windows since.
+                if (targets != before || others.Count > 4096) { others.Clear(); before = targets; next = 0; }
+                if (targets.Count > 0 && (soon || now >= next)) { Discover(targets); next = After(Rest); }
                 foreach (Window window in windows.Values.ToArray()) {
                     uint pid;
                     bool gone = GetWindowThreadProcessId(window.Handle, out pid) != window.ThreadId || pid != window.ProcessId;
@@ -111,7 +128,8 @@ namespace BetterIcon.Tray
                 if (final) return;
                 lock (gate) {
                     if (!stopping && observed == revision)
-                        Monitor.Wait(gate, targets.Count == 0 && windows.Count == 0 ? Timeout.Infinite : 2000);
+                        // The windows that have BetterIcon's icon are looked at every time: an app may have set its own again.
+                        Monitor.Wait(gate, targets.Count == 0 && windows.Count == 0 ? Timeout.Infinite : soon || windows.Count > 0 ? Soon : Rest);
                 }
             }
         }
@@ -123,8 +141,10 @@ namespace BetterIcon.Tray
             EnumWindows(delegate(IntPtr hwnd, IntPtr unused) {
                 if (windows.ContainsKey(hwnd) || !IsWindowVisible(hwnd) || GetWindow(hwnd, 4) != IntPtr.Zero ||
                     (GetWindowLong(hwnd, -20) & 0x80) != 0) return true;
-                uint pid;
+                uint pid, known;
                 uint thread = GetWindowThreadProcessId(hwnd, out pid);
+                if (others.TryGetValue(hwnd, out known) && known == pid) return true;
+                others[hwnd] = pid;
                 IntPtr process = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
                 if (process == IntPtr.Zero) return true;
                 try {
@@ -132,6 +152,7 @@ namespace BetterIcon.Tray
                     if (path == null || !targets.ContainsKey(path) || !IsSameUser(process, user)) return true;
                     // Keeping the process object alive prevents its PID from being recycled.
                     windows.Add(hwnd, new Window { Handle = hwnd, Process = process, ThreadId = thread, ProcessId = pid, Target = path });
+                    others.Remove(hwnd);
                     process = IntPtr.Zero;
                 }
                 finally { if (process != IntPtr.Zero) CloseHandle(process); }
@@ -337,6 +358,9 @@ namespace BetterIcon.Tray
 
         delegate bool EnumProc(IntPtr window, IntPtr data);
         [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc callback, IntPtr data);
+        delegate void WinEvent(IntPtr hook, uint kind, IntPtr window, int item, int child, uint thread, uint time);
+        [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint first, uint last, IntPtr module, WinEvent callback, uint process, uint thread, uint flags);
+        [DllImport("user32.dll")] static extern bool UnhookWinEvent(IntPtr hook);
         [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
         [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window, uint command);
         [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] static extern int GetWindowLong(IntPtr window, int index);
@@ -627,12 +651,12 @@ namespace BetterIcon.Tray
         // Opens an app, or brings its window forward while it has one. again: in any case another window.
         async void OpenApp(AppEntry entry, bool again)
         {
-            if (busy || lookingForWindow) return;
+            if (Changing || lookingForWindow) return;
             if (again || !preferences.SwitchToOpen) { Launch(entry); return; }
             lookingForWindow = true;
             try {
                 OpenWindow window = await FindWindow(entry);
-                if (IsDisposed || busy) return;
+                if (IsDisposed || Changing) return;
                 if (window != null && bringForward(window.Handle)) { TraceFixture("Switched to " + entry.Name); return; }
             }
             // The app can still be opened.

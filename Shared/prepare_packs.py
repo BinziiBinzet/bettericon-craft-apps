@@ -45,14 +45,15 @@ def prepare(resources, source):
             sha, rel, original = line.split("\t")
             if rel.startswith("Windows/Assets/AppIcons/"):
                 copy(rel, "Brand/" + rel.split("AppIcons/")[1], sha, original)
-        # The hover strips are small. Every installer carries them, so a rollover needs no download.
-        for line in previews.read_text(encoding="utf8").splitlines():
-            _, filename, sha, _, _ = line.split("\t")
-            copy("PackPreviews/" + filename, "Previews/" + filename, sha)
-        # So are the square previews: 31 images, under 2 MB together.
-        for line in large.read_text(encoding="utf8").splitlines():
-            _, filename, sha, _, _ = line.split("\t")
-            copy("PackPreviews/LargeApps/" + filename, "Previews/LargeApps/" + filename, sha)
+        # The hover previews are small, 4 MB together. Every installer carries those in this checkout, so a rollover needs no
+        # download. The index names the others too, and the apps fetch each at its first rollover.
+        here = set(archive.namelist()) if archive else None
+        for index, folder in ((previews, ""), (large, "LargeApps/")):
+            for line in index.read_text(encoding="utf8").splitlines():
+                _, filename, sha, _, _ = line.split("\t")
+                rel = "PackPreviews/" + folder + filename
+                if rel in here if archive else (source / rel).is_file():
+                    copy(rel, "Previews/" + folder + filename, sha)
 
 
 if __name__ == "__main__":

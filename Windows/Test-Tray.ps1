@@ -17,14 +17,14 @@ function Assert([bool]$Condition,[string]$Name) {
     if (-not $Condition) { throw "FAIL: $Name" }
     Write-Host "PASS: $Name"
 }
-function Run-Worker([string]$Action, [object[]]$Plan = @(), [string]$StateHash = '', [string]$Application, [string]$Scope = 'CurrentUser', [string]$State = $state, [hashtable]$Extra = @{}) {
+function Run-Worker([string]$Action, [object[]]$Plan = @(), [string]$StateHash = '', [string]$Application, [string]$Scope = 'CurrentUser', [string]$State = $state, [hashtable]$Extra = @{}, [string]$Folder = $PSScriptRoot) {
     $requestPath = Join-Path $root ('request-' + [guid]::NewGuid().ToString('N') + '.json')
     $responsePath = $requestPath + '.response.json'
     $request = @{Action=$Action;Theme='Cardboard';Scope=$Scope;ShortcutDirectory=@($links);StateDirectory=$State;ExpectedPlan=$Plan;ExpectedStateHash=$StateHash}
     if ($PSBoundParameters.ContainsKey('Application')) { $request.Application = $Application }
     foreach ($key in $Extra.Keys) { $request[$key] = $Extra[$key] }
     [IO.File]::WriteAllText($requestPath,($request | ConvertTo-Json -Depth 12),[Text.UTF8Encoding]::new($false))
-    & (Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe') -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'BetterIcon.TrayWorker.ps1') -RequestPath $requestPath -ResponsePath $responsePath | Out-Null
+    & (Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe') -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Folder 'BetterIcon.TrayWorker.ps1') -RequestPath $requestPath -ResponsePath $responsePath | Out-Null
     Get-Content -LiteralPath $responsePath -Raw -Encoding UTF8 | ConvertFrom-Json
 }
 try {
@@ -160,9 +160,9 @@ try {
     Invoke-FakeUpdate $photoPath
     $reapply = Run-Worker 'Reapply'
     $photoRow = @($reapply.Results | Where-Object Shortcut -eq $photoPath)
-    $photoApp = @($reapply.Apps | Where-Object Shortcut -eq $photoPath)
+    $photoApp = @(Get-BetterIconApplication -ShortcutDirectory $links -StateDirectory $state | Where-Object Shortcut -eq $photoPath)
     Assert ($reapply.Success -and $photoRow.Count -eq 1 -and $photoRow[0].Status -eq 'Reapplied' -and $photoApp.Count -eq 1 -and $photoApp[0].AppliedIconPath -and
-        [BetterIcon.Windows.ShellLink]::Read($photoPath).IconPath -ieq $photoApp[0].AppliedIconPath) 'The bridge re-apply puts the recorded artwork back after a fake update and returns the fresh app list'
+        [BetterIcon.Windows.ShellLink]::Read($photoPath).IconPath -ieq $photoApp[0].AppliedIconPath) 'The bridge re-apply puts the recorded artwork back after a fake update, and the list of the apps shows it'
     $freshState = Join-Path $root 'fresh state'
     $nothing = Run-Worker 'Reapply' -State $freshState
     Assert ($nothing.Success -and @($nothing.Results).Count -eq 0 -and -not (Test-Path -LiteralPath $freshState)) 'The bridge re-apply creates no state when nothing needs fixing'
@@ -277,6 +277,97 @@ try {
         }
     }
     finally { $env:BETTERICON_WEBP_DECODER = $priorDecoder }
+
+    # BetterIcon as Setup and the ZIP put it on a computer: its program beside the module, and Windows' mark of a download on
+    # every file. The worker's .NET types are in that program, so nothing is compiled: their sources aren't even there.
+    $installed = Join-Path $root 'installed'; $null = [IO.Directory]::CreateDirectory($installed)
+    $program = (& (Join-Path $PSScriptRoot 'Build-Tray.ps1') -OutputDirectory (Join-Path $root 'installed build')).Executable
+    foreach ($file in @(@('BetterIcon.Windows.psm1','BetterIcon.Catalog.ps1','BetterIcon.TrayWorker.ps1','LibWebP.ini','ProjectFileTypes.json','ArtCraftApps.json') | ForEach-Object { Join-Path $PSScriptRoot $_ }) + $program) {
+        $copy = Join-Path $installed (Split-Path -Leaf $file); [IO.File]::Copy($file, $copy)
+        Set-Content -LiteralPath $copy -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
+    }
+    [IO.File]::Copy((Join-Path $PSScriptRoot 'PackCatalog.tsv'), (Join-Path $installed 'OnDemand.tsv'))
+    # A personal pack with a drawing for one app and a WebP for the other.
+    $own = Join-Path $root 'own packs'; $ownPack = Join-Path $own (('a' * 32) + '\' + ('b' * 32)); $null = [IO.Directory]::CreateDirectory($ownPack)
+    [IO.File]::WriteAllText((Join-Path $ownPack 'PhotoCraft.svg'), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" fill="red"/></svg>')
+    [IO.File]::WriteAllBytes((Join-Path $ownPack 'SolidCraft.webp'), $lossless)
+    $ownLinks = Join-Path $root 'own links'; $null = [IO.Directory]::CreateDirectory($ownLinks)
+    foreach ($name in 'PhotoCraft', 'SolidCraft') { [BetterIcon.Windows.ShellLink]::Create((Join-Path $ownLinks "$name.lnk"), (Join-Path $env:WINDIR 'System32\notepad.exe'), 'Made up') }
+    $before = @(Get-ChildItem -LiteralPath $ownLinks | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName).Hash }) -join ' '
+    $side = @{ Theme = 'User/' + ('a' * 32) + '/' + ('b' * 32); PackDirectory = $own; ShortcutDirectory = @($ownLinks) }; $ownState = Join-Path $root 'own state'
+    $listed = Run-Worker 'Catalog' -State $ownState -Extra $side -Folder $installed
+    $planned = Run-Worker 'Preview' -State $ownState -Extra $side -Folder $installed
+    $done = Run-Worker 'Apply' $planned.Plan -State $ownState -Extra $side -Folder $installed
+    $undo = Run-Worker 'RestorePreview' -State $ownState -Extra $side -Folder $installed
+    $undone = Run-Worker 'Restore' @() $undo.StateHash -State $ownState -Extra $side -Folder $installed
+    $webp = & $module { (Get-WebpArtworkType)::SystemDecoderAvailable }
+    $said = @(@($done.Results | ForEach-Object { $_.Status }) + @($undone.Results | ForEach-Object { $_.Status }) + @($listed, $planned, $done, $undone | ForEach-Object { $_.Error }) | Where-Object { $_ }) -join ', '
+    Assert (@($listed.Catalog.Apps).Count -eq 2 -and $said -ceq $(if ($webp) { 'Applied, Applied, Restored, Restored' } else { 'Applied, Missing icon, Restored' }) -and
+        (@(Get-ChildItem -LiteralPath $ownLinks | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName).Hash }) -join ' ') -ceq $before) "An installed copy from a downloaded ZIP compiles nothing: the worker's types come from BetterIcon's own program, with Windows' mark on it ($said)"
+
+    # The command-line scripts also run in PowerShell 7. It has another .NET, and takes the module's types from the program too.
+    $seven = Get-Command pwsh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $seven) { Write-Host 'SKIP In PowerShell 7 the module gives shortcuts their icons and takes them back (PowerShell 7 is not on this PC)' }
+    else {
+        $script = Join-Path $root 'seven.ps1'
+        [IO.File]::WriteAllText($script, "param(`$Module, `$Packs, `$Links, `$State) Import-Module `$Module; `$ids = @{ Theme = '$($side.Theme.Substring(5))'; Repository = `$Packs }; (@(Install-BetterIconTheme @ids -ShortcutDirectory `$Links -StateDirectory `$State -Confirm:`$false) + @(Restore-BetterIcon -StateDirectory `$State -Confirm:`$false) | ForEach-Object Status) -join ', '")
+        $said = [string](& $seven.Source -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script (Join-Path $installed 'BetterIcon.Windows.psm1') $own $ownLinks (Join-Path $root 'state of seven') 2>&1)
+        Assert ($said -ceq $(if ($webp) { 'Applied, Applied, Restored, Restored' } else { 'Missing icon, Applied, Restored' }) -and (@(Get-ChildItem -LiteralPath $ownLinks | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName).Hash }) -join ' ') -ceq $before) "In PowerShell 7 the module gives shortcuts their icons and takes them back ($said)"
+    }
+
+    # The tray names the folder of a pack that it has found whole. The pack list, which has no such pack, isn't read then.
+    $side.Theme = 'Nobody/No such pack'
+    $unknown = Run-Worker 'Preview' -State $ownState -Extra $side -Folder $installed; $side.PackFolder = 'own packs'; $relative = Run-Worker 'Preview' -State $ownState -Extra $side -Folder $installed
+    $side.PackFolder = $ownPack; $found = Run-Worker 'Preview' -State $ownState -Extra $side -Folder $installed
+    Assert (-not $unknown.Success -and $unknown.Error -like "Theme 'Nobody/No such pack' was not found*" -and -not $relative.Success -and $relative.Error -ceq 'Invalid pack folder.' -and
+        (@($found.Plan | ForEach-Object { Split-Path -Leaf $_.Icon }) -join ' ') -ceq $(if ($webp) { 'PhotoCraft.svg SolidCraft.webp' } else { 'PhotoCraft.svg ' })) 'A worker that is told where the files of a pack are reads no pack list for it'
+
+    # A worker that gets ready while a question is open. This copy of it writes down what it does, and what it reads with cmdlets: of a
+    # request nothing, since the cmdlets take half as long as the change itself.
+    $counted = Join-Path $root 'counted'; Copy-Item -LiteralPath $installed -Destination $counted -Recurse; $log = Join-Path $root 'counted.txt'
+    $file = Join-Path $counted 'BetterIcon.Windows.psm1'; $text = [IO.File]::ReadAllText($file); $at = $text.LastIndexOf('Export-ModuleMember')
+    [IO.File]::WriteAllText($file, $text.Insert($at, @"
+`$global:counted = @{}
+foreach (`$name in 'Get-BetterIconPlan', 'Start-IconsAhead', 'Write-State') {
+    `$global:counted[`$name] = (Get-Item "function:`$name").ScriptBlock
+    Set-Item "function:script:`$name" ([scriptblock]::Create("[IO.File]::AppendAllText('$log', '`$name '); & ```$global:counted['`$name'] @args"))
+}
+
+"@), [Text.UTF8Encoding]::new($false))
+    $file = Join-Path $counted 'BetterIcon.TrayWorker.ps1'; $text = [IO.File]::ReadAllText($file)
+    [IO.File]::WriteAllText($file, $text.Replace("Set-StrictMode -Version Latest`r`n", "Set-StrictMode -Version Latest`r`n" + (@('Get-Content', 'ConvertFrom-Json') | ForEach-Object {
+        "function $_ { if ((Get-PSCallStack)[1].ScriptName -eq `$PSCommandPath) { [IO.File]::AppendAllText('$log', '$_ ') }; `$cmdlet = Get-Command -Name $_ -CommandType Cmdlet; if (`$MyInvocation.ExpectingInput) { `$input | & `$cmdlet @args } else { & `$cmdlet @args } }`r`n" })), [Text.UTF8Encoding]::new($false))
+    function Invoke-Ahead([hashtable]$Request, [string]$Answer, [bool]$Late, [hashtable]$Instead) {
+        # Answer: what the tray says, at once or once the worker is ready. Instead: the request it puts in the place of the first.
+        [IO.File]::Delete($log); $in = Join-Path $root 'ahead.json'; $out = Join-Path $root 'ahead.response.json'; [IO.File]::Delete($out)
+        $write = { param($What) [IO.File]::WriteAllText($in, ($What | ConvertTo-Json -Depth 12), [Text.UTF8Encoding]::new($false)) }; & $write $Request
+        $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'), "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$counted\BetterIcon.TrayWorker.ps1`" -RequestPath `"$in`" -ResponsePath `"$out`" -Wait")
+        $start.UseShellExecute = $false; $start.CreateNoWindow = $true; $start.RedirectStandardInput = $true
+        $process = [Diagnostics.Process]::Start($start)
+        try {
+            if ($Late) { for ($i = 0; $i -lt 600 -and -not $process.HasExited -and -not ([IO.File]::Exists($log) -and [IO.File]::ReadAllText($log).Contains('Start-IconsAhead')); $i++) { Start-Sleep -Milliseconds 50 }; Start-Sleep -Milliseconds 200 }
+            if ($Instead) { & $write $Instead }
+            if ($Answer) { $process.StandardInput.WriteLine($Answer) }; $process.StandardInput.Close()
+            $ended = $process.WaitForExit(60000)
+        }
+        finally { if (-not $process.HasExited) { $process.Kill() }; $process.Dispose() }
+        $did = if ([IO.File]::Exists($log)) { [IO.File]::ReadAllText($log).Trim() } else { '' }
+        $reply = if ([IO.File]::Exists($out)) { [IO.File]::ReadAllText($out) | ConvertFrom-Json }
+        "$did$(if (-not $ended) { ' (did not end)' }): $(if ($reply) { if ($reply.Success) { @($reply.Results | ForEach-Object Status) -join ' ' } else { $reply.Error } } else { 'no answer' })"
+    }
+    $links2 = { @(Get-ChildItem -LiteralPath $ownLinks | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName).Hash }) -join ' ' }
+    [IO.File]::Copy((Join-Path $PSScriptRoot 'Assets\AppIcons\betterIcon_icon_clay_dark.png'), (Join-Path $ownPack 'SolidCraft.png')); [IO.File]::Delete((Join-Path $ownPack 'SolidCraft.webp'))
+    $plan = @((Run-Worker 'Preview' -State $ownState -Extra $side -Folder $installed).Plan); $request = @{ Action = 'Apply'; Scope = 'CurrentUser'; StateDirectory = $ownState; ExpectedPlan = $plan } + $side
+    $no = Invoke-Ahead $request '' $true; $untouched = (& $links2) -ceq $before
+    $late = Invoke-Ahead $request 'go' $true; $changed = (& $links2) -cne $before; $null = @(Restore-BetterIcon -StateDirectory $ownState -Confirm:$false)
+    $soon = Invoke-Ahead $request 'go' $false; $null = @(Restore-BetterIcon -StateDirectory $ownState -Confirm:$false)
+    # One app's icon is chosen meanwhile, a drawing: the worker gets ready with the pack as it was.
+    $first = $request.Clone(); $first.Remove('ExpectedPlan'); $first.Application = 'SolidCraft'
+    $second = $request.Clone(); $second.Application = 'PhotoCraft'; $second.ExpectedPlan = @($plan | Where-Object Application -eq 'PhotoCraft')
+    $again = Invoke-Ahead $first 'again' $true $second; $own = [BetterIcon.Windows.ShellLink]::Read((Join-Path $ownLinks 'PhotoCraft.lnk')).IconPath
+    $said = $no, $late, $soon, $again -join ' | '
+    $change = 'Get-BetterIconPlan Start-IconsAhead Write-State Write-State: Applied'
+    Assert ($untouched -and $changed -and $own -like '*-photocraft-*.ico' -and $said -ceq "Get-BetterIconPlan Start-IconsAhead: no answer | Get-BetterIconPlan Start-IconsAhead $change Applied | $change Applied | Get-BetterIconPlan Start-IconsAhead $change") "A worker that waits for an answer gets ready, changes nothing without a yes, reads everything again after it, and doesn't get ready any more once the answer is there ($said)"
 }
 catch { $failure = $_.Exception.Message; [Console]::Error.WriteLine($_) }
 finally {

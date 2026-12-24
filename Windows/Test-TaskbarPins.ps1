@@ -99,8 +99,8 @@ $null = [IO.Directory]::CreateDirectory((Join-Path $packs 'Second\Beyond'))
 foreach ($key in @('notepad','notepadalso2')) { [IO.File]::Copy((Join-Path $packs 'Second\PhotoCraft.ico'), (Join-Path $packs "Second\Beyond\$key.ico")) }
 $null = Make-Link $user 'Notepad++' $plusExe; $null = Make-Link $user 'Notepad' $plainExe
 $null = Make-Link $pins 'My editor' $plusExe; $plainPin = Make-Link $pins 'Notepad' $plainExe; $plainPinHash = Hash $plainPin
-$plusApp = [pscustomobject]@{ Key = 'notepad'; Name = 'Notepad++'; Programs = @([pscustomobject]@{ Target = $plusExe; Arguments = '' }) }
-$plainApp = [pscustomobject]@{ Key = 'notepadalso2'; Name = 'Notepad'; Programs = @([pscustomobject]@{ Target = $plainExe; Arguments = '' }) }
+$plusApp = @{ Key = 'notepad'; Name = 'Notepad++'; Programs = @(@{ Target = $plusExe; Arguments = '' }) }
+$plainApp = @{ Key = 'notepadalso2'; Name = 'Notepad'; Programs = @(@{ Target = $plainExe; Arguments = '' }) }
 function Get-Editors([object[]]$Added) {
     & $module { param($Apps) Use-BetterIconApplications '' '' $Apps } $Added
     @(Get-BetterIconPlan @options | Where-Object Application -like 'notepad*' | ForEach-Object { (Split-Path -Leaf (Split-Path -Parent $_.Shortcut)) + ' ' + (Split-Path -Leaf $_.Shortcut) + ' ' + $_.Application + ' ' + $_.Status } | Sort-Object) -join '|'

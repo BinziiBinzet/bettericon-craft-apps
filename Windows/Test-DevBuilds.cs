@@ -45,7 +45,7 @@ static class DevBuildTests
     }
     static string[] LaunchMenu(LauncherForm form)
     {
-        ContextMenuStrip menu = (ContextMenuStrip)Field(form, "trayMenu");
+        ContextMenuStrip menu = TrayTests.TrayMenu(form);
         return menu.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "Open an app").DropDownItems.OfType<ToolStripMenuItem>().Select(item => item.Text).ToArray();
     }
     // The two switches of the Settings page, or null while it does not offer them.
@@ -259,7 +259,7 @@ static class DevBuildTests
                         check(lines.SequenceEqual(new[] { Path.GetDirectoryName(photo), "--launch-profile", "nightly-v1", "--profile-root", @"\\?\" + Path.Combine(builds, "profiles", "photocraft"), "--" }) &&
                             ReapplyTests.ExactEvents(state, "Opened PhotoCraft Nightly") == 1 && status.Text == "Developer builds are shown in the Launcher.",
                             "Opening a developer build starts its program in its own folder with the launcher's profile for it");
-                        ContextMenuStrip menu = (ContextMenuStrip)Field(form, "trayMenu");
+                        ContextMenuStrip menu = TrayTests.TrayMenu(form);
                         menu.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "Open an app").DropDownItems.OfType<ToolStripMenuItem>().Single(item => item.Text == "PhotoCraft Nightly").PerformClick();
                     }
                     else if (phase == 2 && receipts().Length == 2) {
@@ -278,7 +278,7 @@ static class DevBuildTests
                         check(Names(grid).SequenceEqual(new[] { "Craft Anything Nightly", "PhotoCraft", "PhotoCraft Nightly" }) && LaunchMenu(form).SequenceEqual(Names(grid)) && TagItem(form) != null,
                             "Opening the window shows the developer builds the launcher has now");
                         WriteList(builds);
-                        ContextMenuStrip menu = (ContextMenuStrip)Field(form, "trayMenu");
+                        ContextMenuStrip menu = TrayTests.TrayMenu(form);
                         Call(menu, "OnOpening", new System.ComponentModel.CancelEventArgs());
                         check(Names(grid).SequenceEqual(new[] { "PhotoCraft" }) && LaunchMenu(form).SequenceEqual(new[] { "PhotoCraft" }) && TagItem(form) == null && BuildsItem(form) == null,
                             "Opening the tray menu does too, and with no developer build left the Settings page no longer offers the two developer build switches");

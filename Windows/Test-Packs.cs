@@ -23,6 +23,8 @@ static class PackTests
         PackLibrary library = new PackLibrary(Path.Combine(state, "packs"));
         ThemeEntry[] omega = catalog.Themes.Where(t => t.Pack == "Craft-Icons-Zach").ToArray();
         check(omega.Length == 37 && omega.Count(t => t.Expanded) == 13 && omega.All(t => t.Author == "OmegaDarling" && t.ToString().Contains("OmegaDarling") && t.Id.StartsWith("Craft-Icons-Zach/")), "OmegaDarling credits are public while existing pack IDs stay stable");
+        check(omega.Any(t => t.FullTitle == "Skewd / OmegaDarling" && t.Name == "Skewd_filetypes") && !omega.Any(t => t.ToString().Contains("_filetypes")) && new ThemeEntry { Name = "My_filetypes", Managed = true }.PackTitle == "My_filetypes",
+            "A published file type pack goes by its name without the ending of its folder, and one of the user's own by the name they gave it");
         int icons = catalog.Themes.Where(t => !t.Expanded).Sum(t => t.IconCount), more = catalog.Themes.Where(t => t.Expanded).Sum(t => t.IconCount);
         check(catalog.Themes.Length == 130 && icons == 1403 && more == 312 && !catalog.Themes.Any(t => t.Name == "OilSlick"), "Thirteen OmegaDarling app packs are present in the 130-theme catalog with 1403 app icons, and their expanded packs with 24 each (" + catalog.Themes.Length + " themes, " + icons + " and " + more + " icons)");
         ThemeEntry[] komplett = catalog.Themes.Where(t => t.Pack == "Craft-Icons-Komplett").ToArray(), mike = catalog.Themes.Where(t => t.Pack == "Craft-Icons-Mike22").ToArray();
@@ -124,7 +126,7 @@ static class PackTests
         DamagedLists(state, check);
         LostImages(state, check);
         DamagedImports(state, check);
-        UnusedArtwork(state, check);
+        Together(state, check); UnusedArtwork(state, check);
         try { ArtworkNames(state, source, check); FilesOnly(state, check); CountLines(check); WholeExports(state, check); SameNames(state, check); }
         finally { ArtCraftApps.UseCustom(new string[0]); }
         LargePacks(state, catalog, check);
@@ -471,6 +473,25 @@ static class PackTests
             "Cleared file types that are no list of texts are ignored as a whole, and entries that are no file types one by one");
     }
     // The clean-up after a removal, an edit and a start, which is also the first one after an upgrade.
+    // Looking at a picture takes the longest part of an import, so some are looked at beside each other: never more than four, since a
+    // large one takes 64 MB. Each app has an ICO that is damaged. Whoever finds that waits a moment for a fifth one.
+    static void Together(string state, Action<bool, string> check)
+    {
+        string folder = Path.Combine(state, "Together"); Directory.CreateDirectory(folder); string[] apps = PackLibrary.Applications.Where(app => !ArtCraftApps.IsCustom(app)).Take(12).ToArray();
+        foreach (string app in apps) { File.WriteAllText(Path.Combine(folder, app + ".ico"), "damaged"); using (Bitmap image = new Bitmap(16, 16)) image.Save(Path.Combine(folder, app + ".png"), ImageFormat.Png); }
+        object gate = new object(); int inside = 0, most = 0, found = 0; bool fifth = false;
+        EventHandler<System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs> seen = (sender, e) => {
+            if (!(e.Exception is IOException) || e.Exception.Message != BetterIcon.Windows.ArtworkFile.Damaged(".ico")) return;
+            lock (gate) {
+                found++; most = Math.Max(most, ++inside); fifth |= inside > 4; System.Threading.Monitor.PulseAll(gate);
+                for (DateTime until = DateTime.UtcNow.AddMilliseconds(400); !fifth && DateTime.UtcNow < until; ) System.Threading.Monitor.Wait(gate, 50);
+                inside--;
+            }
+        };
+        ThemeEntry pack; AppDomain.CurrentDomain.FirstChanceException += seen;
+        try { pack = new PackLibrary(Path.Combine(state, "together")).Import(folder); } finally { AppDomain.CurrentDomain.FirstChanceException -= seen; }
+        check(found == apps.Length && most == 4 && pack.Icons.Length == apps.Length && pack.Icons.All(icon => icon.Path.EndsWith(".png", StringComparison.Ordinal)), "An import looks at four pictures at a time (" + most + "), and takes each app's next format where the first is damaged (" + found + " of " + apps.Length + ", " + pack.Icons.Length + " icons)");
+    }
     static void UnusedArtwork(string state, Action<bool, string> check)
     {
         string art = Path.Combine(state, "unused art");
@@ -1508,10 +1529,10 @@ static class SavedDataTests
     // Files of downloaded packs, with a folder in the place of GitHub. An empty one is being offline.
     static void Downloads(string root, string source, Action<bool, string> check)
     {
-        const string pack = "Craft-Icons-RepairFixture/", worn = pack + "Worn", later = pack + "Later", fresh = pack + "New", offline = "BetterIcon couldn't reach GitHub. Check your internet connection, then choose the pack again.";
+        const string pack = "Craft-Icons-RepairFixture/", worn = pack + "Worn", later = pack + "Later", fresh = pack + "New", soft = pack + "Soft", offline = "BetterIcon couldn't reach GitHub. Check your internet connection, then choose the pack again.";
         string prior = Environment.GetEnvironmentVariable("BETTERICON_PACK_SOURCE"), tree = Path.Combine(root, "repair-packs-source"), nowhere = Path.Combine(root, "repair-packs-nowhere");
         if (!Directory.Exists(tree)) { Console.WriteLine("SKIP Damaged downloads (Test-TrayUI.ps1 made no published pack fixtures)"); return; }
-        FixtureConfig fixture = AppUpdateTests.Fixture(root, "downloads-damaged", null);
+        FixtureConfig fixture = AppUpdateTests.Fixture(root, "downloads-damaged", null); string stand = Path.Combine(root, "downloads-stand"); ShortcutScopeTests.Stand(stand, source); source = stand;
         CopyFolder(Path.Combine(root, "repair-packs-state"), fixture.StateDirectory); Directory.CreateDirectory(nowhere);
         File.WriteAllText(Settings(fixture), AppUpdateTests.Json.Serialize(new Preferences { Theme = worn, FileTheme = worn, IconSize = 48, Hotkey = new HotkeySettings { Enabled = false } }));
         Func<string, string> stored = file => Directory.GetFiles(Path.Combine(fixture.StateDirectory, "downloads"), Path.GetFileName(file), SearchOption.AllDirectories).Single(path => path.Replace('\\', '/').EndsWith("/Craft-Icons-RepairFixture/" + file, StringComparison.Ordinal));
@@ -1534,7 +1555,7 @@ static class SavedDataTests
                 // Online it can fail too. Then the reason is said, and nothing about being online.
                 Func<string, string> told = advice => "Left out: PhotoCraft. " + advice;
                 string[] failed = new string[3]; Environment.SetEnvironmentVariable("BETTERICON_PACK_SOURCE", offered);
-                using (new FileStream(stored("Worn/FilmCraft.png"), FileMode.Open, FileAccess.Read, FileShare.Read)) { await Choose(form, worn); failed[0] = Status(form); }
+                using (new FileStream(stored("Worn/PhotoCraft.png"), FileMode.Open, FileAccess.Read, FileShare.Read)) { await Choose(form, worn); failed[0] = Status(form); }
                 string changed = Path.Combine(root, "repair-packs-changed"); CopyFolder(offered, changed); File.WriteAllBytes(Path.Combine(changed, "Craft-Icons-RepairFixture", "Worn", "PhotoCraft.png"), published("Worn/ArtCraftLauncher.png"));
                 Environment.SetEnvironmentVariable("BETTERICON_PACK_SOURCE", changed); await Choose(form, worn); failed[1] = Status(form);
                 Environment.SetEnvironmentVariable("BETTERICON_PACK_SOURCE", nowhere); await Choose(form, worn); failed[2] = Status(form);
@@ -1593,6 +1614,13 @@ static class SavedDataTests
                 Func<Dictionary<string, string>, string, string, bool> kept = (icons, app, file) => icons.Count == 1 && icons.ContainsKey(app) && File.ReadAllBytes(icons[app]).SequenceEqual(published(file));
                 check(has == "2 icons" && copy.Name == "New custom" && File.ReadAllBytes(copy.Icons.Single().Path).SequenceEqual(File.ReadAllBytes(mine)) && kept(copy.BeyondIcons, "blender", "New/Beyond/Blender.png") && kept(copy.BeyondFileIcons, "krita", "New/FileTypes/Krita-files.png"),
                     "A copy of a pack made right after its download has the pack's art for apps that are not added here (" + has + "; " + Details(form) + ")");
+                // Files that can't be drawn any more, though their length and time are the same, tell whether any is read a second time.
+                if (WebpArtwork.Decoder == null) { Console.WriteLine("SKIP The preview of a pack that was just downloaded (nothing here reads WebP)"); return false; }
+                await (Task)Call(form, "DownloadTheme", Listed(form, soft), false); string[] files = Listed(form, soft).Icons.Select(icon => icon.Path).ToArray();
+                foreach (string file in files) { DateTime time = File.GetLastWriteTimeUtc(file); File.WriteAllBytes(file, new byte[new FileInfo(file).Length]); File.SetLastWriteTimeUtc(file, time); }
+                await Choose(form, soft); Func<Bitmap, string> middle = image => image.GetPixel(image.Width / 2, image.Height / 2).Name; string drawn = String.Join(" ", ((List<Bitmap>)Field(form, "packArtwork")).Select(middle)), whole;
+                using (Bitmap picture = WebpArtwork.Decode(published("Soft/PhotoCraft.webp"))) whole = middle(picture);
+                check(files.Length == 2 && Tiles(form).SequenceEqual(new[] { "FilmCraft", "PhotoCraft" }) && drawn == whole + " " + whole, "The preview of a pack that was just downloaded has the pictures which the checks of its files decoded, and reads none again (" + String.Join(", ", Tiles(form)) + ": " + drawn + ", " + whole + "; " + Status(form) + ")");
                 return false;
             });
             // A personal copy of the pack made while its damaged files are not repaired yet.
@@ -1609,6 +1637,7 @@ static class SavedDataTests
             });
         }
         finally { Environment.SetEnvironmentVariable("BETTERICON_PACK_SOURCE", prior); }
+        string started = ShortcutScopeTests.Started(stand); check(started == "Catalog, Catalog, Catalog", "Of all this only the three starts needed a worker, to read the packs (" + started + ")");
     }
 
     // ---- Packs with art for apps that are not added here ------------------------------------------------------------------

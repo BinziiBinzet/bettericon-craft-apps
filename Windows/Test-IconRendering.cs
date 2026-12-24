@@ -3,6 +3,9 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.IO;
+using System.Linq;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using BetterIcon.Tray;
 
@@ -19,6 +22,8 @@ static class IconRenderingTests
     [DllImport("user32.dll")] static extern int GetGuiResources(IntPtr process, int flag);
     static Bitmap Scale(Bitmap source, int size)
     {
+        // Smaller as the grid makes it (Scaler), and larger as Windows does.
+        if (size < source.Width) return (Bitmap)Fit.Invoke(null, new object[] { source, size });
         Bitmap scaled = new Bitmap(size, size, PixelFormat.Format32bppArgb);
         using (Graphics graphics = Graphics.FromImage(scaled)) {
             graphics.Clear(Color.Transparent); graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
@@ -26,6 +31,7 @@ static class IconRenderingTests
         }
         return scaled;
     }
+    static readonly MethodInfo Fit = typeof(LauncherForm).Assembly.GetType("BetterIcon.Windows.ArtworkScale", true).GetMethod("Fit");
     static byte[] Pixels(Bitmap image)
     {
         BitmapData data = image.LockBits(new Rectangle(0, 0, image.Width, image.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
@@ -87,6 +93,70 @@ static class IconRenderingTests
             for (int i = 0; i < 30; i++) using (IconGridView grid = new IconGridView()) { grid.SetArtwork(new[] { original }, 136); grid.SetArtwork(new[] { original }, 48); grid.SetArtwork(new Bitmap[0], 48); }
             int after = GetGuiResources(Process.GetCurrentProcess().Handle, 0);
             check(after <= before + 1, "Repeated icon-grid replacement, clearing and disposal release native GDI resources (" + before + " to " + after + ")");
+        }
+    }
+    // BetterIcon makes artwork smaller by itself, so that it can on every processor at once. Here is what Windows makes of the same
+    // pictures: the whole one in the middle of a square, at every size a grid or an icon of Windows has.
+    static Bitmap ByWindows(Bitmap source, int size)
+    {
+        float ratio = Math.Min((float)size / source.Width, (float)size / source.Height);
+        int width = (int)Math.Round(source.Width * ratio), height = (int)Math.Round(source.Height * ratio);
+        Bitmap scaled = new Bitmap(size, size);
+        using (Graphics graphics = Graphics.FromImage(scaled)) {
+            graphics.Clear(Color.Transparent); graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            graphics.DrawImage(source, new Rectangle((size - width) / 2, (size - height) / 2, width, height));
+        }
+        return scaled;
+    }
+    // How far two pictures are apart: the largest difference of a channel, and how many of a million channels differ by more than 2.
+    // In premultiplied colors, since the color of a pixel that can hardly be seen says nothing.
+    static int[] Apart(Bitmap one, Bitmap other)
+    {
+        byte[][] pixels = new[] { one, other }.Select(image => {
+            BitmapData data = image.LockBits(new Rectangle(0, 0, image.Width, image.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+            try { byte[] all = new byte[data.Stride * image.Height]; Marshal.Copy(data.Scan0, all, 0, all.Length); return all; } finally { image.UnlockBits(data); }
+        }).ToArray();
+        int most = 0, over = 0;
+        for (int i = 0; i < pixels[0].Length; i++) { int apart = Math.Abs(pixels[0][i] - pixels[1][i]); most = Math.Max(most, apart); if (apart > 2) over++; }
+        return new[] { most, (int)(1000000L * over / pixels[0].Length) };
+    }
+    public static void Scaler(string source, string state, Action<bool, string> check)
+    {
+        Func<Bitmap, int, int[]> compare = (picture, size) => {
+            using (Bitmap expected = ByWindows(picture, size)) using (Bitmap actual = (Bitmap)Fit.Invoke(null, new object[] { picture, size })) return Apart(expected, actual);
+        };
+        int[] sizes = Enumerable.Range(16, 241).ToArray();
+        // One published picture of each pack that is here, and they take turns: every size has one.
+        string[] files = Directory.GetDirectories(Path.GetFullPath(Path.Combine(source, "..")), "*-Icons-*").SelectMany(Directory.GetDirectories).OrderBy(folder => folder, StringComparer.Ordinal)
+            .Select(folder => Directory.GetFiles(folder).Where(file => file.EndsWith(".png", StringComparison.OrdinalIgnoreCase) || (WebpArtwork.SystemDecoderAvailable && file.EndsWith(".webp", StringComparison.OrdinalIgnoreCase))).OrderBy(file => file, StringComparer.Ordinal).FirstOrDefault())
+            .Where(file => file != null).ToArray();
+        Bitmap[] published = files.Where((file, at) => at % Math.Max(1, files.Length / 12) == 0).Select(file => file.EndsWith(".webp", StringComparison.OrdinalIgnoreCase) ? WebpArtwork.Decode(File.ReadAllBytes(file)) : new Bitmap(file)).Where(picture => picture.Width > 256 && picture.Height > 256).ToArray();
+        try {
+            int[][] apart = sizes.Select(size => compare(published[size % published.Length], size)).ToArray();
+            check(published.Length >= 8 && apart.Max(one => one[0]) <= 8 && apart.Average(one => one[1]) <= 100,
+                "Published artwork is made smaller as Windows does it, at every size from 16 to 256 (" + published.Length + " pictures; a channel is off by " + apart.Max(one => one[0]) + " of 255 at most, and " + Math.Round(apart.Average(one => one[1])) + " in a million by more than 2)");
+        }
+        finally { foreach (Bitmap picture in published) picture.Dispose(); }
+        // Noise with every transparency, dots of one pixel, lines beside nothing, a shape with empty rows above and below it, one that
+        // isn't square, and the other two ways Windows keeps colors.
+        Random random = new Random(7);
+        Func<int, int, PixelFormat, Func<int, int, Color>, Bitmap> make = (width, height, format, color) => { Bitmap picture = new Bitmap(width, height, format); for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) picture.SetPixel(x, y, color(x, y)); return picture; };
+        Func<int, int, Color> noise = (x, y) => Color.FromArgb(random.Next(256), random.Next(256), random.Next(256), random.Next(256));
+        Bitmap[] hard = { make(300, 300, PixelFormat.Format32bppArgb, noise), make(300, 300, PixelFormat.Format32bppArgb, (x, y) => (x + y) % 2 == 0 ? Color.White : Color.Black), make(300, 300, PixelFormat.Format32bppArgb, (x, y) => x % 9 == 0 ? Color.Red : Color.Transparent),
+            make(300, 300, PixelFormat.Format32bppArgb, (x, y) => y > 120 && y < 180 && x > 40 ? Color.Blue : Color.Transparent), make(300, 270, PixelFormat.Format32bppArgb, noise), make(300, 300, PixelFormat.Format32bppPArgb, noise), make(300, 300, PixelFormat.Format24bppRgb, noise) };
+        try {
+            int[] worst = hard.Select(picture => sizes.Max(size => compare(picture, size)[0])).ToArray();
+            check(worst.Max() <= 24, "So are pictures that are hard to make smaller, also beside nothing at all (a channel is off by " + String.Join(", ", worst) + " at most)");
+        }
+        finally { foreach (Bitmap picture in hard) picture.Dispose(); }
+        // A PNG whose middle was written over: Windows draws what it can read of it, and so does BetterIcon.
+        string damaged = Path.Combine(state, "damaged inside.png");
+        using (Bitmap picture = make(300, 300, PixelFormat.Format32bppArgb, noise)) picture.Save(damaged, ImageFormat.Png);
+        byte[] bytes = File.ReadAllBytes(damaged); for (int i = 0; i < 40; i++) bytes[bytes.Length / 2 + i] ^= 0x5A; File.WriteAllBytes(damaged, bytes);
+        using (Bitmap whole = new Bitmap(damaged)) using (Bitmap expected = ByWindows(whole, 128))
+        using (Bitmap actual = (Bitmap)typeof(LauncherForm).GetMethod("TryThumbnail", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, new object[] { damaged, 128, 0 })) {
+            int[] apart = actual == null ? null : Apart(expected, actual);
+            check(apart != null && apart[0] <= 24, "A damaged picture is drawn as far as Windows draws it (" + (apart == null ? "not at all" : "a channel is off by " + apart[0]) + ")");
         }
     }
 }

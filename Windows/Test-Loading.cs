@@ -60,8 +60,8 @@ static class LoadingTests
                 themes.SelectedItem = target;
                 check((bool)Field(form, "busy") && indicator.Visible && progress.Visible && progress.Style == ProgressBarStyle.Marquee && progress.MarqueeAnimationSpeed > 0 && message.Text == "Loading " + target.DisplayName + "...",
                     "Selecting a pack immediately shows its name and an animated loading indication");
-                check(!themes.Enabled && apps.Enabled && preview.Enabled && ((IconGridView)apps).InputBlocked && ((IconGridView)preview).InputBlocked && !((Control)Field(form, "apply")).Enabled && !((Control)Field(form, "iconSizeSlider")).Enabled,
-                    "Loading disables conflicting pack, launch, apply and zoom actions");
+                check(!themes.Enabled && apps.Enabled && preview.Enabled && !((IconGridView)apps).InputBlocked && ((IconGridView)preview).InputBlocked && !((Control)Field(form, "apply")).Enabled && !((Control)Field(form, "iconSizeSlider")).Enabled,
+                    "Loading disables conflicting pack, apply and zoom actions, and leaves the Launcher to go on (SpeedTests)");
                 check(apps.Items.Count == oldAppCount && preview.Items.Count == oldPreviewCount && json.Deserialize<Preferences>(File.ReadAllText(preferencesPath)).Theme == before.Theme,
                     "Existing artwork and the saved pack remain intact while new previews load");
                 check(pages.Bounds == pagesBefore && form.ClientRectangle.Contains(indicator.Bounds) && pages.Bounds.IntersectsWith(indicator.Bounds)
@@ -160,7 +160,8 @@ static class SettingsPage
     public static bool Offered(LauncherForm form, string name) { return (bool)typeof(LauncherForm).GetMethod("AppSettingOffered", Instance).Invoke(form, new object[] { name }); }
     public static Row Any(LauncherForm form, string name)
     {
-        typeof(LauncherForm).GetMethod("EnsureAppSettings", Instance).Invoke(form, null);
+        // As it opens: a page that is closed is left alone.
+        typeof(LauncherForm).GetMethod("AppSettingOffered", Instance).Invoke(form, new object[] { name });
         // As the form keeps it: the order of a panel's controls changes when one is shown for the first time.
         object row = ((System.Collections.IDictionary)typeof(LauncherForm).GetField("appSettingsRows", Instance).GetValue(form))[name];
         Func<string, Control> part = field => (Control)row.GetType().GetField(field).GetValue(row);
@@ -213,6 +214,61 @@ static class StartupTests
             if (failure != null) throw failure;
         }
     }
+    // What a start needs a worker for: to read the packs, once they have changed.
+    public static void Workers(string root, string source, JavaScriptSerializer json, Action<bool, string> check)
+    {
+        string built = Path.Combine(root, "repair-packs-state"), stand = Path.Combine(root, "startup-stand"), links = Path.Combine(root, "startup-workers-links"), state = Path.Combine(root, "startup-workers-state"), downloads = Path.Combine(state, "downloads");
+        if (!Directory.Exists(built)) { Console.WriteLine("SKIP What a start needs a worker for (Test-TrayUI.ps1 made no published pack fixtures)"); return; }
+        Directory.CreateDirectory(links); SavedDataTests.CopyFolder(built, state); ShortcutScopeTests.Stand(stand, source);
+        // The record of a download is named for the folder of its state.
+        foreach (string id in new[] { "Craft-Icons-RepairFixture/Worn", "Craft-Icons-RepairFixture/Later" }) { Func<string, string> record = at => Path.Combine(state, "pack-catalog", "installed", BetterIcon.Windows.FileFacts.PathId(Path.Combine(at, id)) + ".tsv"); File.Move(record(built), record(state)); }
+        File.Copy(Path.Combine(root, "PhotoCraft.lnk"), Path.Combine(links, "PhotoCraft.lnk"));
+        File.WriteAllText(Path.Combine(state, "tray-preferences.json"), json.Serialize(new Preferences { Theme = ThemeEntry.DefaultThemeId, AppliedTheme = "", IconSize = 48, Hotkey = new HotkeySettings { Enabled = false } }));
+        FixtureConfig fixture = new FixtureConfig { ShortcutDirectory = new[] { links }, StateDirectory = state, KeepOpenForAutomation = true, SavedCatalog = true, PackSweepDelay = 1 }; List<string> did = new List<string>();
+        Action start = () => {
+            string tiles = null;
+            Start(stand, fixture, form => { ReapplyTests.WaitFor(() => Settled(form) && (int)Field(form, "packSweeps") == 1, 90); tiles = String.Join("+", Tiles(form)); });
+            did.Add(String.Join(" ", ShortcutScopeTests.Started(stand).Split(new[] { ", " }, StringSplitOptions.None).OrderBy(line => line, StringComparer.Ordinal)) + ": " + tiles);
+        };
+        start(); start(); File.Copy(Path.Combine(root, "PhotoCraft.lnk"), Path.Combine(links, "FilmCraft.lnk")); start();
+        // The second half of a picture is empty all at once. Its length and time are what they were.
+        string picture = Directory.GetFiles(downloads, "PhotoCraft.png", SearchOption.AllDirectories)[0]; DateTime time = File.GetLastWriteTimeUtc(picture); byte[] bytes = File.ReadAllBytes(picture), whole = File.ReadAllBytes(picture);
+        Array.Clear(bytes, bytes.Length / 2, bytes.Length - bytes.Length / 2); File.WriteAllBytes(picture, bytes); File.SetLastWriteTimeUtc(picture, time); start(); start();
+        // A copy that an earlier update of a pack left behind, beside a whole one.
+        File.WriteAllBytes(picture, whole); File.SetLastWriteTimeUtc(picture, time); string copy = Path.GetDirectoryName(picture), signature = copy.Substring(0, copy.IndexOf('\\', downloads.Length + 1)); SavedDataTests.CopyFolder(copy, Path.Combine(downloads, new string('a', 64)) + copy.Substring(signature.Length)); start(); bool gone = !Directory.Exists(Path.Combine(downloads, new string('a', 64))); start(); start();
+        check(gone && did.SequenceEqual(new[] { "Catalog: PhotoCraft", ": PhotoCraft", ": FilmCraft+PhotoCraft", "Catalog: FilmCraft+PhotoCraft", ": FilmCraft+PhotoCraft", "Catalog: FilmCraft+PhotoCraft", "Catalog: FilmCraft+PhotoCraft", ": FilmCraft+PhotoCraft" }),
+            "A start asks a worker only for packs that have changed since the last one. Without one it finds a new app, and removes a copy of a pack that nothing uses (" + String.Join("; ", did) + ", " + gone + ")");
+    }
+    // An app's shortcut that another program holds as BetterIcon starts and reads the apps again (ShortcutScopeTests.Holder).
+    public static void Held(string root, string source, JavaScriptSerializer json, Action<bool, string> check)
+    {
+        string links = Path.Combine(root, "startup-held-links"), state = Path.Combine(root, "startup-held-state"), vector = Path.Combine(links, "VectorCraft.lnk"); Directory.CreateDirectory(links); Directory.CreateDirectory(state);
+        // There for an hour, so that a look after app updates that finds nothing to do is remembered.
+        foreach (string file in new[] { Path.Combine(links, "PhotoCraft.lnk"), vector }) { File.Copy(Path.Combine(root, "PhotoCraft.lnk"), file); File.SetCreationTimeUtc(file, DateTime.UtcNow.AddHours(-1)); File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddHours(-1)); }
+        File.WriteAllText(Path.Combine(state, "tray-preferences.json"), json.Serialize(new Preferences { Theme = ThemeEntry.DefaultThemeId, AppliedTheme = "", IconSize = 48, Hotkey = new HotkeySettings { Enabled = false } }));
+        FixtureConfig fixture = new FixtureConfig { ShortcutDirectory = new[] { links }, StateDirectory = state, KeepOpenForAutomation = true, SavedCatalog = true, AutomaticReconcile = true, InstallerBusyFile = Path.Combine(state, "no installer"), BackgroundTimeScale = ReapplyTests.Scale };
+        Func<int> looked = () => ReapplyTests.ExactEvents(state, "Reapply finished"), workers = () => ReapplyTests.Events(state, "Reapply started"); Func<LauncherForm, string> tiles = form => String.Join("+", Tiles(form)); List<string> did = new List<string>();
+        Action<LauncherForm, int> look = (form, before) => { if (!ReapplyTests.WaitFor(() => looked() > before && !ReapplyTests.Running(form), 90)) throw new Exception("The look after app updates did not end."); };
+        Start(source, fixture, form => look(form, 0));
+        int started = workers(), seen = looked();
+        using (ShortcutScopeTests.Holder other = new ShortcutScopeTests.Holder(false, vector)) Start(source, fixture, form => { ReapplyTests.WaitFor(() => Settled(form), 90); did.Add(tiles(form)); look(form, seen); });
+        // Held for longer than BetterIcon waits, and free again as it next looks after app updates. That needs no worker.
+        using (ShortcutScopeTests.Holder other = new ShortcutScopeTests.Holder(true, vector)) Start(source, fixture, form => {
+            ReapplyTests.WaitFor(() => Settled(form), 90); did.Add(tiles(form)); other.Dispose(); look(form, looked()); did.Add(tiles(form));
+        });
+        did.Add(workers() - started + " workers");
+        check(did.SequenceEqual(new[] { "PhotoCraft+VectorCraft", "PhotoCraft", "PhotoCraft+VectorCraft", "0 workers" }), "An app whose shortcut another program holds for a moment as BetterIcon starts stays in the Launcher, and one held for longer is back with the next look after app updates (" + String.Join("; ", did) + ")");
+        // A folder that BetterIcon may not look into.
+        string closed = Directory.CreateDirectory(Path.Combine(links, "closed")).FullName; System.Security.AccessControl.DirectorySecurity rights = Directory.GetAccessControl(closed); did.Clear();
+        var never = new System.Security.AccessControl.FileSystemAccessRule(System.Security.Principal.WindowsIdentity.GetCurrent().User, System.Security.AccessControl.FileSystemRights.ListDirectory, System.Security.AccessControl.AccessControlType.Deny); rights.AddAccessRule(never); Directory.SetAccessControl(closed, rights);
+        try {
+            Start(source, fixture, form => {
+                did.Add(ShortcutScopeTests.Answer(form, () => (Task)Field(form, "catalogConfirmation"), window => window.DialogResult = DialogResult.OK) + " windows"); did.Add(tiles(form)); did.Add(((Label)Field(form, "status")).Text); did.Add((string)Field(form, "launcherResult"));
+            });
+        }
+        finally { rights.RemoveAccessRule(never); Directory.SetAccessControl(closed, rights); }
+        check(did[0] == "0 windows" && did[1] == "PhotoCraft+VectorCraft" && did[2].Contains(closed) && did[3] == did[2], "Apps that can't be read as BetterIcon starts with nobody there open no window: the kept ones stay, and both lines say what is wrong (" + String.Join("; ", did) + ")");
+    }
     static void Signatures(Action<bool, string> check)
     {
         Func<string, string, int, AppEntry> app = (name, shortcut, index) => new AppEntry { Application = "PhotoCraft", Name = name, Shortcut = shortcut, IconIndex = index };
@@ -257,8 +313,7 @@ static class StartupTests
             Catalog back = StartupCatalog.Read(copy, build);
             check(back != null && StartupCatalog.Signature(back, back.Themes) == StartupCatalog.Signature(catalog, themes) && back.Themes.Length == themes.Length && themes.Length > 1,
                 "Kept apps and packs read back as the same apps and packs");
-            check(StartupCatalog.Read(copy, build + " ") == null && StartupCatalog.Read(Path.Combine(root, "no such file.json"), build) == null,
-                "Another build's file and a missing file give no kept apps and packs");
+            check(StartupCatalog.Read(Path.Combine(root, "no such file.json"), build) == null, "A missing file gives no kept apps and packs");
         });
         check(File.Exists(kept) && events(Kept) == 1 && StartupCatalog.Read(kept, build) != null, "The apps and packs on screen are kept as the tray closes");
 
@@ -270,8 +325,11 @@ static class StartupTests
             ListViewItem tile = apps.Items.Count == 1 ? apps.Items[0] : null; int epoch = (int)Field(form, "catalogEpoch");
             check(shown != null && !Flag(form, "busy") && Flag(form, "catalogUnconfirmed") && Confirming(form) && events(Shown) == 1 && Tiles(form).SequenceEqual(one)
                 && ((Control)Field(form, "apply")).Enabled && ((Control)Field(form, "themes")).Enabled && !((IconGridView)apps).InputBlocked && !((Control)Field(form, "loadingPanel")).Visible
-                && ((ListView)Field(form, "packPreview")).Items.Count > 0 && form.Text.EndsWith(shown.Version),
+                && form.Text.EndsWith(shown.Version),
                 "The next start shows the kept apps and packs at once, with nothing disabled, before they have been read again");
+            // Manage Icons has them as it opens (SpeedTests).
+            ((TabControl)Field(form, "pages")).SelectedIndex = 1; int icons = ((ListView)Field(form, "packPreview")).Items.Count; ((TabControl)Field(form, "pages")).SelectedIndex = 0;
+            check(icons > 0 && Flag(form, "catalogUnconfirmed"), "So does Manage Icons, whose tab can be opened as early (" + icons + " icons)");
             check(ReapplyTests.WaitFor(() => !Confirming(form), 180) && !Flag(form, "catalogUnconfirmed") && events(Confirmed) == 1 && events(Replaced) == 0 && events(Again) == 0
                 && ReferenceEquals(Field(form, "catalog"), shown) && apps.Items.Count == 1 && ReferenceEquals(apps.Items[0], tile) && (int)Field(form, "catalogEpoch") == epoch,
                 "A reading in the background that finds them unchanged draws nothing again and starts no operation");
@@ -315,24 +373,39 @@ static class StartupTests
                 "A reading the user asks for meanwhile confirms the apps and packs, and the one in the background shows nothing more");
         });
 
-        // A file of another build, and one that cannot be read.
-        int shownBefore = events(Shown);
+        // A file of the build before an update, whose folder is gone, and with it a pack that was chosen.
+        int shownBefore = events(Shown), replacedBefore = events(Replaced); string preferencesPath = Path.Combine(state, "tray-preferences.json"), asSaved = File.ReadAllText(preferencesPath);
         StartupCatalog other = large.Deserialize<StartupCatalog>(File.ReadAllText(kept));
-        other.Build = "another build";
-        File.WriteAllText(kept, large.Serialize(other));
+        ThemeEntry gone = other.Themes.First(theme => theme.Icons.Length > 2 && theme.Name == "Pop"); Func<string, string> moved = path => Path.Combine(root, "the version before", Path.GetFileName(path)); int many = gone.IconCount;
+        foreach (ThemeIcon icon in gone.Icons) { icon.Path = moved(icon.Path); icon.PreviewPath = null; }
+        other.Build = "another build"; other.Version = "1.0.0"; File.WriteAllText(kept, large.Serialize(other));
+        Preferences chosen = json.Deserialize<Preferences>(asSaved); chosen.Theme = gone.Id; File.WriteAllText(preferencesPath, json.Serialize(chosen));
+        Start(source, fixture, form => {
+            Catalog shown = (Catalog)Field(form, "catalog"); ThemeEntry pack = ((ThemeEntry[])Field(form, "bundledThemes")).Single(theme => theme.Id == gone.Id);
+            bool atOnce = shown != null && !Flag(form, "busy") && Flag(form, "catalogUnconfirmed") && events(Shown) == shownBefore + 1 && Tiles(form).SequenceEqual(two), left = pack.NeedsDownload && pack.Icons.Length == 0 && pack.IconCount == many;
+            string title = form.Text; Func<string> saved = () => json.Deserialize<Preferences>(File.ReadAllText(preferencesPath)).Theme; string stays = saved();
+            check(atOnce && left && stays == gone.Id && !title.Contains("1.0.0") && title.EndsWith(typeof(LauncherForm).Assembly.GetName().Version.ToString(3)),
+                "After an update the apps and packs the build before kept are shown at once, with this version's number. A pack whose folder is gone isn't drawn, and stays the chosen one (" + String.Join(", ", atOnce, left, stays, title) + ")");
+            check(ReapplyTests.WaitFor(() => !Confirming(form), 180) && !Flag(form, "catalogUnconfirmed") && events(Replaced) == replacedBefore + 1 && Tiles(form).SequenceEqual(two) && saved() == gone.Id && ((ThemeEntry)((ComboBox)Field(form, "themes")).SelectedItem).Id == gone.Id,
+                "The reading beside the window then takes their place, and the chosen pack is there again");
+        });
+        check(large.Deserialize<StartupCatalog>(File.ReadAllText(kept)).Build == build, "This build's apps and packs then take the other build's place");
+        File.WriteAllText(preferencesPath, asSaved);
+        // One that this build reads otherwise than the one that wrote it, and one that cannot be read.
+        shownBefore = events(Shown); other = large.Deserialize<StartupCatalog>(File.ReadAllText(kept)); other.Format--; File.WriteAllText(kept, large.Serialize(other));
         Start(source, fixture, form => {
             bool reading = Reading(form);
             check(reading && ReapplyTests.WaitFor(() => Settled(form), 180) && events(Shown) == shownBefore && Tiles(form).SequenceEqual(two),
-                "Apps and packs kept by another build of BetterIcon are not shown: this build reads them first");
+                "Apps and packs kept in a way this build reads otherwise are not shown: it reads them first");
         });
-        check(StartupCatalog.Read(kept, build) != null, "This build's apps and packs then take the other build's place");
+        check(StartupCatalog.Read(kept, build) != null, "This build's then take their place");
         File.WriteAllText(kept, "{\"Build\":");
         Start(source, fixture, form => {
             bool reading = Reading(form);
             check(reading && ReapplyTests.WaitFor(() => Settled(form), 180) && events(Shown) == shownBefore && Tiles(form).SequenceEqual(two),
                 "A kept file that cannot be read is passed over, and the apps and packs are read first");
         });
-        check(StartupCatalog.Read(kept, build) != null && shownBefore == 4, "A file that could not be read is replaced, and four of these starts showed kept apps and packs");
+        check(StartupCatalog.Read(kept, build) != null && shownBefore == 5, "A file that could not be read is replaced, and five of these starts showed kept apps and packs");
     }
 }
 
@@ -346,9 +419,9 @@ static class SettingsTests
     static void Click(Control control) { typeof(Control).GetMethod("OnClick", Instance).Invoke(control, new object[] { EventArgs.Empty }); }
     static string[] Menu(LauncherForm form)
     {
-        return ((ContextMenuStrip)Field(form, "trayMenu")).Items.Cast<ToolStripItem>().Select(item => item is ToolStripSeparator ? "-" : item.Text).ToArray();
+        return TrayTests.TrayMenu(form).Items.Cast<ToolStripItem>().Select(item => item is ToolStripSeparator ? "-" : item.Text).ToArray();
     }
-    static ToolStripMenuItem MenuItem(LauncherForm form, string text) { return ((ContextMenuStrip)Field(form, "trayMenu")).Items.OfType<ToolStripMenuItem>().Single(item => item.Text == text); }
+    static ToolStripMenuItem MenuItem(LauncherForm form, string text) { return TrayTests.TrayMenu(form).Items.OfType<ToolStripMenuItem>().Single(item => item.Text == text); }
     // The colors at the two places a switch's thumb can sit: left while it is off, right while it is on.
     static Color[] ThumbPlaces(ToggleSwitch box)
     {
@@ -399,7 +472,7 @@ static class SettingsTests
         int previousPage = pages.SelectedIndex;
         bool wasVisible = form.Visible;
         Settle(form, 60);
-        byte[] preferences = File.ReadAllBytes(preferencesPath);
+        TrayTests.SavedSize(form, preferencesPath); byte[] preferences = File.ReadAllBytes(preferencesPath);
         string statusBefore = status.Text;
         ResultItem[] pendingBefore = (ResultItem[])Field(form, "pendingShared");
         AppEntry[] buildsBefore = (AppEntry[])Field(form, "developerBuilds");
@@ -612,7 +685,8 @@ static class SettingsTests
             live.AppOrder = new[] { "PhotoCraft" }; Call(form, "BuildTrayMenu"); bool ordered = shown("AppOrderSetting"); SettingsPage.Any(form, "AppOrderSetting").Control.Focus(); SettingsPage.Any(form, "AppOrderSetting").PerformClick(); Settle(form, 60); stands.Add(keysIn()); live.AppOrder = orderBefore; Call(form, "BuildTrayMenu");
             check(ordered && stands.SequenceEqual(new[] { "BeyondArtCraftSetting", "BeyondArtCraftSetting", "LookAgainSetting" }), "When a row leaves with its button, as Show again and Reset do, the keys go on to the next row, and the button nobody sees does nothing (" + ordered + ", " + String.Join(", ", stands) + ")");
 
-            // Look now: the installed apps, then the packs. This copy asks at an address where nobody answers, never GitHub.
+            // Look now: the packs, whose answer has the installed apps too. This copy asks at an address where nobody answers, never
+            // GitHub, and reads the apps by themselves then.
             string[] proxies = { "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY" }, proxiesBefore = proxies.Select(Environment.GetEnvironmentVariable).ToArray();
             Catalog earlier = (Catalog)Field(form, "catalog"); List<string> steps = new List<string>(); EventHandler note = delegate { if (steps.LastOrDefault() != status.Text) steps.Add(status.Text); };
             try {
@@ -621,8 +695,8 @@ static class SettingsTests
                 bool reading = (bool)Field(form, "busy") && !SettingsPage.Any(form, "LookAgainSetting").Enabled;
                 bool read = ReapplyTests.WaitFor(() => !(bool)Field(form, "busy") && status.Text.Contains("Couldn't look for icon packs"), 180);
                 int apps = steps.FindIndex(text => text == "Looking for your apps..."), packs = steps.FindIndex(text => text == "Looking for icon packs..."); string why = steps.LastOrDefault() ?? "";
-                check(reading && read && apps >= 0 && packs > apps && why.EndsWith("Couldn't look for icon packs: BetterIcon couldn't reach GitHub. Check your internet connection, then choose Look now again.", StringComparison.Ordinal) && !ReferenceEquals(Field(form, "catalog"), earlier) && SettingsPage.IsOpen(form) && view.Visible && SettingsPage.Any(form, "LookAgainSetting").Enabled,
-                    "Look now reads the installed apps again, then asks for the packs, and leaves the Settings page open (" + String.Join(" | ", steps) + ")");
+                check(reading && read && packs >= 0 && apps > packs && why.EndsWith("Couldn't look for icon packs: BetterIcon couldn't reach GitHub. Check your internet connection, then choose Look now again.", StringComparison.Ordinal) && !ReferenceEquals(Field(form, "catalog"), earlier) && SettingsPage.IsOpen(form) && view.Visible && SettingsPage.Any(form, "LookAgainSetting").Enabled,
+                    "Look now asks for the packs and still reads the installed apps when it gets no answer. It says so, and leaves the Settings page open (" + String.Join(" | ", steps) + ")");
             }
             finally { status.TextChanged -= note; for (int index = 0; index < proxies.Length; index++) Environment.SetEnvironmentVariable(proxies[index], proxiesBefore[index]); }
             ReapplyTests.Pump(1); Settle(form, 90);
@@ -648,7 +722,7 @@ static class LauncherChoiceTests
     static string[] Keys(ListView apps) { return apps.Items.Cast<ListViewItem>().Select(item => LauncherForm.EntryKey((AppEntry)item.Tag)).ToArray(); }
     static string[] LaunchList(LauncherForm form)
     {
-        ToolStripMenuItem launch = ((ContextMenuStrip)Field(form, "trayMenu")).Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "Open an app");
+        ToolStripMenuItem launch = TrayTests.TrayMenu(form).Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "Open an app");
         return launch.DropDownItems.Cast<ToolStripItem>().Select(item => item.Text).ToArray();
     }
     static Preferences Saved(string path) { return new JavaScriptSerializer().Deserialize<Preferences>(File.ReadAllText(path)); }
@@ -666,7 +740,7 @@ static class LauncherChoiceTests
         int previousPage = pages.SelectedIndex;
         bool wasVisible = form.Visible;
         ReapplyTests.WaitFor(() => !ReapplyTests.Running(form), 60);
-        byte[] preferences = File.ReadAllBytes(preferencesPath);
+        TrayTests.SavedSize(form, preferencesPath); byte[] preferences = File.ReadAllBytes(preferencesPath);
         string[] hiddenBefore = live.HiddenApps, orderBefore = live.AppOrder;
         string statusBefore = status.Text;
         try {
@@ -964,6 +1038,35 @@ static class ManageIconsTests
         FirstDay(root, source, check);
         Menus(root, source, check);
         UpToDate(root, source, check);
+        Handed(root, source, check);
+    }
+
+    // Four packs that Setup handed over. The connection goes after the first one for a moment, GitHub refuses after it, and there is no
+    // connection at all.
+    static void Handed(string root, string source, Action<bool, string> check)
+    {
+        string built = Path.Combine(root, "repair-packs-state"), curl = Path.Combine(root, "manage-setup-curl"); List<string> told = new List<string>();
+        if (!Directory.Exists(built)) { Console.WriteLine("SKIP Setup's packs while the connection goes (Test-TrayUI.ps1 made no published pack fixtures)"); return; }
+        SavedDataTests.CopyFolder(Path.Combine(root, "repair-packs-source"), Path.Combine(curl, "files")); CurlStandIn.Use(curl);
+        Func<string, FixtureConfig> begin = name => {
+            FixtureConfig fixture = Fixture(root, "manage-setup-" + name, new Preferences(), "PhotoCraft"); fixture.BackgroundTimeScale = 0.05; SavedDataTests.CopyFolder(Path.Combine(built, "pack-catalog"), Path.Combine(fixture.StateDirectory, "pack-catalog")); return fixture;
+        };
+        foreach (string way in new[] { ",away,away", ",429", "away" }) {
+            FixtureConfig fixture = begin("lost" + told.Count);
+            AppUpdateTests.Session(source, fixture, false, async form => {
+                await Page(form); CurlStandIn.Runs(curl); File.WriteAllLines(Path.Combine(curl, "next"), way.Split(',')); SetupDownloadRequest.Merge(fixture.StateDirectory, "app-packs"); await (Task)Call(form, "ProcessSetupDownloads", false);
+                told.Add(CurlStandIn.Runs(curl).Length + " runs, " + SavedDataTests.List(form, false).Items.OfType<ThemeEntry>().Count(pack => pack.Id.Contains("RepairFixture") && !pack.NeedsDownload) + " here, " + (SetupDownloadRequest.Read(fixture.StateDirectory) == null ? "done" : "kept") + ": " + ((Label)Field(form, "status")).Text);
+                return false;
+            });
+        }
+        CurlStandIn.Use(null);
+        check(told.SequenceEqual(new[] { "6 runs, 4 here, done: Downloaded the 4 icon packs you chose in Setup.", "2 runs, 1 here, kept: 3 of the icon packs you chose in Setup weren't downloaded. Couldn't download New / RepairFixture: GitHub answered with HTTP 429. Choose the pack again to retry.",
+            "1 runs, 0 here, kept: 4 of the icon packs you chose in Setup weren't downloaded. Couldn't download Later / RepairFixture: BetterIcon couldn't reach GitHub. Check your internet connection, then choose the pack again." }),
+            "The packs that Setup handed over wait for a connection that goes for a moment. Without one, and while GitHub refuses, the others aren't asked for (" + String.Join(" | ", told) + ")");
+        // As it is left when BetterIcon ends, or the PC, while they come.
+        FixtureConfig cut = begin("ended"); new SetupDownloadRequest { AppPacks = true, Attempts = 1 }.Write(cut.StateDirectory); string offers = null;
+        AppUpdateTests.Session(source, cut, false, async form => { await Page(form); offers = ((Label)Field(form, "status")).Text + " " + String.Join(", ", ((Control)Field(form, "setupActions")).Controls.OfType<LinkLabel>().Where(link => link.Visible).Select(link => link.Text)); return false; });
+        check(offers == "Stopped downloading the icon packs you chose in Setup. 4 still to download. Download them, Not now", "When BetterIcon ended while they came, the next start says so beside its offer to download the rest (" + offers + ")");
     }
 
     // The original icons in both lists and nothing changed yet, then a pack in each.
@@ -1118,36 +1221,41 @@ static class ManageIconsTests
     static readonly string[] StandIn = {
         "param([string]$RequestPath, [string]$ResponsePath)",
         "$request = [IO.File]::ReadAllText($RequestPath) | ConvertFrom-Json; $action = [string]$request.Action",
-        "$list = Join-Path $request.StateDirectory 'pack-catalog\\latest.tsv'; $published = Join-Path $PSScriptRoot 'published.tsv'",
+        "$list = Join-Path $request.StateDirectory 'pack-catalog\\latest.tsv'; $published = Join-Path $PSScriptRoot 'main\\published.tsv'",
         "function Has([string]$Name) { [IO.File]::Exists((Join-Path $PSScriptRoot $Name)) }",
-        "[IO.File]::WriteAllText((Join-Path $PSScriptRoot ('asked ' + $action)), '')",
-        "if ($action -eq 'CheckPackUpdates') {",
-        // It counts without the art of an app that BetterIcon doesn't know yet, and keeps main's list of apps, which names it.
-        "    $known = { param($file) (@([IO.File]::ReadAllLines($file)) -notmatch 'WidgetCraft') -join '|' }",
-        "    $count = if ((& $known $list) -ceq (& $known $published)) { 0 } else { 1 }",
-        "    if (Has 'apps.json') { $kept = Join-Path $request.StateDirectory 'pack-catalog\\published'; [void][IO.Directory]::CreateDirectory($kept); [IO.File]::Copy((Join-Path $PSScriptRoot 'apps.json'), (Join-Path $kept 'ArtCraftApps.json'), $true) }",
-        "    [IO.File]::WriteAllText($ResponsePath, '{\"Success\":true,\"Error\":\"\",\"PackCheck\":{\"Revision\":\"r\",\"Baseline\":\"b\",\"Count\":' + $count + '}}'); exit 0",
-        "}",
+        // As a refresh does, it leaves a file alone that is as it should be.
+        "function Keep([string]$Path, [string[]]$Lines) { if (![IO.File]::Exists($Path) -or ([IO.File]::ReadAllLines($Path) -join '|') -cne ($Lines -join '|')) { [IO.File]::WriteAllLines($Path, $Lines) } }",
+        "[IO.File]::WriteAllText((Join-Path $PSScriptRoot ('asked ' + $action)), ''); [IO.File]::AppendAllText((Join-Path $PSScriptRoot 'asked.txt'), $action + \"`n\")",
         "if ($action -eq 'RefreshPackCatalog') {",
         "    for ($waited = 0; $waited -lt 1200 -and (Has 'hold'); $waited++) { Start-Sleep -Milliseconds 50 }",
         "    if (Has 'offline') { [IO.File]::WriteAllText($ResponsePath, '{\"Success\":false,\"Error\":\"Couldn''t look for icon packs: offline.\"}'); exit 1 }",
-        "    [IO.File]::Copy($published, $list, $true)",
+        // It keeps main's list of apps, and leaves out the art of an app that BetterIcon doesn't know yet.
+        "    $kept = Join-Path $request.StateDirectory 'pack-catalog\\published'; [void][IO.Directory]::CreateDirectory($kept); $rows = [IO.File]::ReadAllLines($published)",
+        "    if (Has 'apps.json') { Keep (Join-Path $kept 'ArtCraftApps.json') ([IO.File]::ReadAllLines((Join-Path $PSScriptRoot 'apps.json'))) }",
+        "    if ('WidgetCraft' -notin $request.Apps) { $rows = @($rows -notmatch 'WidgetCraft') }",
+        "    Keep $list $rows; Keep (Join-Path $kept 'revision.txt') $rows[0].Split([char]9)[0]",
         "    $request.Action = 'Catalog'; [IO.File]::WriteAllText($RequestPath, ($request | ConvertTo-Json -Depth 8))",
         "}",
-        "& '{0}' -RequestPath $RequestPath -ResponsePath $ResponsePath",
-        "exit $LASTEXITCODE"
+        "& '{0}' -RequestPath $RequestPath -ResponsePath $ResponsePath; $code = $LASTEXITCODE",
+        "if ($action -eq 'RefreshPackCatalog') { Keep (Join-Path $request.StateDirectory 'pack-catalog\\latest-lists.txt') (& (Get-Module 'BetterIcon.Windows') { (Get-PackList).Known }) }",
+        "exit $code"
     };
     // The regular check that finds something new, a start after it, and Look now in Settings.
     static void UpToDate(string root, string source, Action<bool, string> check)
     {
         const string worn = "Craft-Icons-RepairFixture/Worn", come = "Craft-Icons-RepairFixture/New", extra = "Craft-Icons-RepairFixture/Extra";
-        string built = Path.Combine(root, "repair-packs-state"), stand = Path.Combine(root, "manage-news-worker"), published = Path.Combine(stand, "published.tsv"), hold = Path.Combine(stand, "hold");
+        string built = Path.Combine(root, "repair-packs-state"), stand = Path.Combine(root, "manage-news-worker"), published = Path.Combine(stand, "main", "published.tsv"), hold = Path.Combine(stand, "hold");
         if (!Directory.Exists(built)) { Console.WriteLine("SKIP Lists that keep themselves up to date (Test-TrayUI.ps1 made no published pack fixtures)"); return; }
-        FixtureConfig fixture = Fixture(root, "manage-news", new Preferences { Theme = worn, AppliedTheme = "" }, "PhotoCraft"); SavedDataTests.CopyFolder(built, fixture.StateDirectory); Directory.CreateDirectory(stand);
+        FixtureConfig fixture = Fixture(root, "manage-news", new Preferences { Theme = worn, AppliedTheme = "" }, "PhotoCraft"); SavedDataTests.CopyFolder(built, fixture.StateDirectory); Directory.CreateDirectory(Path.GetDirectoryName(published)); ShortcutScopeTests.Lists(stand, source);
         File.WriteAllText(Path.Combine(stand, "BetterIcon.TrayWorker.ps1"), String.Join("\r\n", StandIn).Replace("{0}", Path.Combine(source, "BetterIcon.TrayWorker.ps1").Replace("'", "''")));
         // Known until now: the list without New. Published since: New, and other artwork for Worn.
         string kept = Path.Combine(fixture.StateDirectory, "pack-catalog", "latest.tsv"); string[] rows = File.ReadAllLines(kept).Select(row => row.Contains("/Worn/PhotoCraft.png") ? new string('0', 40) + row.Substring(40) : row).ToArray();
-        File.WriteAllLines(kept, File.ReadAllLines(kept).Where(row => !row.Contains("/New/"))); File.WriteAllLines(published, rows);
+        File.WriteAllLines(kept, File.ReadAllLines(kept).Where(row => !row.Contains("/New/")));
+        // Each list that is published is main's next commit, which the listing of the branches names.
+        string curl = Path.Combine(root, "manage-news-curl"), header = rows[0].Substring(40), asks = Path.Combine(stand, "asked.txt"); Directory.CreateDirectory(curl); CurlStandIn.Use(curl); int commits = 0;
+        Action<IEnumerable<string>> publish = list => { string main = (++commits).ToString("x40"); File.WriteAllLines(published, new[] { main + header }.Concat(list.Skip(1))); CurlStandIn.Branches(curl, main, File.ReadAllText(Path.Combine(source, "PreviewArtworkRevision.txt")).Trim()); };
+        Func<string> workers = () => { string all = File.Exists(asks) ? String.Join("+", File.ReadAllLines(asks)) : ""; File.Delete(asks); return all; };
+        publish(rows);
         Func<string[]> downloads = () => Directory.GetFiles(Path.Combine(fixture.StateDirectory, "downloads"), "*", SearchOption.AllDirectories).OrderBy(file => file, StringComparer.Ordinal).ToArray();
         AppUpdateTests.Session(stand, fixture, false, async form => {
             await Page(form); Label status = (Label)Field(form, "status"); ContextMenuStrip menu = (ContextMenuStrip)Field(form, "packMenu"); ComboBox list = SavedDataTests.List(form, false);
@@ -1158,11 +1266,25 @@ static class ManageIconsTests
             check(before && asked && free, "When the regular check finds something new, the new list is read in the background: nothing is disabled and no busy bar shows (" + before + ", " + asked + ", " + free + ")");
             // It waits while a menu is open, and leaves what the user has chosen and what the status line says.
             Call(form, "ShowPackMenu", false, null, false); File.Delete(hold); await AppUpdateTests.Until(() => Field(form, "packRefresh") == null, 60); await Task.Delay(1500);
+            Task quiet = (Task)Call(form, "QuietForUpdate", CancellationToken.None); bool goes = await AppUpdateTests.Until(() => quiet.IsCompleted, 10);
             bool waits = menu.Visible && SavedDataTests.Listed(form, come) == null && !checking.IsCompleted; menu.Close(); await AppUpdateTests.Until(() => checking.IsCompleted, 30);
             ThemeEntry arrived = SavedDataTests.Listed(form, come), changed = SavedDataTests.Listed(form, worn); string[] saved = AppUpdateTests.Saved(fixture).FreshPacks;
             check(waits && arrived != null && arrived.NeedsDownload && changed.UpdateAvailable && list.SelectedItem == changed && status.Text == "Something was done." && downloads().SequenceEqual(here),
                 "It is taken in once the menu is closed. The chosen pack stays chosen, the status line keeps what it says, and nothing is downloaded (" + waits + ", " + (arrived != null) + ", " + status.Text + ")");
-            check(icons.Items.Count > 1 && !icons.Items.Contains(last) && icons.SelectedItems.Count == 1 && icons.SelectedItems[0].Text == on && icons.FocusedItem == icons.SelectedItems[0], "The preview was drawn again, and the icon that the keys were on still has them (" + on + " of " + icons.Items.Count + ", " + (icons.SelectedItems.Count == 0 ? "none" : icons.SelectedItems[0].Text) + ")");
+            check(waits && goes, "An update of BetterIcon isn't held up by a new list that waits, which it would do as long as the update's own dialog is open (" + waits + ", " + goes + ")");
+            Func<bool> keys = () => icons.Items.Count > 1 && icons.SelectedItems.Count == 1 && icons.SelectedItems[0].Text == on && icons.FocusedItem == icons.SelectedItems[0]; bool stays = icons.Items.Contains(last) && keys();
+            // One of its images is another file now: the preview is drawn again.
+            string image = changed.Icons.First(icon => AppNames.Display(icon.Application) != on).Path; DateTime written = File.GetLastWriteTimeUtc(image); File.SetLastWriteTimeUtc(image, written.AddSeconds(-9)); Call(form, "ReloadPacks", null, null); bool again = !icons.Items.Contains(last) && keys(); File.SetLastWriteTimeUtc(image, written);
+            check(stays && again, "The preview stays as it is while its icons are the same. Drawn again, the icon that the keys were on still has them (" + stays + ", " + again + "; " + on + " of " + icons.Items.Count + ", " + (icons.SelectedItems.Count == 0 ? "none" : icons.SelectedItems[0].Text) + ")");
+            // Main where it was, GitHub out of reach, and a commit that changes no pack.
+            Func<Task<string>> regular = async () => { workers(); CurlStandIn.Runs(curl); await (Task)Call(form, "CheckForPackUpdates"); return CurlStandIn.Runs(curl).Length + " " + workers(); };
+            string none = await regular(); CurlStandIn.Use(null); string away = await regular(); CurlStandIn.Use(curl); publish(rows); string moved = await regular(), then = await regular();
+            check(none == "1 " && away == "0 " && moved == "1 RefreshPackCatalog" && then == "1 ", "The regular check asks GitHub one small question. A worker starts only when main has moved, and not while GitHub is out of reach (" + String.Join(", ", none, away, moved, then) + ")");
+            // Meanwhile the packs that Setup handed over come, one after the other: here one that has come, and the last one.
+            Action<string, object> set = (name, value) => typeof(LauncherForm).GetField(name, Any).SetValue(form, value); string fetch = Path.Combine(stand, "asked RefreshPackCatalog"); publish(rows); workers(); File.Delete(fetch); File.WriteAllText(hold, "");
+            set("setupDownloading", true); checking = (Task)Call(form, "CheckForPackUpdates"); asked = await AppUpdateTests.Until(() => File.Exists(fetch), 60); set("catalogEpoch", (int)Field(form, "catalogEpoch") + 1); File.Delete(hold);
+            await AppUpdateTests.Until(() => Field(form, "packRefresh") == null, 60); await Task.Delay(1500); string during = workers(); bool open = !checking.IsCompleted; set("setupDownloading", false); await AppUpdateTests.Until(() => checking.IsCompleted, 60); string ended = workers();
+            check(asked && during == "RefreshPackCatalog" && open && ended == "Catalog", "While the packs that Setup handed over come, a new list is fetched once and read once, not again after each pack (" + asked + ", " + during + ", " + open + ", " + ended + ")");
             check(Marked(form) && Marked(form, true) && Dot(form) && saved.OrderBy(id => id, StringComparer.Ordinal).SequenceEqual(new[] { come, worn }) && State(form, come, true) == "New" && State(form, come, false) == "Download" && State(form, worn, true) == "Update available" &&
                 list.AccessibleDescription.EndsWith(" New or updated packs are in the list.", StringComparison.Ordinal),
                 "Both lists that have something new get the dot, a new pack says so in the open list, and what has come is saved (" + String.Join(", ", saved) + ")");
@@ -1173,11 +1295,16 @@ static class ManageIconsTests
             bool stays = Marked(form) && Marked(form, true) && Dot(form); list.Focus(); list.DroppedDown = true; Application.DoEvents();
             string open = State(form, come, true) + " " + Marked(form) + " " + Marked(form, true) + " " + AppUpdateTests.Saved(fixture).FreshPacks.Length; list.DroppedDown = false; Application.DoEvents(); string closed = State(form, come, true) + " " + Dot(form);
             check(stays && open == "New False False 0" && closed == "Download False" && !list.AccessibleDescription.Contains("New or updated"), "A restart keeps the dot. Opening the list takes it away, from the other list too, and a new pack says New until the list is closed (" + stays + ", " + open + ", " + closed + ")");
-            // Look now: apps and packs one after the other, and one sentence. The pack that comes has no artwork for files.
-            File.WriteAllLines(published, rows.Concat(rows.Where(row => row.Contains("/New/") && !row.Contains("/FileTypes/")).Select(row => row.Replace("/New/", "/Extra/")))); File.Copy(Path.Combine(root, "PhotoCraft.lnk"), Path.Combine(fixture.ShortcutDirectory[0], "FigCraft.lnk"));
+            // Look now: apps and packs together, and one sentence. The pack that comes has no artwork for files.
+            publish(rows.Concat(rows.Where(row => row.Contains("/New/") && !row.Contains("/FileTypes/")).Select(row => row.Replace("/New/", "/Extra/")))); File.Copy(Path.Combine(root, "PhotoCraft.lnk"), Path.Combine(fixture.ShortcutDirectory[0], "FigCraft.lnk"));
             Func<Task<string>> look = async () => { await (Task)Call(form, "LookAgain"); await SavedDataTests.Idle(form); return status.Text; };
-            string found = await look(); bool news = Marked(form) && !Marked(form, true) && State(form, extra, true) == "New"; string nothing = await look(); File.WriteAllText(Path.Combine(stand, "offline"), ""); string failed = await look();
-            check(found == "Found 1 new app and 1 new pack." && news && nothing == "No new apps or packs." && failed == "Couldn't look for icon packs: offline." && ((ThemeEntry)list.SelectedItem).Id == worn, "Look now looks for apps and packs and says in one sentence what it found, or why it couldn't look (" + String.Join(" | ", found, nothing, failed) + ")");
+            workers(); List<string> by = new List<string>(); string found = await look(); by.Add(workers()); bool news = Marked(form) && !Marked(form, true) && State(form, extra, true) == "New"; string nothing = await look(); by.Add(workers());
+            // Then without the branch that the sample pictures are on, and without GitHub.
+            string names = Path.Combine(curl, "branches.txt"); File.WriteAllLines(names, File.ReadAllLines(names).Where(line => !line.EndsWith(BetterIcon.Windows.GitHub.Pictures, StringComparison.Ordinal))); nothing += await look(); by.Add(workers());
+            CurlStandIn.Use(null); string alone = await look(); by.Add(workers()); CurlStandIn.Use(curl);
+            File.WriteAllText(Path.Combine(stand, "offline"), ""); publish(File.ReadAllLines(published)); string failed = await look(); by.Add(workers());
+            check(found == "Found 1 new app and 1 new pack." && news && nothing == "No new apps or packs.No new apps or packs." && failed == "Couldn't look for icon packs: offline." && alone == "Couldn't look for icon packs: BetterIcon couldn't reach GitHub. Check your internet connection, then choose Look now again." && ((ThemeEntry)list.SelectedItem).Id == worn, "Look now looks for apps and packs and says in one sentence what it found, or why it couldn't look (" + String.Join(" | ", found, nothing, alone, failed) + ")");
+            check(by.SequenceEqual(new[] { "RefreshPackCatalog", "RefreshPackCatalog", "", "", "RefreshPackCatalog" }), "Look now asks one worker for the packs and the apps, and none once the packs are known to be as they were read, or while GitHub is out of reach (" + String.Join(", ", by) + ")");
             // A second app with the name of one that is here changes what the first one's tile goes by, and is still one new app.
             File.Delete(Path.Combine(stand, "offline")); string[] places = new[] { "One", "Two" }.Select(folder => Path.Combine(fixture.ShortcutDirectory[0], folder, "FilmCraft.lnk")).ToArray(); List<string> looks = new List<string>();
             foreach (string place in places) { string program = Path.Combine(root, "manage-news-apps", Path.GetFileName(Path.GetDirectoryName(place)), "filmcraft.exe"); foreach (string made in new[] { program, place }) Directory.CreateDirectory(Path.GetDirectoryName(made)); File.Copy(Path.Combine(root, "LaunchProbe.exe"), program); BetterIcon.Windows.ShellLink.Create(place, program, null); looks.Add(await look()); }
@@ -1188,7 +1315,7 @@ static class ManageIconsTests
         // As after an update of BetterIcon, whose own list lacks New, which the user has seen, and has a pack that is new to them. While
         // the published list is on its way the setting for apps beyond ArtCraft is switched.
         const string later = "Craft-Icons-RepairFixture/Shipped";
-        string fetches = Path.Combine(stand, "asked RefreshPackCatalog"); rows = File.ReadAllLines(published); File.WriteAllLines(kept, rows.Where(row => !row.Contains("/New/")).Concat(rows.Where(row => row.Contains("/Extra/")).Select(row => row.Replace("/Extra/", "/Shipped/")))); File.Delete(Path.Combine(fixture.StateDirectory, StartupCatalog.FileName));
+        string fetches = Path.Combine(stand, "asked RefreshPackCatalog"); rows = File.ReadAllLines(published); File.WriteAllLines(kept, new[] { new string('0', 40) + header }.Concat(rows.Skip(1).Where(row => !row.Contains("/New/"))).Concat(rows.Where(row => row.Contains("/Extra/")).Select(row => row.Replace("/Extra/", "/Shipped/")))); File.Delete(Path.Combine(fixture.StateDirectory, StartupCatalog.FileName));
         AppUpdateTests.Session(stand, fixture, false, async form => {
             await Page(form); bool lacks = SavedDataTests.Listed(form, come) == null; File.Delete(fetches); File.WriteAllText(hold, "");
             string own = State(form, later, true); ComboBox list = SavedDataTests.List(form, false); list.Focus(); list.DroppedDown = true; Application.DoEvents(); list.DroppedDown = false; Application.DoEvents(); bool seen = !Marked(form);
@@ -1200,12 +1327,12 @@ static class ManageIconsTests
             return false;
         });
         // ArtCraft brings out an app, with an icon for it in a pack. The check has no new pack or update to count.
-        File.WriteAllLines(kept, rows); File.WriteAllLines(published, rows.Concat(rows.Where(row => row.Contains("/New/PhotoCraft.png")).Select(row => row.Replace("/New/PhotoCraft.png", "/New/WidgetCraft.png")))); File.WriteAllText(Path.Combine(stand, "apps.json"), "[{\"Name\":\"WidgetCraft\"}]");
+        File.WriteAllLines(kept, rows); publish(rows.Concat(rows.Where(row => row.Contains("/New/PhotoCraft.png")).Select(row => row.Replace("/New/PhotoCraft.png", "/New/WidgetCraft.png")))); File.WriteAllText(Path.Combine(stand, "apps.json"), "[{\"Name\":\"WidgetCraft\"}]");
         AppUpdateTests.Session(stand, fixture, false, async form => {
             await Page(form); int had = SavedDataTests.Listed(form, come).IconCount; File.Delete(fetches); await (Task)Call(form, "CheckForPackUpdates"); await SavedDataTests.Idle(form); bool fetched = File.Exists(fetches); int has = SavedDataTests.Listed(form, come).IconCount; File.Delete(fetches); await (Task)Call(form, "CheckForPackUpdates");
             check(fetched && has == had + 1 && ArtCraftApps.Keys.Contains("WidgetCraft") && !File.Exists(fetches), "An app that ArtCraft brings out while BetterIcon runs has its icons in the packs at once, and the list is fetched for it once (" + fetched + ", " + had + " to " + has + ", " + File.Exists(fetches) + ")");
             return false;
         });
-        ArtCraftApps.Use(null);
+        ArtCraftApps.Use(null); CurlStandIn.Use(null);
     }
 }

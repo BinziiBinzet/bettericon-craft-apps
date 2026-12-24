@@ -32,7 +32,7 @@ static class LauncherEyeTests
     static LauncherTile Tile(LauncherForm form, string name) { return Grid(form).Items.Cast<LauncherTile>().FirstOrDefault(tile => tile.Text == name); }
     static ToolStripMenuItem[] LaunchItems(LauncherForm form)
     {
-        return ((ContextMenuStrip)Field(form, "trayMenu")).Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "Open an app").DropDownItems.OfType<ToolStripMenuItem>().ToArray();
+        return TrayTests.TrayMenu(form).Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "Open an app").DropDownItems.OfType<ToolStripMenuItem>().ToArray();
     }
     static string[] LaunchList(LauncherForm form) { return LaunchItems(form).Select(item => item.Text).ToArray(); }
     static ToolStripMenuItem MenuItem(LauncherForm form) { return (ToolStripMenuItem)Field(form, "hideApp"); }
@@ -95,7 +95,7 @@ static class LauncherEyeTests
         return cut;
     }
 
-    static FixtureConfig Fixture(string root, string name, string[] hidden)
+    internal static FixtureConfig Fixture(string root, string name, string[] hidden)
     {
         FixtureConfig fixture = AppUpdateTests.Fixture(root, name, null);
         foreach (string app in Names) File.Copy(Path.Combine(root, "PhotoCraft.lnk"), Path.Combine(fixture.ShortcutDirectory[0], app + ".lnk"));
@@ -594,9 +594,10 @@ static class LauncherEyeTests
             drop(Tile(form, "WordCraft"), 0); string first = link.Text; Call(form, "ForgetResult", true); drop(Tile(form, "WordCraft"), 3); string second = link.Text;
             check(first == "The Launcher keeps your order. Settings resets it." && second == first, "An app that is let go in another place is told of each time (" + first + " / " + second + ")");
 
-            // Ctrl+wheel: the size itself is seen, and what went wrong with it is told.
-            object trouble = Field(form, "settingsTrouble"); AppUpdateTests.Set(form, "settingsTrouble", "Unread"); Call(form, "ChangeIconSizeFromWheel", 120); string unsaved = link.Text;
-            AppUpdateTests.Set(form, "settingsTrouble", trouble); Call(form, "ForgetResult", true); Call(form, "ChangeIconSizeFromWheel", -120);
+            // Ctrl+wheel: the size itself is seen, and what went wrong with it is told once it was to be saved.
+            Func<Task> kept = () => AppUpdateTests.Until(() => !((System.Windows.Forms.Timer)Field(form, "iconSizeKept")).Enabled, 10);
+            object trouble = Field(form, "settingsTrouble"); AppUpdateTests.Set(form, "settingsTrouble", "Unread"); Call(form, "ChangeIconSizeFromWheel", 120); await kept(); string unsaved = link.Text;
+            AppUpdateTests.Set(form, "settingsTrouble", trouble); Call(form, "ForgetResult", true); Call(form, "ChangeIconSizeFromWheel", -120); await kept();
             check(unsaved == "Launcher icon size changed for this session, but could not be saved." && status.Text == "" && back(), "A size chosen with Ctrl and the wheel that could not be saved is told at the foot. One that was saved is seen, and takes that word away (" + unsaved + " / " + link.Text + " / " + status.Text + ")");
 
             // In a narrow window as many whole sentences as fit, and never over the eye.

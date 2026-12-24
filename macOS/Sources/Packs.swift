@@ -432,7 +432,13 @@ final class PackLibrary {
             }
         }
         var files = [String: String](), unlisted = [String: String](), beyond = [String: String]()
-        for (craft, (ext, bytes)) in items {
+        let list = Array(items), images = together(list) { item in
+            Result { () throws -> (String, Data) in
+                try Artwork.validate(item.value.1, ext: item.value.0)
+                return try Artwork.stored(item.value.1, ext: item.value.0)
+            }
+        }
+        for ((craft, _), checked) in zip(list, images) {
             // "*PhotoCraft" is PhotoCraft's art for the file types outside the list.
             let app = craft.hasPrefix(sharedFileArt) ? String(craft.dropFirst()) : nil
             // Art for an app beyond ArtCraft's, such as "blender" and "*blender", whether or not the app is added here.
@@ -440,8 +446,7 @@ final class PackLibrary {
             guard apart || app.map(Craft.names.contains) ?? (Craft.names.contains(craft) || projectKeys.contains(craft)) else {
                 throw Problem("Unknown ArtCraft app.")
             }
-            try Artwork.validate(bytes, ext: ext)
-            let (kind, image) = try Artwork.stored(bytes, ext: ext)
+            let (kind, image) = try checked.get()
             let file = (apart ? Self.beyondName(craft) : Self.imageName(craft)) + "." + kind
             try image.write(to: dir.appendingPathComponent(file), options: .atomic)
             // On the disk before the list names it: the clean-up after the save deletes the images that this one replaces.
@@ -560,36 +565,41 @@ final class PackLibrary {
         } else {
             try readZIP(url, visit: admit)
         }
+        let list = Array(choices), chosen = together(list) { craft, candidates in
+            Result { () throws -> (image: (String, Data), words: Set<String>)? in
+                let app = craft.hasPrefix(sharedFileArt) ? String(craft.dropFirst()) : nil
+                let name = app.map { Craft.displayName($0) + " files" } ?? Craft.displayName(craft)
+                // Where a format has one file with the item's own name, only the formats with that name count: beside PhotoCraft.png,
+                // "PhotoCraft with Roodini.svg" was not meant for PhotoCraft, also when PhotoCraft.png is damaged.
+                let own = Self.words(app.map { $0 + "-files" } ?? craft)
+                let named = Dictionary(grouping: candidates.filter { $0.words == own }, by: \.ext), settled = named.values.contains { $0.count == 1 }
+                // The formats in order of preference. The first file that can be used is kept, WebP as PNG.
+                var cause: String?
+                for ext in Artwork.formats where !settled || named[ext] != nil {
+                    let matches = candidates.filter { $0.ext == ext }
+                    guard matches.count <= 1 else {
+                        // In the pack's own folder PhotoCraft with Roodini.png counts as PhotoCraft's too.
+                        let files = Self.listing(matches.map(\.path).sorted(), most: 3)
+                        throw Problem(
+                            "Multiple \(ext.uppercased()) files match \(name): \(files). Import one pack at a time." + (Craft.names.contains(craft) ? Self.otherIcons : ""))
+                    }
+                    guard let match = matches.first else { continue }
+                    do {
+                        try Artwork.validate(match.data, ext: ext)
+                        return (try Artwork.stored(match.data, ext: ext), [own, match.words])
+                    } catch {
+                        if cause == nil { cause = error.localizedDescription }
+                    }
+                }
+                if let cause { throw Problem("\(name): \(cause)") }
+                return nil
+            }
+        }
         // `drew`: the names of the image that each item takes, whatever their formats.
         var items = [String: (String, Data)](), drew = [String: Set<String>]()
-        for (craft, candidates) in choices {
-            let app = craft.hasPrefix(sharedFileArt) ? String(craft.dropFirst()) : nil
-            let name = app.map { Craft.displayName($0) + " files" } ?? Craft.displayName(craft)
-            // Where a format has one file with the item's own name, only the formats with that name count: beside PhotoCraft.png,
-            // "PhotoCraft with Roodini.svg" was not meant for PhotoCraft, also when PhotoCraft.png is damaged.
-            let own = Self.words(app.map { $0 + "-files" } ?? craft)
-            let named = Dictionary(grouping: candidates.filter { $0.words == own }, by: \.ext), settled = named.values.contains { $0.count == 1 }
-            // The formats in order of preference. The first file that can be used is kept, WebP as PNG.
-            var cause: String?
-            for ext in Artwork.formats where !settled || named[ext] != nil {
-                let matches = candidates.filter { $0.ext == ext }
-                guard matches.count <= 1 else {
-                    // In the pack's own folder PhotoCraft with Roodini.png counts as PhotoCraft's too.
-                    let files = Self.listing(matches.map(\.path).sorted(), most: 3)
-                    throw Problem(
-                        "Multiple \(ext.uppercased()) files match \(name): \(files). Import one pack at a time." + (Craft.names.contains(craft) ? Self.otherIcons : ""))
-                }
-                guard let match = matches.first else { continue }
-                do {
-                    try Artwork.validate(match.data, ext: ext)
-                    items[craft] = try Artwork.stored(match.data, ext: ext)
-                    drew[craft] = [own, match.words]
-                    break
-                } catch {
-                    if cause == nil { cause = error.localizedDescription }
-                }
-            }
-            if items[craft] == nil, let cause { throw Problem("\(name): \(cause)") }
+        for ((craft, _), one) in zip(list, chosen) {
+            let taken = try one.get()
+            (items[craft], drew[craft]) = (taken?.image, taken?.words)
         }
         // A personal pack stores one image per format, so each can later be replaced on its own. Art named
         // FileTypes/<App>-files also stays as the app's art for the file types outside the list. A format the pack's maker
@@ -735,9 +745,9 @@ final class PackLibrary {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
         task.currentDirectoryURL = dir
-        task.arguments = ["-q", "-X", tmp.path] + names
-        try task.run()
-        task.waitUntilExit()
+        // PNG and WebP are packed already: once more would take most of the time and save nothing.
+        task.arguments = ["-q", "-X", "-n", ".png:.webp", tmp.path] + names
+        try task.runToEnd()
         guard task.terminationStatus == 0, rename(tmp.path, destination.path) == 0 else {
             throw Problem("Could not save the ZIP.")
         }

@@ -306,6 +306,26 @@ static class TaskbarWindowTests
         Check(runsFor(WindowsIdentity.GetCurrent().User) && !runsFor(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null)), "A program that runs for another user has no window to switch to");
         foreach (Fixture each in new[] { first, unrelated, python }) each.Place(false);
     }
+    // A look goes through every window that is open. So there are few, and a window of another program is asked for its program once.
+    static void CheckLooks(RunningTaskbarIcons monitor, Fixture unrelated, string photo, string otherPhoto, string pack)
+    {
+        Func<string, System.Reflection.FieldInfo> field = name => typeof(RunningTaskbarIcons).GetField(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        // As Windows calls it when somebody changes to another window. The monitor looks at once, and for ten seconds every two.
+        Action change = delegate { ((Delegate)field("changed").GetValue(monitor)).DynamicInvoke(IntPtr.Zero, 3u, IntPtr.Zero, 0, 0, 0u, 0u); };
+        object gate = field("gate").GetValue(monitor); var targets = (Dictionary<string, string>)field("desired").GetValue(monitor);
+        // Its program counts from now on, and the monitor isn't told.
+        lock (gate) targets.Add(otherPhoto, pack);
+        change(); Pause(700); bool once = unrelated.Shows(Small, Large);
+        lock (gate) { targets.Remove(otherPhoto); field("lookUntil").SetValue(monitor, 0L); }
+        using (Fixture quiet = new Fixture(photo)) {
+            Pause(4500);
+            // Somebody may have changed to another window on this PC meanwhile.
+            bool rests = quiet.Shows(Small, Large) || (long)field("lookUntil").GetValue(monitor) != 0;
+            Check(once && rests, "A window of another program is asked for its program once, and without a change to another window none is looked for every two seconds (" + once + ", " + rests + ")");
+            change(); quiet.Expect(PackA, PackA, "After such a change a new window receives the selected artwork");
+        }
+    }
+    static void Pause(int milliseconds) { for (Stopwatch watch = Stopwatch.StartNew(); watch.ElapsedMilliseconds < milliseconds; Thread.Sleep(20)) Application.DoEvents(); }
     static void Run()
     {
         WriteIcon("original-small", Small); WriteIcon("original-large", Large); WriteIcon("app-changed", Changed);
@@ -355,6 +375,7 @@ static class TaskbarWindowTests
                 first.Expect(Changed, Large, "Conflicting current-user shortcut and pin choices for one executable leave its native icon in control");
                 monitor.Update(new[] { personalPin });
                 first.Expect(PackA, PackA, "Removing the conflicting shortcut choice restores the unambiguous personal pin artwork");
+                CheckLooks(monitor, unrelated, photo, otherPhoto, a);
             }
             first.Expect(Changed, Large, "Closing the monitor restores the running application");
             Check(first.Resource == originalResource, "Closing the monitor restores the taskbar group's own resource");

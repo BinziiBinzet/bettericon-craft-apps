@@ -1094,132 +1094,6 @@ func TestSameFormatFiles(t *testing.T) {
 	}
 }
 
-func TestPackUpdateCheck(t *testing.T) {
-	res := t.TempDir()
-	state := filepath.Join(t.TempDir(), "state")
-	catalog := filepath.Join(res, "Catalog")
-	write := func(name, contents string) {
-		t.Helper()
-		if err := atomic(filepath.Join(catalog, name), []byte(contents)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	seed, updated, unrelated, removed := strings.Repeat("1", 40), strings.Repeat("2", 40), strings.Repeat("3", 40), strings.Repeat("4", 40)
-	oldPath := modernFlat + "/PhotoCraft.png"
-	newPath := "Craft-Icons-Artist/New/PhotoCraft.png"
-	unchangedPath := "Craft-Icons-Artist/Same/PhotoCraft.png"
-	row := func(path, body string) string {
-		return strings.Join([]string{blob(body), path, path, checksum([]byte(body))}, "\t")
-	}
-	write("ProjectFileTypes.json", `[{"Key":".pcraft","Application":"PhotoCraft"}]`)
-	write("packs.tsv", strings.Join([]string{seed, row(oldPath, "old"), row(unchangedPath, "same")}, "\n"))
-	write("previews.tsv", fmt.Sprintf("%s\n%s\tthumb.webp\t%s\t12\tPhotoCraft", seed, modernFlat, checksum([]byte("RIFFxxxxWEBP"))))
-
-	// The background command may read the main ref and the pinned tree.
-	revision := updated
-	artwork := map[string]string{oldPath: "updated", unchangedPath: "same", newPath: "new", "README.md": "metadata"}
-	checkTrees, previewRefs := 0, 0
-	offline, truncated := false, false
-	transport := client.Transport
-	t.Cleanup(func() { client.Transport = transport })
-	client.Transport = serve(func(r *http.Request) (*http.Response, error) {
-		if missing := unpublished(r); missing != nil {
-			return missing, nil
-		}
-		var b []byte
-		switch p := r.URL.Path; {
-		case strings.HasSuffix(p, "/heads/main"):
-			if offline {
-				return nil, fmt.Errorf("offline")
-			}
-			b = []byte(fmt.Sprintf(`{"object":{"sha":%q,"type":"commit"}}`, revision))
-		case strings.HasSuffix(p, "/trees/"+revision) && r.URL.RawQuery == "recursive=1":
-			checkTrees++
-			var entries []map[string]any
-			for path, contents := range artwork {
-				entries = append(entries, map[string]any{"type": "blob", "mode": "100644", "path": path, "sha": blob(contents), "size": len(contents)})
-			}
-			b, _ = json.Marshal(map[string]any{"truncated": truncated, "tree": entries})
-		case strings.HasSuffix(p, "/heads/artwork/pack-hover-previews-v1"):
-			previewRefs++
-			b = []byte(fmt.Sprintf(`{"object":{"sha":%q,"type":"commit"}}`, seed))
-		default:
-			t.Fatalf("unexpected request %s", r.URL)
-		}
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(b))), Header: make(http.Header)}, nil
-	})
-	check := func(previous *updateCheck, count, trees int) updateCheck {
-		t.Helper()
-		args := []string{res, state, "check-updates"}
-		if previous != nil {
-			args = append(args, previous.Revision, previous.Baseline, strconv.Itoa(previous.Count))
-		}
-		out, err := run(args)
-		result, ok := out.(updateCheck)
-		if err != nil || !ok || result.Count != count || result.Revision != revision || !hex64.MatchString(result.Baseline) || checkTrees != trees {
-			t.Fatalf("check returned %#v, %v, with %d tree requests; want count %d with %d tree requests", out, err, checkTrees, count, trees)
-		}
-		return result
-	}
-	observed := check(nil, 2, 1)
-	if repeated := check(&observed, 2, 1); repeated != observed {
-		t.Fatal("repeated comparison changed the result")
-	}
-	invalidPrior := observed
-	invalidPrior.Count = -1
-	check(&invalidPrior, 2, 2)
-	invalidPrior = observed
-	invalidPrior.Baseline = strings.Repeat("0", 64)
-	check(&invalidPrior, 2, 3)
-	if _, err := os.Stat(state); !os.IsNotExist(err) || previewRefs != 0 {
-		t.Fatalf("background check touched catalog or previews: stat %v, preview requests %d", err, previewRefs)
-	}
-
-	if _, err := run([]string{res, state, "refresh"}); err != nil {
-		t.Fatal(err)
-	}
-	acknowledged := check(&observed, 0, 4)
-	if acknowledged.Baseline == observed.Baseline || previewRefs != 1 {
-		t.Fatal("explicit refresh did not acknowledge the new pack list")
-	}
-	paths, err := os.ReadDir(state)
-	if err != nil || len(paths) != 1 || paths[0].Name() != "catalog-"+seed {
-		t.Fatalf("refresh acquired artwork or wrote unexpected state: %v %v", paths, err)
-	}
-
-	revision = unrelated
-	artwork["README.md"] = "new metadata"
-	checked := check(&acknowledged, 0, 5)
-	revision = removed
-	delete(artwork, newPath)
-	delete(artwork, oldPath)
-	artwork[modernFlatVariants[0]+"/PhotoCraft.png"] = "hidden legacy style"
-	pruned := check(&checked, 0, 6)
-	// A preview sheet beside the packs is not artwork. A WebP published next to an icon's PNG is an update of its pack.
-	sheet, twinned := strings.Repeat("5", 40), strings.Repeat("6", 40)
-	revision = sheet
-	artwork["Craft-Icons-Artist/Preview.webp"] = "preview sheet"
-	previewed := check(&pruned, 0, 7)
-	revision = twinned
-	artwork[strings.TrimSuffix(unchangedPath, ".png")+".webp"] = "same, as WebP"
-	check(&previewed, 1, 8)
-	if previewRefs != 1 {
-		t.Fatal("background check refreshed previews")
-	}
-	last, err := openLibrary(res, state)
-	if err != nil || last.latest.Revision != updated || len(last.latest.Packs) != 3 {
-		t.Fatalf("background check applied a pack list: %+v %v", last, err)
-	}
-	offline = true
-	if _, err := run([]string{res, state, "check-updates"}); err == nil {
-		t.Fatal("offline check returned a badge result")
-	}
-	offline, truncated = false, true
-	if _, err := run([]string{res, state, "check-updates"}); err == nil {
-		t.Fatal("incomplete snapshot returned a badge result")
-	}
-}
-
 func TestModernFlatUpgrade(t *testing.T) {
 	first, combined := strings.Repeat("1", 40), strings.Repeat("2", 40)
 	otherArtist := "Craft-Icons-Other/Modern Flat - Wand - Knob"
@@ -1392,8 +1266,31 @@ func TestSeedCatalog(t *testing.T) {
 		if strips[id].Hash != square.Compact {
 			t.Fatalf("the square preview of %s was made beside another strip", id)
 		}
-		if b := read("PackPreviews/LargeApps/" + square.File); len(b) != square.Length || checksum(b) != square.Hash {
-			t.Fatalf("the square preview of %s is not the file its row describes", id)
+	}
+	// The pictures in this checkout are the files that rows describe, and the installers carry them. The apps fetch the others.
+	named := map[string]bool{}
+	look := func(name string, length int, hash string) {
+		b, err := os.ReadFile(filepath.Join("..", "..", "PackPreviews", name))
+		if err == nil && (len(b) != length || checksum(b) != hash) {
+			t.Errorf("%s is not the file its row describes", name)
+		}
+		named[name] = err == nil
+	}
+	for _, strip := range strips {
+		look(strip.File, strip.Length, strip.Hash)
+	}
+	for _, square := range squares {
+		look(filepath.Join("LargeApps", square.File), square.Length, square.Hash)
+	}
+	for _, folder := range []string{"", "LargeApps"} {
+		files, _ := filepath.Glob(filepath.Join("..", "..", "PackPreviews", folder, "*.webp"))
+		if len(files) == 0 {
+			t.Errorf("no preview is in PackPreviews/%s", folder)
+		}
+		for _, file := range files {
+			if !named[filepath.Join(folder, filepath.Base(file))] {
+				t.Errorf("no row names %s", file)
+			}
 		}
 	}
 }
@@ -1643,75 +1540,6 @@ func TestExpandedPacks(t *testing.T) {
 		slices.Reverse(both)
 	}
 
-	// Main gains a pack everyone lists and an expanded one.
-	first, second := strings.Repeat("a", 40), strings.Repeat("b", 40)
-	files := []string{"Craft-Icons-Test/Set/PhotoCraft.png"}
-	added := []string{"Craft-Icons-Test/New/PhotoCraft.png", "Expanded-Icons-Test/Set Expanded/PhotoCraft.png", "Expanded-Icons-Test/Set Expanded/Beyond/Blender.png"}
-	snapshotOf := func(revision string, sources []string) snapshot {
-		rows := []string{revision}
-		for _, source := range sources {
-			rows = append(rows, row(source))
-		}
-		s, err := l.readSnapshot([]byte(strings.Join(rows, "\n") + "\n"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return s
-	}
-	tree := []map[string]any{}
-	for _, source := range append(slices.Clone(files), added...) {
-		tree = append(tree, map[string]any{"path": source, "sha": blob(source), "type": "blob", "mode": "100644", "size": 10})
-	}
-	asked := 0
-	transport := client.Transport
-	t.Cleanup(func() { client.Transport = transport })
-	client.Transport = serve(func(r *http.Request) (*http.Response, error) {
-		if missing := unpublished(r); missing != nil {
-			return missing, nil
-		}
-		var b []byte
-		switch p := r.URL.Path; {
-		case strings.HasSuffix(p, "/heads/main"):
-			b, _ = json.Marshal(map[string]any{"object": map[string]any{"sha": second, "type": "commit"}})
-		case strings.HasSuffix(p, "/trees/"+second):
-			asked++
-			b, _ = json.Marshal(map[string]any{"truncated": false, "tree": tree})
-		default:
-			t.Fatalf("unexpected request %s", r.URL)
-		}
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(b))), Header: make(http.Header)}, nil
-	})
-	l = &library{state: t.TempDir()}
-	l.seed = snapshotOf(first, files)
-	l.latest = l.seed
-	check := func(expanded string, previous updateCheck, count, trees int) updateCheck {
-		t.Helper()
-		t.Setenv("BETTERICON_EXPANDED", expanded)
-		got, err := l.checkUpdates(previous)
-		if err != nil || got.Count != count || asked != trees {
-			t.Fatalf("with BETTERICON_EXPANDED=%q: %+v, %v after %d lists, want %d after %d", expanded, got, err, asked, count, trees)
-		}
-		return got
-	}
-	off := check("", updateCheck{}, 1, 1)
-	check("", off, 1, 1)
-	// An answer kept from before the setting changed is not used, either way.
-	on := check("1", off, 2, 2)
-	check("1", on, 2, 2)
-	check("", on, 1, 3)
-	// An expanded pack the list has already is not new.
-	l.latest = snapshotOf(first, append(slices.Clone(files), added[1:]...))
-	check("1", updateCheck{}, 1, 4)
-
-	// The list gives every pack, an expanded one with its mark.
-	l.latest = snapshotOf(first, append(slices.Clone(files), added...))
-	marks := map[string]bool{}
-	for _, v := range l.list() {
-		marks[v.ID] = v.Expanded
-	}
-	if want := map[string]bool{"Craft-Icons-Test/Set": false, "Craft-Icons-Test/New": false, "Craft-Icons-Test/Set Expanded": true}; !maps.Equal(marks, want) {
-		t.Fatalf("listed: %v", marks)
-	}
 }
 
 func TestUnlistedFileIconApps(t *testing.T) {
@@ -2497,15 +2325,15 @@ func TestPublishedLists(t *testing.T) {
 		}
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(b)), Header: make(http.Header)}, nil
 	})
-	if _, err := run([]string{res, state, "check-updates"}); err != nil {
+	if _, err := run([]string{res, state, "refresh"}); err != nil {
 		t.Fatal(err)
 	}
 	kept, _ := os.ReadFile(filepath.Join(state, "published", "revision.txt"))
 	if strings.TrimSpace(string(kept)) != next || api != 0 || listRequests != 2 {
 		t.Fatalf("kept %q, %d requests to the API, %d for the lists", kept, api, listRequests)
 	}
-	if _, err := run([]string{res, state, "check-updates"}); err != nil || listRequests != 2 || api != 0 {
-		t.Fatalf("a second check asked for the lists again: %d, %v", listRequests, err)
+	if _, err := run([]string{res, state, "refresh"}); err != nil || listRequests != 2 || trees != 1 || api != 0 {
+		t.Fatalf("a second refresh asked for the lists again: %d, for the file list: %d, %v", listRequests, trees, err)
 	}
 	l, err := openLibrary(res, state)
 	if err != nil {
@@ -2518,21 +2346,10 @@ func TestPublishedLists(t *testing.T) {
 	if _, ok := appsByKey["WidgetCraft"]; !ok || !slices.Equal(keys, []string{".pcraft", ".widget", ".widgetx"}) || l.formats[0].Application != "PhotoCraft" {
 		t.Fatalf("apps %v, file types %v", appsByKey, keys)
 	}
-	// A refresh reads the file list with them: WidgetCraft's art is listed, its file type too.
-	before := trees
-	if _, err := run([]string{res, state, "refresh"}); err != nil || trees != before+1 || api != 0 {
-		t.Fatalf("refresh: %d trees, %d requests to the API, %v", trees, api, err)
-	}
-	l, err = openLibrary(res, state)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The file list was read with them: WidgetCraft's art is listed, its file type too.
 	p := l.latest.Packs["Craft-Icons-Artist/Lists"]
 	if l.latest.Revision != next || len(p.Assets) != 3 {
 		t.Fatalf("revision %s, pack %+v", l.latest.Revision, p)
-	}
-	if _, err := run([]string{res, state, "refresh"}); err != nil || trees != before+1 {
-		t.Fatalf("a refresh with the same lists read the file list again: %d, %v", trees, err)
 	}
 	// Lists that are damaged leave the kept ones as they were.
 	for _, damaged := range []string{`{"Name":"WidgetCraft"}`, `[1,2]`, `[]`, "<html>"} {
@@ -2541,11 +2358,193 @@ func TestPublishedLists(t *testing.T) {
 		refs = strings.Replace(refs, next+" refs/heads/main\n", third+" refs/heads/main\n", 1)
 		next = third
 		listed.text = ""
-		if _, err := run([]string{res, state, "check-updates"}); err != nil {
+		if _, err := run([]string{res, state, "refresh"}); err != nil {
 			t.Fatal(err)
 		}
 		if kept, _ := os.ReadFile(filepath.Join(state, "published", "ArtCraftApps.json")); !strings.Contains(string(kept), "WidgetCraft") || !strings.HasPrefix(string(kept), "[") {
 			t.Fatalf("%s replaced the kept list: %s", damaged, kept)
 		}
+	}
+}
+
+// A name is looked at once. The same few stand in every pack of a list, and in the refreshed list again: by then no pattern is
+// asked any more.
+func TestNamesOnce(t *testing.T) {
+	useApps("")
+	defer func(part, others *regexp.Regexp) { badPart, excluded = part, others; useApps("") }(badPart, excluded)
+	l := &library{formats: []format{{Key: ".pcraft", Application: "PhotoCraft"}}}
+	rows := []string{strings.Repeat("1", 40)}
+	for _, pack := range []string{"One", "Two", "Three"} {
+		for source, file := range map[string]string{"PhotoCraft.png": "PhotoCraft.png", "FileTypes/pcraft.png": "FileTypes/pcraft.png", "FileTypes/PhotoCraft-PSD.png": "FileTypes/PhotoCraft-files.png"} {
+			rows = append(rows, strings.Join([]string{blob(source), "Craft-Icons-Artist/" + pack + "/" + file, "Craft-Icons-Artist/" + pack + "/" + source, "-"}, "\t"))
+		}
+	}
+	list := []byte(strings.Join(rows, "\n"))
+	first, err := l.readSnapshot(list)
+	if err != nil || len(first.Packs) != 3 {
+		t.Fatalf("%d packs: %v", len(first.Packs), err)
+	}
+	// From here on every name is a wrong one to the patterns.
+	badPart, excluded = regexp.MustCompile(""), regexp.MustCompile("")
+	for i := range apps {
+		apps[i].art = regexp.MustCompile("$.")
+	}
+	second, err := l.readSnapshot(list)
+	if err != nil || len(second.Packs) != 3 || second.Packs["Craft-Icons-Artist/Two"].signature() != first.Packs["Craft-Icons-Artist/Two"].signature() {
+		t.Fatalf("the second time the names were looked at again: %v", err)
+	}
+}
+
+// What a question does not need is not read: a picture needs no pack list, and a refreshed list takes the place of the one that
+// came with the app. That one is damaged here after its first line.
+func TestNeedlessLists(t *testing.T) {
+	res, state := t.TempDir(), t.TempDir()
+	first, next, id := strings.Repeat("1", 40), strings.Repeat("2", 40), "Craft-Icons-Artist/Solid"
+	file, thumb := id+"/PhotoCraft.png", "RIFFxxxxWEBPfixture"
+	for name, text := range map[string]string{
+		"Catalog/ProjectFileTypes.json": `[{"Key":".pcraft","Application":"PhotoCraft"}]`,
+		"Catalog/packs.tsv":             first + "\nno row of a list",
+		"Catalog/previews.tsv":          fmt.Sprintf("%s\n%s\tthumb.webp\t%s\t%d\tPhotoCraft", first, id, checksum([]byte(thumb)), len(thumb)),
+		"Previews/thumb.webp":           thumb,
+	} {
+		if err := atomic(filepath.Join(res, filepath.FromSlash(name)), []byte(text)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := run([]string{res, state, "preview", id}); err != nil || got != filepath.Join(res, "Previews", "thumb.webp") {
+		t.Fatalf("a picture: %v, %v", got, err)
+	}
+	if _, err := run([]string{res, state, "list"}); err == nil {
+		t.Fatal("a damaged list was taken")
+	}
+	if err := atomic(filepath.Join(state, "catalog-"+first), []byte(next+"\n"+strings.Join([]string{blob("art"), file, file, "-"}, "\t"))); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := run([]string{res, state, "list"}); err != nil || len(got.([]view)) != 1 || got.([]view)[0].ID != id {
+		t.Fatalf("the refreshed list: %v, %v", got, err)
+	}
+	if err := atomic(filepath.Join(res, "Catalog", "packs.tsv"), []byte(strings.Repeat("g", 40))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run([]string{res, state, "preview", id}); err == nil {
+		t.Fatal("a picture came although the catalog does not begin with a commit")
+	}
+}
+
+// A commit, a blob and a SHA-256 are taken as Git writes them, and in no other way.
+func TestDigits(t *testing.T) {
+	commit := strings.Repeat("09af", 10)
+	for s, ok := range map[string]bool{commit: true, commit[1:]: false, commit + "0": false, commit[1:] + "A": false, commit[1:] + "g": false, commit[1:] + "\n": false, "": false} {
+		if hex40.MatchString(s) != ok {
+			t.Errorf("%q: %t", s, !ok)
+		}
+	}
+}
+
+// Refresh alone tells an app what is new, what has an update, and that nothing is new. It asks GitHub's API for the list of
+// files, once, and only when main has moved.
+func TestRefreshAlone(t *testing.T) {
+	forget := func() { listed.text, listed.read = "", time.Time{} }
+	t.Cleanup(forget)
+	res, state := t.TempDir(), t.TempDir()
+	commits := map[string]string{"main": strings.Repeat("1", 40), "artwork/pack-hover-previews-v1": strings.Repeat("1", 40)}
+	old, grown, added := "Craft-Icons-Artist/Old", "Craft-Icons-Artist/Grown", "Craft-Icons-Artist/Added"
+	published := map[string]string{old + "/PhotoCraft.png": "old", grown + "/PhotoCraft.png": "small"}
+	rows := []string{commits["main"]}
+	for file, art := range published {
+		rows = append(rows, strings.Join([]string{blob(art), file, file, "-"}, "\t"))
+	}
+	for name, text := range map[string]string{
+		"ProjectFileTypes.json": `[{"Key":".pcraft","Application":"PhotoCraft"}]`,
+		"packs.tsv":             strings.Join(rows, "\n"),
+		"previews.tsv":          fmt.Sprintf("%s\n%s\tthumb.webp\t%s\t12\tPhotoCraft", commits["main"], old, checksum([]byte("RIFFxxxxWEBP"))),
+	} {
+		if err := atomic(filepath.Join(res, "Catalog", name), []byte(text)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listings, api, short := 0, 0, false
+	transport := client.Transport
+	t.Cleanup(func() { client.Transport = transport })
+	client.Transport = serve(func(r *http.Request) (*http.Response, error) {
+		status, b := 200, ""
+		switch p := r.URL.Path; {
+		case strings.HasSuffix(p, "/info/refs"):
+			listings++
+			for branch, commit := range commits {
+				b += "0052" + commit + " refs/heads/" + branch + "\n"
+			}
+		case r.URL.Host == "api.github.com":
+			api++
+			var list []map[string]any
+			for file, art := range published {
+				list = append(list, map[string]any{"type": "blob", "mode": "100644", "path": file, "sha": blob(art), "size": len(art)})
+			}
+			text, _ := json.Marshal(map[string]any{"truncated": short, "tree": list})
+			b = string(text)
+		case published[strings.TrimPrefix(p, "/BinziiBinzet/bettericon-craft-apps/"+commits["main"]+"/")] != "":
+			b = published[strings.TrimPrefix(p, "/BinziiBinzet/bettericon-craft-apps/"+commits["main"]+"/")]
+		default:
+			status = 404
+		}
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(b)), Header: make(http.Header)}, nil
+	})
+	// Each question is a process of its own. Its answer is what the app gets.
+	ask := func(question ...string) string {
+		t.Helper()
+		forget()
+		out, err := run(append([]string{res, state}, question...))
+		if err != nil {
+			t.Fatalf("%v: %v", question, err)
+		}
+		b, _ := json.Marshal(out)
+		return string(b)
+	}
+	said := func(answer string) string {
+		var packs []view
+		_ = json.Unmarshal([]byte(answer), &packs)
+		var all []string
+		for _, p := range packs {
+			all = append(all, p.Name+": "+p.Status)
+		}
+		return strings.Join(all, ", ")
+	}
+	known := ask("acquire", grown)
+	if got := ask("refresh"); got != known || listings != 1 || api != 0 {
+		t.Fatalf("with nothing new: %s, %d listings, %d questions to the API", said(got), listings, api)
+	}
+	commits["main"], published[grown+"/PhotoCraft.png"], published[added+"/PhotoCraft.png"] = strings.Repeat("2", 40), "larger", "new"
+	fresh := ask("refresh")
+	if said(fresh) != "Added: Download, Grown: Update available, Old: Download" || listings != 2 || api != 1 {
+		t.Fatalf("a new pack and an update: %s, %d listings, %d questions to the API", said(fresh), listings, api)
+	}
+	if got := ask("refresh"); got != fresh || listings != 3 || api != 1 {
+		t.Fatalf("nothing new since: %s, %d listings, %d questions to the API", said(got), listings, api)
+	}
+	// The pictures of new packs can't be had: the list comes all the same.
+	commits["main"], commits["artwork/pack-hover-previews-v1"] = strings.Repeat("3", 40), strings.Repeat("3", 40)
+	delete(published, added+"/PhotoCraft.png")
+	if got := ask("refresh"); said(got) != "Grown: Update available, Old: Download" || api != 2 {
+		t.Fatalf("without the pictures: %s, %d questions to the API", said(got), api)
+	}
+	// A sheet beside the packs and a text are no artwork. A WebP that comes beside a PNG is an update of its pack.
+	ask("acquire", grown)
+	commits["main"], published["Craft-Icons-Artist/Preview.webp"], published["README.md"] = strings.Repeat("4", 40), "sheet", "text"
+	if got := ask("refresh"); said(got) != "Grown: Downloaded, Old: Download" {
+		t.Fatalf("with a sheet and a text: %s", said(got))
+	}
+	commits["main"], published[grown+"/PhotoCraft.webp"] = strings.Repeat("5", 40), "larger, as WebP"
+	latest := ask("refresh")
+	if said(latest) != "Grown: Update available, Old: Download" {
+		t.Fatalf("with a WebP beside the PNG: %s", said(latest))
+	}
+	// A list that breaks off says so, and the one before stays.
+	commits["main"], published[added+"/PhotoCraft.png"], short = strings.Repeat("6", 40), "new", true
+	forget()
+	if _, err := run([]string{res, state, "refresh"}); err == nil {
+		t.Fatal("a list that was cut short was taken")
+	}
+	if got := ask("list"); got != latest {
+		t.Fatalf("after a list that was cut short: %s", said(got))
 	}
 }

@@ -123,9 +123,9 @@ try {
         }
     } (Join-Path $output 'optin-packs-state') $optinArt
     # For Test-Packs.cs: app packs downloaded to a state of its own, and the published files in a folder a test fetches from.
-    # Worn is here as it is published, Later with an icon of an earlier revision, and New was never downloaded. New also has art
-    # for apps beyond ArtCraft's.
-    $published = [ordered]@{}; $downloaded = [ordered]@{}
+    # Worn is here as it is published, Later with an icon of an earlier revision, and New and Soft were never downloaded. New also
+    # has art for apps beyond ArtCraft's, and Soft is WebP artwork.
+    $published = [ordered]@{ 'Craft-Icons-RepairFixture/Soft/FilmCraft.webp' = $lossless; 'Craft-Icons-RepairFixture/Soft/PhotoCraft.webp' = $lossless }; $downloaded = [ordered]@{}
     $random = [Random]::new(7)
     foreach ($file in 'Worn/ArtCraftLauncher.png', 'Worn/FilmCraft.png', 'Worn/PhotoCraft.png', 'Worn/FileTypes/pcraft.png', 'Worn/FileTypes/psd.png', 'Later/FilmCraft.png', 'Later/PhotoCraft.png', 'Later/earlier', 'New/PhotoCraft.png', 'New/Beyond/Blender.png', 'New/FileTypes/Krita-files.png') {
         # Noise, so that half a file is far from the whole picture.
@@ -162,7 +162,7 @@ try {
 }
 finally { Remove-Module $webpModule }
 $test = Join-Path $output 'TrayTests.exe'
-& $compiler /nologo /target:exe /warnaserror+ "/out:$test" "/win32manifest:$(Join-Path $PSScriptRoot 'BetterIcon.Tray.manifest')" /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll "/reference:$($build.Executable)" (Join-Path $PSScriptRoot 'Test-TrayUI.cs') (Join-Path $PSScriptRoot 'Test-Packs.cs') (Join-Path $PSScriptRoot 'Test-Shortcuts.cs') (Join-Path $PSScriptRoot 'Test-Svg.cs') (Join-Path $PSScriptRoot 'Test-IconRendering.cs') (Join-Path $PSScriptRoot 'Test-Appearance.cs') (Join-Path $PSScriptRoot 'Test-Loading.cs') (Join-Path $PSScriptRoot 'Test-FileTypes.cs') (Join-Path $PSScriptRoot 'Test-WebP.cs') (Join-Path $PSScriptRoot 'Test-DevBuilds.cs') (Join-Path $PSScriptRoot 'Test-AppUpdate.cs') (Join-Path $PSScriptRoot 'Test-Eye.cs') (Join-Path $PSScriptRoot 'Test-Beyond.cs')
+& $compiler /nologo /target:exe /warnaserror+ "/out:$test" "/win32manifest:$(Join-Path $PSScriptRoot 'BetterIcon.Tray.manifest')" /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll "/reference:$($build.Executable)" (Join-Path $PSScriptRoot 'Test-TrayUI.cs') (Join-Path $PSScriptRoot 'Test-Packs.cs') (Join-Path $PSScriptRoot 'Test-Downloads.cs') (Join-Path $PSScriptRoot 'Test-Shortcuts.cs') (Join-Path $PSScriptRoot 'Test-Svg.cs') (Join-Path $PSScriptRoot 'Test-IconRendering.cs') (Join-Path $PSScriptRoot 'Test-Appearance.cs') (Join-Path $PSScriptRoot 'Test-Loading.cs') (Join-Path $PSScriptRoot 'Test-FileTypes.cs') (Join-Path $PSScriptRoot 'Test-WebP.cs') (Join-Path $PSScriptRoot 'Test-DevBuilds.cs') (Join-Path $PSScriptRoot 'Test-AppUpdate.cs') (Join-Path $PSScriptRoot 'Test-Eye.cs') (Join-Path $PSScriptRoot 'Test-Beyond.cs') (Join-Path $PSScriptRoot 'Test-Speed.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Native tray test compilation failed.' }
 # -Groups runs only these groups of the suite, such as 'launcher' or 'updates,eye' (TrayTests.GroupNames).
 $env:BETTERICON_TRAYUI_GROUPS = $Groups

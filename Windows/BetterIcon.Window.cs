@@ -211,7 +211,6 @@ namespace BetterIcon.Tray
             Controls.Add(appSettingsView); Controls.SetChildIndex(appSettingsView, Controls.GetChildIndex(pages));
             FitVersions();
             if (appearancePalette != null) AppAppearance.Apply(appSettingsView, appearancePalette);
-            UpdateAppSettings();
         }
         // The buttons that open the page, at the lower right of each tab: a gear drawn like the theme glyphs beside it.
         void BuildSettingsLinks()
@@ -253,7 +252,8 @@ namespace BetterIcon.Tray
         {
             if (appSettingsBuilt || IsDisposed || Disposing) return;
             appSettingsBuilt = true;
-            BuildAppSettings();
+            // Its rows as they are now, before it is laid out on screen for the first time.
+            BuildAppSettings(); RefreshAppSettings();
         }
         // From either tab's link, or from the tray menu.
         void ShowAppSettings()
@@ -265,15 +265,23 @@ namespace BetterIcon.Tray
             // The window takes the size of Manage Icons, whose page lies under this one. A hidden window opens at that
             // size at once, and Back then shows the Launcher, as Open BetterIcon does.
             TabPage from = Visible ? pages.SelectedTab : launcherPage;
-            if (Visible) pages.SelectedTab = settingsPage;
-            else {
-                Rectangle work = Screen.FromPoint(trayAnchor ?? Cursor.Position).WorkingArea;
-                ShowPopup(trayAnchor ?? new Point(work.Right, work.Bottom), false, false, settingsPage);
+            // The tabs give the window its size and go. Nobody would see them painted at it.
+            bool held = Visible && pages.IsHandleCreated && pages.Visible && !pagesHeld;
+            if (held) { pagesHeld = true; SendTabMessage(pages.Handle, 0x000B, IntPtr.Zero, IntPtr.Zero); } // WM_SETREDRAW
+            try {
+                if (Visible) pages.SelectedTab = settingsPage;
+                else {
+                    Rectangle work = Screen.FromPoint(trayAnchor ?? Cursor.Position).WorkingArea;
+                    ShowPopup(trayAnchor ?? new Point(work.Right, work.Bottom), false, false, settingsPage);
+                }
+                appSettingsReturn = from;
+                appSettingsScroll.AutoScrollPosition = Point.Empty;
+                appSettingsView.Visible = true;
             }
-            appSettingsReturn = from;
+            finally { if (held) { pagesHeld = false; SendTabMessage(pages.Handle, 0x000B, new IntPtr(1), IntPtr.Zero); } }
+            pages.Visible = false;
+            // Once it is there: what is set to what it already is costs nothing then. It is painted after this.
             UpdateAppSettings();
-            appSettingsScroll.AutoScrollPosition = Point.Empty;
-            appSettingsView.Visible = true; pages.Visible = false;
             appSettingsBack.Focus();
             TraceFixture("Settings opened");
         }
@@ -309,15 +317,15 @@ namespace BetterIcon.Tray
         // For the checks: whether the page offers a row now. A hidden window reports every control as not visible.
         bool AppSettingOffered(string name)
         {
-            EnsureAppSettings();
+            EnsureAppSettings(); RefreshAppSettings();
             SettingRow row;
             return appSettingsRows.TryGetValue(name, out row) && row.Offered;
         }
-        // The page follows what it shows: called whenever the tray menu is built, which is whenever any of it changes.
-        // Nothing to do until the page exists; building it ends with a call here.
-        void UpdateAppSettings()
+        // The page follows what it shows while it is open: called with each change of the tray menu, which is whenever any of it
+        // changes, and as it opens.
+        void UpdateAppSettings() { if (AppSettingsOpen && !IsDisposed && !Disposing) RefreshAppSettings(); }
+        void RefreshAppSettings()
         {
-            if (!appSettingsBuilt || appSettingsPending != null || IsDisposed || Disposing) return;
             bool idle = !busy, login = loginItem != null && loginItem.Available, atLogin = false;
             if (login) { try { atLogin = loginItem.IsEnabled(); } catch (Exception) { atLogin = false; } }
             SettingRow held = appSettingsRows.Values.FirstOrDefault(row => row.Panel.ContainsFocus);
@@ -419,6 +427,8 @@ namespace BetterIcon.Tray
         readonly StatusLabel launcherSaid = new StatusLabel { Bounds = new Rectangle(0, 20, 1, 1), Visible = false };
         // Letters were typed since it came. One that waits for Show stands back behind them then.
         bool launcherResultAside;
+        // It came while the window was hidden, as when a pack can't be downloaded after the window was left: it is there at the next opening.
+        bool launcherResultUnseen;
         readonly System.Windows.Forms.Timer launcherResultTimer = new System.Windows.Forms.Timer { Interval = 9000 };
         Func<bool> inFront;
         // Runs what was chosen on the Launcher and shows there what the status line says of it.
@@ -431,20 +441,23 @@ namespace BetterIcon.Tray
         }
         void TellLauncher(string result, AppRow[] left = null)
         {
-            if (IsDisposed || Disposing || String.IsNullOrEmpty(result) || pages.SelectedTab != launcherPage) return;
-            launcherResult = result.Replace("\r\n", " "); launcherLeft = left; launcherResultAside = false;
+            // A hidden window opens on either tab next.
+            if (IsDisposed || Disposing || String.IsNullOrEmpty(result) || (Visible && pages.SelectedTab != launcherPage)) return;
+            launcherResult = result.Replace("\r\n", " "); launcherLeft = left; launcherResultAside = false; launcherResultUnseen = !Visible;
             launcherResultTimer.Stop();
             if (launcherLeft == null) launcherResultTimer.Start();
             PlaceLauncherFooter();
             launcherSaid.Visible = true; launcherSaid.Text = launcherResult;
+            if (busy) ShowLoading(loadingWanted, null);
         }
         // all: also a result that waits for Show.
         void ForgetResult(bool all)
         {
-            if (launcherResult == null || (launcherLeft != null && !all)) return;
+            if (launcherResult == null || ((launcherLeft != null || launcherResultUnseen) && !all)) return;
             launcherResultTimer.Stop();
             launcherResult = null; launcherLeft = null; launcherSaid.Visible = false;
             PlaceLauncherFooter();
+            if (busy) ShowLoading(loadingWanted, null);
         }
         void ShowLauncherLeft()
         {

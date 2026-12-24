@@ -115,8 +115,15 @@ var modernFlatVariants = func() []string {
 	return ids
 }()
 
-var hex40 = regexp.MustCompile("^[0-9a-f]{40}$")
-var hex64 = regexp.MustCompile("^[0-9a-f]{64}$")
+// digits is a number of lower-case hexadecimal digits: hex40 a commit or a blob, hex64 a SHA-256.
+type digits int
+
+const hex40, hex64 digits = 40, 64
+
+func (n digits) MatchString(s string) bool {
+	return len(s) == int(n) && strings.Trim(s, "0123456789abcdef") == ""
+}
+
 var previewName = regexp.MustCompile("^[A-Za-z0-9-]+[.]webp$")
 var badPart = regexp.MustCompile("[<>:\"/\\\\|?*\\x00-\\x1f]|[. ]$")
 var excluded = regexp.MustCompile("(?i)(^|[\\W_])(uninstall|uninstaller|remove|setup|help|documentation)([\\W_]|$)")
@@ -156,6 +163,20 @@ type craftApp struct {
 
 var apps []craftApp
 var appsByKey map[string]craftApp
+
+// once keeps what each name was found to be: a few hundred names stand in the thousands of rows of a pack list, and each look
+// costs a pattern for every app.
+func once[T any](find func(string) T) func(string) T {
+	known := map[string]T{}
+	return func(name string) T {
+		found, ok := known[name]
+		if !ok {
+			found = find(name)
+			known[name] = found
+		}
+		return found
+	}
+}
 
 func init() {
 	customNames = os.Getenv("BETTERICON_CUSTOM_APPS")
@@ -275,6 +296,7 @@ func useApps(extra string) {
 		names = append(names, name)
 	}
 	apps, appsByKey = nil, map[string]craftApp{}
+	craftName = once(findCraft)
 	for _, name := range names {
 		words := strings.Fields(name)
 		quoted := make([]string, len(words))
@@ -296,7 +318,9 @@ func checksum(b []byte) string { v := sha256.Sum256(b); return hex.EncodeToStrin
 
 // craftName is the key of the app a file's stem names, or "". When the names of two apps match, as a name of one word
 // would within a longer one, the longer name wins.
-func craftName(stem string) string {
+var craftName func(stem string) string
+
+func findCraft(stem string) string {
 	if excluded.MatchString(stem) {
 		return ""
 	}
@@ -319,6 +343,12 @@ func filesName(stem string) string {
 	}
 	return ""
 }
+
+// goodPart reports whether a folder or file of a published path has a name the helper takes.
+var goodPart = once(func(part string) bool {
+	return part != "" && part != "." && part != ".." && len([]rune(part)) <= 120 && !badPart.MatchString(part)
+})
+
 func (l *library) identify(source string) (pack, asset, bool) {
 	parts := strings.Split(source, "/")
 	if len(parts) < 2 || len(parts) > 4 {
@@ -333,7 +363,7 @@ func (l *library) identify(source string) (pack, asset, bool) {
 		return pack{}, asset{}, false
 	}
 	for _, part := range parts {
-		if part == "" || part == "." || part == ".." || len([]rune(part)) > 120 || badPart.MatchString(part) {
+		if !goodPart(part) {
 			return pack{}, asset{}, false
 		}
 	}
@@ -532,26 +562,53 @@ func readLargePreviews(b []byte) (string, map[string]largePreview, error) {
 	return rows[0], index, nil
 }
 func openLibrary(resources, state string) (*library, error) {
-	l := &library{resources: resources, state: state}
-	folder := filepath.Join(resources, "Catalog")
-	if err := l.useLists(); err != nil {
+	l, err := openPreviews(resources, state)
+	if err != nil {
 		return nil, err
 	}
+	if err = l.useLists(); err != nil {
+		return nil, err
+	}
+	// A refreshed list takes the place of the one that came with the app, which then isn't read.
+	b, err := os.ReadFile(filepath.Join(state, "catalog-"+l.seed.Revision))
+	if err == nil {
+		l.latest, err = l.readSnapshot(b)
+	}
+	if err != nil {
+		if err = l.readSeed(); err != nil {
+			return nil, err
+		}
+		l.latest = l.seed
+	}
+	l.latest.Packs = l.visiblePacks(l.latest.Packs)
+	return l, nil
+}
+
+// readSeed reads the pack list that came with the app, once.
+func (l *library) readSeed() error {
+	if l.seed.Packs != nil {
+		return nil
+	}
+	b, err := os.ReadFile(filepath.Join(l.resources, "Catalog", "packs.tsv"))
+	if err == nil {
+		l.seed, err = l.readSnapshot(b)
+	}
+	return err
+}
+
+// openPreviews opens what the picture of a pack needs: the indexes of the previews, and of the pack list its revision alone,
+// which the files in the state folder are named by.
+func openPreviews(resources, state string) (*library, error) {
+	l := &library{resources: resources, state: state}
+	folder := filepath.Join(resources, "Catalog")
 	b, err := os.ReadFile(filepath.Join(folder, "packs.tsv"))
 	if err != nil {
 		return nil, err
 	}
-	l.seed, err = l.readSnapshot(b)
-	if err != nil {
-		return nil, err
+	if len(b) < 40 || !hex40.MatchString(string(b[:40])) {
+		return nil, errors.New("Invalid icon pack catalog")
 	}
-	l.latest = l.seed
-	if b, e := os.ReadFile(filepath.Join(state, "catalog-"+l.seed.Revision)); e == nil {
-		if s, e := l.readSnapshot(b); e == nil {
-			l.latest = s
-		}
-	}
-	l.latest.Packs = l.visiblePacks(l.latest.Packs)
+	l.seed.Revision = string(b[:40])
 	b, err = os.ReadFile(filepath.Join(folder, "previews.tsv"))
 	if err != nil {
 		return nil, err
@@ -581,7 +638,7 @@ func openLibrary(resources, state string) (*library, error) {
 
 func (l *library) visiblePacks(packs map[string]pack) map[string]pack {
 	flat, merged := packs[modernFlat]
-	if !merged {
+	if !merged && l.readSeed() == nil {
 		flat, merged = l.seed.Packs[modernFlat]
 	}
 	if !merged {

@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -1608,15 +1609,13 @@ def failed_note(failed):
 
 
 class DesktopIcons:
-    # The inputs of the last look at the kept defaults for each applications folder, so a check that finds them
-    # unchanged asks GIO nothing.
-    evaluated = {}
-
     def __init__(self, data, apps=None):
         self.data = data
         self.file = data / "desktop-backups.json"
         # The default apps BetterIcon keeps in the user's applications/mimeapps.list, and whether it made that file.
         self.kept = data / "desktop-defaults.json"
+        # What those rested on when GIO was last asked for them (_inputs). While it is the same GIO isn't asked again.
+        self.asked = data / "desktop-defaults.asked"
         # The desktop ids of the ArtCraft apps installed at the last Apply icons or check, so a check can tell an app
         # installed since. Only checks and Apply write it, under the lock of the backups.
         self.known = data / "desktop-apps.json"
@@ -1626,10 +1625,10 @@ class DesktopIcons:
         self.apps = apps or Path(GLib.get_user_data_dir()) / "applications"
         # Why the user's desktop database could not be brought up to date at the last Apply or Restore, or ''.
         self.problem = ""
-        # PNG copies of WebP images made for the review being shown, by the WebP file's sha256, or the error that
-        # stopped one: the review and its second look under the lock convert each image once, and nothing is written
-        # to the folder of applied images until an entry names it. forget() drops them once the review is done.
-        self.prepared = {}
+        # PNG copies of WebP images for the review being shown, by the WebP file's sha256. They are made on threads while the
+        # user reads its question, each once, and nothing is written to the folder of applied images until Apply writes the
+        # entries that name them. forget() drops them once the review is done.
+        self.prepared, self.converting = {}, None
 
     def _records(self):
         """{entry: record}. Raises Unreadable when the file can't be read: without the original icons in it BetterIcon
@@ -1811,7 +1810,7 @@ class DesktopIcons:
                 record = {**{key: value for key, value in record.items() if key != "restoring"}, "craft": craft}
             try:
                 asset, blob = self._asset(icons[craft])
-            except (OSError, ValueError, GLib.Error):
+            except (OSError, ValueError):
                 # A WebP whose image data is damaged behind a valid header fails only here, as does an image that went
                 # missing since the pack was looked at. The others still apply.
                 items.append((path, "Skip unreadable artwork", None))
@@ -1882,39 +1881,50 @@ class DesktopIcons:
         return len(done)
 
     def _write(self, records, items, done):
-        """Write reviewed items, each recorded before its entry changes. done collects the entries written, also when
-        a later one stops the run."""
-        for path, action, task in items:
-            if task is None:
-                continue
-            before, output, record = task[:3]
-            now = path.read_bytes() if path.is_file() else None
-            if path.is_symlink() or (None if now is None else digest(now)) != before:
-                raise EntryChanged(f"{path.name} has just changed")
-            if action == "Apply":
-                asset, blob = task[3:]
-                if not asset.exists():
-                    if blob is None:
-                        # The PNG made from a WebP was there at review and is gone now.
-                        raise EntryChanged(f"{path.name} has just changed")
-                    atomic(asset, blob, 0o644)
-                record = {**record, "pending": digest(output), "icon": str(asset)}
-            else:
-                # Marked first, so a check after a run that stopped part way finishes the Restore instead of taking
-                # the entry for one an update rewrote.
-                record = {**record, "restoring": True}
-            records[str(path)] = record
-            save_json(self.file, records)
-            # Counted from here on, as the entry may change before the run stops.
-            done.append(path)
-            if output is None:
-                path.unlink(missing_ok=True)
-            elif output != now:
-                atomic(path, output, record["mode"])
-            if action == "Restore":
-                records.pop(str(path), None)
-            else:
-                record["applied"] = record.pop("pending")
+        """Write reviewed items: their images, then the records of all of them, then the entries, and at the end the records as
+        things stand. So no entry changes that was not recorded before, whatever stops the run. done collects the entries
+        written, also when a later one stops it."""
+        work = [(path, action, *task) for path, action, task in items if task is not None]
+        if not work:
+            return
+        images, earlier = dict(task[3:] for _, action, task in items if action == "Apply"), dict(records)
+
+        def store(asset):
+            if not asset.exists():
+                if images[asset] is None:
+                    # The PNG made from a WebP was there at review and is gone now.
+                    raise EntryChanged(f"{asset.name} has just changed")
+                atomic(asset, images[asset](), 0o644)
+        webp.side_by_side(store, images)
+        for path, action, _, output, record, *image in work:
+            # An entry to restore is marked, so a check after a run that stopped part way finishes the Restore instead of
+            # taking the entry for one an update rewrote.
+            records[str(path)] = {**record, "restoring": True} if action == "Restore" else {
+                **record, "pending": digest(output), "icon": str(image[0])}
+        save_json(self.file, records)
+        begun = len(done)
+        try:
+            for path, action, before, output, *_ in work:
+                now = path.read_bytes() if path.is_file() else None
+                if path.is_symlink() or (None if now is None else digest(now)) != before:
+                    raise EntryChanged(f"{path.name} has just changed")
+                # Counted from here on, as the entry may change before the run stops.
+                done.append(path)
+                record = records[str(path)]
+                if output is None:
+                    path.unlink(missing_ok=True)
+                elif output != now:
+                    atomic(path, output, record["mode"])
+                if action == "Restore":
+                    del records[str(path)]
+                else:
+                    record["applied"] = record.pop("pending")
+        finally:
+            for path, *_ in work[len(done) - begun:]:
+                # It was not reached.
+                del records[str(path)]
+                if str(path) in earlier:
+                    records[str(path)] = earlier[str(path)]
             save_json(self.file, records)
 
     def own(self, records):
@@ -2064,52 +2074,39 @@ class DesktopIcons:
         return next((path for path in (Path(value), self.assets / Path(value).name) if path.is_file()), None)
 
     def _asset(self, image):
-        """(the path of BetterIcon's copy of a pack image, the bytes to write there, or None when it is there already).
-        The copy is named by the artwork's sha256 and keeps its format. A WebP becomes a PNG named by the WebP file's
-        own sha256, made only when that PNG is not there yet, so Icon= never names a WebP and the name stays the same
-        whatever PNG encoder made it. Each WebP is converted once while its PNG is kept in prepared. Raises ValueError
-        when a WebP cannot be decoded."""
+        """(the path of BetterIcon's copy of a pack image, what gives the bytes to write there, or None when it is there
+        already). The copy is named by the artwork's sha256 and keeps its format. A WebP becomes a PNG named by the WebP
+        file's own sha256, made only when that PNG is not there yet, so Icon= never names a WebP and the name stays the same
+        whatever PNG encoder made it: at the first look on a thread, and the second one waits for it (prepared). Raises
+        ValueError when a WebP cannot be decoded."""
         image = Path(image)
         blob = image.read_bytes()
         if image.suffix.lower() != ".webp":
-            return self.assets / (digest(blob) + image.suffix.lower()), blob
+            return self.assets / (digest(blob) + image.suffix.lower()), lambda: blob
         key = digest(blob)
         asset = self.assets / (key + ".png")
         if asset.is_file():
             return asset, None
-        made = self.prepared.get(key)
-        if made is None:
-            try:
-                made = webp.png(blob)
-            except (ValueError, GLib.Error) as exc:
-                made = ValueError(str(exc) or webp.DAMAGED)
-            self.prepared[key] = made
-        if isinstance(made, ValueError):
-            raise ValueError(str(made))
-        return asset, made
-
-    def prepare(self, icons):
-        """Convert an app icon pack's WebP images to PNG ahead of the Apply icons review, on the worker thread, so the
-        review and Apply on the main thread convert none. The PNGs stay in memory until forget(), and Apply writes
-        those its entries name, so a review that is cancelled leaves nothing behind. An image that cannot be decoded
-        is remembered with its cause, and the review skips it."""
-        for image in icons.values():
-            if Path(image).suffix.lower() != ".webp":
-                continue
-            try:
-                self._asset(image)
-            except (OSError, ValueError, GLib.Error) as exc:
-                log(f"BetterIcon: {Path(image).name} could not be prepared:", reason(exc))
+        cause = self.prepared[key].exception() if key in self.prepared else webp.verdict(image)
+        if cause:
+            raise ValueError(str(cause))
+        if key not in self.prepared:
+            # The window, which gets the question ready meanwhile, comes first.
+            self.converting = self.converting or ThreadPoolExecutor(webp.THREADS, initializer=os.nice, initargs=(10,))
+            self.prepared[key] = self.converting.submit(webp.convert, image, blob)
+        return asset, self.prepared[key].result
 
     def forget(self):
-        """Drop the PNG copies the last review made, once it is done."""
-        self.prepared = {}
+        """Drop the PNG copies made for the last review, and make no more, once it is done."""
+        if self.converting:
+            self.converting.shutdown(wait=False, cancel_futures=True)
+        self.prepared, self.converting = {}, None
 
     def _store(self, image):
         """The path of BetterIcon's copy of a pack image, named as review names it, made when it is not there yet."""
         asset, blob = self._asset(image)
         if not asset.is_file() and blob is not None:
-            atomic(asset, blob, 0o644)
+            atomic(asset, blob(), 0o644)
         return asset
 
     def _resync(self, records, synced, icons, done, original=False):
@@ -2298,16 +2295,16 @@ class DesktopIcons:
                 return False, ("Apps whose icons BetterIcon changed may not open their files, because "
                                f"update-desktop-database failed: {detail}")
             rebuilt = True
-        return rebuilt, self._keep(records, own, force or rebuilt)
+        return rebuilt, self._keep(records, own)
 
-    def _keep(self, records, own, due):
+    def _keep(self, records, own):
         """Keep the system's own default app for each type BetterIcon's copies declare. GLib ranks the user's desktop
         database above the system ones, so a copy would otherwise become the default for every type it declares that no
         list names a default for, ahead of the app the system chose. GIO is asked twice in fresh processes, with the
         user's applications folder stood in for by one with BetterIcon's copies and by one without, each with a desktop
         database of its own and without the defaults BetterIcon keeps, while the user's config folders count on both
-        sides. A default is kept where the copies change it, and taken back where they no longer do. Unless due, this
-        is skipped while nothing it depends on changed. Returns why it could not be done, or ''."""
+        sides. A default is kept where the copies change it, and taken back where they no longer do. This is skipped while
+        nothing it depends on changed, as when the copies got other icons. Returns why it could not be done, or ''."""
         copies = [path for path in own if records.get(str(path), {}).get("original") is None]
         kinds = self._kinds(copies)
         try:
@@ -2324,16 +2321,19 @@ class DesktopIcons:
             if state["defaults"]:
                 self._pins({}, state["defaults"], state)
             return ""
-        if not due and DesktopIcons.evaluated.get(str(self.apps)) == self._inputs():
-            return ""
+        try:
+            if self.asked.read_text() == self._inputs(copies, state["defaults"]):
+                return ""
+        except (OSError, ValueError):
+            pass
         tool = shutil.which("update-desktop-database")
         if not tool:
             # Without the tool the choices cannot be worked out. A database that was due was already reported.
             return ""
         try:
             with tempfile.TemporaryDirectory(prefix="bettericon-defaults-") as folder:
-                real = self._choices(Path(folder) / "copies", set(), kinds, state["defaults"], tool)
-                system = self._choices(Path(folder) / "system", set(copies), kinds, state["defaults"], tool)
+                real, system = webp.side_by_side(lambda skip: self._choices(
+                    Path(folder) / ("system" if skip else "copies"), skip, kinds, state["defaults"], tool), (set(), set(copies)))
         except (OSError, GLib.Error, subprocess.SubprocessError):
             return ""
         if real is None or system is None:
@@ -2349,7 +2349,11 @@ class DesktopIcons:
         remove = {kind: app for kind, app in state["defaults"].items() if wanted.get(kind) != app}
         if add or remove:
             self._pins(add, remove, state)
-        DesktopIcons.evaluated[str(self.apps)] = self._inputs()
+        try:
+            atomic(self.asked, self._inputs(copies, state["defaults"]).encode())
+        except OSError:
+            # The next check asks GIO again.
+            pass
         return ""
 
     def _choices(self, home, skip, kinds, pinned, tool):
@@ -2404,10 +2408,11 @@ class DesktopIcons:
                 continue
         return held
 
-    def _inputs(self):
-        """A digest of what the default apps depend on: the files of the user's applications folder, the desktop
-        databases and lists of defaults of the system folders, and the mimeapps.list files of the config folders."""
-        found = []
+    def _inputs(self, copies, pinned):
+        """A digest of what the default apps depend on: which entries are BetterIcon's copies and the defaults it keeps, the
+        entries and lists of defaults of the user's applications folder, the desktop databases and lists of defaults of the
+        system folders, and the mimeapps.list files of the config folders. An entry counts without its icon."""
+        found = [VERSION, sorted(map(str, copies)), sorted(pinned.items())]
 
         def add(path):
             try:
@@ -2417,8 +2422,11 @@ class DesktopIcons:
                 found.append((str(path),))
         for top, folders, names in os.walk(self.apps):
             folders.sort()
-            for name in sorted(names):
-                add(Path(top) / name)
+            for path in (Path(top, name) for name in sorted(names) if name.endswith((".desktop", ".list"))):
+                try:
+                    found.append((str(path), re.sub(rb"(?m)^Icon\s*=.*$", b"", path.read_bytes())))
+                except OSError:
+                    found.append((str(path),))
         desktops = [d.lower() for d in os.environ.get("XDG_CURRENT_DESKTOP", "").split(":") if d]
         lists = ["mimeapps.list"] + [d + "-mimeapps.list" for d in desktops]
         for root in GLib.get_system_data_dirs():

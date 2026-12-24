@@ -49,9 +49,9 @@ else {
     $workerLinks = Join-Path $root 'worker links'; [void][IO.Directory]::CreateDirectory($workerLinks)
     $fixture = [BetterIcon.Tray.FixtureConfig]::new(); $fixture.ShortcutDirectory = [string[]]@($workerLinks); $fixture.StateDirectory = Join-Path $root 'worker state'
     $request = [BetterIcon.Tray.WorkerRequest]::new(); $request.Action = 'PrepareProjectIcons'; $request.Scope = 'CurrentUser'
-    $request.ProjectArtwork = [Collections.Generic.Dictionary[string,string]]::new(); $request.ProjectArtwork.Add('.pcraft', $webpArt)
+    $request.Artwork = [string[]]@($webpArt)
     $reply = [BetterIcon.Tray.WorkerClient]::new($PSScriptRoot, $fixture).Run($request, $false).GetAwaiter().GetResult()
-    $value = $reply.CachedProjectIcons['.pcraft']
+    $value = $reply.FileIcons[$webpArt]
     $cachedIco = $value.Substring(1, $value.LastIndexOf('"') - 1)
     $icon = [Drawing.Icon]::new($cachedIco, 256, 256); $drawn = [Drawing.Bitmap]::new(256, 256); $canvas = [Drawing.Graphics]::FromImage($drawn)
     try { $canvas.Clear([Drawing.Color]::Transparent); $canvas.DrawIcon($icon, [Drawing.Rectangle]::new(0, 0, 256, 256)); $centre = $drawn.GetPixel(128, 128); $corner = $drawn.GetPixel(2, 2) }
@@ -66,15 +66,13 @@ $damagedArt = Join-Path $root 'damaged pcraft.webp'
 $itemLinks = Join-Path $root 'item links'; [void][IO.Directory]::CreateDirectory($itemLinks)
 $itemFixture = [BetterIcon.Tray.FixtureConfig]::new(); $itemFixture.ShortcutDirectory = [string[]]@($itemLinks); $itemFixture.StateDirectory = Join-Path $root 'item state'
 $itemRequest = [BetterIcon.Tray.WorkerRequest]::new(); $itemRequest.Action = 'PrepareProjectIcons'; $itemRequest.Scope = 'CurrentUser'
-$itemRequest.ProjectArtwork = [Collections.Generic.Dictionary[string,string]]::new(); $itemRequest.ProjectArtwork.Add('.pcraft', $damagedArt); $itemRequest.ProjectArtwork.Add('.figcraft', (Join-Path $docDir 'figcraft.png'))
-$itemRequest.AppArtwork = [Collections.Generic.Dictionary[string,string]]::new(); $itemRequest.AppArtwork.Add('WordCraft', (Join-Path $docDir 'pdf.png'))
+$goodArt = @((Join-Path $docDir 'figcraft.png'), (Join-Path $docDir 'pdf.png')); $itemRequest.Artwork = [string[]](@($damagedArt) + $goodArt)
 $itemReply = $null
 try { $itemReply = [BetterIcon.Tray.WorkerClient]::new($PSScriptRoot, $itemFixture).Run($itemRequest, $false).GetAwaiter().GetResult() }
 catch { "  The whole request failed: $($_.Exception.InnerException.Message)" }
 $expectedReason = if ([BetterIcon.Tray.WebpArtwork]::SystemDecoderAvailable) { [BetterIcon.Tray.WebpArtwork]::Damaged } else { [BetterIcon.Tray.WebpArtwork]::NoDecoder }
-$itemFailures = @(if ($itemReply) { $itemReply.ProjectIconFailures })
-Check ($null -ne $itemReply -and $itemReply.CachedProjectIcons.ContainsKey('.figcraft') -and -not $itemReply.CachedProjectIcons.ContainsKey('.pcraft') -and $itemReply.CachedAppIcons.ContainsKey('WordCraft') -and
-    $itemFailures.Count -eq 1 -and $itemFailures[0].Item -ceq '.pcraft' -and $itemFailures[0].Reason -ceq $expectedReason) 'File type artwork that can''t be converted leaves only its own item out, and the others are cached'
+Check ($null -ne $itemReply -and $itemReply.FileIcons.Count -eq 2 -and @($goodArt | Where-Object { $itemReply.FileIcons.ContainsKey($_) }).Count -eq 2 -and
+    $itemReply.FileIconProblems.Count -eq 1 -and $itemReply.FileIconProblems[$damagedArt] -ceq $expectedReason) 'File type artwork that can''t be converted leaves only its own item out, and the others are cached'
 $formats = [BetterIcon.Tray.ProjectFormat]::All
 $extensions = @($formats | ForEach-Object { $_.Extensions })
 Check (@($extensions | Group-Object | Where-Object Count -gt 1).Count -eq 0 -and @($extensions | Where-Object { $_ -cnotmatch '^\.[a-z0-9]+$' }).Count -eq 0) 'Every supported extension belongs to exactly one design'

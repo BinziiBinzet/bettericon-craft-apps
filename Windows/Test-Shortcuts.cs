@@ -234,12 +234,12 @@ static class ShortcutScopeTests
                     Func<bool> untouched = () => File.ReadAllBytes(preferencesPath).SequenceEqual(before) && !File.Exists(manifest) && File.ReadAllBytes(photo).SequenceEqual(originalPhoto) && File.ReadAllBytes(film).SequenceEqual(originalFilm);
                     // Where nothing is shared, the window has no word of it.
                     string words = null, trouble = null, texts = null; bool owns = false, keys = false;
-                    ContextMenuStrip tray = (ContextMenuStrip)field("trayMenu");
+                    ContextMenuStrip tray = TrayTests.TrayMenu(form);
                     Action<IconChangeDialog> look = dialog => {
                         words = Words(dialog); trouble = Trouble(dialog); Button accept = Part<Button>(dialog, "ChangeAccept"), cancel = Part<Button>(dialog, "ChangeCancel");
                         keys = dialog.AcceptButton == accept && dialog.CancelButton == cancel && dialog.ActiveControl == accept && accept.AccessibleDescription == Part<Label>(dialog, "ChangeSentence").Text && !String.IsNullOrEmpty(cancel.AccessibleDescription);
                         texts = dialog.Text + ", " + accept.Text + ", " + cancel.Text;
-                        owns = !IsWindowEnabled(form.Handle) && !tray.Items.Cast<ToolStripItem>().Any(item => item.Enabled && (item.Text == "Manage Icons..." || item.Text == "Settings..." || item.Text == "Exit BetterIcon"));
+                        owns = !IsWindowEnabled(form.Handle) && !TrayTests.TrayMenu(form).Items.Cast<ToolStripItem>().Any(item => item.Enabled && (item.Text == "Manage Icons..." || item.Text == "Settings..." || item.Text == "Exit BetterIcon"));
                     };
                     status.Text = "Something was done."; int asked = Operation(form, "ApplyTheme", false, look);
                     check(asked == 1 && words == "Apply Cardboard? | 2 of your apps get its icons. You can put the original ones back at any time. | Show the 2 apps" && texts == "Apply icons, Apply, Cancel" && keys && trouble == null,
@@ -249,7 +249,7 @@ static class ShortcutScopeTests
                     pages.SelectedIndex = 1; words = null;
                     Answer(form, () => { ((Button)field("apply")).PerformClick(); ReapplyTests.WaitFor(() => words != null, 60); return null; }, dialog => { words = Words(dialog); Part<Button>(dialog, "ChangeCancel").PerformClick(); });
                     ReapplyTests.WaitFor(() => !(bool)field("busy"), 30);
-                    check(words != null && words.StartsWith("Apply Cardboard?", StringComparison.Ordinal) && !tray.Items.OfType<ToolStripMenuItem>().Any(item => item.Text.StartsWith("Restore")) && FileTypeTests.MenuItem(form, false, "Restore app defaults...") == null,
+                    check(words != null && words.StartsWith("Apply Cardboard?", StringComparison.Ordinal) && !TrayTests.TrayMenu(form).Items.OfType<ToolStripMenuItem>().Any(item => item.Text.StartsWith("Restore")) && FileTypeTests.MenuItem(form, false, "Restore app defaults...") == null,
                         "The button opens the same window. The tray menu no longer has a Restore of its own, and with nothing changed yet the pack list's menu has none either");
                     // The list opens in the same window, also with Enter on its link, which applies nothing.
                     string[] rows = null; string tip = null; bool still = false, focused = false;
@@ -508,6 +508,14 @@ static class ShortcutScopeTests
                 "A Restore that only changes shared shortcuts and gets no permission changes nothing at all, and the pack stays in use (" + words + "; " + line + "; " + worn() + ")");
             fixture.ElevationProbe = "Allow"; Operation(form, "RestoreIcons", true); line = status.Text;
             check(line == "WordCraft has its own icon back. 2 apps were left as they are." && worn() == "/" + ThemeEntry.DefaultThemeId, "With permission the original icons are in use from then on, also for the user's own shortcuts (" + line + "; " + worn() + ")");
+            // Another program holds the user's own shortcuts, so that none of them comes back: alone, and then beside the shared one, which does.
+            File.WriteAllBytes(photo, originalPhoto); File.WriteAllBytes(film, originalFilm); File.Delete(own); Reread(form); Operation(form, "ApplyTheme", true);
+            Func<bool, string> hold = shares => {
+                FileStream[] held = new[] { photo, film }.Select(link => new FileStream(link, FileMode.Open, FileAccess.Read, FileShare.Read)).ToArray();
+                try { Operation(form, "RestoreIcons", true, dialog => Part<CheckBox>(dialog, "ChangeShared").Checked = shares); return worn() + " " + status.Text; } finally { foreach (FileStream one in held) one.Dispose(); }
+            };
+            string alone = hold(false), beside = hold(true);
+            check(alone == pack + "/" + pack + " No icons changed. 2 apps were left as they are." && beside == "/" + ThemeEntry.DefaultThemeId + " WordCraft has its own icon back. 2 apps were left as they are.", "A Restore that brings no icon back leaves the pack in use, in the records as in the settings, and one that brings some back puts the original icons in use in both (" + alone + " / " + beside + ")");
             // A shared shortcut that is gone while its app gets its own icon back, as during an update, keeps its own when it is there again.
             File.WriteAllBytes(photo, originalPhoto); File.WriteAllBytes(film, originalFilm); File.Delete(own); Directory.Delete(sharedState, true); Directory.CreateDirectory(sharedState); File.Delete(word); Reread(form);
             Operation(form, "ApplyTheme", true); dress(sharedPhoto); File.Delete(sharedPhoto); int askedBefore = asked();
@@ -633,6 +641,154 @@ static class ShortcutScopeTests
         });
     }
 
+    // A worker in front of BetterIcon's own notes what each one is started for, and that it has ended. It refuses a change once when it is told to.
+    static readonly string[] Noting = {
+        "param([string]$RequestPath, [string]$ResponsePath, [switch]$Wait)",
+        "$note = { param($line) for ($i = 0; $i -lt 100; $i++) { try { [IO.File]::AppendAllText((Join-Path $PSScriptRoot 'started.txt'), $line + \"`n\"); break } catch { Start-Sleep -Milliseconds 20 } } }",
+        "$request = [IO.File]::ReadAllText($RequestPath) | ConvertFrom-Json; & $note ($request.Action + $(if ($Wait) { ' ahead' }))",
+        "$refuse = Join-Path $PSScriptRoot 'refuse'",
+        "if ($request.Action -eq 'Apply' -and [IO.File]::Exists($refuse)) { [IO.File]::Delete($refuse); [IO.File]::WriteAllText($ResponsePath, '{\"Success\":false,\"Error\":\"Your apps changed while this window was open. No icons changed. Choose Apply icons again.\"}'); & $note 'ended'; exit 1 }",
+        "& '{0}' @PSBoundParameters; $code = $LASTEXITCODE",
+        "& $note 'ended'; exit $code"
+    };
+    // Makes such a worker in a folder, which then stands for BetterIcon's own. The window reads the pack list there by itself.
+    public static void Stand(string folder, string source)
+    {
+        Directory.CreateDirectory(folder); Lists(folder, source);
+        File.WriteAllText(Path.Combine(folder, "BetterIcon.TrayWorker.ps1"), String.Join("\r\n", Noting).Replace("{0}", Path.Combine(source, "BetterIcon.TrayWorker.ps1").Replace("'", "''")));
+    }
+    public static void Lists(string folder, string source)
+    {
+        foreach (string file in new[] { BetterIcon.Windows.PackStore.InstalledList(source), Path.Combine(source, "PreviewArtworkRevision.txt") }) File.Copy(file, Path.Combine(folder, Path.GetFileName(file)), true);
+    }
+    // What workers were started for since the last look, once all of them have ended.
+    public static string Started(string folder)
+    {
+        string notes = Path.Combine(folder, "started.txt");
+        Func<string[]> all = () => { try { return File.Exists(notes) ? File.ReadAllLines(notes) : new string[0]; } catch (IOException) { return new[] { "?" }; } };
+        bool ended = ReapplyTests.WaitFor(() => { string[] now = all(); return now.Count(line => line == "ended") * 2 == now.Length; }, 60);
+        string said = String.Join(", ", all().Where(line => line != "ended")); File.Delete(notes);
+        return ended ? said : said + " (still running)";
+    }
+    // What BetterIcon starts a worker for around an Apply and a Restore: never for the question, and for the change while the question is open.
+    public static void Workers(string root, string source, JavaScriptSerializer json, Action<bool, string> check)
+    {
+        const string worn = "Craft-Icons-RepairFixture/Worn";
+        string built = Path.Combine(root, "repair-packs-state"), stand = Path.Combine(root, "workers-stand"), links = Path.Combine(root, "workers-links"), state = Path.Combine(root, "workers-state"), notes = Path.Combine(stand, "started.txt");
+        if (!Directory.Exists(built)) { Console.WriteLine("SKIP What a worker is started for (Test-TrayUI.ps1 made no published pack fixtures)"); return; }
+        Directory.CreateDirectory(links); SavedDataTests.CopyFolder(built, state); Stand(stand, source);
+        string photo = Path.Combine(links, "PhotoCraft.lnk"), manifest = Path.Combine(state, "manifest.json"); File.Copy(Path.Combine(root, "PhotoCraft.lnk"), photo); byte[] original = File.ReadAllBytes(photo);
+        File.WriteAllText(Path.Combine(state, "tray-preferences.json"), json.Serialize(new Preferences { Theme = worn, AppliedTheme = "", IconSize = 48, Hotkey = new HotkeySettings { Enabled = false } }));
+        ReapplyTests.WithForm(stand, new FixtureConfig { ShortcutDirectory = new[] { links }, StateDirectory = state, KeepOpenForAutomation = true }, form => {
+            Label status = Status(form); Func<string> started = () => Started(stand);
+            started(); string open = null; List<string> did = new List<string>();
+            // The worker is there while the window asks, and has done nothing.
+            Action<IconChangeDialog> look = dialog => { ReapplyTests.WaitFor(() => File.Exists(notes), 20); open = (File.Exists(notes) ? File.ReadAllText(notes).Trim() : "nothing") + (File.ReadAllBytes(photo).SequenceEqual(original) && !File.Exists(manifest) ? "" : ", and changed something"); };
+            int asked = Operation(form, "ApplyTheme", false, look); did.Add(open); did.Add(started()); bool untouched = File.ReadAllBytes(photo).SequenceEqual(original) && !File.Exists(manifest);
+            check(asked == 1 && did.SequenceEqual(new[] { "Apply ahead", "Apply ahead" }) && untouched, "The question before an Apply needs no worker. The one for the change gets ready while it is open, and ends without a trace after a no (" + String.Join("; ", did) + ", " + untouched + ")");
+            did.Clear(); Operation(form, "ApplyTheme", true); did.Add(started()); did.Add(status.Text); bool themed = !File.ReadAllBytes(photo).SequenceEqual(original);
+            Operation(form, "RestoreIcons", true); did.Add(started()); did.Add(status.Text);
+            check(themed && did.SequenceEqual(new[] { "Apply ahead", "PhotoCraft has Worn's icon.", "Restore ahead", "PhotoCraft has its own icon back." }) && File.ReadAllBytes(photo).SequenceEqual(original), "An Apply and a Restore start one worker each, and the apps are read again without another (" + String.Join("; ", did) + ")");
+            // Both read by the same rules. If a worker refuses all the same, the next question goes by what the worker says, once.
+            did.Clear(); File.WriteAllText(Path.Combine(stand, "refuse"), ""); string told = null;
+            Answer(form, () => (Task)typeof(LauncherForm).GetMethod("ApplyTheme", Instance).Invoke(form, null), window => { if (window is IconChangeDialog) Part<Button>(window, "ChangeAccept").PerformClick(); else { told = String.Join(" ", Children(window).OfType<Label>().Select(label => label.Text)); window.DialogResult = DialogResult.OK; } });
+            did.Add(started()); Operation(form, "ApplyTheme", true); did.Add(started()); did.Add(status.Text); Operation(form, "RestoreIcons", true); did.Add(started());
+            check(told != null && told.StartsWith("Your apps changed", StringComparison.Ordinal) && did.SequenceEqual(new[] { "Apply ahead", "Preview, Apply ahead", "PhotoCraft has Worn's icon.", "Restore ahead" }), "After a worker refused a change, the next question is asked from a worker, once, and the change then goes through (" + told + "; " + String.Join("; ", did) + ")");
+            // A pack that is no longer whole on this PC is refused before anything is asked.
+            ThemeEntry pack = (ThemeEntry)typeof(LauncherForm).GetProperty("SelectedTheme", Instance).GetValue(form, null); string mark = Path.Combine(pack.Folder, ".complete"), art = pack.Icons[0].Path; did.Clear();
+            foreach (string file in new[] { mark, art }) {
+                File.Move(file, file + ".aside"); told = null;
+                int windows = Answer(form, () => (Task)typeof(LauncherForm).GetMethod("ApplyTheme", Instance).Invoke(form, null), window => { told = window is IconChangeDialog ? "asked" : String.Join(" ", Children(window).OfType<Label>().Select(label => label.Text)); window.DialogResult = DialogResult.Cancel; });
+                did.Add(windows + ": " + (told ?? status.Text)); did.Add(started()); File.Move(file + ".aside", file);
+            }
+            const string gone = "1: This pack has not been downloaded yet. Select it in BetterIcon first.";
+            check(did.SequenceEqual(new[] { gone, "Preview", gone, "Preview" }), "With a file of the pack gone from this PC, or its mark of a whole download, the person hears that before the question (" + String.Join("; ", did) + ")");
+            // An icon for one app: its worker gets ready while the picture is chosen, and gets the pack with the picture then.
+            string picture = Path.Combine(root, "workers.png"); using (Bitmap image = new Bitmap(64, 64)) { using (Graphics canvas = Graphics.FromImage(image)) canvas.Clear(Color.Lime); image.Save(picture, System.Drawing.Imaging.ImageFormat.Png); }
+            AppEntry entry = ((Catalog)ReapplyTests.Field(form, "catalog")).Apps.Single(); FieldInfo worker = typeof(LauncherForm).GetField("iconWorker", Instance); did.Clear();
+            using (ReadyWorker ready = (ReadyWorker)ReapplyTests.Call(form, "ReadyFor", "PhotoCraft")) {
+                worker.SetValue(form, ready); ReapplyTests.WaitFor(() => File.Exists(notes), 20); did.Add(File.ReadAllText(notes).Trim());
+                Task change = (Task)ReapplyTests.Call(form, "ChangeAppIconAndApply", entry, picture, true); ReapplyTests.WaitFor(() => change.IsCompleted, 60); worker.SetValue(form, null);
+            }
+            did.Add(started()); did.Add(status.Text); string icon = BetterIcon.Windows.ShellLink.Read(photo).IconPath; int green; using (Icon file = new Icon(icon, 32, 32)) using (Bitmap image = file.ToBitmap()) green = image.GetPixel(16, 16).ToArgb();
+            check(did.SequenceEqual(new[] { "Apply ahead", "Apply ahead", "PhotoCraft now has the icon you chose." }) && green == Color.Lime.ToArgb(), "An icon chosen for one app is put on by the worker that got ready meanwhile, with the chosen picture (" + String.Join("; ", did) + ", " + green.ToString("x") + ")");
+        });
+    }
+    // Another program that has files for itself: until somebody has tried to read one of them, or as long as this is there (stays).
+    internal sealed class Holder : IDisposable
+    {
+        readonly FileStream[] held; readonly EventHandler<System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs> seen; int refused;
+        // How often reading one was refused.
+        public int Refused { get { return refused; } }
+        public Holder(bool stays, params string[] files)
+        {
+            held = files.Select(file => new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.None)).ToArray();
+            seen = (sender, e) => { if (e.Exception.HResult == unchecked((int)0x80070020) && Interlocked.Increment(ref refused) == 1 && !stays) LetGo(); };
+            AppDomain.CurrentDomain.FirstChanceException += seen;
+        }
+        void LetGo() { foreach (FileStream one in held) one.Dispose(); }
+        public void Dispose() { AppDomain.CurrentDomain.FirstChanceException -= seen; LetGo(); }
+    }
+    // A virus scanner or a backup can have a shortcut for itself for a moment. It is waited for, and many together no longer than one.
+    public static void Held(string root, string source, JavaScriptSerializer json, Action<bool, string> check)
+    {
+        string links = Path.Combine(root, "held-links"), state = Path.Combine(root, "held-state"); string[] apps = { "PhotoCraft", "VectorCraft", "FilmCraft", "SoundCraft", "GridCraft", "DeckCraft", "WordCraft", "MailCraft", "NoteCraft", "PdfCraft", "FigCraft", "LoopCraft" };
+        foreach (string folder in new[] { links, state }) Directory.CreateDirectory(folder); string[] files = apps.Select(app => Path.Combine(links, app + ".lnk")).ToArray(); foreach (string file in files) File.Copy(Path.Combine(root, "PhotoCraft.lnk"), file);
+        File.WriteAllText(Path.Combine(state, "tray-preferences.json"), json.Serialize(new Preferences { Theme = "Craft-Icons-Zach/Cardboard", IconSize = 48, Hotkey = new HotkeySettings { Enabled = false } }));
+        FixtureConfig fixture = new FixtureConfig { ShortcutDirectory = new[] { links }, StateDirectory = state, KeepOpenForAutomation = true };
+        ReapplyTests.WithForm(source, fixture, form => {
+            string asked = null, held; int tries;
+            using (Holder other = new Holder(false, files[1])) { Operation(form, "ApplyTheme", true, dialog => asked = Words(dialog)); held = other.Refused + " times"; }
+            check(asked != null && asked.Contains("12 of your apps get its icons") && Status(form).Text == "12 apps have Cardboard's icons.", "A shortcut that another program holds as the window before an Apply is prepared is waited for: it is in the question, and gets its icon after a yes (" + asked + "; " + Status(form).Text + "; held " + held + ")");
+            // Four are read at a time and tried some eleven times each. The others are tried once then, and not eleven times as well.
+            using (Holder other = new Holder(true, files)) { AppEntry[] none = new WorkerClient(source, fixture).Apps().Result; tries = other.Refused; held = none.Length + " apps"; }
+            check(tries > 12 && tries < 80, "Shortcuts that stay held are waited for together, not one after the other (" + tries + " tries for " + files.Length + " shortcuts, " + held + ")");
+        });
+    }
+    // The window reads the shortcuts by itself, and the worker again before it changes them. Both have to say the same of every kind of shortcut.
+    public static void OneReader(string root, string source, JavaScriptSerializer json, Action<bool, string> check)
+    {
+        string at = Path.Combine(root, "one-reader"), state = Path.Combine(at, "state"), shared = Path.Combine(at, "shared state"), shell = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "shell32.dll"), art = Path.Combine(root, "one-reader.png");
+        string[] apps = { "PhotoCraft", "FilmCraft", "VectorCraft", "LightCraft", "WordCraft", "DeckCraft", "GridCraft", "MailCraft", "FigCraft", "SoundCraft", "PdfCraft" };
+        string[] folders = { Path.Combine(at, "links"), Path.Combine(at, "shared links") }; Func<string, string> program = app => Path.Combine(at, "apps", app + ".exe");
+        using (Bitmap image = new Bitmap(64, 64)) image.Save(art, System.Drawing.Imaging.ImageFormat.Png);
+        foreach (string folder in folders.Concat(new[] { state, shared, Path.Combine(at, "apps") })) Directory.CreateDirectory(folder);
+        foreach (string app in apps) { File.Copy(Path.Combine(root, "LaunchProbe.exe"), program(app)); foreach (string folder in folders) ReapplyTests.WriteShortcut(Path.Combine(folder, app + ".lnk"), program(app), "", null, null); }
+        ThemeEntry pack = new PackLibrary(Path.Combine(state, "packs")).Save("Every kind", apps.Where(app => app != "FigCraft").ToDictionary(app => app, app => art), null);
+        FixtureConfig fixture = new FixtureConfig { ShortcutDirectory = new[] { folders[0] }, StateDirectory = state, SharedShortcutDirectory = new[] { folders[1] }, SharedStateDirectory = shared, InstallerBusyFile = Path.Combine(at, "no installer") };
+        WorkerClient client = new WorkerClient(source, fixture); FieldInfo refused = typeof(WorkerClient).GetField("refused", Instance);
+        // The shared half stands for the one that is written as administrator: here it is written as a fixture's own.
+        foreach (FixtureConfig half in new[] { fixture, new FixtureConfig { ShortcutDirectory = fixture.SharedShortcutDirectory, StateDirectory = shared } }) {
+            WorkerClient one = new WorkerClient(source, half); if (half != fixture) SavedDataTests.CopyFolder(Path.Combine(state, "packs"), Path.Combine(shared, "packs"));
+            PlanItem[] plan = one.Run(new WorkerRequest { Action = "Preview", Theme = pack.Id, Scope = "CurrentUser", PackFolder = pack.Folder }, false).Result.Plan;
+            one.Run(new WorkerRequest { Action = "Apply", Theme = pack.Id, Scope = "CurrentUser", PackFolder = pack.Folder, ExpectedPlan = plan }, false).Wait();
+        }
+        string records = Path.Combine(shared, "manifest.json"); File.WriteAllText(records, File.ReadAllText(records).Replace("\"CurrentUser\"", "\"AllUsers\""));
+        // Written anew by an update, with the program's own icon, with another icon, with another program, with options, empty, no shortcut,
+        // read-only, gone, and with a program that is gone.
+        foreach (string folder in folders) {
+            Func<string, string> link = app => Path.Combine(folder, app + ".lnk");
+            File.Delete(link("PhotoCraft")); ReapplyTests.WriteShortcut(link("PhotoCraft"), program("PhotoCraft"), "", "Updated", null); ReapplyTests.WriteShortcut(link("FilmCraft"), program("FilmCraft"), "", null, program("FilmCraft") + ",0");
+            ReapplyTests.WriteShortcut(link("VectorCraft"), program("VectorCraft"), "", null, shell + ",3"); ReapplyTests.WriteShortcut(link("LightCraft"), program("PhotoCraft"), "", null, null); ReapplyTests.WriteShortcut(link("WordCraft"), program("WordCraft"), "--more", null, null);
+            File.WriteAllBytes(link("DeckCraft"), new byte[0]); File.WriteAllText(link("GridCraft"), "no shortcut"); File.SetAttributes(link("MailCraft"), FileAttributes.ReadOnly); File.Delete(link("SoundCraft"));
+            foreach (string file in Directory.GetFiles(folder, "*.lnk").Where(file => (File.GetAttributes(file) & FileAttributes.ReadOnly) == 0)) File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddMinutes(-1));
+        }
+        File.Delete(program("PdfCraft"));
+        // The serializer names a class's properties in an order of its own each time.
+        Func<object, string> row = item => String.Join(" | ", item.GetType().GetProperties().OrderBy(property => property.Name, StringComparer.Ordinal).Select(property => property.Name + "=" + property.GetValue(item, null)));
+        List<string> wrong = new List<string>(); Dictionary<string, int> rows = new Dictionary<string, int>();
+        foreach (WorkerRequest request in new[] { new WorkerRequest { Action = "Preview", Theme = pack.Id, Scope = "Both", PackFolder = pack.Folder }, new WorkerRequest { Action = "RestorePreview", Scope = "Both" }, new WorkerRequest { Action = "RestorePreview", Scope = "Both", Application = "PhotoCraft" } }) {
+            refused.SetValue(client, false); WorkerReply own = client.Run(request, false).Result; refused.SetValue(client, true); WorkerReply worker = client.Run(request, false).Result;
+            Func<WorkerReply, string[]> said = reply => (request.Action == "Preview" ? reply.Plan.Cast<object>() : reply.Results).Select(row).Concat(new[] { reply.StateHash + reply.SharedStateHash }).ToArray();
+            string[] mine = said(own), theirs = said(worker); rows[request.Action + request.Application] = mine.Length - 1; if (!mine.SequenceEqual(theirs)) wrong.Add(request.Action + ": " + mine.Except(theirs).FirstOrDefault() + " / " + theirs.Except(mine).FirstOrDefault());
+        }
+        string[] listed = client.Apps().Result.Select(row).ToArray(), catalog = client.Run(new WorkerRequest { Action = "Catalog" }, false).Result.Catalog.Apps.Select(row).ToArray();
+        if (!listed.SequenceEqual(catalog)) wrong.Add("Apps: " + listed.Except(catalog).FirstOrDefault() + " / " + catalog.Except(listed).FirstOrDefault());
+        foreach (string folder in folders) File.SetAttributes(Path.Combine(folder, "MailCraft.lnk"), FileAttributes.Normal);
+        // Nothing is planned for the empty one, the one that is gone and the one whose program is: none of them is an app's.
+        check(wrong.Count == 0 && rows["Preview"] == 16 && rows["RestorePreview"] == 20 && rows["RestorePreviewPhotoCraft"] == 2 && listed.Length > 5, "The window and the worker say the same of every shortcut, whatever became of it since (" + String.Join(", ", rows.Select(each => each.Key + " " + each.Value)) + ", " + listed.Length + " apps" + String.Concat(wrong.Select(one => "; " + one)) + ")");
+    }
+
     // Whoever goes on to another program while the icons change still finds the line about it, and a result at the Launcher's foot
     // ends with the next one, wherever that was begun.
     public static void Away(string root, string source, JavaScriptSerializer json, Action<bool, string> check)
@@ -722,6 +878,30 @@ static class ReapplyTests
         WriteShortcut(path, launch[0], launch[1], "Updated by a fake installer", null);
         File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(-1));
     }
+    // Every half hour, at each start and after each change of a shortcut BetterIcon looks for app updates. Where nothing has changed
+    // since it found nothing to do, no worker is started for it.
+    public static void Quiet(string root, string source, JavaScriptSerializer json, Action<bool, string> check)
+    {
+        Bench q = Prepare(root, source, "reapply-quiet", json, false); string film = Path.Combine(q.Links, "FilmCraft.lnk"), program = Path.Combine(root, "reapply-apps", "Quiet", "filmcraft.exe");
+        Directory.CreateDirectory(Path.GetDirectoryName(program)); File.Copy(Path.Combine(root, "LaunchProbe.exe"), program); WriteShortcut(film, program, "", null, null); Apply(source, q.Fixture);
+        // As if it had all been there for an hour.
+        Action age = () => { foreach (string link in Directory.GetFiles(q.Links)) { File.SetCreationTimeUtc(link, DateTime.UtcNow.AddHours(-1)); File.SetLastWriteTimeUtc(link, DateTime.UtcNow.AddHours(-1)); } };
+        age(); List<string> did = new List<string>();
+        WithForm(source, q.Fixture, form => {
+            ListView tiles = (ListView)Field(form, "apps"); WaitFor(() => ExactEvents(q.State, Finished) >= 1 && !Running(form), 90); WaitQuiet(form);
+            Action<string> round = what => {
+                int finished = ExactEvents(q.State, Finished), started = Events(q.State, Started); Call(form, "ScheduleReconcile", TimeSpan.Zero, true);
+                bool done = WaitFor(() => ExactEvents(q.State, Finished) > finished && !Running(form), 60); did.Add(what + " " + (done ? Events(q.State, Started) - started : -1) + " " + tiles.Items.Count);
+            };
+            round("again"); File.Move(program, program + ".aside"); round("a program goes"); round("again"); File.Move(program + ".aside", program); round("it is back"); round("again");
+            FakeMsiUpdate(q.Photo); WaitFor(() => Themed(q, q.Photo) && !Running(form), 60); did.Add("updated " + Themed(q, q.Photo)); age(); WaitQuiet(form); Pump(3); WaitFor(() => !Running(form), 60); round("again");
+            ReapplyStateData data = (ReapplyStateData)Field(form, "reapplyStore").GetType().GetField("Data").GetValue(Field(form, "reapplyStore")); data.Quiet = DateTime.UtcNow.AddHours(-25); round("a day later");
+        });
+        // The next start goes by what this one found.
+        int before = Events(q.State, Started), ended = ExactEvents(q.State, Finished); WithForm(source, q.Fixture, form => { WaitFor(() => ExactEvents(q.State, Finished) > ended && !Running(form), 90); did.Add("a start " + (Events(q.State, Started) - before)); });
+        check(did.SequenceEqual(new[] { "again 0 2", "a program goes 1 1", "again 0 1", "it is back 1 2", "again 0 2", "updated True", "again 0 2", "a day later 1 2", "a start 0" }),
+            "A check after app updates starts a worker only when a shortcut, a program or the records have changed since one found nothing to do, and once a day (" + String.Join(", ", did) + ")");
+    }
     public static string IconOf(string path)
     {
         try { return BetterIcon.Windows.ShellLink.Read(path).IconPath ?? ""; }
@@ -803,7 +983,7 @@ static class ReapplyTests
     }
     static ToolStripMenuItem MenuItem(LauncherForm form, string name)
     {
-        return ((ContextMenuStrip)Field(form, "trayMenu")).Items.OfType<ToolStripMenuItem>().FirstOrDefault(item => item.Name == name || item.Text == name);
+        return TrayTests.TrayMenu(form).Items.OfType<ToolStripMenuItem>().FirstOrDefault(item => item.Name == name || item.Text == name);
     }
     static void ClickLink(LinkLabel link) { typeof(LinkLabel).GetMethod("OnLinkClicked", Instance).Invoke(link, new object[] { new LinkLabelLinkClickedEventArgs(link.Links[0]) }); }
     // Apply icons, answering the window it asks in, while noting whether Apply waited for a check.
@@ -1134,7 +1314,7 @@ static class LoginItemTests
                 check(off && LoginMenu(form).Checked, "Open at login on the Settings page shows a choice made in Windows Startup apps");
                 LoginMenu(form).PerformClick();
                 Label status = (Label)ReapplyTests.Field(form, "status");
-                turnedOff = Value(run, "BetterIcon") == null && Saved(installed, json).OpenAtLogin == false && status.Text == "BetterIcon won't open at login." && !LoginMenu(form).Checked;
+                turnedOff = Value(run, "BetterIcon") == null && Saved(installed, json).OpenAtLogin == false && status.Text == "BetterIcon no longer opens at login." && !LoginMenu(form).Checked;
             });
             ReapplyTests.WithForm(source, installed, form => {
                 check(turnedOff && Value(run, "BetterIcon") == null && !LoginMenu(form).Checked && ReapplyTests.ExactEvents(installed.StateDirectory, "Login entry written") == 1,
@@ -1143,7 +1323,7 @@ static class LoginItemTests
                 LoginMenu(form).PerformClick();
                 Label status = (Label)ReapplyTests.Field(form, "status");
                 check(expected.Equals(Value(run, "BetterIcon") as string, StringComparison.OrdinalIgnoreCase) && Value(approved, "BetterIcon") == null && LoginMenu(form).Checked &&
-                    Saved(installed, json).OpenAtLogin == true && status.Text == "BetterIcon will open at login, in the tray.", "Turning Open at login on clears a Windows-disabled state");
+                    Saved(installed, json).OpenAtLogin == true && status.Text == "BetterIcon opens at login.", "Turning Open at login on clears a Windows-disabled state");
             });
             FixtureConfig copied = Fixture(root, source, "login-copy", json, key + @"\CopyRun", key + @"\CopyApproved", false);
             ReapplyTests.WithForm(source, copied, form => {
@@ -1204,7 +1384,7 @@ static class ReapplyFixTests
     static void SetField(LauncherForm form, string name, object value) { typeof(LauncherForm).GetField(name, Instance).SetValue(form, value); }
     static ToolStripMenuItem MenuItem(LauncherForm form, string name)
     {
-        return ((ContextMenuStrip)Field(form, "trayMenu")).Items.OfType<ToolStripMenuItem>().FirstOrDefault(item => item.Name == name || item.Text == name);
+        return TrayTests.TrayMenu(form).Items.OfType<ToolStripMenuItem>().FirstOrDefault(item => item.Name == name || item.Text == name);
     }
     static void ClickLink(LinkLabel link) { typeof(LinkLabel).GetMethod("OnLinkClicked", Instance).Invoke(link, new object[] { new LinkLabelLinkClickedEventArgs(link.Links[0]) }); }
     // Seconds until the next check is due, on the wall clock an earlier build used or on the steady clock; null when none is.

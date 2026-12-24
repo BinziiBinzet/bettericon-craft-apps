@@ -80,8 +80,8 @@ static partial class PackEditionTests
     // A row of the Settings page: its line of explanation, and its button.
     static TableLayoutPanel SettingRow(LauncherForm form, string row)
     {
-        // The page is built when it is first opened, or here.
-        typeof(LauncherForm).GetMethod("EnsureAppSettings", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, null);
+        // The page is built and brought up to date as it opens, or here.
+        foreach (string step in new[] { "EnsureAppSettings", "RefreshAppSettings" }) typeof(LauncherForm).GetMethod(step, BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, null);
         return (TableLayoutPanel)form.Controls.Find(row, true).Single();
     }
     static string SettingHint(LauncherForm form, string row) { return SettingRow(form, row).GetControlFromPosition(0, 1).Text; }
@@ -409,7 +409,7 @@ static partial class PackEditionTests
                   Field<System.Windows.Forms.Timer>(form, "packSweepTimer") == timer,
                   "After start a timer waits to remove leftover copies of downloaded packs, and while BetterIcon is busy it asks for nothing");
             System.Threading.Tasks.Task asked = ask();
-            // The worker runs in its own process: the window answers while it does.
+            // The window answers meanwhile.
             bool background = !asked.IsCompleted;
             Wait(() => asked.IsCompleted);
             System.Threading.Tasks.Task again = ask();
@@ -418,22 +418,7 @@ static partial class PackEditionTests
             Check(background && !Directory.Exists(leftover) && Directory.GetDirectories(downloads).Single() == current && Cached(downloads) == 1 &&
                   local.Downloaded && !local.NeedsDownload && !local.UpdateAvailable && local.Icons.Length > 0 && local.Icons.All(icon => File.Exists(icon.Path)) &&
                   Field<int>(form, "packSweeps") == 1 && Field<System.Windows.Forms.Timer>(form, "packSweepTimer") == null,
-                  "Asked once, in the background, the worker removes the leftover copy, and the pack and its artwork stay as they are");
-            // A download waits for that worker. Here its request stays unanswered for longer than a download takes.
-            FieldInfo sweep = typeof(LauncherForm).GetField("packSweep", Fields);
-            bool waited = false, went = false;
-            if (sweep != null) {
-                var pending = new System.Threading.Tasks.TaskCompletionSource<WorkerReply>();
-                sweep.SetValue(form, pending.Task);
-                var download = (System.Threading.Tasks.Task)typeof(LauncherForm).GetMethod("DownloadTheme", Fields).Invoke(form, new object[] { local, null });
-                var unanswered = Stopwatch.StartNew();
-                while (unanswered.Elapsed.TotalSeconds < 15 && !download.IsCompleted) { Application.DoEvents(); Thread.Sleep(8); }
-                waited = !download.IsCompleted;
-                sweep.SetValue(form, null); pending.SetResult(new WorkerReply());
-                Wait(() => download.IsCompleted);
-                went = download.Status == System.Threading.Tasks.TaskStatus.RanToCompletion && local.Downloaded && local.Icons.Length > 0 && local.Icons.All(icon => File.Exists(icon.Path));
-            }
-            Check(waited && went, "A download asks its worker only once the worker that removes leftover copies has ended");
+                  "The look once per start, in the background, removes the leftover copy, and the pack and its artwork stay as they are");
             typeof(LauncherForm).GetMethod("ExitLauncher", Fields).Invoke(form, null);
         }
     }

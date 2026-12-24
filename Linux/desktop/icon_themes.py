@@ -203,10 +203,11 @@ class IconThemes:
         upto = tuple(tried[:tried.index(theme) + 1])
         if (theme, upto) not in self._drawn:
             names = set()
-            roots = [root for root in (base / t for t in upto for base in self.search) if self._listing(root)]
+            # Tens of thousands of folders are asked for, most of which are not there, so they are named by text.
+            roots = [root for root in (f"{base}/{t}" for t in upto for base in self.search) if self._listing(root)]
             for folder in self.folders(theme):
                 for root in roots:
-                    names |= self._icons(root / folder.path) & self._universe
+                    names |= self._icons(f"{root}/{folder.path}") & self._universe
                     names |= self._cache(root).listed(folder.path, self._universe)
             self._drawn[theme, upto] = names
         return self._drawn[theme, upto]
@@ -359,7 +360,7 @@ class IconCache:
         subfolder leaves the root's mtime alone, so such a cache can list names that are gone. It is opened without
         blocking, so a FIFO put in its place cannot stall the worker; GTK 4 skips one, as its size is 0."""
         try:
-            fd = os.open(root / "icon-theme.cache", os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+            fd = os.open(os.path.join(root, "icon-theme.cache"), os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
         except OSError:
             return cls()
         try:
@@ -486,13 +487,14 @@ class IconCache:
         return self._folders.get(folder.encode())
 
 
-def fit(png, limit=256):
-    """The art centred in a transparent square of at most limit pixels: scaled down with HYPER, never up and never
-    out of shape. librsvg blurs a 512-px embed at 16 and 24 px; a 256-px one stays sharp."""
-    loader = GdkPixbuf.PixbufLoader()
-    loader.write(png)
-    loader.close()
-    image = loader.get_pixbuf()
+def fit(image, limit=256):
+    """The art, PNG data or a picture that was read already, centred in a transparent square of at most limit pixels: scaled
+    down with HYPER, never up and never out of shape. librsvg blurs a 512-px embed at 16 and 24 px; a 256-px one stays sharp."""
+    if isinstance(image, bytes):
+        loader = GdkPixbuf.PixbufLoader()
+        loader.write(image)
+        loader.close()
+        image = loader.get_pixbuf()
     width, height = image.get_width(), image.get_height()
     side = min(max(width, height), limit)
     w, h = (max(1, round(n * side / max(width, height))) for n in (width, height))

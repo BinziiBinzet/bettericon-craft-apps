@@ -36,6 +36,9 @@ namespace BetterIcon.Tray
         public const string Damaged = "The WebP file is damaged or incomplete.";
         public const string NotWebP = "The file is named .webp but is not a WebP image.";
         public const string TooLarge = "WebP artwork must be at most 4096 pixels per side.";
+        // Another program has the file to itself, as a virus scanner does for a moment with one that has just come. That says nothing of
+        // the file.
+        public const string Held = "Another program has the file open.";
         public const string NoDecoder = "This PC can't read WebP artwork. Install WebP support from BetterIcon, or the free WebP Image Extensions from the Microsoft Store.";
         public const string StillImage = " Choose a still image.";
         // Test seam, read on every check: "none" behaves as if this PC had no WebP decoder at all, and "libwebp" hides
@@ -117,10 +120,13 @@ namespace BetterIcon.Tray
             }
         }
 
-        // Why a WebP file cannot be used, or null. With decode, a full decode runs too.
+        // Why a WebP file cannot be used, or null. With decode, a full decode runs too. While another program has the file to itself, that
+        // is still to come (Held), and without decode the file counts as good.
         public static string Problem(string path, bool decode) { return Problem(path, decode, false); }
         // With shared, as BetterIcon running as administrator would judge it for shared shortcuts (SharedDecoder).
-        public static string Problem(string path, bool decode, bool shared)
+        public static string Problem(string path, bool decode, bool shared) { return Problem(path, decode, shared, null); }
+        // seen: gets the picture that was decoded, as long as it needs it.
+        public static string Problem(string path, bool decode, bool shared, Action<Bitmap> seen)
         {
             try {
                 FileInfo file = new FileInfo(path);
@@ -135,10 +141,10 @@ namespace BetterIcon.Tray
                 }
                 string decoder = shared ? SharedDecoder : Decoder;
                 if (decoder == null) return MissingDecoderCause(shared);
-                if (decode) using (Bitmap image = DecodeWith(decoder, File.ReadAllBytes(path))) { }
+                if (decode) using (Bitmap image = DecodeWith(decoder, File.ReadAllBytes(path))) if (seen != null) seen(image);
                 return null;
             }
-            catch (IOException error) { return Cause(error); }
+            catch (IOException error) { return BetterIcon.Windows.FileFacts.Held(error) ? decode ? Held : null : Cause(error); }
             catch (UnauthorizedAccessException) { return Damaged; }
             catch (ArgumentException) { return Damaged; }
         }
@@ -778,7 +784,7 @@ namespace BetterIcon.Tray
                 string temporary = Path.Combine(target, "." + Guid.NewGuid().ToString("N") + ".tmp");
                 try {
                     File.WriteAllBytes(temporary, bytes);
-                    if (File.Exists(path)) File.Replace(temporary, path, null); else File.Move(temporary, path);
+                    BetterIcon.Windows.FileFacts.Put(temporary, path);
                 }
                 finally { if (File.Exists(temporary)) File.Delete(temporary); }
             }

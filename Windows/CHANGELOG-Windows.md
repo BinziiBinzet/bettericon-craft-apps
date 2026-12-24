@@ -1,5 +1,58 @@
 # Windows installer changelog
 
+## Unreleased
+
+BetterIcon is simpler, quicker and has 62 more icon packs. Unless a point names one system, it is for Windows, the Mac and Linux.
+
+### Simpler
+
+- **Manage Icons has one button under each list.** Everything else you can do with a pack is in the **•••** menu beside the list, and still on a right-click: **Edit pack...**, **Customize...**, **Export ZIP...**, **Remove pack...**, **New pack...**, **Import...** and restoring. What can't be done now isn't there.
+- **One window before your icons change.** It says how many of your apps get the icons, and you click **Apply** or **Restore**. The question about **Everywhere**, **Current user** and **All users** is gone, and so are the review and the window with the results. On Windows and the Mac a box leaves out what all users share. File icons use the same window. When nothing would change, none opens.
+- **One line tells how it went**, such as **24 apps have Skewd's icons**, and what was left as it is. **Show** on Windows lists that with the reasons, and the line itself does on the Mac and Linux. While there is nothing to tell, the line is empty.
+- **The pack lists keep themselves up to date.** New packs come by themselves and say **New**, and a dot marks the list until you open it. The refresh button is gone. **Look now** in Settings looks at once, for apps and for packs.
+- **The lists say which pack is in use**, and the line below how far it goes: **Icons for 20 of your 24 apps**.
+- **File type packs go by their name alone:** Skewd, not Skewd_filetypes.
+- **Settings is shorter.** The rows that did nearly the same are one row, and a row is there only while it has something to do. **Apps you added** opens a list of them, **Removed packs** brings back the packs you took off the lists.
+- **The right-click menus say what they do.** **Change icon now...** on a Launcher tile changes the app at once. **Edit icon in pack...** in the preview changes only the pack.
+- **Fewer words that need explaining.** The window for the shortcut is called **Launcher shortcut**, Windows "asks for permission", and lists speak of apps and file types.
+
+### New
+
+- **62 community icon packs**, which makes 130. Among them are 25 styles and palettes of Icon Lab by Dead-Pianist and 23 Themify palettes by MilesRomney. The others are by Aliasfoxkde, Antoine Baudrimont, Gatlin Nicholson, kgagne, kusaida, Mibea, moduldesign, P3DROVFX, SylEleuth, Syvixor, tijptjik and tomtwentysix. Each has icons for at least six apps.
+- **Packs say who made them**, below the preview. For a pack of your own that is the **Author** from the pack editor.
+- **A click on an app that is already open brings it to the front**, on Windows and Linux. **Shift** with a click or **Enter** opens another window. **Switch to apps that are already open** in Settings turns this off. On the Mac, macOS has always done it.
+- **Type any part of an app's name** in the Launcher, also several words. Apps whose name begins with it come first.
+- **Find things in the pack editor** by typing, or show only what is assigned.
+- **Choose which apps to add.** When a pack has icons for several of your other apps, BetterIcon lists them with check boxes. The ones you add stay if you cancel the icon changes.
+- **Add more kinds of apps.** Names in any script work, such as 微信. On Windows, **Browse...** also takes `.com`, `.bat`, `.cmd` and `.msc` files, and the list shows in gray what can't be added, and why. **Remove, keep shortcut** leaves the shortcut that BetterIcon made.
+- **Open at login** is in Settings on Linux too. An update leaves your choice alone.
+- **An import names the images it didn't use**, and says where they belong. A pack can also have icons only for other apps, or only for files.
+- **Esc takes back the icon size you are choosing**, also while you drag the slider.
+
+### Quicker
+
+- **Applying and restoring icons is several times faster**, and so is the question before it on Windows and Linux.
+- **On Windows**, so are the first opening of the Launcher after a login, a click on a tile, choosing a pack, changing one icon and imports. BetterIcon does nothing in the background while nothing has changed, and gives memory back five minutes after its window closed.
+- **On Linux**, so are the first opening after a login, typing in the Launcher, going from tab to tab, choosing a pack and importing one. With its window open BetterIcon needs less than half the memory.
+- **The Launcher goes on working while a pack downloads** or BetterIcon looks for apps. While icons change, everything waits.
+- **The first start after an update** shows your apps and packs at once on Windows.
+
+### Corrected
+
+- **An app you added is the one program you chose.** Another program with the same name, or with the same letters, such as Notepad beside Notepad++, no longer gets its icon, and you can add it as well. If 1.41 changed such a program by mistake, it gets its own icon back once, and BetterIcon says so.
+- **An app you added stays the same app** when an update moves or renames it, or while its drive isn't connected.
+- **Two programs with one name have a tile each**, which you can hide and arrange on its own. Several shortcuts to one program share a tile, whatever options they have, such as Discord's.
+- **The image with an app's own name counts first in an import.** Beside `PhotoCraft.png`, an image such as `PhotoCraft with Roodini.svg` is no longer PhotoCraft's. Two kinds of folders that 1.41 imported are now refused, with the reason: those where BetterIcon can't tell which of several images you want.
+- **An image named after setup, help or uninstalling** is no app's icon any more, on Windows and Linux as on the Mac.
+- **Export ZIP names every image that is missing**, and checks the ZIP before it takes the place of an earlier one.
+- **Icons that aren't square** look right at every size on Windows. The first **Apply** after this update therefore writes every icon anew.
+- **A shortcut no longer misses its icon** because another program, such as a virus scanner, looks at it at the same moment.
+- **On the Mac, a folder that doesn't answer no longer holds up BetterIcon.** A note says which folder it is, and **Skip this folder** goes on without it.
+- **On the Mac, a Restore that was cut off** is no longer undone at the next start.
+- **On the Mac, renamed and moved apps and folders** keep their icons, and BetterIcon asks for an added app it can't find.
+- **On Linux, windows fit on small screens**, BetterIcon's window gets the keys when it opens, and it no longer takes them from another program after an **Apply**.
+- **Screen readers on Windows** are told what came of a change, and names that were cut off in the Launcher are whole at every scaling.
+
 ## 1.41.0 - 2026-12-21
 
 - **Expanded icon packs.** Thirteen of OmegaDarling's styles now have an expanded pack, such as Ink Expanded: the style's 24 ArtCraft icons and 90 more for other apps, Blender, Discord, Firefox and Notion among them. They are in the app pack list while **Customize icons beyond ArtCraft?** is on. One downloads when you choose it, 3 to 21 MB where the computer reads WebP; Setup's **Optional downloads** leaves them out. The same goes for the Mac and Linux.

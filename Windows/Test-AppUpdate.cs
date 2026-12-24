@@ -327,7 +327,7 @@ static class AppUpdateTests
         return true;
     }
     // The name BetterIcon gives the one copy that runs with a configuration, as Program.Main makes it.
-    static string InstanceName(string config)
+    internal static string InstanceName(string config)
     {
         string identity = System.Security.Principal.WindowsIdentity.GetCurrent().User.Value + "|" + Path.GetFullPath(config);
         using (SHA256 sha = SHA256.Create()) return "Local\\BetterIcon.Tray." + BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(identity))).Replace("-", "");

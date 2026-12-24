@@ -61,38 +61,40 @@ namespace BetterIcon.Tray
             SetBusy(true, "Looking at your file types...");
             try {
                 await WaitForReconcile();
-                // Artwork that could not be converted leaves only its own item out. The line afterwards names it.
-                LeftOutItem[] failures = new LeftOutItem[0];
-                if (!restoring) {
-                    // A published pack's art for other file types is its art for all of an app's files: converted once.
-                    Dictionary<string, string> sources = applications;
-                    Dictionary<string, string> own = unlisted.Where(art => { string shared; return !sources.TryGetValue(art.Key, out shared) || shared != art.Value; }).ToDictionary(art => art.Key, art => art.Value);
-                    Func<Dictionary<string, string>, Dictionary<string, string>> usable = art => art.Where(item => item.Value != null).ToDictionary(item => item.Key, item => item.Value);
-                    WorkerReply reply = await worker.Run(new WorkerRequest { Action = "PrepareProjectIcons", ProjectArtwork = usable(formats), AppArtwork = usable(applications), UnlistedArtwork = usable(own) }, false);
-                    // An item that can't be used, known before or found just now, keeps its place with null (FileArtwork).
-                    Func<Dictionary<string, string>, Dictionary<string, string>, Dictionary<string, string>> converted = (art, cached) => art.Keys.ToDictionary(item => item, item => {
-                        string value = null;
-                        if (cached != null) cached.TryGetValue(item, out value);
-                        return value;
-                    });
-                    formats = converted(formats, reply.CachedProjectIcons);
-                    applications = converted(applications, reply.CachedAppIcons);
-                    Dictionary<string, string> cachedOwn = converted(own, reply.CachedUnlistedIcons), cachedShared = applications;
-                    unlisted = unlisted.Keys.ToDictionary(app => app, app => own.ContainsKey(app) ? cachedOwn[app] : cachedShared[app]);
-                    failures = reply.ProjectIconFailures ?? new LeftOutItem[0];
-                }
                 string directory = FileIconDirectory();
                 bool live = fixtureLog == null;
                 string key = FileIconClassesKey(directory, live);
                 using (RegistryKey overlay = live ? Registry.CurrentUser.OpenSubKey(key, true) : Registry.CurrentUser.CreateSubKey(key))
                 using (RegistryKey choices = live ? Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts") : null) {
                     ProjectIconStore store = new ProjectIconStore(directory, live ? Registry.ClassesRoot : overlay, overlay, choices, live, AddedPrograms());
-                    List<ProjectIconChange> plan = await Task.Run(() => store.Review(formats, applications, unlisted, restoring));
+                    // Artwork that no icon can be made of leaves only its own item out. The line afterwards names it.
+                    List<LeftOutItem> failures = new List<LeftOutItem>();
+                    List<ProjectIconChange> plan;
+                    while (true) {
+                        plan = await Task.Run(() => store.Review(formats, applications, unlisted, restoring));
+                        // A pack has artwork for a hundred file types, and a PC opens some of them with these apps. So the first review has the
+                        // artwork files in the place of the icons, which begin with a quote, and those of what can change here are then made
+                        // into icons. A type that can change only by the next review gets its own icon in one more round.
+                        string[] files = restoring ? new string[0] : plan.Where(row => row.CanChange && row.Icon[0] != '"').Select(row => row.Icon).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                        if (files.Length == 0) break;
+                        WorkerReply reply = await worker.Run(new WorkerRequest { Action = "PrepareProjectIcons", Artwork = files }, false);
+                        foreach (string file in files) {
+                            string icon, reason = null, item = null, name = null;
+                            if (!reply.FileIcons.TryGetValue(file, out icon) && !reply.FileIconProblems.TryGetValue(file, out reason)) throw new IOException("An icon is missing in the helper's response.");
+                            // What can't be used keeps its place with null (FileArtwork).
+                            foreach (Dictionary<string, string> art in new[] { formats, applications, unlisted })
+                                foreach (string entry in art.Where(one => file.Equals(one.Value, StringComparison.OrdinalIgnoreCase)).Select(one => one.Key).ToArray()) {
+                                    art[entry] = icon;
+                                    if (item == null) { item = art == formats ? entry : PackLibrary.UnlistedKey(entry); name = PackLibrary.ItemName(item) + (art == unlisted ? " (other file types)" : ""); }
+                                }
+                            if (icon == null) failures.Add(new LeftOutItem { Item = name, Key = item, Reason = reason, Kind = "File" });
+                        }
+                    }
                     if (plan.Count == 0) {
                         if (restoring) RememberAppliedFiles(null);
                         // An added app opens none that BetterIcon knows of, as one whose shortcut starts it with options.
                         string[] idle = formats.Count + applications.Count > 0 ? new string[0] : unlisted.Keys.Where(ArtCraftApps.IsCustom).Select(AppNames.Display).ToArray();
-                        status.Text = added + (restoring ? ChangeTexts.OriginalFiles : failures.Length > 0 ? ChangeTexts.NoFiles + " " + LeftOutText(failures) :
+                        status.Text = added + (restoring ? ChangeTexts.OriginalFiles : failures.Count > 0 ? ChangeTexts.NoFiles + " " + LeftOutText(failures.ToArray()) :
                             idle.Length > 0 ? "No file type that BetterIcon can change opens with " + AppNames.Join(idle) + " on this PC." : "This pack has no artwork for file types on this PC.");
                         return;
                     }
@@ -112,7 +114,7 @@ namespace BetterIcon.Tray
                         await Task.Run(() => store.Commit(formats, applications, unlisted, restoring, plan));
                     }
                     if (originals || changes.Any(one => one.Stays == null)) RememberAppliedFiles(restoring ? null : pack);
-                    TellChange(added + ChangeLine(restoring ? null : pack, changes, failures.Length == 0 ? null : LeftOutText(failures), none, true), changes);
+                    TellChange(added + ChangeLine(restoring ? null : pack, changes, failures.Count == 0 ? null : LeftOutText(failures.ToArray()), none, true), changes);
                 }
             }
             catch (Exception error) { Report(ChangeTexts.Changed(error, restoring && pack != null ? "Restore file icons..." : applyFiles.Text)); }

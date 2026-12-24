@@ -640,12 +640,13 @@ namespace BetterIcon.Tray
             await Task.Run(delegate { Directory.CreateDirectory(Path.GetDirectoryName(setup)); feed.Download(update, setup, progress, token); }, token);
         }
         // BetterIcon closes for the update. What it still does with icons and packs ends first, and nothing new starts: the
-        // caller takes busy at once. Packs chosen in Setup stop after the current one and are offered again.
+        // caller takes busy at once. Packs chosen in Setup stop after the current one and are offered again. New lists that wait to be shown
+        // wait for the update's own dialog as well.
         async Task QuietForUpdate(CancellationToken token)
         {
             if (setupDownloading && setupCancel != null) setupCancel.Cancel();
             Stopwatch waited = Stopwatch.StartNew();
-            while (busy || reconciling || sharedRunning || webpInstalling || setupDownloading || checkingPackUpdates || packSweep != null || (reapplyTask != null && !reapplyTask.IsCompleted)) {
+            while (busy || reconciling || sharedRunning || webpInstalling || setupDownloading || (checkingPackUpdates && !listsWait) || (reapplyTask != null && !reapplyTask.IsCompleted)) {
                 if (waited.Elapsed > TimeSpan.FromMinutes(2)) throw new TimeoutException(UpdateTexts.StillBusy);
                 await Task.Delay(100, token);
             }

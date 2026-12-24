@@ -7,7 +7,17 @@ struct Problem: LocalizedError {
 }
 
 let fm = FileManager.default
-func digest(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+func digest(_ data: Data) -> String { hexadecimal(SHA256.hash(data: data)) }
+func hexadecimal<T: Sequence>(_ bytes: T) -> String where T.Element == UInt8 {
+    String(decoding: bytes.flatMap { [hexadecimalDigits[Int($0 >> 4)], hexadecimalDigits[Int($0 & 15)]] }, as: UTF8.self)
+}
+private let hexadecimalDigits = Array("0123456789abcdef".utf8)
+/// BetterIcon can't start: the command line, or the log, says why.
+func endStart(_ error: Error) -> Never {
+    let place = (error as? DamagedFile).map { "\n" + $0.url.path } ?? ""
+    FileHandle.standardError.write(Data(("BetterIcon: " + error.localizedDescription + place + "\n").utf8))
+    exit(1)
+}
 /// A file of BetterIcon's own data that is there and cannot be read: cut short, emptied or changed by something else.
 /// Nothing writes over it. The app offers at its start to go on with a new one, and keeps it under another name.
 struct DamagedFile: LocalizedError {
@@ -243,7 +253,17 @@ enum Craft {
     /// them, in the names' order. They are apart from ArtCraft's apps: `names` has none of them.
     private static var wanted: [String] = []
     private static var identified: [AddedApp] = []
-    private static var added: [AddedApp] = []
+    private static var added: [AddedApp] = [] {
+        didSet {
+            let named = Dictionary(grouping: added) { $0.title.lowercased() }
+            titles = Dictionary(added.map { app in
+                guard named[app.title.lowercased()]?.count != 1, let path = app.copies.lazy.compactMap(\.path).first else { return (app.key, app.title) }
+                return (app.key, app.title + " (" + ((path as NSString).deletingLastPathComponent as NSString).abbreviatingWithTildeInPath + ")")
+            }) { first, _ in first }
+        }
+    }
+    /// What customTitle says of each: a state for the page asks for all of them.
+    private static var titles = [String: String]()
     /// Where the added apps outside the folders BetterIcon looks in are: their bundles' paths, as last told.
     private static var places: [String] = []
     private static var customizing = false
@@ -344,8 +364,7 @@ enum Craft {
         return places.map { URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL }
             .filter { place in added.contains { $0.isAt(place.path) } }
     }
-    /// Whether the setting for icons beyond ArtCraft is on, as useKnown last found it. The pack helper is told, and then
-    /// counts expanded packs among the new ones.
+    /// Whether the setting for icons beyond ArtCraft is on, as useKnown last found it.
     static var beyondOn: Bool {
         lock.lock()
         defer { lock.unlock() }
@@ -362,13 +381,9 @@ enum Craft {
     static func isCustom(_ key: String) -> Bool { addedApps.contains { $0.key == key } }
     /// What a list calls an added app: its name, with the folder it is in while another added app has that name.
     static func customTitle(_ key: String) -> String? {
-        let apps = addedApps
-        guard let app = apps.first(where: { $0.key == key }) else { return nil }
-        let title = app.title
-        guard apps.contains(where: { $0.key != key && $0.title.lowercased() == title.lowercased() }),
-            let path = app.copies.lazy.compactMap(\.path).first
-        else { return title }
-        return title + " (" + ((path as NSString).deletingLastPathComponent as NSString).abbreviatingWithTildeInPath + ")"
+        lock.lock()
+        defer { lock.unlock() }
+        return titles[key]
     }
     /// The key an app beyond ArtCraft's has by its name, whether or not it is added here, as a pack names its art for it: by the
     /// whole name, so Blender 4 has not Blender's. Nil for a name that can be no such app's, and for one whose key an ArtCraft
@@ -992,22 +1007,32 @@ struct AppCatalog {
     }
 }
 
-struct Pack {
-    let id: String
-    let name: String
-    let author: String
-    let icons: [String: URL]
-    var personal = false
+/// A value that is worked out once, when it is first asked for, on whichever thread that is.
+final class Later<T> {
+    private let lock = NSLock()
+    private var work: (() -> T)?, known: T?
+    init(_ work: @escaping () -> T) { self.work = work }
+    var value: T {
+        lock.lock()
+        defer { lock.unlock() }
+        if let known { return known }
+        let value = work!()
+        (known, work) = (value, nil)
+        return value
+    }
+    /// Whether it has been asked for. The checks look at this.
+    var isKnown: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return known != nil
+    }
+}
+/// What a pack draws with.
+struct PackArt {
+    var icons = [String: URL]()
     // documents draws one file format. appFiles draws every file type an app opens.
     var documents = [String: URL]()
     var appFiles = [String: URL]()
-    var status = "Local"
-    var canApps = true
-    var canFiles = false
-    var hasPreview = false
-    // The artwork in a published pack's FileTypes folder has a strip of its own.
-    var hasFilePreview = false
-    var previousIDs = [String]()
     /// Art for files of the types outside BetterIcon's list, by the ArtCraft app that opens them by default: a published
     /// pack's art for all of an app's files when the helper says the app opts in (its art is named FileTypes/<App>-files),
     /// or a personal pack's stored art of that kind. Listed formats never take it.
@@ -1015,12 +1040,6 @@ struct Pack {
     /// Art for apps beyond ArtCraft's that are not added here, by each app's key: the app's icon, and its art for the files
     /// it opens. It draws nothing until its app is added, and then it is in `icons` and `unlisted`.
     var beyondIcons = [String: URL](), beyondFiles = [String: URL]()
-    /// Every such app the pack has an icon for, and every one it has file art for, also where that art is not on this Mac or
-    /// can't be used.
-    var beyondIconApps = Set<String>(), beyondFileApps = Set<String>()
-    var beyondApps: Set<String> { beyondIconApps.union(beyondFileApps) }
-    /// A published pack for people who customize icons beyond ArtCraft's. The lists show it only while that setting is on.
-    var expanded = false
     /// Items none of whose files can be used, so they are left out: how lists name the item, and why.
     var leftOut = [String: String]()
     /// The same items by the keys of the artwork above. The pack has them, so what they drew stays as it is until their
@@ -1034,18 +1053,53 @@ struct Pack {
         var items: Set<String> { icons.union(documents).union(unlisted.map { sharedFileArt + $0 }) }
     }
     var lost = Lost()
+}
+@dynamicMemberLookup struct Pack {
+    typealias Lost = PackArt.Lost
+    let id: String
+    let name: String
+    let author: String
+    /// The files of a published pack are looked at when something of its art is first asked for: the lists have many packs, and
+    /// the window draws two.
+    private(set) var art: Later<PackArt>
+    subscript<T>(dynamicMember part: WritableKeyPath<PackArt, T>) -> T {
+        get { art.value[keyPath: part] }
+        set {
+            var new = art.value
+            new[keyPath: part] = newValue
+            art = Later { new }
+        }
+    }
+    var personal = false
+    var status = "Local"
+    var canApps = true
+    var canFiles = false
+    var hasPreview = false
+    // The artwork in a published pack's FileTypes folder has a strip of its own.
+    var hasFilePreview = false
+    var previousIDs = [String]()
+    /// Every app beyond ArtCraft's that is not added here and that the pack has an icon for, and every one it has file art for,
+    /// also where that art is not on this Mac or can't be used.
+    var beyondIconApps = Set<String>(), beyondFileApps = Set<String>()
+    var beyondApps: Set<String> { beyondIconApps.union(beyondFileApps) }
+    /// A published pack for people who customize icons beyond ArtCraft's. The lists show it only while that setting is on.
+    var expanded = false
+    /// What the helper says of a published pack, as one number.
+    var said = 0
     /// Why an app or a file gets nothing from a pack that has lost its artwork for it.
     static let lostReason = "Its artwork in this pack is missing or can’t be read"
     /// Whether the pack has icons for the apps BetterIcon changes here, and art for their files, also where it has lost them.
     /// Without, all it can have is art for apps that are not added.
-    var hasIcons: Bool { !icons.isEmpty || !lost.icons.isEmpty }
+    var hasIcons: Bool { !self.icons.isEmpty || !self.lost.icons.isEmpty }
     var hasFileArt: Bool {
-        !documents.isEmpty || !appFiles.isEmpty || !unlisted.isEmpty || !lost.documents.isEmpty || !lost.appFiles.isEmpty || !lost.unlisted.isEmpty
+        let art = art.value, lost = art.lost
+        return !art.documents.isEmpty || !art.appFiles.isEmpty || !art.unlisted.isEmpty || !lost.documents.isEmpty || !lost.appFiles.isEmpty || !lost.unlisted.isEmpty
     }
-    var canPreview: Bool { hasPreview || !icons.isEmpty || !documents.isEmpty || !appFiles.isEmpty || !beyondIcons.isEmpty }
+    var canPreview: Bool { hasPreview || !self.icons.isEmpty || !self.documents.isEmpty || !self.appFiles.isEmpty || !self.beyondIcons.isEmpty }
     /// The file type list shows a pack's file artwork. A pack of file artwork alone has one published strip.
     var canFilePreview: Bool {
-        hasFilePreview || (hasPreview && !canApps) || !documents.isEmpty || !appFiles.isEmpty || !unlisted.isEmpty || !beyondFiles.isEmpty
+        hasFilePreview || (hasPreview && !canApps)
+            || canFiles && (!self.documents.isEmpty || !self.appFiles.isEmpty || !self.unlisted.isEmpty || !self.beyondFiles.isEmpty)
     }
     var model: [String: Any] {
         ["id": id, "title": title, "author": author, "status": isDefault ? "Default" : status, "default": isDefault,
@@ -1057,11 +1111,11 @@ struct Pack {
     var isDefault: Bool { id == "ArtCraft/Default" }
     var title: String {
         if isDefault { return name }
-        let credit = name == "Root" && !personal ? author : name + (author.isEmpty ? "" : " / " + author)
+        let credit = name == "Root" && !personal ? author : shortTitle + (author.isEmpty ? "" : " / " + author)
         return credit + (personal ? " (personal)" : "")
     }
-    /// The name alone, for a sentence.
-    var shortTitle: String { name == "Root" && !personal ? author : name }
+    /// The name alone, for a sentence. The folder of a published file type pack says so, as Skewd_filetypes does. Its list does too.
+    var shortTitle: String { personal ? name : name == "Root" ? author : name.hasSuffix("_filetypes") ? String(name.dropLast(10)) : name }
     static let defaults = Pack(id: "ArtCraft/Default", name: "ArtCraft default", author: "", icons: [:])
     /// The app whose icon leads every grid of app icons.
     static let lead = "ArtCraftLauncher"
@@ -1078,7 +1132,7 @@ struct Pack {
     /// "PhotoCraft files". Nil when nothing of that list was left out.
     func leftOutNote(files: Bool, formats: [ProjectFormat] = []) -> String? {
         let isFile = { (name: String) in name.hasPrefix(".") || name.hasSuffix(" files") }
-        let names = leftOut.keys.filter { isFile($0) == files }
+        let names = self.leftOut.keys.filter { isFile($0) == files }
         guard !names.isEmpty else { return nil }
         let order = Dictionary(formats.enumerated().map { ($1.Key, $0) }, uniquingKeysWith: { first, _ in first })
         let owner = Dictionary(formats.map { ($0.Key, $0.Application) }, uniquingKeysWith: { first, _ in first })
@@ -1104,7 +1158,19 @@ struct Pack {
         case 3: shown = sorted[0] + ", " + sorted[1] + " and " + sorted[2]
         default: shown = sorted.prefix(3).joined(separator: ", ") + " and \(sorted.count - 3) more"
         }
-        return "Left out: \(shown). \(leftOut[sorted[0]] ?? "")"
+        return "Left out: \(shown). \(self.leftOut[sorted[0]] ?? "")"
+    }
+}
+
+extension Pack {
+    init(
+        id: String, name: String, author: String, icons: [String: URL], personal: Bool = false, documents: [String: URL] = [:],
+        appFiles: [String: URL] = [:], status: String = "Local", canApps: Bool = true, canFiles: Bool = false, unlisted: [String: URL] = [:],
+        leftOut: [String: String] = [:], lost: Lost = Lost()
+    ) {
+        let art = PackArt(icons: icons, documents: documents, appFiles: appFiles, unlisted: unlisted, leftOut: leftOut, lost: lost)
+        self.init(
+            id: id, name: name, author: author, art: Later { art }, personal: personal, status: status, canApps: canApps, canFiles: canFiles)
     }
 }
 

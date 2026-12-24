@@ -6,8 +6,10 @@ had no WebP decoder, and "gdkpixbuf" skips libwebp so the GdkPixbuf loader decod
 """
 import ctypes
 import ctypes.util
+import mmap
 import os
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import gi
@@ -24,12 +26,16 @@ TOO_LARGE = "WebP artwork must be at most 4096 pixels per side."
 NO_DECODER = "This computer can't read WebP artwork. Install libwebp or a GdkPixbuf WebP loader."
 # Added after ANIMATED where the user chooses artwork.
 STILL = " Choose a still image."
+# How many files are worked on at a time, where many are.
+THREADS = min(8, len(os.sched_getaffinity(0)))
 
 _lock = threading.Lock()
 _library = []
 _loader = []
 # Full decodes, by (path, size, mtime in ns, decoder setting): None when the file decoded, or its cause.
 _verified = {}
+# The memory of the threads that decode one file after the other into the same (side_by_side).
+_own = threading.local()
 
 
 def _u16(data, at):
@@ -100,6 +106,11 @@ def _libwebp():
                     lib.WebPDecodeRGBAInto.restype = ctypes.c_void_p
                 except (OSError, AttributeError):
                     continue
+                # Blocks of a megabyte and more go back to the system as soon as they are free. Without this, each thread
+                # that decoded a pack leaves several with BetterIcon for as long as it runs.
+                libc = ctypes.CDLL(None)
+                if hasattr(libc, "mallopt"):
+                    libc.mallopt(-3, 1 << 20)
                 found = lib
                 break
             _library.append(found)
@@ -129,8 +140,17 @@ def available():
     return decoder() is not None
 
 
-def pixbuf(data):
-    """The image of a WebP file's bytes as a GdkPixbuf with alpha. Raises ValueError with the cause."""
+def side_by_side(work, items):
+    """What work(item) gives for each item, by several threads. Each of them decodes all of its files into the same memory, which
+    goes back to the system as the thread ends. Where work fails for an item, the others are done before that is raised."""
+    with ThreadPoolExecutor(THREADS, initializer=lambda: setattr(_own, "memory", b"")) as pool:
+        jobs = [pool.submit(work, item) for item in items]
+    return [job.result() for job in jobs]
+
+
+def pixbuf(data, look=False):
+    """The image of a WebP file's bytes as a GdkPixbuf with alpha. Raises ValueError with the cause. look: whether the file can
+    be decoded is all that is asked, so libwebp's pixels become no image."""
     data = bytes(data)
     cause, width, height = header(data[:30], len(data))
     if cause:
@@ -147,11 +167,16 @@ def pixbuf(data):
         size = width * height * 4
         if size > 64 * 1024 * 1024:
             raise ValueError(TOO_LARGE)
-        buffer = (ctypes.c_ubyte * size)()
+        memory = getattr(_own, "memory", b"")
+        if len(memory) < size:
+            memory = mmap.mmap(-1, size)
+            if hasattr(_own, "memory"):
+                _own.memory = memory
+        buffer = (ctypes.c_ubyte * size).from_buffer(memory)
         if not lib.WebPDecodeRGBAInto(data, len(data), buffer, size, width * 4):
             raise ValueError(DAMAGED)
-        return GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(bytes(buffer)), GdkPixbuf.Colorspace.RGB, True, 8,
-                                               width, height, width * 4)
+        return None if look else GdkPixbuf.Pixbuf.new_from_bytes(
+            GLib.Bytes.new(bytes(buffer)), GdkPixbuf.Colorspace.RGB, True, 8, width, height, width * 4)
     if way == "gdkpixbuf":
         loader = GdkPixbuf.PixbufLoader.new_with_type("webp")
         try:
@@ -193,7 +218,7 @@ def verify(path):
         cause = DAMAGED
     else:
         try:
-            pixbuf(path.read_bytes())
+            pixbuf(path.read_bytes(), look=True)
         except ValueError as exc:
             cause = str(exc)
         except (OSError, GLib.Error, MemoryError):
@@ -201,6 +226,16 @@ def verify(path):
     with _lock:
         _verified[key] = cause
     return cause
+
+
+def convert(path, data):
+    """A WebP file's bytes as PNG bytes, as png gives them. One that turns out to be damaged is known to be from then on."""
+    try:
+        return png(data)
+    except (ValueError, GLib.Error) as exc:
+        with _lock:
+            _verified[_key(path, os.stat(path))] = str(exc) or DAMAGED
+        raise ValueError(str(exc) or DAMAGED) from exc
 
 
 def verdict(path):

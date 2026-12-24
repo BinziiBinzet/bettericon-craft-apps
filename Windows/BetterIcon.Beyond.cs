@@ -188,7 +188,7 @@ namespace BetterIcon.Tray
                 AddedApp mine = left.FirstOrDefault(app => app.Name == name);
                 if (mine == null) return new AddedApp { Name = name };
                 left.Remove(mine);
-                if (ArtCraftApps.CustomKey(name) == null ? mine.Key == null : ArtCraftApps.IsAddedKey(mine.Key) && taken.Add(mine.Key)) return mine;
+                if (ArtCraftApps.CustomKey(name) == null ? mine.Key == null : KnownApps.IsKey(mine.Key) && taken.Add(mine.Key)) return mine;
                 mine = mine.Copy(); mine.Key = null;
                 return mine;
             }).ToArray();
@@ -481,8 +481,9 @@ namespace BetterIcon.Tray
             TableLayoutPanel beyond = AppSettingsSection("BeyondArtCraftSettingsSection", BeyondTexts.Section);
             addedAppsLine.Name = "AddedAppsLine"; addedAppsLine.LinkBehavior = LinkBehavior.AlwaysUnderline;
             AddSetting(beyond, "AddedAppsSetting", BeyondTexts.Apps, BeyondTexts.AppsNone, BeyondTexts.AddTip, SettingButton(addAppSetting, "AddAppButton", BeyondTexts.AddButton), null, addedAppsLine);
-            // A link's words begin a little further left than a label's.
-            addedAppsLine.Margin = new Padding(Font.Height / 9, 0, 0, 0);
+            // A link's words begin a little further left than a label's. A line with one asks for more height than it draws in: its row is
+            // as high as the others with a button.
+            addedAppsLine.Margin = new Padding(Font.Height / 9, 0, 0, 0); addedAppsLine.MaximumSize = new Size(0, TextRenderer.MeasureText("X", Font).Height);
             addAppSetting.Click += async delegate { await AddAppFromDialog(); };
             addedAppsLine.LinkClicked += async delegate { await ShowAddedApps(); };
         }
@@ -562,10 +563,8 @@ namespace BetterIcon.Tray
             // The apps, the packs' art for them and the expanded packs come and go with the setting.
             if (some) await RefreshInstalledApps(); else { UseAddedApps(); ReloadPacks(null, null); }
             status.Text = result;
-            // So do the new ones among those packs. A check that is under way counts for the setting as it was; the next one
-            // is due at once then. A list that is on its way is read once more with the setting as it is (TakeNewLists).
-            catalogEpoch++; packUpdateCheck = null; nextPackCheck = DateTime.MinValue;
-            if (automaticPackChecks) { Task check = CheckForPackUpdates(); }
+            // A list that is on its way is read once more with the setting as it is (TakeNewLists).
+            catalogEpoch++;
         }
 
         // A question with its two answers in words: the first is the one Enter takes.
@@ -658,7 +657,7 @@ namespace BetterIcon.Tray
         // Those with the letters of these keys. One that was deleted since can't be read, and is none.
         List<ProgramShortcut> LinksOf(HashSet<string> keys, string[] signIn)
         {
-            return ProgramShortcut.Among(shortcutFiles ?? new string[0], signIn, name => keys.Contains(ArtCraftApps.CustomKey(name) ?? "") && !NotAnApp.IsMatch(AppNames.Fold(name)))
+            return ProgramShortcut.Among(shortcutFiles ?? new string[0], signIn, name => keys.Contains(ArtCraftApps.CustomKey(name) ?? "") && !NotAnApp.IsMatch(KnownApps.Fold(name)))
                 .Where(link => !link.Unread || File.Exists(link.Link)).ToList();
         }
         // Of an app's shortcuts, one that passes no options and that nobody starts at sign-in names it best.
@@ -723,7 +722,7 @@ namespace BetterIcon.Tray
         static AddAppRow[] RowsToAdd(AddScope here)
         {
             HashSet<string> artcraft = new HashSet<string>(PackLibrary.Applications.Where(app => !ArtCraftApps.IsCustom(app)), StringComparer.OrdinalIgnoreCase);
-            ProgramShortcut[] links = ProgramShortcut.Find(here.Roots, here.SignIn, name => !NotAnApp.IsMatch(AppNames.Fold(name)) && !artcraft.Contains(ArtCraftApps.CustomKey(name) ?? "")).ToArray();
+            ProgramShortcut[] links = ProgramShortcut.Find(here.Roots, here.SignIn, name => !NotAnApp.IsMatch(KnownApps.Fold(name)) && !artcraft.Contains(ArtCraftApps.CustomKey(name) ?? "")).ToArray();
             ILookup<string, AddedApp> added = here.Added.ToLookup(app => ArtCraftApps.CustomKey(app.Name));
             Func<ProgramShortcut, bool> mine = link => added[link.Letters].Any(app => AddedRecords.Owns(app, link.Name, link.Program));
             ProgramShortcut[] free = links.Where(link => link.Letters != null && link.StartsProgram && !mine(link)).GroupBy(link => link.Letters + "\n" + link.Program).Select(same => BestFirst(same).First()).ToArray();
@@ -823,7 +822,7 @@ namespace BetterIcon.Tray
                 program = ProgramIdentity.Of(full, "");
                 all = ProgramShortcut.Find(here.Roots, here.SignIn, name => true).ToArray();
                 // An uninstaller often is the program itself with an option.
-                ProgramShortcut[] starting = BestFirst(all.Where(link => link.Works && link.Program == program && (ProgramIdentity.Options(link.Arguments).Length == 0 || !NotAnApp.IsMatch(AppNames.Fold(link.Name))))).ToArray();
+                ProgramShortcut[] starting = BestFirst(all.Where(link => link.Works && link.Program == program && (ProgramIdentity.Options(link.Arguments).Length == 0 || !NotAnApp.IsMatch(KnownApps.Fold(link.Name))))).ToArray();
                 AddedApp mine = here.Added.FirstOrDefault(app => starting.Any(link => AddedRecords.Owns(app, link.Name, program)));
                 if (mine != null) { plan.Problem = String.Format(BeyondTexts.AlreadyAdded, mine.Name); return plan; }
                 // The first of them that can be, else why the best one can't.
@@ -1202,7 +1201,8 @@ namespace BetterIcon.Tray
             SetBusy(true, String.Format(BeyondTexts.Applying, name));
             try {
                 await WaitForReconcile();
-                WorkerReply preview = await worker.Run(new WorkerRequest { Action = "Preview", Theme = selected.Id, Scope = "Both", Application = application }, false);
+                string folder = PackFolder(selected);
+                WorkerReply preview = await worker.Run(new WorkerRequest { Action = "Preview", Theme = selected.Id, Scope = "Both", Application = application, PackFolder = folder }, false);
                 Func<PlanItem, bool> ready = item => item.Status == "Ready" && !ChangedOutside(item.Change);
                 PlanItem[] own = preview.Plan.Where(item => item.Scope != "AllUsers").ToArray(), shared = preview.Plan.Where(item => item.Scope == "AllUsers").ToArray();
                 ShortcutChange[] changes = ChangesOf(preview.Plan);
@@ -1212,16 +1212,13 @@ namespace BetterIcon.Tray
                     NoteResults(changes, rows); refresh = true;
                 };
                 if (own.Any(ready)) {
-                    WorkerReply result = await worker.Run(new WorkerRequest { Action = "Apply", Theme = selected.Id, Scope = "CurrentUser", Application = application, ExpectedPlan = own }, false);
-                    written("CurrentUser", result.Results); fresh = result.Apps;
+                    WorkerRequest mine = new WorkerRequest { Action = "Apply", Theme = selected.Id, Scope = "CurrentUser", Application = application, PackFolder = folder, ExpectedPlan = own };
+                    written("CurrentUser", (await (iconWorker == null ? worker.Run(mine, false) : iconWorker.Go(mine))).Results);
                 }
                 if (shared.Any(ready)) {
-                    bool elevated = fixtureSettings == null && !IsAdministrator();
                     try {
-                        WorkerReply result = await RunShared(new WorkerRequest { Action = "Apply", Theme = selected.Id, Scope = "AllUsers", Application = application, ExpectedPlan = shared }, () => PlannedResults(shared));
+                        WorkerReply result = await RunShared(new WorkerRequest { Action = "Apply", Theme = selected.Id, Scope = "AllUsers", Application = application, PackFolder = folder, ExpectedPlan = shared }, () => PlannedResults(shared));
                         written("AllUsers", result.Results); SharedScopeChanged();
-                        // An elevated worker may run under another account: the catalog is read again.
-                        fresh = elevated ? null : result.Apps ?? fresh;
                     }
                     catch (Exception error) {
                         // Windows' question answered with a no, or the shared half failed once the other one was through.
@@ -1233,6 +1230,7 @@ namespace BetterIcon.Tray
                 if (done > 0) RememberAppliedIcons(selected, application);
                 string rest = trouble ?? UnreadText(changes) ?? (done == 0 ? null : LeftShortcuts(changes.Count(one => one.Left)));
                 TellChange((done == 0 ? String.Format(BeyondTexts.NoShortcuts, name, selected.Name) : done == 1 ? String.Format(BeyondTexts.AppliedOne, name) : String.Format(BeyondTexts.AppliedMany, name, done)) + (rest == null ? "" : " " + rest), changes);
+                fresh = await worker.Apps();
             }
             catch (Exception error) { Report(error); }
             finally { SetBusy(false, null); }

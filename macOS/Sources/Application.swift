@@ -60,15 +60,15 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     }
     /// How often the list above has changed: one that was read before the last change is not the newest.
     private var listChanges = 0
-    private let checkPackUpdates: ((PackUpdateCheck?) throws -> PackUpdateCheck)?
+    /// The first list, read beside the start, and `builtins` once the window is made.
+    private let firstList: Later<Result<[Pack], Error>>
+    /// Whether BetterIcon looks for new packs by itself: a fixture does when a check says so.
+    private let looksForPacks: Bool
     /// Reads the list as it is on GitHub now. The checks replace it, so no test needs the network.
     private let refreshPackList: () throws -> [Pack]
     private var packUpdateTimer: Timer?
     private var checkingPackUpdates = false
-    private var checkPacksAgain = false
     private var triedChosenPacks = false
-    private var packRefreshGeneration = 0
-    private var packUpdates: PackUpdateCheck?
 
     // ---- BetterIcon's own updates ----
     /// What the window says about them. The Settings page, the dialog, and how an update goes.
@@ -123,7 +123,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private var updateProblem: String?
     /// What the version before this one left as it put this one in its place.
     private let handover: UpdateHandover?
-    private lazy var folderIcons = FolderIcons(formats: published.formats)
+    private(set) lazy var folderIcons = FolderIcons(formats: published.formats)
     private lazy var folderWatcher = FolderWatcher { [weak self] files in self?.keepUpToDate(files) }
     private let folderQueue = DispatchQueue(label: "com.omegadarling.bettericon.folder-scan", qos: .utility)
     private var lookedAtDownloads = false
@@ -271,7 +271,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private var packs: [Pack] { library.visible(builtins, expanded: beyondOn) }
     private var fallback: Pack { packs.first { $0.id == "Craft-Icons-Zach/Cardboard" && $0.status != "Download" } ?? .defaults }
     private var selected: Pack { packs.first { $0.id == prefs.selected && $0.status != "Download" && $0.canApps } ?? fallback }
-    private var apps = [AppEntry]() { didSet { originalsLargest = nil } }
+    private var apps = [AppEntry]() { didSet { if apps != oldValue { originalsLargest = nil } } }
     /// The developer builds ArtCraft Launcher has installed, and its list's stamp when they were read.
     private(set) var devBuilds = [DevBuild]()
     private var devStamp: String?
@@ -307,6 +307,12 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     /// The menu bar icon. The checks take the icons of the apps they start out of the menu bar once they are done.
     var menuBarItem: NSStatusItem? { item }
     private var ready = false, working = false, modal = false, nativePanel = false
+    /// The work under way only downloads or looks for something: meanwhile the Launcher can be reached, opens apps and closes, and
+    /// a size that was on its way is taken.
+    private var light = false
+    /// Whether the window goes on, and is drawn anew as something changes. Work that changes icons holds it, and ends with a state of
+    /// its own. Light work can take minutes, as a download does.
+    private var goesOn: Bool { !working || light }
     private var trackingStatusMenu = false
     private var activeTab = PopupTab.launcher
     /// The tab the Settings page goes back to, while the menu's Settings item waits for the page to load.
@@ -345,11 +351,10 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         NSApp.activate(ignoringOtherApps: true)
         $0.makeKeyAndOrderFront(nil)
     }, openProjectURL: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) },
-        checkPackUpdates: ((PackUpdateCheck?) throws -> PackUpdateCheck)? = nil,
         loginItem: LoginItem?? = nil, acquirePack: ((String) throws -> [Pack])? = nil,
         currentEvent: @escaping () -> NSAppleEventDescriptor? = { NSAppleEventManager.shared().currentAppleEvent },
         startedBefore: Bool? = nil, prunePack: ((String?) throws -> Void)? = nil, refreshPackList: (() throws -> [Pack])? = nil,
-        releases: ReleaseSource?? = nil, updateInPlace: ((URL, AppUpdate) async throws -> Void)? = nil
+        looksForPacks: Bool? = nil, releases: ReleaseSource?? = nil, updateInPlace: ((URL, AppUpdate) async throws -> Void)? = nil
     ) throws {
         self.install = install
         self.presentWindow = presentWindow
@@ -395,11 +400,18 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         keeper = IconKeeper(icons: icons, catalog: install.catalog)
         let catalog = install.catalog
         search = AppSearch { catalog.read($0, going: $1) }
-        published = try PublishedPacks(resources: install.resources, state: install.state)
+        let published = try PublishedPacks(resources: install.resources, state: install.state)
+        self.published = published
         themes = try Themes(resources: install.resources)
-        builtins = try published.list()
-        self.checkPackUpdates = checkPackUpdates ?? (install.fixture ? nil : published.checkUpdates)
-        self.refreshPackList = refreshPackList ?? published.refreshed
+        builtins = []
+        let list = Later { Result { try published.list() } }, used = [prefs.selected, prefs.fileSelected, prefs.appliedPack]
+        firstList = list
+        DispatchQueue.global(qos: .userInitiated).async {
+            // The window draws the packs in use first of all: their files are looked at here.
+            for pack in (try? list.value.get()) ?? [] where used.contains(pack.id) { _ = pack.art.value }
+        }
+        self.looksForPacks = looksForPacks ?? !install.fixture
+        self.refreshPackList = refreshPackList ?? { try published.list("refresh") }
         self.acquirePack = acquirePack ?? { [published] id in try published.list("acquire", id: id) }
         self.prunePack = prunePack ?? { [published] id in try published.prune(id) }
         library.formats = published.formats
@@ -434,6 +446,10 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             guard let self else { return }
             self.call("search", ["state": self.searchState()])
         }
+    }
+    /// Take the first list of packs into use. It is there by the time the window is made; before that, this waits for it.
+    func takeFirstList() throws {
+        builtins = try firstList.value.get()
         migratePackSelections()
     }
 
@@ -521,17 +537,18 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             registerKey()
         }
         style()
-        tellLeftOut(personal: true)
         DistributedNotificationCenter.default().addObserver(
             self, selector: #selector(otherInstance(_:)), name: install.notificationName, object: nil)
         appearanceObserver = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
             DispatchQueue.main.async {
                 self?.style()
-                if self?.working == false { self?.render() }
+                if self?.goesOn == true { self?.render() }
             }
         }
         let html = install.resources.appendingPathComponent("Web/index.html")
         web.loadFileURL(html, allowingReadAccessTo: html.deletingLastPathComponent())
+        do { try takeFirstList() } catch { endStart(error) }
+        tellLeftOut(personal: true)
         // The first list there is has nothing new. What comes after it does, also with a new version of BetterIcon.
         if prefs.seenPacks == nil {
             let seen = Dictionary(builtins.map { ($0.id, $0.status == "Update available") }) { first, _ in first }
@@ -546,7 +563,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         if !startHidden && !launchedAtLogin { handover == nil ? show() : show(tab: .manage) }
         lookAtDownloadsInUse()
         startKeepingIcons()
-        if checkPackUpdates != nil {
+        if looksForPacks {
             let timer = Timer(timeInterval: 30 * 60, repeats: true) { [weak self] _ in self?.checkForPackUpdates() }
             packUpdateTimer = timer
             RunLoop.main.add(timer, forMode: .common)
@@ -722,7 +739,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         return .terminateLater
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        if !modal && !working { sender.orderOut(nil) }
+        if !modal && goesOn { sender.orderOut(nil) }
         return false
     }
     func applicationDidResignActive(_ notification: Notification) {
@@ -799,7 +816,10 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             image.isTemplate = false
             item.button?.image = image
         }
-        NSApp.applicationIconImage = NSImage(contentsOf: folder.appendingPathComponent(name))
+        // At its own size, a point for each of 1254 pixels, macOS would draw it for a tenth of a second and keep 48 MB of it.
+        let icon = NSImage(contentsOf: folder.appendingPathComponent(name))
+        icon?.size = NSSize(width: 128, height: 128)
+        NSApp.applicationIconImage = icon
         // The app takes its colors from the chosen app icon.
         let surface = Themes.color(themes.colors(prefs.color, dark: dark)["surface"]) ?? .windowBackgroundColor
         window.contentView?.layer?.backgroundColor = surface.cgColor
@@ -1101,20 +1121,22 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             statusMenu()
             return
         }
-        if window.isVisible && !working && !modal && !nativePanel { window.orderOut(nil) }
+        if window.isVisible && goesOn && !modal && !nativePanel { window.orderOut(nil) }
         else { show(tab: prefs.largerTab) }
     }
     private func call(_ fn: String, _ args: [String: Any] = [:]) {
         guard ready else { return }
         let order: [String: [String]] = [
-            "update": ["next"], "reset": ["pageName"], "tab": ["name"], "busy": ["message"], "editor": ["info"],
+            "update": ["next"], "reset": ["pageName"], "tab": ["name"], "busy": ["message", "light"], "editor": ["info"],
             "assignment": ["craft", "name"], "hotkey": ["info"], "keyStatus": ["message", "shortcut"], "doneDialog": ["id"],
             "showError": ["id", "message"], "packPreview": ["id", "token", "url"], "settings": ["from"], "updateDialog": ["state"],
             "search": ["state"],
         ]
-        guard let keys = order[fn] else { return }
+        // As text with sorted keys: a dictionary gives its keys in another order each time, and the page would take a state for new.
+        guard let keys = order[fn], let text = try? JSONSerialization.data(withJSONObject: keys.map { args[$0] ?? NSNull() }, options: [.sortedKeys])
+        else { return }
         web.callAsyncJavaScript(
-            "window.betterIcon." + fn + "(" + keys.joined(separator: ",") + ")", arguments: args, in: nil,
+            "window.betterIcon." + fn + "(...JSON.parse(text))", arguments: ["text": String(decoding: text, as: UTF8.self)], in: nil,
             in: .page
         ) { result in
             if case .failure(let e) = result { NSLog("BetterIcon interface: %@", e.localizedDescription) }
@@ -1243,6 +1265,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             "fileFolders": (prefs.fileFolders ?? [:]).keys.sorted(),
             "pack": pack.model, "theme": themes.colors(prefs.color, dark: dark),
             "prefs": settings, "maxSize": maxSize, "dark": dark, "brands": brandURLs, "version": version,
+            "iconSteps": ArtScheme.steps(upTo: min(4096, Int((Double(maxSize) * window.backingScaleFactor).rounded(.up)))),
             "status": shownStatus, "statusLine": status, "statusCount": statusCount,
             "shortcut": shortcutText, "projectURL": Self.projectURL.absoluteString,
         ]
@@ -1380,14 +1403,15 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         return value
     }
     /// Run work off the main thread while the interface shows it as busy. Returns false, and runs nothing, while
-    /// other work is under way.
+    /// other work is under way. `light`: it changes no icons, packs or settings before it is done.
     @discardableResult private func background<T>(
-        _ message: String, work: @escaping () throws -> T, done: @escaping (T) -> Void,
+        _ message: String, light: Bool = false, work: @escaping () throws -> T, done: @escaping (T) -> Void,
         onError: ((Error) -> Void)? = nil
     ) -> Bool {
         guard !working else { return false }
         working = true
-        call("busy", ["message": message])
+        self.light = light
+        call("busy", ["message": message, "light": light])
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Result { try work() }
             DispatchQueue.main.async {
@@ -1398,14 +1422,14 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                     if let onError { onError(error) } else { self.report(error.localizedDescription) }
                 }
                 if !self.working {
-                    self.call("busy", ["message": ""])
+                    self.call("busy", ["message": "", "light": false])
                     self.render()
                 }
             }
         }
         return true
     }
-    private static let finding = "Finding installed apps…"
+    private static let finding = "Looking for your apps…"
     /// Where the apps are looked for now.
     private var places: [AppCatalog.Place] { install.catalog.places(extraFolders: prefs.folders) }
     /// Look for the installed apps again. The window goes on with those it has, and showApps takes over what is found.
@@ -1447,13 +1471,11 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private func lookForPacks() {
         look?.reading = true
         let install = self.install, published = self.published, refresh = refreshPackList
-        let started = background("Looking for icon packs…", work: { () -> (rows: [Pack], known: Bool) in
+        let started = background("Looking for icon packs…", light: true, work: { () -> (rows: [Pack], known: Bool) in
             // The new list comes with main's lists of apps and file types. Told of them, the helper lists their art.
             let rows = try refresh(), known = Craft.useKnown(state: install.state, catalog: install.artcraftCatalog)
             return (known ? try published.list() : rows, known)
         }, done: { found in
-            self.packRefreshGeneration += 1
-            self.packUpdates = nil
             self.builtins = found.rows
             self.migratePackSelections()
             // An app that main's list has just named is found by another search, which then tells.
@@ -1535,7 +1557,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         if anew || changed {
             apps = now.apps
             if anew || first { scheme.reset() }
-            rangeForSelection()
+            if changed { rangeForSelection() }
         }
         if anew {
             readDevBuilds()
@@ -1563,13 +1585,13 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         // Apps updated while BetterIcon was closed, or since the last look, get their icons back.
         watchAppFolders()
         keeper.request(nil)
-        let idle = !working
+        let draws = goesOn
         // A chosen pack that is downloaded again shows as work over the apps.
         if anew { restoreChosenPacks() }
         if let look, look.told == nil, look.packs != nil, !look.reading, now.settled { lookForPacks() }
         // What the page says of a pack with icons for other apps goes by the apps that are found.
         let noted = previewNote != nil && otherApps(selected).map { "It " + $0.text } != previewNote
-        if idle, anew || changed || tells || ended || other || noted { render() }
+        if draws, anew || changed || tells || ended || other || noted { render() }
         if anew { resumeDownloads() }
     }
     /// How the search goes, for the page: it names a place that does not answer, which can then be skipped or read again.
@@ -1589,7 +1611,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     /// and for a place that does not answer no longer than an Apply does.
     private func whenFound(_ then: @escaping () -> Void) {
         let search = self.search, places = self.places
-        let started = background(Self.finding, work: { _ = search.answer(places) }) {
+        let started = background(Self.finding, light: true, work: { _ = search.answer(places) }) {
             search.look()
             then()
         }
@@ -1909,11 +1931,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         // New addresses make WebKit draw the apps' icons as they are now, and their original icons are measured again.
         scheme.reset()
         originalsLargest = nil
-        if working {
-            call("showError", ["id": "status", "message": shownStatus])
-        } else {
-            render()
-        }
+        if goesOn { render() } else { call("showError", ["id": "status", "message": shownStatus]) }
         // An app that arrived after the last discovery joins the Launcher.
         let arrived = (result.restored + result.adopted).map(\.url.path) + result.leftAlone + result.moved.values
         if arrived.contains(where: { path in !apps.contains { $0.url.path == path } }) { refresh() }
@@ -1937,7 +1955,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         guard let first = wanted.first else { return }
         let ids = wanted.map(\.id)
         let started = background(
-            "Downloading " + first.title + "…",
+            "Downloading " + first.title + "…", light: true,
             work: { () -> ([Pack]?, Bool) in
                 var rows: [Pack]?
                 var failed = false
@@ -2150,8 +2168,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             alert("BetterIcon", message, buttons: ["OK"])
             return
         }
-        // Other work that goes on ends with a state of its own.
-        if !working { render() }
+        if goesOn { render() }
     }
     /// Remove pack… in a list's menu. A published pack downloaded to this Mac asks whether to clear only its local
     /// copy, so it stays listed and downloads again when chosen, or also to take it off the list. The copy of a pack that
@@ -2301,7 +2318,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         let needsDownload = ["Download", "Update available"].contains(pack.status)
         if needsDownload {
             let started = background(
-                "Downloading " + pack.title + "…", work: { try self.published.list("acquire", id: id) },
+                "Downloading " + pack.title + "…", light: true, work: { try self.published.list("acquire", id: id) },
                 done: { rows in
                     self.builtins = rows
                     self.downloadsEnded([id], inUse: true)
@@ -2314,11 +2331,11 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             if started { downloadsBegan([id]) }
             return
         }
-        let artwork = group == "files" ? published.fileArt(pack) : pack.icons
-        background("Loading " + pack.title + "…", work: { () -> (largest: Int, damaged: [URL]) in
+        background("Loading " + pack.title + "…", light: true, work: { () -> (largest: Int, damaged: [URL]) in
             let damaged = pack.personal || pack.isDefault || repairTried ? [] : self.published.damaged(pack)
             // The files are measured here, and the largest size is passed on, so the window thread measures none again.
-            return (artwork.values.map(Artwork.dimension).max() ?? 0, damaged)
+            let artwork = group == "files" ? self.published.fileArt(pack) : pack.icons
+            return (together(Array(artwork.values), Artwork.dimension).max() ?? 0, damaged)
         }, done: { found in
             guard found.damaged.isEmpty else {
                 self.repair(pack, found.damaged, group: group)
@@ -2340,7 +2357,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     /// connection, the pack is chosen without the items they draw.
     private func repair(_ pack: Pack, _ damaged: [URL], group: String) {
         let id = pack.id
-        let started = background("Repairing " + pack.title + "…", work: { () -> (rows: [Pack], failure: DownloadFailure?) in
+        let started = background("Repairing " + pack.title + "…", light: true, work: { () -> (rows: [Pack], failure: DownloadFailure?) in
             // Until another file takes the place of a damaged one, the list does without it.
             Artwork.noteDamage(damaged)
             do { return (try self.published.list("acquire", id: id), nil) } catch {
@@ -2377,33 +2394,26 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     }
     /// The regular look for new icon packs and updates, at the start and every 30 minutes. What the lists lack is read beside
     /// everything else, and the window takes it in by itself.
-    private func checkForPackUpdates() {
-        guard let checkPackUpdates, !checkingPackUpdates else { return }
+    func checkForPackUpdates() {
+        guard !checkingPackUpdates else { return }
         checkingPackUpdates = true
-        checkPacksAgain = false
-        let generation = packRefreshGeneration, previous = packUpdates
+        // Whatever changes the list from here on, as a download does, may be missing in the one that is read now.
+        let changes = listChanges
         let install = self.install, published = self.published, refresh = refreshPackList
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let updates = try? checkPackUpdates(previous)
-            // Whatever changes the list from here on, as a download does, may be missing in the one that is read now.
-            let changes = DispatchQueue.main.sync { self?.listChanges ?? 0 }
             var rows: [Pack]?
-            if let updates, updates.count > 0 {
-                do { rows = try refresh() } catch { NSLog("BetterIcon could not read the new list of icon packs: %@", error.localizedDescription) }
-            }
-            // The check keeps main's lists of apps and file types too, as the new list does. Told of them, the helper lists their art.
+            do { rows = try refresh() } catch { NSLog("BetterIcon could not read the new list of icon packs: %@", error.localizedDescription) }
+            // The new list comes with main's lists of apps and file types. Told of them, the helper lists their art.
             let known = Craft.useKnown(state: install.state, catalog: install.artcraftCatalog)
             if known { rows = (try? published.list()) ?? rows }
             DispatchQueue.main.async { [weak self, rows] in
                 guard let self else { return }
                 self.checkingPackUpdates = false
-                // With the new list in use the next check starts from it.
-                if generation == self.packRefreshGeneration, let updates { self.packUpdates = rows == nil ? updates : nil }
-                if let rows { self.takeIn(rows, changes) }
+                if let rows, !rows.elementsEqual(self.builtins, by: { $0.id == $1.id && $0.status == $1.status && $0.said == $1.said }) {
+                    self.takeIn(rows, changes)
+                }
                 // A new app is then found without a word from the user.
                 if known { self.refresh() }
-                // The switch for icons beyond ArtCraft was turned meanwhile, and with it which packs count.
-                if self.checkPacksAgain { self.checkForPackUpdates() }
             }
         }
     }
@@ -2633,6 +2643,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                     engine.exclusively {}
                     let openers = FileOpeners()
                     let result = marked.reduce(Self.change(found.plans, in: store)) { $0 + pass($1, watchedNow, found.own, openers, false) } + found.left
+                    engine.letGo()
                     return (result, marked.isEmpty ? nil : Self.places(marked, restored: before, engine))
                 }
             ) { result, places in
@@ -2792,6 +2803,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                     skipping: inner
                 ) { file in self?.folderGate(file, token: job.token) ?? .stop }
             }
+            engine.letGo()
         }
     }
     /// Whether a pass started for the watched folder with this token may change a file now. It stops once the folder's job
@@ -2813,6 +2825,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         // One batch asks Launch Services once per extension.
         let openers = FileOpeners()
         let engine = folderIcons
+        var made = false
         for file in files where !file.lastPathComponent.hasPrefix(".") {
             engine.exclusively {
                 folderLock.lock()
@@ -2828,9 +2841,11 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                     !FolderIcons.tucked(file, below: job.prefix)
                 else { return }
                 if design != nil, (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) != true { return }
-                _ = try? engine.pass(file, art: job.art, unlisted: job.unlisted, lost: job.lost, openers: openers)
+                if (try? engine.pass(file, art: job.art, unlisted: job.unlisted, lost: job.lost, openers: openers)) == .changed { made = true }
             }
         }
+        // Most of these files are those an Apply under way has just changed: it goes on with its icons.
+        if made { engine.letGo() }
     }
     /// Open a developer build with the launcher's own settings for it. `fromMenu`: from the menu bar's list.
     private func launch(_ build: DevBuild, fromMenu: Bool = false) {
@@ -2910,7 +2925,10 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 self.status = added + changes.outcome + missing
                 return
             }
+            let pictures = restore ? [:] : icons.pictures(rows)
             if changes.any, !settled {
+                // Once the question is on screen.
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.3) { _ = together(Array(pictures.values)) { $0.value } }
                 // An app that macOS did not let BetterIcon change is likely to stay as it is again.
                 let refused = changes.apps.filter { $0.items.contains { $0.stays == nil && self.outstanding[$0.path] == "" } }.map(\.name)
                 let list = ChangeList(changes)
@@ -2929,7 +2947,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             }
             // With every app in one location, the pack is for that one: a new app elsewhere does not get it by itself.
             let scopes = Set(rows.map(\.app.scope)), plan = Review(
-                rows: rows, scope: scopes.count == 1 ? scopes.first : nil, restore: restore, only: only, left: reviewed.plan.left)
+                rows: rows, scope: scopes.count == 1 ? scopes.first : nil, restore: restore, only: only, left: reviewed.plan.left, pictures: pictures)
             let applying = self.background(
                 restore ? "Restoring the original icons…" : "Applying the icons…",
                 // In the places the review is about, whichever others have answered since.
@@ -3252,7 +3270,6 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private func useBeyond(
         on: Bool, names: [String], apps: [AddedApp]? = nil, places: [String]? = nil, told: String?, then: (() -> Void)? = nil
     ) {
-        let switched = on != beyondOn
         do { try saveBeyond(on: on, names: names, apps: apps ?? beyondApps, places: places ?? beyondPlaces) } catch {
             report("Could not save this choice: " + error.localizedDescription)
             render()
@@ -3260,16 +3277,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         }
         unfound = []
         if let told { status = told }
-        let changed = Craft.useKnown(state: install.state, catalog: install.artcraftCatalog)
-        if switched {
-            // Expanded packs come and go with the switch, and so do the new ones among them. A check that is under way
-            // counts for the switch as it was, so another follows it.
-            packRefreshGeneration += 1
-            packUpdates = nil
-            checkPacksAgain = checkingPackUpdates
-            checkForPackUpdates()
-        }
-        guard changed else {
+        guard Craft.useKnown(state: install.state, catalog: install.artcraftCatalog) else {
             render()
             then?()
             return
@@ -4050,7 +4058,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         case "retryFolder": search.retry(data["id"] as? String ?? ""); return
         default: break
         }
-        guard !working, !nativePanel else { return }
+        guard !working || light && ["launch", "hide", "tab", "size"].contains(action), !nativePanel else { return }
         let craft = data["craft"] as? String ?? ""
         switch action {
         case "tab":

@@ -117,15 +117,22 @@ final class ArtScheme: NSObject, WKURLSchemeHandler {
         case app(URL)
     }
     private var sources = [String: Source]()
+    /// The small copies of the artwork, and what was drawn of it, by address and size.
     private let cache = NSCache<NSString, NSData>()
     private var generation = 0
+    /// Makes the pictures beside the main thread, in the order the page asks for them: those in sight come first.
+    private let maker = OperationQueue()
+    /// What the page waits for. WebKit ends the app over an answer to a request it has given up.
+    private var waiting = [ObjectIdentifier: Operation]()
     override init() {
         super.init()
         cache.totalCostLimit = 64 * 1024 * 1024
+        maker.maxConcurrentOperationCount = 4
     }
+    /// The sizes in pixels the page asks for, so that most new sizes of the icons need no new pictures.
+    static func steps(upTo largest: Int) -> [Int] { [64, 96, 128, 256, 512, 1024].filter { $0 < largest } + [largest] }
     func reset() {
         sources.removeAll()
-        cache.removeAllObjects()
         generation += 1
     }
     /// How often each artwork file was replaced at its path, which only the repair of a damaged download does.
@@ -153,41 +160,61 @@ final class ArtScheme: NSObject, WKURLSchemeHandler {
             task.didFailWithError(URLError(.fileDoesNotExist))
             return
         }
-        let raw = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: {
+        let size = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: {
             $0.name == "size"
-        })?.value
-        let pixels = min(4096, max(32, Int(raw ?? "") ?? 128))
-        do {
-            let mime: String
-            let bytes: Data
-            switch source {
-            case .file(let file) where file.pathExtension.lowercased() == "webp":
-                bytes = try Data(contentsOf: file)
-                mime = "image/webp"
-            case .file(let file) where file.pathExtension.lowercased() == "png":
-                bytes = try Artwork.load(file)
-                mime = "image/png"
-            default:
-                let key = "\(url.lastPathComponent)-\(pixels)" as NSString
-                if let hit = cache.object(forKey: key) {
-                    bytes = hit as Data
-                } else {
-                    let image: NSImage?
-                    switch source {
-                    case .file(let file): image = NSImage(contentsOf: file)
-                    case .app(let app): image = NSWorkspace.shared.icon(forFile: app.path)
-                    }
-                    guard let image else { throw Problem("Unreadable artwork.") }
-                    bytes = try Artwork.png(image, pixels: pixels)
-                    cache.setObject(bytes as NSData, forKey: key, cost: bytes.count)
-                }
-                mime = "image/png"
+        })?.value.flatMap(Int.init)
+        let pixels = min(4096, max(32, size ?? 128)), key = "\(url.lastPathComponent)-\(pixels)", id = ObjectIdentifier(task)
+        // What is there already goes out at once, in the order of the tiles. A sample picture is asked for without a size.
+        if size == nil || pixels > Self.small, case .file(let file) = source, Self.shown.contains(file.pathExtension.lowercased()) {
+            return answer(task, Result { (try Artwork.load(file), file.pathExtension.lowercased()) })
+        }
+        if let known = cache.object(forKey: key as NSString) { return answer(task, .success((known as Data, "png"))) }
+        let work = BlockOperation { [self] in
+            let picture = autoreleasepool { Result { try self.picture(source, pixels, key) } }
+            // Also while a question of the app's is open.
+            RunLoop.main.perform(inModes: [.common]) {
+                if self.waiting.removeValue(forKey: id) != nil { self.answer(task, picture) }
             }
-            task.didReceive(
-                URLResponse(url: url, mimeType: mime, expectedContentLength: bytes.count, textEncodingName: nil))
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+        }
+        // While the window is closed, as after a login, nobody waits for it.
+        work.qualityOfService = webView.window?.isVisible == true ? .userInitiated : .utility
+        waiting[id] = work
+        maker.addOperation(work)
+    }
+    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) { waiting.removeValue(forKey: ObjectIdentifier(task))?.cancel() }
+    private func answer(_ task: WKURLSchemeTask, _ picture: Result<(Data, String), Error>) {
+        switch picture {
+        case .success(let (bytes, kind)):
+            task.didReceive(URLResponse(url: task.request.url!, mimeType: "image/" + kind, expectedContentLength: bytes.count, textEncodingName: nil))
             task.didReceive(bytes)
             task.didFinish()
-        } catch { task.didFailWithError(error) }
+        case .failure(let error): task.didFailWithError(error)
+        }
     }
-    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
+    /// The kinds of artwork WebKit gets as they are, but for the sizes up to `small`: it draws a copy of that size in a fraction of
+    /// the time.
+    private static let shown = ["png", "webp"], small = 256
+    /// A picture at a size, and its kind. Nothing is drawn at more pixels than it has.
+    private func picture(_ source: Source, _ pixels: Int, _ key: String) throws -> (Data, String) {
+        let bytes: Data
+        switch source {
+        case .app(let app): return (try drawn(NSWorkspace.shared.icon(forFile: app.path), pixels), "png")
+        case .file(let file):
+            let kind = file.pathExtension.lowercased()
+            if Self.shown.contains(kind) {
+                let whole = try Artwork.load(file)
+                guard let copy = Artwork.smaller(whole, pixels: pixels) else { return (whole, kind) }
+                bytes = copy
+            } else {
+                guard let image = NSImage(contentsOf: file) else { throw Problem("Unreadable artwork.") }
+                bytes = try kind == "svg" ? Artwork.png(image, pixels: pixels) : drawn(image, pixels)
+            }
+        }
+        cache.setObject(bytes as NSData, forKey: key as NSString, cost: bytes.count)
+        return (bytes, "png")
+    }
+    private func drawn(_ image: NSImage, _ pixels: Int) throws -> Data {
+        try Artwork.png(image, pixels: min(pixels, image.representations.map { max($0.pixelsWide, $0.pixelsHigh) }.max() ?? pixels))
+    }
 }

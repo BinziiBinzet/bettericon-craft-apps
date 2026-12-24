@@ -5,6 +5,7 @@ using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
@@ -13,6 +14,23 @@ using BetterIcon.Windows;
 
 namespace BetterIcon.Tray
 {
+    // The same work for several things at once.
+    static class SideBySide
+    {
+        // Does it for each number below count, atOnce of them at a time (-1: as many as there are processors), and returns when all
+        // are done. An error is thrown as if one had come after the other: that of the lowest number, itself.
+        public static void Each(int count, int atOnce, Action<int> act)
+        {
+            // Then all of it stays on this thread, whose priority counts.
+            if (count == 1 || atOnce == 1) { for (int at = 0; at < count; at++) act(at); return; }
+            Exception[] errors = new Exception[count];
+            Parallel.For(0, count, new ParallelOptions { MaxDegreeOfParallelism = atOnce }, (at, loop) => {
+                try { act(at); } catch (Exception error) { errors[at] = error; loop.Break(); }
+            });
+            Exception first = errors.FirstOrDefault(error => error != null);
+            if (first != null) ExceptionDispatchInfo.Capture(first).Throw();
+        }
+    }
     // Pack artwork decoded at the sizes the grids use, kept across pack changes: returning to a pack shows it without
     // decoding its files again. An entry names the file with its size and modification time, so a changed or updated
     // file is decoded again. Callers get their own copy of each image. Once the kept images pass the limit, the least
@@ -56,11 +74,6 @@ namespace BetterIcon.Tray
                 recent.Remove(node); recent.AddFirst(node);
                 return Copy(node.Value.Image);
             }
-        }
-        public bool Holds(string key)
-        {
-            if (key == null) return false;
-            lock (gate) return images.ContainsKey(key);
         }
         public void Keep(string key, Bitmap image)
         {
@@ -360,16 +373,19 @@ namespace BetterIcon.Tray
     // The apps and packs as BetterIcon last showed them, kept in the state folder. Reading them takes the worker several
     // seconds, and almost every start finds them as the last one left them. So a start shows the kept ones at once and
     // reads them again in the background: the window is in use meanwhile, and they are drawn again only if the reading
-    // differs. The file belongs to one build of BetterIcon, because an update moves the program and may change what a
-    // reading holds. The first start after an update has no file it can use, and reads before the window can be used.
+    // differs. The first start after an update shows what the build before kept, as long as both read it the same way.
     public sealed class StartupCatalog
     {
         public const string FileName = "tray-catalog.json";
+        // Goes up when a build reads something in the file otherwise than the one before. A start then shows nothing older.
+        const int Understood = 1;
+        public int Format { get; set; }
         public string Build { get; set; }
         public string Version { get; set; }
         public AppEntry[] Apps { get; set; }
         public ThemeEntry[] Themes { get; set; }
         public Dictionary<string, string> PackAliases { get; set; }
+        public string ReadFrom { get; set; }
 
         static System.Web.Script.Serialization.JavaScriptSerializer Json()
         {
@@ -378,7 +394,7 @@ namespace BetterIcon.Tray
         // The build a file belongs to: the program, its worker and the worker's scripts, each by path, length and time.
         public static string BuildOf(string source)
         {
-            string[] files = new[] { Application.ExecutablePath }.Concat(new[] { "BetterIcon.TrayWorker.ps1", "BetterIcon.Windows.psm1", "BetterIcon.Catalog.ps1", "BetterIcon.OnDemand.ps1" }
+            string[] files = new[] { Application.ExecutablePath }.Concat(new[] { "BetterIcon.TrayWorker.ps1", "BetterIcon.Windows.psm1", "BetterIcon.Catalog.ps1" }
                 .Select(name => Path.Combine(source, name))).ToArray();
             return String.Join("\n", files.Select(file => ThumbnailCache.Stamp(file) ?? file));
         }
@@ -386,7 +402,7 @@ namespace BetterIcon.Tray
         // themes are the packs as the worker listed them, which the window's own list (Catalog.Themes) no longer is.
         public static string Text(string build, Catalog catalog, ThemeEntry[] themes)
         {
-            return Json().Serialize(new StartupCatalog { Build = build, Version = catalog.Version, Apps = catalog.Apps, Themes = themes, PackAliases = catalog.PackAliases });
+            return Json().Serialize(new StartupCatalog { Format = Understood, Build = build, Version = catalog.Version, Apps = catalog.Apps, Themes = themes, PackAliases = catalog.PackAliases, ReadFrom = catalog.ReadFrom });
         }
         // The same apps and packs give the same signature. The serializer's text does not: it names a class's properties
         // in an order that depends on what the process has asked of that class before. A signature counts what a reading
@@ -434,18 +450,34 @@ namespace BetterIcon.Tray
             foreach (System.Reflection.PropertyInfo property in Signed(value.GetType())) { text.Append(property.Name).Append('='); Sign(text, property.GetValue(value, null)); }
             text.Append(')');
         }
-        // The kept apps and packs, or null: no file, another build's file, or one that cannot be read.
+        // The kept apps and packs, or null: no file, one that is read otherwise now, or one that cannot be read. Those another build
+        // kept have no version, so whatever the reading beside the window finds takes their place.
         public static Catalog Read(string path, string build)
         {
             try {
                 if (!File.Exists(path)) return null;
                 string kept = File.ReadAllText(path, System.Text.Encoding.UTF8);
                 StartupCatalog saved = Json().Deserialize<StartupCatalog>(kept);
-                if (saved == null || saved.Build != build || saved.Apps == null || saved.Themes == null ||
+                if (saved == null || saved.Format != Understood || saved.Apps == null || saved.Themes == null ||
                     saved.Apps.Any(app => app == null) || saved.Themes.Any(theme => theme == null || theme.Id == null || theme.Icons == null)) return null;
-                return new Catalog { Version = saved.Version, Apps = saved.Apps, Themes = saved.Themes, PackAliases = saved.PackAliases };
+                bool own = saved.Build == build;
+                if (!own) foreach (ThemeEntry theme in saved.Themes) LeaveGone(theme);
+                return new Catalog { Version = own ? saved.Version : null, Apps = saved.Apps, Themes = saved.Themes, PackAliases = saved.PackAliases, ReadFrom = own ? saved.ReadFrom : null };
             }
             catch (Exception error) { System.Diagnostics.Trace.WriteLine("BetterIcon kept apps and packs: " + error.Message); return null; }
+        }
+        // An update may have taken the folder of the version before with it. A pack that had files there is one that isn't on this PC:
+        // none of it is drawn, and it stays the chosen one.
+        static void LeaveGone(ThemeEntry theme)
+        {
+            Func<Dictionary<string, string>, IEnumerable<string>> files = art => art == null ? new string[0] : art.Values.Where(path => !String.IsNullOrEmpty(path));
+            Func<Dictionary<string, string>, Dictionary<string, string>> names = art => art == null ? null : art.ToDictionary(item => item.Key, item => "");
+            string[] documents = files(theme.FileIcons).Concat(files(theme.AppFileIcons)).ToArray();
+            if (theme.Icons.SelectMany(icon => new[] { icon.Path, icon.PreviewPath }).Where(path => !String.IsNullOrEmpty(path)).Concat(documents).Concat(files(theme.BeyondIcons)).Concat(files(theme.BeyondFileIcons))
+                .Select(Path.GetDirectoryName).Distinct(StringComparer.OrdinalIgnoreCase).All(Directory.Exists)) return;
+            theme.NeedsDownload = true; theme.Downloaded = theme.UpdateAvailable = false; theme.FileIconCount = Math.Max(theme.FileIconCount, documents.Length);
+            theme.Icons = new ThemeIcon[0]; theme.FileIcons = new Dictionary<string, string>(); theme.AppFileIcons = new Dictionary<string, string>();
+            theme.BeyondIcons = names(theme.BeyondIcons); theme.BeyondFileIcons = names(theme.BeyondFileIcons);
         }
         // Replaces the file as a whole, so that a start never finds half of one. False when it could not be written.
         public static bool Write(string path, string text)
@@ -453,7 +485,7 @@ namespace BetterIcon.Tray
             string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try {
                 File.WriteAllText(temporary, text, new System.Text.UTF8Encoding(false));
-                if (File.Exists(path)) File.Replace(temporary, path, null); else File.Move(temporary, path);
+                BetterIcon.Windows.FileFacts.Put(temporary, path);
                 return true;
             }
             catch (Exception error) { System.Diagnostics.Trace.WriteLine("BetterIcon kept apps and packs: " + error.Message); return false; }
@@ -487,7 +519,8 @@ namespace BetterIcon.Tray
             Catalog saved = StartupCatalog.Read(savedCatalogPath, savedCatalogBuild);
             if (saved == null) return false;
             try {
-                string signature = StartupCatalog.Signature(saved, saved.Themes);
+                string signature = StartupCatalog.Signature(saved, saved.Themes) + saved.ReadFrom;
+                packWaits = filesWait = true;
                 ShowCatalog(saved, false);
                 savedCatalogSignature = signature;
                 TraceFixture("Kept apps and packs shown");
@@ -496,7 +529,7 @@ namespace BetterIcon.Tray
             catch (Exception error) {
                 // Whatever is wrong with the file, this start reads the apps and packs as it would without one.
                 System.Diagnostics.Trace.WriteLine("BetterIcon kept apps and packs: " + error.Message);
-                catalog = null; catalogUnconfirmed = false; bundledThemes = new ThemeEntry[0];
+                catalog = null; catalogUnconfirmed = packWaits = filesWait = false; bundledThemes = new ThemeEntry[0];
                 return false;
             }
         }
@@ -516,9 +549,12 @@ namespace BetterIcon.Tray
                     Task listed = ListShortcuts();
                     await SettleAddedApps(false);
                     if (IsDisposed || Disposing || !catalogUnconfirmed) return;
-                    WorkerReply reply = await worker.Run(new WorkerRequest { Action = "Catalog" }, false);
+                    // Most starts find the packs as the last reading did. Then only the shortcuts are read, by this program.
+                    string from = await Task.Run(() => PacksStamp());
+                    AppEntry[] apps = from != null && from == catalog.ReadFrom ? await worker.Apps() : null;
+                    Catalog read = apps != null ? SamePacks(apps) : (await worker.Run(new WorkerRequest { Action = "Catalog" }, false)).Catalog;
+                    read.ReadFrom = from;
                     await listed;
-                    Catalog read = reply.Catalog;
                     string signature = await Task.Run(() => StartupCatalog.Signature(read, read.Themes));
                     if (IsDisposed || Disposing || !catalogUnconfirmed) return;
                     if (busy || epoch != catalogEpoch) { TraceFixture("Kept apps and packs read again"); continue; }
@@ -526,6 +562,7 @@ namespace BetterIcon.Tray
                         // As the last start left them: nothing is drawn again. Only what a pack says of apps that are not added
                         // here was written before the shortcuts were known.
                         catalogUnconfirmed = false;
+                        catalog.ReadFrom = from; KeepCatalogSoon();
                         ShowTaskbarIcons();
                         NotePreview(packPreview, SelectedTheme, false); NotePreview(filePreview, SelectedFileTheme, true);
                         TraceFixture("Kept apps and packs confirmed");
@@ -545,10 +582,31 @@ namespace BetterIcon.Tray
                     // The kept apps and packs stay on screen. The failure is reported as a start without them reports it.
                     if (IsDisposed || Disposing || !catalogUnconfirmed) return;
                     TraceFixture("Kept apps and packs not confirmed");
-                    Report(error);
+                    TellTrouble(error.Message, true);
                     return;
                 }
             }
+        }
+        // Everything a reading of the packs goes by, as one digest: this build, what reads WebP here, the apps and file types, the pack
+        // lists, and the packs' files by length, time and what their first and last bytes say of them. Taken before the worker is asked, so
+        // that a change meanwhile shows at the next start. Null where something can't be read: the worker says what is wrong then.
+        string PacksStamp()
+        {
+            try {
+                StringBuilder text = new StringBuilder(StartupCatalog.BuildOf(sourceDirectory)).Append(WebpArtwork.Decoder);
+                foreach (string name in ArtCraftApps.Further.Concat(ProjectFormat.Further).Concat(ArtCraftApps.Added.Select(app => app.Key + "=" + app.Name))) text.Append('\n').Append(name);
+                // A source checkout has the packs beside this program.
+                DirectoryInfo source = new DirectoryInfo(sourceDirectory);
+                IEnumerable<FileInfo> files = source.GetFiles("*.tsv").Concat(source.Parent.GetDirectories("*-Icons-*").Concat(new[] { "pack-catalog", "downloads" }.Select(name => new DirectoryInfo(Path.Combine(stateDirectory, name))))
+                    .Where(folder => folder.Exists).SelectMany(folder => folder.GetFiles("*", SearchOption.AllDirectories)));
+                foreach (FileInfo file in files) {
+                    text.Append('\n').Append(ThumbnailCache.Stamp(file.FullName));
+                    if (file.Extension == ".webp") text.Append(WebpArtwork.Problem(file.FullName, false));
+                    else if (file.Extension == ".png" || file.Extension == ".ico" || file.Extension == ".svg") text.Append(BetterIcon.Windows.ArtworkFile.Problem(file.FullName));
+                }
+                return MessageDigest(text.ToString());
+            }
+            catch (Exception error) { System.Diagnostics.Trace.WriteLine("BetterIcon packs: " + error.Message); return null; }
         }
         // Nothing the user is in the middle of: no operation or dialog, no open list or menu, no mouse button held.
         bool CatalogCanChange()
@@ -558,6 +616,8 @@ namespace BetterIcon.Tray
         // ---- Lists that keep themselves up to date ------------------------------------------------------------------
         // The background's request for a new pack list, while its worker runs. Another one would find that list locked.
         Task packRefresh;
+        // New lists are read and wait for a moment to be shown. Nothing runs meanwhile.
+        bool listsWait;
         async Task PackRefreshEnded()
         {
             Task running = packRefresh;
@@ -573,7 +633,9 @@ namespace BetterIcon.Tray
             int generation = packCheckGeneration;
             bool refresh = true;
             while (generation == packCheckGeneration && !IsDisposed && !Disposing) {
-                if (busy || catalog == null) { await Task.Delay(200); continue; }
+                // While the packs that Setup handed over come, each of them changes what a reading finds. The list is fetched at once, so
+                // that those still to come are main's, and read once they are here.
+                if (busy || catalog == null || (setupDownloading && !refresh)) { await Task.Delay(200); continue; }
                 int epoch = catalogEpoch;
                 refresh |= UseKnownApps();
                 await SettleAddedApps(false);
@@ -587,11 +649,13 @@ namespace BetterIcon.Tray
                 if (IsDisposed || Disposing || refresh || busy || epoch != catalogEpoch) continue;
                 Catalog read = reply.Catalog;
                 string signature = await Task.Run(() => StartupCatalog.Signature(read, read.Themes));
+                listsWait = true;
                 while (!IsDisposed && !Disposing && epoch == catalogEpoch && generation == packCheckGeneration && !CatalogCanChange()) await Task.Delay(200);
+                listsWait = false;
                 if (IsDisposed || Disposing || epoch != catalogEpoch || generation != packCheckGeneration) continue;
                 // The status line keeps what it says of the last thing the user did.
                 if (catalogUnconfirmed || signature != StartupCatalog.Signature(catalog, bundledThemes)) ShowCatalog(read, true, status.Text.Length == 0 || catalog.Apps.Length == 0);
-                packCheckGeneration++; packUpdateCheck = null; previewStore.Refresh();
+                packCheckGeneration++; previewStore.Refresh();
                 TraceFixture("New lists taken in");
                 return;
             }
@@ -623,7 +687,7 @@ namespace BetterIcon.Tray
             preferences.FreshPacks = left;
             SavePreferences(); DescribeLists();
         }
-        // Look now in Settings: the installed apps, then the packs, and in one sentence what came of both.
+        // Look now in Settings: the packs and the installed apps, and in one sentence what came of both.
         async Task LookAgain()
         {
             if (busy) return;
@@ -632,10 +696,12 @@ namespace BetterIcon.Tray
             Func<LauncherTile, IEnumerable<string>> places = tile => tile.Source.Shortcuts.Select(app => app.Shortcut ?? app.Target);
             HashSet<string> apps = new HashSet<string>(appTiles.SelectMany(places), StringComparer.OrdinalIgnoreCase);
             Dictionary<string, bool> packs = ListableThemes().GroupBy(pack => pack.Id).ToDictionary(same => same.Key, same => same.Any(pack => pack.UpdateAvailable), StringComparer.Ordinal);
-            await RefreshInstalledApps();
+            // A reading of the packs brings the apps as well. They are read by themselves when it fails, and when it left shortcuts that
+            // still have to get their own icons back.
+            bool read = await ReadCatalog(true); string failed = read ? null : status.Text;
             if (IsDisposed || Disposing) return;
+            if (read && AppsWithStrays().Length == 0) LookAtShortcuts(); else await RefreshInstalledApps();
             string strays = returnedStrays.Length > 0 ? StraysText(returnedStrays) : null;
-            bool read = await ReadCatalog(true);
             if (read) await RestoreChosenPacks();
             if (IsDisposed || Disposing || busy) return;
             ThemeEntry[] listed = ListableThemes();
@@ -645,8 +711,8 @@ namespace BetterIcon.Tray
             string[] found = new[] { newApps == 0 ? null : newApps + (newApps == 1 ? " new app" : " new apps"), newPacks == 0 ? null : newPacks + (newPacks == 1 ? " new pack" : " new packs"),
                 updates == 0 ? null : updates == 1 ? "an update for 1 pack" : "updates for " + updates + " packs" }.Where(part => part != null).ToArray();
             string result = found.Length > 0 ? "Found " + AppNames.Join(found) + "." : read ? "No new apps or packs." : null;
-            // What went wrong, or what the chosen packs leave out, is on the status line already.
-            status.Text = String.Join(" ", new[] { result, strays, status.Text }.Where(part => !String.IsNullOrEmpty(part)));
+            // What the chosen packs leave out is on the status line already.
+            status.Text = String.Join(" ", new[] { result, strays, failed ?? status.Text }.Where(part => !String.IsNullOrEmpty(part)));
         }
         // What is on screen is kept for the next start: a moment after it last changed, and as BetterIcon closes.
         void KeepCatalogSoon()
@@ -660,7 +726,7 @@ namespace BetterIcon.Tray
             // While an operation runs, nothing is kept: its end asks again.
             if (savedCatalogPath == null || catalog == null || busy) return;
             try {
-                string signature = StartupCatalog.Signature(catalog, bundledThemes);
+                string signature = StartupCatalog.Signature(catalog, bundledThemes) + catalog.ReadFrom;
                 if (signature == savedCatalogSignature) return;
                 if (!StartupCatalog.Write(savedCatalogPath, StartupCatalog.Text(savedCatalogBuild, catalog, bundledThemes))) return;
                 savedCatalogSignature = signature;
@@ -715,9 +781,13 @@ namespace BetterIcon.Tray
             panel.Visible = visible;
             if (visible) panel.Update();
         }
+        // Over the Launcher's foot, the bar gives way to what is typed there meanwhile, and to what is told there, as of an app that
+        // doesn't open.
+        bool BarGivesWay { get { return onlyLooking && (filterText.Length > 0 || launcherResult != null) && pages.SelectedTab == launcherPage && !AppSettingsOpen; } }
         void ShowLoading(bool value, string message)
         {
             loadingWanted = value;
+            if (value && BarGivesWay) { loadingDelay.Stop(); UpdateIndicator(loadingPanel, loadingMessage, loadingProgress, false, message); return; }
             if (!value || loadingWait <= 0 || loadingPanel.Visible) {
                 loadingDelay.Stop();
                 UpdateIndicator(loadingPanel, loadingMessage, loadingProgress, value, message);
@@ -765,23 +835,36 @@ namespace BetterIcon.Tray
             // Items of a pack whose image can't be drawn.
             public readonly List<ArtworkRequest> Unreadable = new List<ArtworkRequest>();
             public void Add(ArtworkRequest request, ArtworkSource source, Bitmap image) { Items.Add(request); Sources.Add(source); Images.Add(image); }
+            // The pictures belong to the grid from then on.
+            public void MoveTo(List<Bitmap> images, List<ArtworkSource> sources)
+            {
+                foreach (Bitmap image in images) image.Dispose();
+                images.Clear(); sources.Clear();
+                images.AddRange(Images); sources.AddRange(Sources); Images.Clear();
+            }
             public void Dispose() { foreach (Bitmap image in Images) image.Dispose(); }
         }
         // Decode off the window thread so painting and the progress animation continue.
         static PreparedArtwork Prepare(List<ArtworkRequest> requests, int size, Icon fallback, ThumbnailCache cache)
         {
+            ArtworkSource[] sources = new ArtworkSource[requests.Count];
+            SideBySide.Each(sources.Length, -1, at => sources[at] = DescribeCachedArtwork(cache, requests[at].Path, requests[at].Index));
+            Bitmap[] images = Decode(cache, sources, size);
             PreparedArtwork result = new PreparedArtwork();
             try {
-                foreach (ArtworkRequest request in requests) {
-                    ArtworkSource source = DescribeCachedArtwork(cache, request.Path, request.Index);
-                    int decoded = DecodedSize(size, source);
-                    Bitmap image = CachedThumbnail(cache, source, decoded);
-                    if (image == null && request.Item != null && CanOpen(request.Path)) result.Unreadable.Add(request);
-                    else result.Add(request, source, image ?? FallbackThumbnail(fallback, decoded));
+                for (int i = 0; i < images.Length; i++) {
+                    sources[i].StandIn = images[i] == null;
+                    if (images[i] == null && requests[i].Item != null && CanOpen(requests[i].Path)) result.Unreadable.Add(requests[i]);
+                    else result.Add(requests[i], sources[i], images[i] ?? FallbackThumbnail(fallback, DecodedSize(size, sources[i])));
                 }
                 return result;
             }
             catch { result.Dispose(); throw; }
+        }
+        // Whether a grid has these pictures: the same files, unchanged since. One that couldn't be read is tried again.
+        static bool HasArtwork(List<ArtworkSource> sources, List<ArtworkRequest> artwork)
+        {
+            return sources.Count == artwork.Count && sources.Zip(artwork, (source, wanted) => source.Index == wanted.Index && source.Path == (wanted.Path ?? "") && source.Stamp == ThumbnailCache.Stamp(wanted.Path) && (!source.StandIn || source.Stamp == null)).All(same => same);
         }
         // False for a file that another program has open: nothing is known to be wrong with it. One that is gone counts as open.
         static bool CanOpen(string path)
@@ -860,12 +943,10 @@ namespace BetterIcon.Tray
         // artwork changed the largest size on offer, and with it the shared icon size.
         void ResizeForNewArtwork(bool packGrid, bool fileGrid)
         {
-            int before = preferences.IconSize;
             UpdateIconSizeLimit();
-            bool all = preferences.IconSize != before;
-            if (all) ResizeAppIcons();
-            if (all || packGrid) ResizePackIcons();
-            if (all || fileGrid) ResizeFileIcons();
+            if (packGrid) ResizePackIcons();
+            if (fileGrid) ResizeFileIcons();
+            ReadyPage(pages.SelectedTab);
         }
         static List<ArtworkRequest> PackRequests(ThemeEntry theme, AppEntry[] installed)
         {
@@ -887,9 +968,8 @@ namespace BetterIcon.Tray
         }
         static void Display(IconGridView grid, List<Bitmap> artwork, List<ArtworkSource> sources, PreparedArtwork prepared)
         {
-            foreach (Bitmap image in artwork) image.Dispose();
-            artwork.Clear(); sources.Clear(); grid.Items.Clear();
-            artwork.AddRange(prepared.Images); sources.AddRange(prepared.Sources); prepared.Images.Clear();
+            grid.Items.Clear();
+            prepared.MoveTo(artwork, sources);
             for (int i = 0; i < prepared.Items.Count; i++) {
                 ArtworkRequest request = prepared.Items[i];
                 grid.Items.Add(new ListViewItem(request.Name, i) { Tag = request.Tag, ToolTipText = request.Tooltip });
@@ -918,24 +998,17 @@ namespace BetterIcon.Tray
             if (count == 0 && others > 0) return "Icons for files of " + others + (others == 1 ? " other app" : " other apps");
             return count == 1 ? "An icon for 1 file type" : "Icons for " + count + " file types";
         }
+        // An app can be pressed in the Launcher while BetterIcon fetches or looks. Its tiles change once the button is up.
+        async Task ButtonUp() { while (Control.MouseButtons != MouseButtons.None && !IsDisposed && !Disposing) await Task.Delay(30); }
         // loadingFiles says which grid the caller draws next from the download: the file type grid (true) or the app pack
         // grid (false). Left out, the caller draws everything again.
         async Task DownloadTheme(ThemeEntry theme, bool? loadingFiles = null)
         {
-            await PackSweepEnded();
             bool repair = theme.CanRepair, update = theme.UpdateAvailable || repair;
-            var reply = await worker.Run(new WorkerRequest { Action = "DownloadPack", Theme = theme.Id }, false);
-            if (reply.DownloadedIcons == null || reply.DownloadedFileIcons == null) throw new IOException("Incomplete downloaded icon pack.");
-            theme.Icons = reply.DownloadedIcons;
-            theme.IconCount = theme.Icons.Length; theme.FileIcons = reply.DownloadedFileIcons;
-            theme.AppFileIcons = reply.DownloadedAppFileIcons ?? new Dictionary<string, string>();
-            // The download, an update or not, now answers as the catalog does.
-            theme.UnlistedFileIconApps = reply.DownloadedUnlistedFileIconApps ?? new string[0];
-            // Art for apps that are not added here has its files now too: a copy of the pack takes them along.
-            theme.BeyondIcons = reply.DownloadedBeyondIcons ?? new Dictionary<string, string>();
-            theme.BeyondFileIcons = reply.DownloadedBeyondFileIcons ?? new Dictionary<string, string>();
-            theme.LeftOut = reply.DownloadedLeftOut ?? new LeftOutItem[0];
-            theme.NeedsDownload = false; theme.UpdateAvailable = false; theme.Downloaded = true;
+            ThumbnailCache cache = thumbnails; int size = preferences.IconSize;
+            ThemeEntry fresh = await worker.Download(theme.Id, (file, becomes, picture) => KeepDecoded(cache, size, file, becomes, picture));
+            await ButtonUp();
+            theme.Take(fresh);
             // Every file now has its published checksum. An item that still can't be drawn was published that way.
             theme.Repaired = true; PackArtworkChanged();
             themes.RefreshLabels(); fileThemes.RefreshLabels(); BuildTrayMenu();
@@ -963,7 +1036,7 @@ namespace BetterIcon.Tray
                 // A pack seen before is still in the thumbnail cache. It appears at once, without the loading state.
                 if (!selected.HasDownload && !selected.CanRepair) prepared = PrepareFromCache(() => PackRequests(selected, installed), size);
                 if (prepared == null) {
-                    loading = true; loadingTheme = selected; SetBusy(true, PackActivity(selected));
+                    loading = true; loadingTheme = selected; SetLooking(PackActivity(selected));
                     // Show feedback immediately, then keep file I/O and decoding off the
                     // window thread so painting and the progress animation can continue.
                     await Task.Yield();
@@ -972,6 +1045,7 @@ namespace BetterIcon.Tray
                 }
                 packPreview.BeginUpdate();
                 try {
+                    packWaits = false;
                     Display(packPreview, packArtwork, packSources, prepared);
                     NotePreview(packPreview, selected, false);
                     // Browsing app packs leaves the Launcher and the file type preview as they are.
@@ -1018,7 +1092,7 @@ namespace BetterIcon.Tray
             if (file != null && !wanted.Contains(file)) wanted.Add(file);
             if (wanted.Count == 0) return;
             bool failed = false;
-            SetBusy(true, PackActivity(wanted[0]));
+            SetLooking(PackActivity(wanted[0]));
             try {
                 foreach (ThemeEntry pack in wanted) {
                     status.Text = PackActivity(pack); ShowLoading(true, status.Text);
@@ -1034,9 +1108,9 @@ namespace BetterIcon.Tray
                 if (!IsDisposed && !Disposing) SetBusy(false, null);
             }
         }
-        // Once per start, some time after the packs are read: the worker removes the copies of downloaded packs that an
-        // update left on disk before BetterIcon removed them itself. That runs in the worker's own process. It is not asked
-        // for while a pack loads or downloads, an Apply runs or the packs are read: the timer then asks again.
+        // Once per start, some time after the packs are read: what a download that was ended left behind goes, and the copies of
+        // downloaded packs that an earlier version left. Not while a pack loads or downloads, an Apply runs or the packs are read:
+        // the timer then asks again.
         System.Windows.Forms.Timer packSweepTimer;
         int packSweeps;
         void StartPackSweep()
@@ -1051,35 +1125,20 @@ namespace BetterIcon.Tray
         async Task SweepPacks()
         {
             if (packSweepTimer == null || busy || setupDownloading || IsDisposed || Disposing) return;
-            // Once: the timer ends before the worker is asked, whatever its answer.
+            // Once: the timer ends before the look, whatever comes of it.
             packSweepTimer.Stop(); packSweepTimer.Dispose(); packSweepTimer = null;
-            packSweeps++;
             // Artwork of personal packs that were removed or edited, also by an earlier version.
             RemoveUnusedArtwork();
-            try {
-                Task<WorkerReply> asked = worker.Run(new WorkerRequest { Action = "RemoveSupersededPacks" }, false);
-                packSweep = asked;
-                WorkerReply reply;
-                try { reply = await asked; } finally { packSweep = null; }
-                if (IsDisposed || Disposing || reply.RemovedPackCopies == 0 || stateDirectory == null) return;
-                // The Launcher may show artwork recorded at an Apply that was in a copy now removed. It is drawn again from
-                // the pack as it is now, before a larger icon size reads a file that is gone.
-                string downloads = Path.Combine(stateDirectory, "downloads") + Path.DirectorySeparatorChar;
-                if (appSources.Any(source => !String.IsNullOrEmpty(source.Path) && source.Path.StartsWith(downloads, StringComparison.OrdinalIgnoreCase) && !File.Exists(source.Path))) RenderApps();
-            }
-            // A failure changes nothing for the user: every pack stays as it was, and the next start asks again.
+            int removed = 0;
+            // A failure changes nothing for the user: every pack stays as it was, and the next start looks again.
+            try { removed = await Task.Run(() => worker.Packs().Sweep()); }
             catch (Exception error) { System.Diagnostics.Trace.WriteLine("BetterIcon pack sweep: " + error.Message); }
-        }
-        // The removal's request to the worker, while that worker runs.
-        Task packSweep;
-        // A download asks its worker only once the removal's worker has ended. That worker goes by the copies it finds
-        // when it starts: a download beside it would make its new copy look like one more earlier copy. The worker also
-        // never removes the copy a pack's receipt names, which covers another BetterIcon process.
-        async Task PackSweepEnded()
-        {
-            Task running = packSweep;
-            if (running == null) return;
-            try { await running; } catch (Exception error) { System.Diagnostics.Trace.WriteLine("BetterIcon pack sweep: " + error.Message); }
+            packSweeps++;
+            if (removed == 0 || IsDisposed || Disposing) return;
+            // The Launcher may show artwork recorded at an Apply that was in a copy now removed. It is drawn again from the pack as it is
+            // now, before a larger icon size reads a file that is gone.
+            string downloads = Path.Combine(stateDirectory, "downloads") + Path.DirectorySeparatorChar;
+            if (appSources.Any(source => !String.IsNullOrEmpty(source.Path) && source.Path.StartsWith(downloads, StringComparison.OrdinalIgnoreCase) && !File.Exists(source.Path))) RenderApps();
         }
         object FilePackRow(string id)
         {
@@ -1110,7 +1169,7 @@ namespace BetterIcon.Tray
                 // A pack seen before is still in the thumbnail cache. It appears at once, without the loading state.
                 if (selected == null || (!selected.HasDownload && !selected.CanRepair)) prepared = PrepareFromCache(() => FileRequests(selected), size);
                 if (prepared == null) {
-                    loading = true; loadingFileTheme = fileThemes.SelectedItem; SetBusy(true, PackActivity(selected));
+                    loading = true; loadingFileTheme = fileThemes.SelectedItem; SetLooking(PackActivity(selected));
                     await Task.Yield();
                     prepared = await PrepareChosen(selected, true, () => FileRequests(selected), size, text => failure = text);
                     if (prepared == null) return;

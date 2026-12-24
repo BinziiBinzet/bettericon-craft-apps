@@ -171,6 +171,7 @@ namespace BetterIcon.Tray
                 kept[hash] = copy;
             }
         }
+        public void LetGo() { lock (keptGate) { foreach (Bitmap strip in kept.Values) strip.Dispose(); kept.Clear(); } }
         int warmed;
         // The first decode in a process takes a fraction of a second while .NET prepares the decoder. Doing it once when a
         // pack list or the tray menu opens keeps that out of the first hover. Its strip is not kept.
@@ -182,8 +183,7 @@ namespace BetterIcon.Tray
                     Entry entry = catalog.Value.Values.FirstOrDefault(item => !item.Online);
                     byte[] bytes = entry == null ? null : Verified(Path.Combine(directory, entry.RelativePath), entry);
                     if (bytes == null) return;
-                    SvgArtwork.RegisterEmbeddedAssemblies();
-                    using (DecodeWebP(bytes, entry.Size)) { }
+                    using (DecodeStrip(bytes, entry.Size)) { }
                 }
                 catch (Exception error) { Trace.WriteLine("BetterIcon preview warm-up: " + error.Message); }
             });
@@ -232,15 +232,20 @@ namespace BetterIcon.Tray
                     token.ThrowIfCancellationRequested();
                     bytes = Verified(part, entry);
                     if (bytes == null) throw new InvalidDataException("Incomplete hover preview.");
-                    try {
-                        if (File.Exists(cached)) File.Replace(part, cached, null);
-                        else File.Move(part, cached);
-                    } catch (IOException) { if (Verified(cached, entry) == null) throw; }
+                    try { BetterIcon.Windows.FileFacts.Put(part, cached); }
+                    catch (IOException) { if (Verified(cached, entry) == null) throw; }
                 } finally { if (File.Exists(part)) File.Delete(part); }
             }
             token.ThrowIfCancellationRequested();
-            SvgArtwork.RegisterEmbeddedAssemblies();
-            return DecodeWebP(bytes, entry.Size);
+            return DecodeStrip(bytes, entry.Size);
+        }
+        // By Windows where it can: ImageSharp takes 14 MB from its first use on.
+        static Bitmap DecodeStrip(byte[] bytes, Size size)
+        {
+            if (!WebpArtwork.SystemDecoderAvailable) { SvgArtwork.RegisterEmbeddedAssemblies(); return DecodeWebP(bytes, size); }
+            Bitmap strip = WebpArtwork.Decode(bytes);
+            if (strip.Size == size) return strip;
+            strip.Dispose(); throw new InvalidDataException("Unexpected preview dimensions.");
         }
         static void Download(Uri uri, string destination, int length, CancellationToken token)
         {

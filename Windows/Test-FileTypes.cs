@@ -107,6 +107,15 @@ static class FileTypeTests
         }
         finally { ArtCraftApps.Use(kept); ProjectFormat.Use(null); }
     }
+    // Every icon that a key's classes name.
+    static IEnumerable<string> Icons(RegistryKey key)
+    {
+        foreach (string name in key.GetSubKeyNames()) using (RegistryKey child = key.OpenSubKey(name)) {
+            string icon = name == "DefaultIcon" ? child.GetValue("") as string : null;
+            if (icon != null && icon.StartsWith("\"", StringComparison.Ordinal)) yield return icon;
+            foreach (string deeper in Icons(child)) yield return deeper;
+        }
+    }
     public static void Run(string root, string source, JavaScriptSerializer json, Action<bool, string> check)
     {
         string links = Path.Combine(root, "file-type-links"), state = Path.Combine(root, "file-type-state");
@@ -222,6 +231,9 @@ static class FileTypeTests
                             check(new[] { photo, pdf, word }.All(value => value != null && value.EndsWith("\",0") && File.Exists(file(value)) && file(value).StartsWith(Path.Combine(state, "project-file-icons"), StringComparison.OrdinalIgnoreCase))
                                 && new[] { photo, pdf, word }.Distinct().Count() == 3 && Text(classes, @"Other.Image\DefaultIcon") == null && Text(classes, ".png") == "Other.Image" && Text(classes, ".pdf") == "PdfCraft.Document",
                                 "Applying writes a converted icon for each ready file class and keeps every opener");
+                            // The pack has artwork for the files of 14 apps. An icon is made only of what a file type here needs.
+                            string[] made = Directory.GetFiles(Path.Combine(state, "project-file-icons", "images")).OrderBy(path => path, StringComparer.OrdinalIgnoreCase).ToArray(), used = Icons(classes).Select(file).Where(path => path.StartsWith(state, StringComparison.OrdinalIgnoreCase)).Distinct().OrderBy(path => path, StringComparer.OrdinalIgnoreCase).ToArray();
+                            check(used.Length > 3 && used.Length < documents.AppFileIcons.Count && made.SequenceEqual(used, StringComparer.OrdinalIgnoreCase), "No icon is made of artwork that no file type here gets (" + made.Length + " made, " + used.Length + " used, artwork for the files of " + documents.AppFileIcons.Count + " apps)");
                             string vector = Text(classes, @"Applications\vectorcraft.exe\DefaultIcon");
                             check(vector != null && File.Exists(file(vector)) && vector != photo && Text(classes, ".svg") == @"Applications\vectorcraft.exe",
                                 "Applying writes the Open with entry's icon and keeps the Open with choice");

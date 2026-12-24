@@ -13,6 +13,8 @@ let model,
   prefix = "",
   editorFiles = {},
   working = false,
+  // The Launcher's apps wait too. While the work is light they can be found and opened (busy).
+  blocked = false,
   viewGeneration = 0,
   // While the Settings page is open: the tab Back returns to. The app knows the page as Manage Icons, whose size the
   // window has.
@@ -101,27 +103,22 @@ function reset(pageName) {
   settingsWanted = null;
   document.body.classList.remove("tabbed");
   forgetResult();
-  // Opening the window rebuilds the grids only when a filter, a selection or the hidden apps have to go.
-  const changed = prefix !== "" || selected.apps !== "" || selected.preview !== "" || revealHidden;
   prefix = "";
   revealHidden = false;
   selected.apps = "";
   selected.preview = "";
   tab(pageName || "launcher");
-  if (model && changed) grids();
-  else {
-    highlightHoveredApp(null);
-    pressApp(null);
-    if (model) {
-      showEye();
-      launcherFoot();
-    }
-  }
+  highlightHoveredApp(null);
+  pressApp(null);
+  if (model) grids();
 }
+// The app names the sizes it gives pictures in (iconSteps). The next larger one is asked for, so most new icon sizes ask for
+// nothing: the picture there is gets drawn at another size.
 function iconURL(base, size) {
-  return base + "?size=" + Math.min(4096, Math.round(size * window.devicePixelRatio));
+  const pixels = Math.min(4096, Math.round(size * window.devicePixelRatio));
+  return base + "?size=" + (model.iconSteps?.find((step) => step >= pixels) || pixels);
 }
-// The picture of a tile. A grid is built again whenever the app sends its state, as after a new icon size, and a new
+// The picture of a tile. A grid is built again whenever something in it changes, as after a new icon size, and a new
 // picture shows nothing until its artwork has loaded. So a tile whose artwork is the same file takes the picture it
 // showed before (kept, by artwork). The artwork at the new size loads apart from the page and takes that picture's
 // place once it is ready to paint.
@@ -157,8 +154,13 @@ function firstPicture(img, url) {
       img.src = url;
     }, pictureAgain);
   };
-  img.onload = () => img.closest(".tile")?.classList.remove("noArt");
+  img.onload = () => {
+    img.removeAttribute("style");
+    img.closest(".tile")?.classList.remove("noArt");
+  };
   img.src = url;
+  // WebKitGTK never paints a WebP that it began to draw while too little of the file was there.
+  if (document.documentElement.dataset.gtk && !img.complete) img.style.visibility = "hidden";
 }
 // The picture a tile has stays until the next one can be painted. One that never loads leaves it there: the next state of
 // the app asks again.
@@ -357,10 +359,11 @@ function tileId(id, key) {
 }
 // The tile the keys act on.
 const chosenTile = (id) => [...el(id).children].find((one) => one.dataset.key === selected[id]);
-// It is told to assistive technology: the grid has the focus, not its tiles.
+// It is marked, and told to assistive technology: the grid has the focus, not its tiles.
 function tellSelected(id) {
   const area = el(id),
     tile = chosenTile(id);
+  for (const one of area.children) one.setAttribute("aria-selected", String(one === tile));
   if (!tile) area.removeAttribute("aria-activedescendant");
   else if (area.getAttribute("aria-activedescendant") !== tile.id) area.setAttribute("aria-activedescendant", tile.id);
 }
@@ -444,7 +447,7 @@ function stopDrag() {
   return tile;
 }
 el("apps").onpointerdown = e => {
-  const tile = working || e.button !== 0 || e.ctrlKey ? null : e.target.closest(".tile");
+  const tile = blocked || e.button !== 0 || e.ctrlKey ? null : e.target.closest(".tile");
   pressApp(tile);
   pressedAt = tile ? { tile, x: e.clientX, y: e.clientY } : null;
 };
@@ -463,7 +466,7 @@ el("apps").onpointermove = e => {
     showDropMark(dropBefore);
     return;
   }
-  const tile = working ? null : e.target.closest(".tile");
+  const tile = blocked ? null : e.target.closest(".tile");
   if (pressedApp && tile !== pressedApp) pressApp(null);
   highlightHoveredApp(tile);
 };
@@ -487,16 +490,29 @@ function letGo() {
   if (tilesWait) setTimeout(() => { if (tilesWait && !pressedAt) grids(); }, Date.now() - orderSent < 50 ? 500 : 0);
 }
 for (const released of ["pointerup", "pointercancel", "blur"]) window.addEventListener(released, letGo);
+// The app sends its whole state whenever anything has happened. A grid that shows these items already, each with its picture
+// at this size and with no other one on its way, stays as it is.
+const lastShown = {};
+function shows(area, items) {
+  const now = JSON.stringify([items, switching()]),
+    same = lastShown[area.id] === now && area.children.length === items.length && items.every((item, n) => {
+      const tile = area.children[n],
+        img = tile.firstElementChild;
+      return tile.dataset.key === item.id && !tile.classList.contains("noArt") && !img.dataset.next && img.getAttribute("src") === iconURL(item.image, model.prefs.size);
+    });
+  lastShown[area.id] = now;
+  return same;
+}
 function grid(id, items) {
-  const area = el(id),
-    previous = area.scrollTop,
+  const area = el(id);
+  if (shows(area, items)) return tellSelected(id);
+  const previous = area.scrollTop,
     kept = pictures(area);
   if (id === "apps") {
     highlightHoveredApp(null);
     pressApp(null);
     // The tiles are made anew, so an app that is being dragged is let go where it was.
     stopDrag();
-    tilesWait = false;
   }
   const nodes = items.map((item) => {
     const b = make("button");
@@ -520,7 +536,6 @@ function grid(id, items) {
     b.setAttribute("role", "option");
     // Two apps can have one name: where each is tells them apart.
     b.setAttribute("aria-label", item.name + (item.where ? ", " + item.where : "") + (faint ? ", hidden" : ""));
-    b.setAttribute("aria-selected", String(item.id === selected[id]));
     const img = picture(kept, item.image);
     b.append(img, make("span", item.name));
     // A developer build carries a small pill over the lower right corner of its icon (body.noDevTag hides it).
@@ -532,20 +547,19 @@ function grid(id, items) {
       b.append(pill);
     }
     const select = () => {
-      if (working) return;
       selected[id] = item.id;
-      for (const sibling of area.children) sibling.setAttribute("aria-selected", String(sibling === b));
       tellSelected(id);
       area.focus({ preventScroll: true });
     };
     b.onclick = id === "apps" ? e => {
       // Letting go of a dragged app is not a click on the app under the pointer.
-      if (working || e.button !== 0 || e.ctrlKey || Date.now() - dragEnded < 300) return;
+      if (blocked || e.button !== 0 || e.ctrlKey || Date.now() - dragEnded < 300) return;
       select();
       if (e.detail <= 1) openApp(item, e.shiftKey);
     } : select;
     b.oncontextmenu = (e) => {
       e.preventDefault();
+      if (working) return;
       select();
       tileMenu(item, e.clientX, e.clientY, id === "apps");
     };
@@ -590,8 +604,10 @@ function matchPlace(name, typed) {
 // The file type pack's artwork, beside the app pack's. It is a preview only.
 function fileTiles() {
   const area = el("filePreview"),
-    kept = pictures(area);
-  const tiles = (model.filePreview || []).map((file) => {
+    files = model.filePreview || [];
+  if (shows(area, files)) return;
+  const kept = pictures(area);
+  const tiles = files.map((file) => {
     const tile = make("div");
     tile.className = "tile";
     tile.setAttribute("role", "listitem");
@@ -610,6 +626,7 @@ function applyTheme(theme) {
     css.setProperty("--" + name.replace(/[A-Z]/g, (letter) => "-" + letter.toLowerCase()), value);
 }
 function grids() {
+  tilesWait = false;
   const visible = filtered();
   // While a filter is typed, Return always has an app to open: the first that opens, once the one it had is gone.
   if (prefix && !visible.some((app) => app.id === selected.apps)) selected.apps = firstToOpen(visible);
@@ -733,7 +750,7 @@ function giveUpSize() {
 function size(value) {
   const number = Math.max(24, Math.min(model.maxSize, Math.round(Number(value) || model.prefs.size)));
   model.prefs.size = number;
-  el("slider").value = number;
+  if (+el("slider").value !== number) el("slider").value = number;
   // Reset is there while there is something to reset. While the size is being dragged the row keeps its shape: the slider
   // would slip away under the pointer.
   if (!sliderHeld && !zoomTimer) el("reset").hidden = number === usualSize;
@@ -774,7 +791,6 @@ function update(next) {
   document.body.classList.toggle("noDevTag", p.devTag === false);
   setPackButtons(model);
   refreshPackRows();
-  fileTiles();
   // Each side has one button. With the first entry of its list chosen, which are the original icons, it goes back to them, and
   // it is there only while that can be done. It has the accent color while its list shows a pack that is not in use; the one
   // in use can be applied again, as for an app that is new.
@@ -786,7 +802,7 @@ function update(next) {
   el("applyFiles").title = files.default
     ? "Put your files' original icons back. You see the list before anything changes."
     : "Give your files the chosen file type pack's icons. You see the list before anything changes.";
-  // On the Mac and Linux a pack can also draw file types outside BetterIcon's list. Its count line then comes as fileSummary.
+  // A pack can draw nothing but file types outside BetterIcon's list. What it has then comes as fileSummary.
   el("applyFiles").disabled = !files.default && !model.fileCount && !model.fileSummary;
   // On the Mac a pack's file icons can cover whole folders, which BetterIcon then keeps up to date.
   const folders = model.fileFolders || [],
@@ -809,7 +825,7 @@ function update(next) {
   text("detail", line);
   el("detail").title = tip;
   el("names").checked = p.names;
-  el("slider").max = model.maxSize;
+  if (+el("slider").max !== model.maxSize) el("slider").max = model.maxSize;
   sizeSaved = p.size;
   size(sizing || p.size);
   text("apply", pack.default ? "Restore ArtCraft defaults…" : "Apply icons…");
@@ -842,6 +858,8 @@ function update(next) {
   }
   if (pressedAt) tilesWait = true;
   else grids();
+  // Last: the pictures of the Launcher are asked for before these.
+  fileTiles();
   if (gen === viewGeneration) {
     // It is empty until something has happened. After work the line is written also when it says the same as before, so it
     // is announced.
@@ -925,7 +943,7 @@ function beyondSettings(beyond) {
   const list = el("addedApps"),
     held = (working ? busyFrom : document.activeElement)?.closest?.(".added-app"),
     wanted = new Set(apps.map((app) => app.key)),
-    row = (key) => [...list.children].find((one) => one.dataset.key === key);
+    rows = new Map([...list.children].map((one) => [one.dataset.key, one]));
   if (held && !wanted.has(held.dataset.key)) {
     let next = held.nextElementSibling;
     while (next && !wanted.has(next.dataset.key)) next = next.nextElementSibling;
@@ -936,7 +954,7 @@ function beyondSettings(beyond) {
   }
   for (const one of [...list.children]) if (!wanted.has(one.dataset.key)) one.remove();
   apps.forEach((app, place) => {
-    const one = row(app.key) || addedRow(app.key);
+    const one = rows.get(app.key) || addedRow(app.key);
     nameRow(one, app.name);
     if (list.children[place] !== one) list.insertBefore(one, list.children[place] || null);
   });
@@ -1176,25 +1194,34 @@ let busyTimer = 0,
   busyFrom = null,
   // Whether there was work since the status line was written.
   worked = false;
-function busy(message) {
+// light: a pack downloads, or BetterIcon only looks for something. The Launcher's apps can then be found and opened, and the
+// tabs, Back and Escape lead there. All else waits, as everything does while icons change.
+function busy(message, light) {
   if (message && !working) {
     const list = el("packOptions");
     closeMenu();
     closePackPicker(list === document.activeElement);
-    busyFrom = document.activeElement === document.body ? null : document.activeElement;
     worked = true;
   }
+  // Light work can become other work, while the user types.
+  if (message && document.activeElement !== document.body) busyFrom = document.activeElement;
   working = Boolean(message);
+  blocked = working && !light;
 
   clearTimeout(busyTimer);
   if (working) {
     el("busy").firstElementChild.textContent = message;
     if (el("busy").hidden) busyTimer = setTimeout(() => { if (working) el("busy").hidden = false; }, 150);
   } else requestAnimationFrame(() => { if (!working) el("busy").hidden = true; });
-  for (const section of [el("launcher"), el("manage"), el("settings"), document.querySelector("nav"), el("offer"), el("loginNotice")])
+  for (const way of [el("launcher"), document.querySelector("nav"), el("settings")]) way.inert = blocked;
+  for (const section of [...document.querySelectorAll("#launcher footer button, #settings > :not(header)"), el("manage"), el("offer"), el("loginNotice")])
     section.inert = working;
   for (const dialog of document.querySelectorAll("dialog[open]")) dialog.inert = working;
-  if (working) return;
+  if (working) {
+    // The grid gets the keys back as soon as the work left is light. Whatever still waits can't take them.
+    if (document.activeElement === document.body) busyFrom?.focus({ preventScroll: true });
+    return;
+  }
   for (const dialog of document.querySelectorAll("dialog")) dialog.inert = false;
   const from = busyFrom;
   busyFrom = null;
@@ -1437,18 +1464,29 @@ el("slider").onpointerdown = () => {
   sliderHeld = true;
   sizeDropped = false;
 };
-el("slider").onkeydown = (e) => { if (e.key !== "Escape" && e.key !== "Tab") sizeBegins(); };
+// A key that is held changes the size many times a second. What it comes to is saved once it is let go, as after a drag.
+let sizeKeyHeld = false;
+el("slider").onkeydown = (e) => {
+  if (e.key !== "Escape" && e.key !== "Tab") sizeBegins();
+  sizeKeyHeld = e.repeat;
+};
+el("slider").onkeyup = el("slider").onblur = () => {
+  if (!sliderHeld && !zoomTimer) sizing = 0;
+  if (!sizeKeyHeld) return;
+  sizeKeyHeld = false;
+  if (sizeSaved !== model.prefs.size) saveSize(model.prefs.size);
+};
 el("slider").oninput = () => {
   if (sizeDropped) {
     el("slider").value = model.prefs.size;
     return;
   }
   size(el("slider").value);
-  if (sizing) sizing = model.prefs.size;
+  if (sizing || sizeKeyHeld) sizing = model.prefs.size;
 };
 el("slider").onchange = () => {
   if (sizeDropped) el("slider").value = model.prefs.size;
-  else saveSize(+el("slider").value);
+  else if (!sizeKeyHeld) saveSize(+el("slider").value);
 };
 // The change comes after the button is let go.
 for (const released of ["pointerup", "pointercancel", "blur"])
@@ -1528,7 +1566,7 @@ document.addEventListener("keydown", (e) => {
   }
 }, true);
 document.addEventListener("keydown", (e) => {
-  if (activeDialog() || working || !model || !el("packOptions").hidden) return;
+  if (activeDialog() || blocked || !model || !el("packOptions").hidden) return;
   if (!el("menu").hidden) {
     if (e.key === "Escape") {
       closeMenu();
@@ -1606,9 +1644,7 @@ document.addEventListener("keydown", (e) => {
     selected[id] = items[i].id;
     // The tiles stay; only their selection changes. A grid that no longer matches the list is built again.
     const tiles = el(id).children;
-    if (tiles.length === items.length && items.every((item, n) => tiles[n].dataset.key === item.id))
-      for (const tile of tiles) tile.setAttribute("aria-selected", String(tile.dataset.key === selected[id]));
-    else grid(id, items);
+    if (tiles.length !== items.length || items.some((item, n) => tiles[n].dataset.key !== item.id)) grid(id, items);
     tellSelected(id);
     el(id).children[i].scrollIntoView({ block: "nearest", inline: "nearest" });
   } else if (page !== "launcher") return;
@@ -1640,9 +1676,9 @@ let zoomAt = 0,
 // Control or Command with the wheel changes the icon size over the Launcher and anywhere in Manage Icons. A pack list
 // and a menu are outside both pages and keep the wheel while they are open.
 function zoom(e) {
-  if (!(e.ctrlKey || e.metaKey) || working || !el("menu").hidden || !el("packOptions").hidden) return;
+  if (!(e.ctrlKey || e.metaKey) || !el("menu").hidden || !el("packOptions").hidden) return;
   e.preventDefault();
-  if (Date.now() - zoomAt < 65 || !e.deltaY) return;
+  if (working || Date.now() - zoomAt < 65 || !e.deltaY) return;
   zoomAt = Date.now();
   // As while the slider is dragged, the grid follows at once. The size is saved, and the artwork drawn at it, once
   // the wheel has stopped.

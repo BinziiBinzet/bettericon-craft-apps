@@ -292,15 +292,31 @@ enum Artwork {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
             let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
         else { throw Problem("The image could not be decoded.") }
-        let png = NSMutableData()
-        guard let output = CGImageDestinationCreateWithData(png, "public.png" as CFString, 1, nil) else {
-            throw Problem("Could not encode artwork.")
-        }
-        CGImageDestinationAddImage(output, image, nil)
-        guard CGImageDestinationFinalize(output), png.length > 0, png.length <= maxBytes else {
+        guard let bytes = png(image), bytes.count <= maxBytes else {
             throw Problem("The WebP image is too large to keep as a PNG of up to 16 MB.")
         }
-        return ("png", png as Data)
+        return ("png", bytes)
+    }
+    static func png(_ image: CGImage) -> Data? {
+        let png = NSMutableData()
+        guard let output = CGImageDestinationCreateWithData(png, "public.png" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(output, image, nil)
+        return CGImageDestinationFinalize(output) && png.length > 0 ? png as Data : nil
+    }
+    /// A PNG of a picture whose longer side is made this many pixels, or nil for one that has no more: no picture is enlarged.
+    static func smaller(_ data: Data, pixels: Int) -> Data? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+            let size = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
+            let width = size[kCGImagePropertyPixelWidth as String] as? Int, let height = size[kCGImagePropertyPixelHeight as String] as? Int,
+            max(width, height) > pixels,
+            let image = CGImageSourceCreateThumbnailAtIndex(
+                source, 0,
+                [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: pixels,
+                ] as CFDictionary)
+        else { return nil }
+        return png(image)
     }
     static func dimension(_ url: URL) -> Int {
         if url.pathExtension.lowercased() == "svg" { return 4096 }
@@ -343,9 +359,15 @@ enum Artwork {
         let w = image.size.width * scale, h = image.size.height * scale
         return NSRect(x: (side - w) / 2, y: (side - h) / 2, width: w, height: h)
     }
-    /// A square PNG of the image, drawn whole. With `fill`, what shows of it is moved to the middle and sized so that its
+    /// A square PNG of the image, as `square` draws it.
+    static func png(_ image: NSImage, pixels: Int, fill: CGFloat? = nil) throws -> Data { try png(square(image, pixels: pixels, fill: fill)) }
+    static func png(_ bitmap: NSBitmapImageRep) throws -> Data {
+        guard let data = bitmap.representation(using: .png, properties: [:]) else { throw Problem("Could not encode artwork.") }
+        return data
+    }
+    /// The image drawn whole on a square canvas. With `fill`, what shows of it is moved to the middle and sized so that its
     /// longer side fills that share of the canvas.
-    static func png(_ image: NSImage, pixels: Int, fill: CGFloat? = nil) throws -> Data {
+    static func square(_ image: NSImage, pixels: Int, fill: CGFloat? = nil) throws -> NSBitmapImageRep {
         let size = min(4096, max(16, pixels))
         guard image.size.width > 0, image.size.height > 0 else { throw Problem("Could not render artwork.") }
         var frame = whole(image, size)
@@ -355,10 +377,81 @@ enum Artwork {
                 x: side / 2 + (frame.minX - shape.midX * side) * scale, y: side / 2 + (frame.minY - shape.midY * side) * scale,
                 width: frame.width * scale, height: frame.height * scale)
         }
-        guard let data = try drawn(image, size: size, in: frame).representation(using: .png, properties: [:]) else {
-            throw Problem("Could not encode artwork.")
+        return try drawn(image, size: size, in: frame)
+    }
+    /// The resource fork that gives a file, or an app's Icon\r, this picture as its icon, as NSWorkspace.setIcon writes it. For
+    /// each icon macOS encodes the picture twice in all of its sizes, one icon at a time, in a tenth of a second. What it makes
+    /// of 1024 pixels, as every app icon has, is made here to the byte, once and on any thread. Of others it makes other sizes,
+    /// so those are left to it.
+    static func iconFork(_ picture: NSBitmapImageRep) throws -> Data {
+        if picture.pixelsWide == 1024, let space = CGColorSpace(name: CGColorSpace.sRGB), let image = picture.cgImage?.copy(colorSpace: space),
+            let family = iconFamily(image)
+        {
+            // One resource, 'icns' -16455: a header, the resource, and the map, which begins with the header.
+            let head = [256, 260 + family.count, 4 + family.count, 50].reduce(Data()) { $0 + long($1) }
+            let map: [UInt8] = [
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 28, 0, 50, 0, 0, 0x69, 0x63, 0x6E, 0x73, 0, 0, 0, 10, 0xBF, 0xB9, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0,
+            ]
+            return [Data(count: 240), long(family.count), family, head, Data(map)].reduce(head) { $0 + $1 }
         }
-        return data
+        let stage = fm.temporaryDirectory.appendingPathComponent("BetterIcon-" + UUID().uuidString)
+        defer { try? fm.removeItem(at: stage) }
+        guard fm.createFile(atPath: stage.path, contents: nil), let image = NSImage(data: try png(picture)), setFinderIcon(image, stage.path),
+            let fork = try attribute(resourceFork, stage)
+        else { throw Problem("macOS could not prepare this custom icon.") }
+        return fork
+    }
+    private static func long(_ value: Int) -> Data { Data([24, 16, 8, 0].map { UInt8(value >> $0 & 255) }) }
+    /// In the order macOS has them in: it does not find the largest one at the end.
+    private static func iconFamily(_ image: CGImage) -> Data? {
+        var family = Data()
+        for (kind, size) in [("ic04", 16), ("ic09", 512), ("ic05", 32), ("ic08", 256), ("ic10", 1024), ("ic07", 128)] {
+            var part = size == image.width ? png(image) : nil
+            if size != image.width, let canvas = CGContext(
+                data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            {
+                canvas.interpolationQuality = .high
+                canvas.draw(image, in: CGRect(x: 0, y: 0, width: size, height: size))
+                part = size > 32 ? canvas.makeImage().flatMap { png($0) } : packed(canvas)
+            }
+            guard let part else { return nil }
+            family += Data(kind.utf8) + long(part.count + 8) + part
+        }
+        return Data("icns".utf8) + long(family.count + 8) + family
+    }
+    /// The two smallest sizes: alpha, red, green and blue after each other, each with its runs of equal bytes packed.
+    private static func packed(_ canvas: CGContext) -> Data? {
+        guard let start = canvas.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        var out = Data("ARGB".utf8)
+        for channel in [3, 0, 1, 2] {
+            let bytes = (0..<canvas.width * canvas.height).map { at -> UInt8 in
+                let value = Int(start[at * 4 + channel]), alpha = Int(start[at * 4 + 3])
+                return channel == 3 || alpha == 0 ? UInt8(value) : UInt8(min(255, (value * 255 + alpha / 2) / alpha))
+            }
+            var at = 0, plain = 0
+            /// What did not repeat, up to 128 bytes at a time.
+            func flush() {
+                while plain < at {
+                    let count = min(128, at - plain)
+                    out.append(UInt8(count - 1))
+                    out.append(contentsOf: bytes[plain..<plain + count])
+                    plain += count
+                }
+            }
+            while at < bytes.count {
+                let run = min(130, bytes[at...].prefix { $0 == bytes[at] }.count)
+                if run >= 3 {
+                    flush()
+                    out.append(UInt8(run + 125))
+                    out.append(bytes[at])
+                    plain = at + run
+                }
+                at += run
+            }
+            flush()
+        }
+        return out
     }
     private static func drawn(_ image: NSImage, size: Int, in frame: NSRect) throws -> NSBitmapImageRep {
         guard image.size.width > 0, image.size.height > 0,
