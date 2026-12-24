@@ -2,7 +2,7 @@
 
 Each section tells of the version it names. What has been replaced since is in the newest one.
 
-## Unreleased: one window before a change, and a quicker app
+## 1.42.0: one window before a change, and a quicker app - 2026-12-24
 
 **One window before a change** (groups `scopes` and `filetypes`). An Apply or a Restore of app or file icons is asked for in `IconChangeDialog`: the sentence and its count, the box for the shortcuts all users share, the list with the reason for everything that stays, each whole at four text sizes. No window opens where nothing would change. After a No to Windows the shared shortcuts, the records and the settings are the same byte for byte, and Windows is asked once for all apps that leave together (`beyond`).
 
@@ -14,24 +14,42 @@ Each section tells of the version it names. What has been replaced since is in t
 
 **Speed is counted, not timed** (`Test-Speed.cs`, group `speed`). How often a picture is decoded, a grid painted, a shortcut read or a worker started, and which timers run while the window is hidden. Each check was seen to fail with its change taken out. The scaler that makes the icons is compared with Windows' own at every size from 16 to 256 pixels, with pictures that aren't square among them.
 
-**The numbers of the last run on the release's code:**
+**Timed once** on a test PC with 24 threads on December 24, 2026, with 69 apps, 74 shortcuts and a pack of 74 icons, against `ee2c277a`, the last commit before the work on speed. Medians of five runs or more.
 
-> **STILL TO FILL IN.** Every row needs its run on the final code, with nothing changed afterwards.
+| What a person does | Before | After |
+| --- | ---: | ---: |
+| Log in, until a click opens an app | 2.19 s | 0.52 s |
+| Open the Launcher for the first time | 146 ms | 33 ms |
+| Click a tile, until its app comes forward | 510 ms | 4 ms |
+| Open Settings just after that first time | 294 ms | 196 ms |
+| Choose another pack of 74 icons | 1.46 s | 0.16 s |
+| Apply, until the question | 5.95 s | 0.11 s |
+| Apply, after the yes | 9.44 s | 0.50 s |
+| Restore, until the question | 1.92 s | 0.08 s |
+| Restore, after the yes | 1.99 s | 0.42 s |
+| Change one app's icon | 5.29 s | 0.84 s |
+| Start with nothing new, until all work has ended | 18.9 s | 2.0 s |
+| Memory after five minutes out of sight | 120 MB | 73 MB |
+| Open Manage Icons in the first seven seconds after a login | 219 ms | **374 ms** |
+
+The last row is slower on purpose: a start draws the Launcher alone, and Manage Icons some seconds later.
+
+**The numbers of the last whole run**, December 24, 2026, before the version number was set. Those of the release's own run are in its pull request.
 
 | Suite | Passed | Failed | Computer |
 | --- | ---: | ---: | --- |
-| `Test-TrayUI.ps1`, all groups | **?** | **?** | **?** |
-| `Test-Tray.ps1` | **?** | **?** | **?** |
-| `Test-Windows.ps1` | **?** | **?** | **?** |
-| `Test-ProjectFileIcons.ps1` | **?** | **?** | **?** |
-| `Test-PackCatalog.ps1` | **?** | **?** | **?** |
-| `Test-PackEditions.ps1`, also with `-Refresh` | **?** | **?** | **?** |
-| `Test-TaskbarPins.ps1` | **?** | **?** | **?** |
-| `Test-TaskbarWindows.ps1` | **?** | **?** | **?** |
-| `Test-AppInstaller.ps1` | **?** | **?** | **?** |
-| `Test-InstallerLifecycle.ps1` | **?** | **?** | **?** |
-| The Mac's suite | **?** | **?** | **?** |
-| Linux' suite, and with `--mutter-resize` | **?** | **?** | **?** |
+| `Test-TrayUI.ps1`, all 16 groups | 1,545 | 0 | two test PCs |
+| `Test-Tray.ps1` | 39 | 0 | a test PC (38 where PowerShell 7 is missing) |
+| `Test-Windows.ps1` | 233 | 0 | a test PC |
+| `Test-ProjectFileIcons.ps1` | 94 | 0 | a PC, from the built installer |
+| `Test-PackCatalog.ps1` | 80 | 0 | a PC, from the built installer |
+| `Test-PackEditions.ps1`, and with `-Refresh` | 116 and 18 | 0 | a PC, from the built installer |
+| `Test-TaskbarPins.ps1` | 18 | 0 | a PC, from the built installer |
+| `Test-TaskbarWindows.ps1` | 33 | 0 | a PC, from the built installer |
+| `Test-AppInstaller.ps1` | 488 | 0 | a PC, from the built installer |
+| `Test-InstallerLifecycle.ps1` | 14 | 0 | a PC, from the built installer |
+| The Mac's suite | 1,383 | 0 | a test Mac |
+| Linux' suite, and with `--mutter-resize` | 764 and 35 | 0 | a Linux PC with ARM64 |
 
 **What older sections call otherwise.** The dialog with **Everywhere**, **Current user** and **All users**, the reviews and the windows with results are gone. So are the refresh buttons: the lists follow by themselves, and **Look now** in Settings looks at once. The item **Choose icon...** is **Change icon now...** on a tile and **Edit icon in pack...** in the preview. A hidden app opens from its faint tile. A click counts as the button comes up, not after the time for a second one. The kept list of apps and packs has a number for its form and also serves the first start after an update.
 

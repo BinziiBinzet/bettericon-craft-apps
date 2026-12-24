@@ -1,6 +1,6 @@
 # Windows installer changelog
 
-## Unreleased
+## 1.42.0 - 2026-12-24
 
 BetterIcon is simpler, quicker and has 62 more icon packs. Unless a point names one system, it is for Windows, the Mac and Linux.
 
