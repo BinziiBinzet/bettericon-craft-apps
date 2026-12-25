@@ -1,5 +1,5 @@
 # Download size in bytes and file count of each pack in the installer's catalog where the computer reads WebP, then the size where it can't. Written by macOS/pack-sizes.py.
-#catalog	e457a08a2b5ac9ddd9e1ce60f0c38958ab6b2b3219825d6c11aff315b99e2a4d
+#catalog	11c8db02d589b6fff7ffae370cc40e4d85e46d53851e90892034f2ec5ec49263
 Craft-Icons-4NovemberKilo/Mascots	1401282	9	56021705
 Craft-Icons-Aliasfoxkde/WebOS	145438	8	519559
 Craft-Icons-Antoine Baudrimont/Monochrome Icons	341310	7	574974
@@ -20,6 +20,7 @@ Craft-Icons-Dead-Pianist/Icon Lab - Flat - Mono	300798	17	960848
 Craft-Icons-Dead-Pianist/Icon Lab - Flat - Natural	304886	17	969695
 Craft-Icons-Dead-Pianist/Icon Lab - Flat - Original	310110	17	964529
 Craft-Icons-Dead-Pianist/Icon Lab - Flat - Pastel	311078	17	993980
+Craft-Icons-Dead-Pianist/Icon Lab - Flat_filetypes	1184828	81	3843505
 Craft-Icons-Dead-Pianist/Icon Lab - Outline - Deep	409642	17	1263690
 Craft-Icons-Dead-Pianist/Icon Lab - Outline - Mono	402326	17	1257123
 Craft-Icons-Dead-Pianist/Icon Lab - Outline - Natural	410196	17	1262659
@@ -45,6 +46,7 @@ Craft-Icons-Mains/Papercraft	722324	12	3873051
 Craft-Icons-Mains/Stained Glass	1359890	12	5134336
 Craft-Icons-Mibea/Hatter	6072456	19	14789239
 Craft-Icons-Mibea/Hatter Mono	2720198	17	7875100
+Craft-Icons-Mibea/Hatter_filetypes	549588	18	2122028
 Craft-Icons-Mike22/CraftApps AIO November - Dark	608206	29	624494
 Craft-Icons-Mike22/CraftApps AIO November - Light	606904	29	619111
 Craft-Icons-Mike22/CraftApps AIO November - Monochrome	482275	29	482275
@@ -81,6 +83,7 @@ Craft-Icons-Pøziel/Solid - ArtCraft App - Light	57896	14	171887
 Craft-Icons-Pøziel/Solid - Official App - Dark	56090	14	166943
 Craft-Icons-Pøziel/Solid - Official App - Light	57260	14	171236
 Craft-Icons-SylEleuth/Gruvbox Plus Dark	522544	6	801502
+Craft-Icons-SylEleuth/Gruvbox Plus Dark_filetypes	1230702	72	4825652
 Craft-Icons-Syvixor/Skills Icons	2163652	15	3918832
 Craft-Icons-VimiummuimiV/Modern Flat	166778	13	1282181
 Craft-Icons-Zach/Cardboard	6479962	24	56412492
@@ -125,7 +128,9 @@ Craft-Icons-kOdeNeRA/Minimal Symbols	164686	11	1059095
 Craft-Icons-kgagne/limDE	214920	15	478641
 Craft-Icons-kristofp/Engraved Animals	968902	3	6743421
 Craft-Icons-kusaida/Adwair	901362	10	1310613
+Craft-Icons-kusaida/Adwair_filetypes	499378	28	2395427
 Craft-Icons-moduldesign/Pixel Icons - Dark	79552	20	236229
+Craft-Icons-moduldesign/Pixel Icons - Dark_filetypes	127828	96	1894975
 Craft-Icons-moduldesign/Pixel Icons - Light	79676	20	226914
 Craft-Icons-tijptjik/Rose Punk	629372	15	1102330
 Craft-Icons-tomtwentysix/Craft Adwaita	319156	18	906164

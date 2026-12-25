@@ -329,15 +329,15 @@ import WebKit
         let published = try PublishedPacks(resources: resources, state: root.appendingPathComponent("test-pack-cache"))
         var packs = try published.list()
         try check(
-            packs.count == 130 && packs.allSatisfy { $0.status == "Download" && $0.icons.isEmpty && $0.appFiles.isEmpty }
+            packs.count == 135 && packs.allSatisfy { $0.status == "Download" && $0.icons.isEmpty && $0.appFiles.isEmpty }
                 && packs.filter { $0.expanded && $0.canApps && !$0.canFiles && $0.beyondApps.count == 90 }.count == 13
                 && !fm.fileExists(atPath: resources.appendingPathComponent("Packs").path),
-            "the installer lists 130 packs, 13 of them expanded ones with icons for 90 other apps, and carries none of their artwork")
+            "the installer lists 135 packs, 13 of them expanded ones with icons for 90 other apps, and carries none of their artwork")
         let komplett = packs.filter { $0.id.hasPrefix("Craft-Icons-Komplett/") }
         let mike = packs.filter { $0.id.hasPrefix("Craft-Icons-Mike22/") }
         try check(komplett.count == 5 && komplett.allSatisfy { !$0.canApps && $0.canFiles && $0.icons.isEmpty }
             && mike.count == 3 && mike.allSatisfy { $0.canApps && $0.canFiles }
-            && packs.filter(\.canFiles).count == 19 && packs.filter { $0.canApps && !$0.expanded }.count == 101,
+            && packs.filter(\.canFiles).count == 24 && packs.filter { $0.canApps && !$0.expanded }.count == 101,
             "Komplett's five packs and Mike22's three file type sets are file type packs")
         // Cardboard's PNG files serve as PNG art in the checks below, so it is fetched without its WebP twins. The others
         // come as the Mac fetches them: an icon's WebP twin alone.
@@ -730,11 +730,11 @@ import WebKit
             (() => {
               const komplett = model.packs.filter(p => p.id.startsWith('Craft-Icons-Komplett/'));
               return komplett.length === 5 && komplett.every(p => !p.canApps && p.canFiles) &&
-                model.packs.filter(p => p.canFiles && !p.default && !p.personal).length === 19 &&
+                model.packs.filter(p => p.canFiles && !p.default && !p.personal).length === 24 &&
                 model.packs.find(p => p.default).canFiles;
             })()
             """)
-        try check(lists as? Bool == true, "the file type list holds the nineteen file type packs and the original file icons")
+        try check(lists as? Bool == true, "the file type list holds the twenty-four file type packs and the original file icons")
         // The menu bar menu, captured instead of shown: opening, launching, Settings and leaving.
         var menuTitles = [String](), untippedItems = [String]()
         host.statusMenu { menu, _ in

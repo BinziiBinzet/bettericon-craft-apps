@@ -55,7 +55,7 @@ function New-TestLink([string]$Directory, [string]$Name) {
 
 try {
     $themes = @(Get-BetterIconTheme)
-    Assert (@($themes | Where-Object Status -eq 'Available').Count -eq 130) 'All 130 current ICO or PNG themes discovered from the repository parent'
+    Assert (@($themes | Where-Object Status -eq 'Available').Count -eq 135) 'All 135 current ICO or PNG themes discovered from the repository parent'
     # OmegaDarling's file type packs (<Pack>_filetypes) have no app icons; the app themes are counted here.
     Assert (@($themes | Where-Object { $_.Pack -eq 'Craft-Icons-Zach' -and $_.Author -eq 'OmegaDarling' -and $_.IconCount -gt 0 -and !$_.Expanded }).Count -eq 13) 'Thirteen OmegaDarling app themes are available'
     Assert (@($themes | Where-Object { $_.Expanded -and $_.Id -clike 'Craft-Icons-Zach/* Expanded' -and $_.Author -ceq 'OmegaDarling' -and $_.IconCount -eq 24 }).Count -eq 13) 'Each of the thirteen has an expanded theme, whose icons for other apps are not taken for ArtCraft apps'
