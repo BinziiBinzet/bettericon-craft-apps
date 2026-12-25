@@ -11,7 +11,7 @@ Open your ArtCraft apps from the tray on Windows and Linux or from the menu bar 
 ## What it does
 
 - **Launcher.** Press a shortcut or click the tray or menu bar icon, then click an app or type part of its name. An app that is already open comes to the front. Arrange the apps as you like, and hide those you don't need.
-- **Icon packs.** Choose from 130 packs by 27 creators, one pack for your apps and another for your files. Rest the pointer on a pack to see its icons, then apply it.
+- **Icon packs.** Choose from 135 packs by 27 creators, one pack for your apps and another for your files. Rest the pointer on a pack to see its icons, then apply it.
 - **Files.** 104 file types can each have an icon of their own, from ArtCraft projects to common formats. Your files open in the same apps as before.
 - **Your own packs.** Make one from your images, start from a published pack, import one, or share yours as a ZIP.
 - **Other apps.** Turn on **Customize icons beyond ArtCraft?** in Settings to [add any app you have](docs/HELP.md#add-other-apps).
@@ -74,6 +74,20 @@ Every pack is in the lists under **Manage Icons**. Here is the artwork, with cre
 
 circleb's Origami Animals are a ZIP to import.
 
+### Community file icons
+
+Refresh the available packs in **Manage Icons** and choose a file pack independently of your app icons. The five collections below include 295 designs. Some drawings cover several extensions, and your operating system may group related file types.
+
+| Preview | File pack | Artwork | Designs | File types | Downloads |
+| --- | --- | --- | ---: | ---: | --- |
+| <img src="docs/community/file-icons/gruvbox.webp" width="144" alt="Gruvbox Plus Dark file icons"> | [Gruvbox Plus Dark](Craft-Icons-SylEleuth/Gruvbox%20Plus%20Dark_filetypes/) | SylEleuth and contributors · additional labels by OpenAI Codex | 72 | 72 | [Credits](Craft-Icons-SylEleuth/Gruvbox%20Plus%20Dark_filetypes/CREDITS.md) · [ZIP](Craft-Icons-SylEleuth/Gruvbox%20Plus%20Dark_filetypes/Gruvbox%20Plus%20Dark%20File%20Types.zip?raw=true) |
+| <img src="docs/community/file-icons/adwair.webp" width="144" alt="Adwair file icons"> | [Adwair](Craft-Icons-kusaida/Adwair_filetypes/) | kusaida | 28 | 64 | [Credits](Craft-Icons-kusaida/Adwair_filetypes/CREDITS.md) · [ZIP](Craft-Icons-kusaida/Adwair_filetypes/Adwair%20File%20Types.zip?raw=true) |
+| <img src="docs/community/file-icons/hatter.webp" width="144" alt="Hatter file icons"> | [Hatter](Craft-Icons-Mibea/Hatter_filetypes/) | Waarisbal (Mibea) | 18 | 70 | [Credits](Craft-Icons-Mibea/Hatter_filetypes/CREDITS.md) · [ZIP](Craft-Icons-Mibea/Hatter_filetypes/Hatter%20File%20Types.zip?raw=true) |
+| <img src="docs/community/file-icons/lab.webp" width="144" alt="Icon Lab - Flat file icons"> | [Icon Lab - Flat](Craft-Icons-Dead-Pianist/Icon%20Lab%20-%20Flat_filetypes/) | Dead-Pianist (DeadP) · file design by OpenAI Codex | 81 | 81 | [Credits](Craft-Icons-Dead-Pianist/Icon%20Lab%20-%20Flat_filetypes/CREDITS.md) · [ZIP](Craft-Icons-Dead-Pianist/Icon%20Lab%20-%20Flat_filetypes/Icon%20Lab%20-%20Flat%20File%20Types.zip?raw=true) |
+| <img src="docs/community/file-icons/pixel.webp" width="144" alt="Pixel Icons - Dark file icons"> | [Pixel Icons - Dark](Craft-Icons-moduldesign/Pixel%20Icons%20-%20Dark_filetypes/) | moduldesign (Leandra) · file design by OpenAI Codex | 96 | 96 | [Credits](Craft-Icons-moduldesign/Pixel%20Icons%20-%20Dark_filetypes/CREDITS.md) · [ZIP](Craft-Icons-moduldesign/Pixel%20Icons%20-%20Dark_filetypes/Pixel%20Icons%20-%20Dark%20File%20Types.zip?raw=true) |
+
+Each ZIP includes individual credits, license notices and editable SVGs in `Sources.zip`. Gruvbox Plus Dark, Adwair and Hatter use GPLv3. Icon Lab and Pixel Icons use CC0 app symbols with new document shapes and lettering.
+
 ### Expanded packs
 
 OmegaDarling's 13 styles also come as expanded packs. Each has the style's 24 ArtCraft icons and 90 more for other apps, such as Blender, Discord, Firefox and Notion. They are in the list of app packs while **Customize icons beyond ArtCraft?** is on. [Browse the artwork](Expanded-Icons-OmegaDarling/).
@@ -100,4 +114,4 @@ Fixes and improvements to the code are welcome as pull requests too.
 
 The software is licensed under MIT © BinziiBinzet. See [LICENSE](LICENSE).
 
-The artwork keeps its creators' licenses. The folders of the packs have the credits and notices that came with them. The six packs under GPLv3 have their editable sources in `Sources.zip` inside each ZIP.
+The artwork keeps its creators' licenses. The folders of the packs have the credits and notices that came with them. The nine packs under GPLv3 have their editable sources in `Sources.zip` inside each ZIP.
