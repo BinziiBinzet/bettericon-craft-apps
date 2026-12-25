@@ -293,6 +293,23 @@ static class TaskbarWindowTests
             Check(with != null && with.Options == "--safe-mode" && Found(bare, otherPhoto) == unrelated.Window && Found(bare, otherPhoto, "--safe-mode") == option.Window && Found(bare, otherPhoto, "--another") == IntPtr.Zero,
                 "A window's program is known with the options it was started with, and is found by a shortcut with the same ones and by no other (" + (with == null ? "not listed" : with.Options) + ")");
         }
+        // A plain shortcut and a service-started process, both without an app ID. Use a different
+        // executable and channel name from the reported app to exercise the generic rule.
+        string tool = MakeExecutable("service", "RemoteTool.exe"), toolLink = Path.Combine(root, "Remote tool.lnk");
+        ShellLink.Create(toolLink, tool, "Remote tool");
+        using (Fixture silent = new Fixture(tool, "plain", "\":app_silent=1\" \"SERVICE_LAUNCHED_V4\" \"LOADER_V7\" \"TOOL_IPC_0123abcd\""))
+        using (Fixture profile = new Fixture(tool, "plain", "--tray --profile=work")) {
+            profile.Place(true);
+            Check(Found(toolLink, tool) == IntPtr.Zero, "An open tray app with a specific profile is left alone");
+            silent.Place(true);
+            ShowWindowAsync(silent.Window, 7);
+            WaitFor(delegate { return IsIconic(silent.Window); }, "The service-started window was not minimized");
+            IntPtr chosen = Found(toolLink, tool);
+            Check(chosen == silent.Window, "The plain shortcut finds the service-started app beside a different profile");
+            RunningApp.BringForward(chosen);
+            WaitFor(delegate { OpenWindow now = Listed(silent); return now != null && !now.Minimized; }, "The service-started window stayed minimized");
+            Check(true, "The service-started window comes back from the taskbar");
+        }
         ShowWindowAsync(first.Window, 7); // SW_SHOWMINNOACTIVE
         WaitFor(delegate { return IsIconic(first.Window); }, "The window was not minimized");
         Check(Listed(first).Minimized && Found(link, photo) == first.Window, "A minimized window is found as well");

@@ -1052,6 +1052,45 @@ static class BeyondTests
             check(silent && asked() == 3 && !live.BeyondArtCraft && own.All(path => !Dressed(fixture, path)) && status.Text == BeyondTexts.TurnedOff, "With permission all the apps leave together after one question, and up to three are named in it (" + String.Join(" / ", seen.Distinct()) + "; " + asked() + "; " + status.Text + ")");
             return false;
         });
+        SharedTile(root, source, check);
+    }
+    static void SharedTile(string root, string source, Action<bool, string> check)
+    {
+        FixtureConfig fixture = Settings(root, "shared-tile", new Dictionary<string, object>());
+        string link = Shortcut(fixture, "Studio", Program(root, "Shared Studio", "studio.exe")), original = Digest(link);
+        string red = Picture(root, "shared-red.png", Color.Firebrick), green = Picture(root, "shared-green.png", Color.SeaGreen);
+        string[] links = fixture.ShortcutDirectory, empty = { Directory.CreateDirectory(Path.Combine(root, "empty-user-links")).FullName };
+        fixture.SharedStateDirectory = Directory.CreateDirectory(Path.Combine(root, "shared-tile-records")).FullName;
+        AppUpdateTests.Session(source, fixture, true, async form => {
+            await Add(form, link);
+            // Fixture catalogs read ShortcutDirectory alone. Give the same folder to the shared half alone during Apply.
+            Func<string, string, Task> choose = async (picture, answer) => {
+                fixture.ElevationProbe = answer;
+                fixture.ShortcutDirectory = empty; fixture.SharedShortcutDirectory = links;
+                try { await Choose(form, TileAt(form, link), picture); }
+                finally { fixture.ShortcutDirectory = links; fixture.SharedShortcutDirectory = null; }
+                await Refresh(form);
+            };
+            Func<bool> showsRed = () => {
+                Bitmap image = ((List<Bitmap>)Field(form, "appArtwork"))[TileAt(form, link).ImageIndex];
+                return image.GetPixel(image.Width / 2, image.Height / 2).ToArgb() == Color.Firebrick.ToArgb();
+            };
+            Func<int> asked = () => ReapplyTests.ExactEvents(fixture.StateDirectory, "Elevation requested");
+            Func<Preferences, string> saved = preferences => {
+                string path;
+                return preferences.AppliedArtwork != null && preferences.AppliedArtwork.TryGetValue("studio", out path) ? path : null;
+            };
+            await choose(red, "Allow");
+            Preferences applied = AppUpdateTests.Saved(fixture);
+            check(asked() == 1 && File.Exists(saved(applied)) && Digest(saved(applied)) == Digest(red) && showsRed() && Digest(link) == original,
+                "After simulated approval for the only shared shortcut, the Launcher saves and displays the chosen icon (" + asked() + ", " + saved(applied) + ")");
+            await choose(green, "Cancel");
+            Preferences declined = AppUpdateTests.Saved(fixture);
+            check(asked() == 2 && declined.AppliedTheme == applied.AppliedTheme && saved(declined) == saved(applied) &&
+                showsRed() && Digest(link) == original,
+                "When the user declines the shared change, the tile keeps its last applied icon after a refresh (" + asked() + ", " + saved(declined) + ")");
+            return false;
+        });
     }
     // The list of the added apps, behind Show on the Settings page: one row for each, with Remove... for the one that is chosen.
     static void Added(string root, string source, Action<bool, string> check)

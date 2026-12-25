@@ -426,7 +426,34 @@ namespace BetterIcon.Tray
                 found = open.Where(window => Runs(target, window.Program) && !IsWebApp(window.Id) && alike(window)).ToArray();
                 if (found.Where(window => !String.IsNullOrEmpty(window.Id)).Select(window => window.Id).Distinct(Names).Count() > 1) return null;
             }
+            // A service or a login shortcut can start the same app silently. Prefer the exact launch above. Only
+            // relax startup options for a single tile of the actual executable, never a host, a profile or a document.
+            if (found.Length == 0 && !developerBuild && named == null && (options == "" || options == "--show") &&
+                (others == null || !others.Any()) && IsProgram(target) && !ProgramIdentity.IsHost(target) && !IsWebApp(id)) {
+                OpenWindow[] same = open.Where(window => Names.Equals(target, window.Program)).ToArray();
+                if (same.Length != 0 && same.All(window => String.IsNullOrEmpty(window.Id) || (String.IsNullOrEmpty(id) && !IsWebApp(window.Id))) &&
+                    same.Select(window => window.Id ?? "").Distinct(Names).Count() == 1)
+                    found = same.Where(window => StartupOnly(window.Options)).ToArray();
+            }
             return found.OrderBy(window => window.OnTop).ThenBy(window => window.OtherDesktop).ThenBy(window => window.Minimized).FirstOrDefault();
+        }
+        // Recognize how the program came up, not which app it is. Some service launchers also pass their
+        // version and a private IPC channel. Neither alone is evidence of a background start.
+        static readonly Regex StartupFlag = new Regex(
+            @"\A(?:--?|/|:)(?:auto[-_]?start|background|tray|silent|(?:start[-_]?(?:in[-_]?)?)?minimized|start[-_]?(?:in[-_]?)?tray|relaunched|app_silent)(?:=1|=true)?\z",
+            RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+        static readonly Regex ServiceArgument = new Regex(
+            @"\A(?:SERVICE_LAUNCHED_V[0-9]+|LOADER_V[0-9]+|[A-Z0-9]+_IPC_[A-F0-9]+)\z", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+        static bool StartupOnly(string options)
+        {
+            if (String.IsNullOrEmpty(options)) return false;
+            bool startup = false;
+            foreach (string word in WordsOf(options)) {
+                string value = word.Trim('"');
+                if (StartupFlag.IsMatch(value)) startup = true;
+                else if (!ServiceArgument.IsMatch(value)) return false;
+            }
+            return startup;
         }
         // A window of File Explorer is a folder, one of a terminal whatever runs there, and one of Windows Installer some
         // program's. Which one it is can't be told, so no tile goes to them, not even their own.

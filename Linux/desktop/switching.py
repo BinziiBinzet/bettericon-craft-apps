@@ -22,8 +22,10 @@ HOSTS = re.compile(r"(?:python|perl|ruby|lua|node|electron|java|mono|wine|bash|d
 BROWSERS = re.compile(r"(?:google-chrome|chromium|brave|microsoft-edge|vivaldi|opera|yandex)(?:-.*)?")
 # How BetterIcon's ID of an entry in a shared folder that was added in Settings begins, before the entry's own name.
 FOLDER = re.compile(r"^bettericon-[0-9a-f]{12}-")
-# How a window fits an app that it is not of (fit).
-NOTHING = False, 0, False
+# Where no window name matches, the exact command takes precedence over a tray start (fit).
+NOTHING = False, 0, 0
+TRAY = False, 0, 1
+PROGRAM = False, 0, 2
 # How long an app has to answer on the session bus, in milliseconds.
 ANSWER = 1000
 # The desktop of a window that is on all of them.
@@ -133,8 +135,24 @@ def runs(command, running):
     return there and (HOSTS.fullmatch(name) is None or bool(options) and set(options) <= set(words))
 
 
+def tray_start(command, running):
+    """A menu entry can ask to show an app that started in the tray. Only its presentation may differ."""
+    program, options = started(command)
+    if options not in (("--show",), ("--show-window",)) or packaging(command):
+        return False
+    file, words, _ = running
+    if os.path.realpath(program) == file:
+        flags = words[1:]
+    elif HOSTS.fullmatch(os.path.basename(file)) and words[1:2] == [program]:
+        # A script's interpreter comes before the script itself.
+        flags = words[2:]
+    else:
+        return False
+    return bool(flags) and all(flag in {"--tray", "--start-in-tray", "--background", "--silent", "--minimized"} for flag in flags)
+
+
 def fit(app, window, running):
-    """How well a window fits an app: (whether both its names and its program do, how well its names do, whether its program does).
+    """How well a window fits an app: (whether both its names and program do, how well its names do, how well its program does).
     The more, the better."""
     there, known = runs(app.command, running), bool(running and running[0])
     if app.build:
@@ -151,8 +169,13 @@ def fit(app, window, running):
     ways = (app.declared and app.declared == window.name, app.declared and app.declared == window.group, own == window.app,
             own in names or not app.declared and asked and program in names and not HOSTS.fullmatch(program))
     named = next((4 - place for place, way in enumerate(ways) if way), 0)
-    there = there and bool(named or known and asked)
-    return bool(named) and there, named, there
+    if named:
+        return there, named, there
+    if not there or not known:
+        return NOTHING
+    if asked:
+        return PROGRAM
+    return TRAY if not app.declared and tray_start(app.command, running) else NOTHING
 
 
 def owner(window, running, apps):
@@ -171,7 +194,7 @@ def owner(window, running, apps):
         if one is None or not all(same(one, app) for app in left) or not all(one.options <= app.options for app in alike):
             return None
     # The names of one app and the program of another, as of a terminal that was given the name of what runs in it.
-    if best[1] and not best[0] and any(how == (False, 0, True) and not same(one, app) for how, app in fits):
+    if best[1] and not best[0] and any(how in (PROGRAM, TRAY) and not same(one, app) for how, app in fits):
         return None
     return one
 
