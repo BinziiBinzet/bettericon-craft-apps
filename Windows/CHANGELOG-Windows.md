@@ -1,9 +1,9 @@
 # Windows installer changelog
 
-## 1.42.1 - Windows fixes
+## 1.42.1 - 2026-12-25
 
-- **Change icon now** works on shortcuts such as Bambu Studio and System Informer when Windows adds folder information while saving. BetterIcon still verifies the original launch settings before replacing a shortcut.
-- The Launcher recognizes apps such as Parsec that start silently through a service or at sign-in. This extra check skips ambiguous app IDs, profiles and other launch modes.
+- On Windows, **Change icon now** works on shortcuts such as Bambu Studio and System Informer when Windows adds folder information while saving. BetterIcon still verifies the original launch settings before replacing a shortcut.
+- The Windows Launcher recognizes apps such as Parsec that start silently through a service or at sign-in. This extra check skips ambiguous app IDs, profiles and other launch modes.
 
 ## 1.42.0 - 2026-12-24
 

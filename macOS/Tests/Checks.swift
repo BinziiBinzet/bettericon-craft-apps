@@ -5093,6 +5093,12 @@ import WebKit
                 "/Mine/FilmCraft.app exactly",
             ],
             "macOS brings an open copy forward for a tile, but not another version of the app while that has a tile of its own: \(open)")
+        // A login item may start the app with arguments. The Launcher gets only bundle URLs from NSWorkspace,
+        // including a helper's URL if the app has one. A Finder alias opens the running target, never its helper.
+        let background = ["/Far/FilmCraft.app/Contents/Library/LoginItems/Helper.app", "/Mine/FilmCraft 2.app", "/Far/FilmCraft.app"]
+        try check(
+            opening(6, apps, background) == "/Far/FilmCraft.app exactly" && opening(2, apps, background) == "/Mine/FilmCraft 2.app exactly",
+            "a running app reached by an alias and a second version each open their own bundle even with a login helper running")
         let home = fm.homeDirectoryForCurrentUser.path
         func place(_ path: String, _ others: [String]) -> String {
             Application.folder(of: URL(fileURLWithPath: path), beside: ([path] + others).map { URL(fileURLWithPath: $0) })
@@ -6282,6 +6288,21 @@ import WebKit
         try check(
             clicked && opened == ["Applications/FilmCraft.app exactly", "Applications/FilmCraft 2.app exactly", "Applications/Discord.app"],
             "a tile opens its own version of an app, also while another one runs: \(opened)")
+
+        // Finder can update an alias's metadata when resolving it. A second change must still reach the app,
+        // its alias and the Launcher, while the other program of the same name keeps its own icon.
+        let link = try bench.alias("Shared/Chat shortcut", of: mine)
+        await refreshApps(bench.host)
+        let teal = try paint(root.appendingPathComponent("teal.png"), .systemTeal)
+        let initial = await bench.give(red, "discord"), firstArt = bench.art(mine)
+        let target = try URL(resolvingAliasFileAt: link, options: [.withoutUI, .withoutMounting])
+        let changed = await bench.give(teal, "discord"), expected = digest(try Data(contentsOf: teal))
+        let art = storedPrefs(bench.install)?.appliedArt?["discord"].map { artLink(URL(fileURLWithPath: $0)) } ?? ""
+        let drawn = await jsUntil(bench.host, "model.apps.find(a => a.craft === 'discord').image === '\(art)'", 10)
+        try check(
+            initial && firstArt == redArt && target.standardizedFileURL.path == mine.path && changed && bench.art(mine) == expected
+                && customFlag(link) && record(bench.store, link.path)?["art"] as? String == expected && clean(other) && !art.isEmpty && drawn,
+            "a replacement icon reaches the application, its Finder alias and its Launcher tile, leaving a namesake alone")
     }
     /// Apply offers the pack's art for other apps on this Mac as a list with check boxes: one row for each program, as many as there is
     /// room for, and none again for those that were left out.

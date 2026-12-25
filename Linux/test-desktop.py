@@ -6334,7 +6334,9 @@ OWNER_TITLES = (
     "the window of a browser's web app without an entry is nobody's, and so is one of the browser in a profile of its own",
     "the window of a program that runs in a terminal is never its entry's, and a window with the name of one app and the program "
     "of another is nobody's",
-    "of two versions of a program each has the windows of its own, and entries that start the same thing have the same windows")
+    "of two versions of a program each has the windows of its own, and entries that start the same thing have the same windows",
+    "a plain entry recognizes a service start, and a show command recognizes a tray start without taking a different profile or file",
+    "an exact tray command or a declared window class takes precedence over another entry's show command in either order")
 
 
 @group(*OWNER_TITLES)
@@ -6429,6 +6431,20 @@ def window_owners():
     alike = [owner(window, running, order) for order in ([entry, copy], [copy, entry])]
     ok = seen == ["blender-4.2", "blender"] and all(one is not None and same(one, other) for one in alike for other in (entry, copy))
     check(ok, OWNER_TITLES[8] + ("" if ok else f"; {seen}, {alike}"))
+    remote, chat = there + "remote", there + "chat"
+    show = App("chat.desktop", (chat, "--show"))
+    apps.extend([App("remote.desktop", (remote,)), show])
+    seen = [of("", "", (remote, [remote, ":app_silent=1", "SERVICE_LAUNCHED_V13", "LOADER_V18", "PARSEC_IPC_0123456789abcdef"], ""))]
+    seen += [of("client", "client", (chat, [chat, *flags], "")) for flags in (
+        ["--tray"], ["--background", "--silent"], ["--tray", "--profile=other"], ["--tray", "/tmp/file"])]
+    want = ["remote", "chat", "chat", None, None]
+    check(seen == want, OWNER_TITLES[9] + ("" if seen == want else f"; {seen}"))
+    tray = App("tray.desktop", (chat, "--tray"))
+    declared = App("main.desktop", (chat, "--show-window"), "client")
+    window, running = Window(1, "client", "client"), (chat, [chat, "--tray"], "")
+    seen = [owner(window, running, order) for other in (tray, declared) for order in ([show, other], [other, show])]
+    want = [tray, tray, declared, declared]
+    check(seen == want, OWNER_TITLES[10] + ("" if seen == want else f"; {seen}"))
 
 
 def stored_files(packs):
@@ -10169,7 +10185,8 @@ BEYOND_APP_TITLES = (
     "it has its own icon back; an entry BetterIcon did not write stays",
     "expanded packs are in the lists only while the switch is on, a chosen one is chosen again when it is back on, nobody is asked "
     "for them then, and the offer to download every pack leaves them out",
-    "the question before the switch goes off names up to three apps, and says how many there are of more")
+    "the question before the switch goes off names up to three apps, and says how many there are of more",
+    "the Launcher shows the new icon while the entry keeps its vendor settings and the icon of a separate action")
 
 
 @group(*BEYOND_APP_TITLES)
@@ -10192,6 +10209,8 @@ def beyond_in_app(app, js, settle):
     for number, file in enumerate(arts.values()):
         file.write_bytes(png_square(64, 0x204060ff + number * 0x20301000))
     plain, own_icon = {}, app.art(app.generic_icon("applications-graphics"))
+    extra = ("X-Bitest-Setting=keep\nActions=New;\n\n[Desktop Action New]\nName=New window\n"
+             "Exec=/usr/bin/true --new-window\nIcon=window-new\n")
 
     def shown(tab, size):
         return wait(lambda: pop.win.get_visible() and pop.bounds()[2:] == size and js("document.body.dataset.page") == tab)
@@ -10271,7 +10290,8 @@ def beyond_in_app(app, js, settle):
         return seen
     try:
         for name, file in fixtures.items():
-            file.write_text(f"[Desktop Entry]\nType=Application\nName={name}\nExec=/usr/bin/true\nIcon=applications-graphics\n")
+            file.write_text(f"[Desktop Entry]\nType=Application\nName={name}\nExec=/usr/bin/true\nIcon=applications-graphics\n" +
+                            (extra if name == "Blender" else ""))
             plain[name] = file.read_bytes()
         app.catalog.update(appliedPack=DEFAULT_ID, appliedArt=None, restored=[], hiddenApps=[], appOrder=[])
         app.refresh()
@@ -10402,6 +10422,7 @@ def beyond_in_app(app, js, settle):
               all(fixtures[name].read_bytes() == plain[name] for name in ("GIMP", "GridCraft")))
         check(ok, BEYOND_APP_TITLES[4] + ("" if ok else f"; {done}, {asked}, {own}, {pack and sorted(pack.icons)}, {app.status!r}, "
                                                          f"{app.catalog.prefs.get('appliedArt')}"))
+        check(ok and fixtures["Blender"].read_text().endswith(extra), BEYOND_APP_TITLES[19])
 
         restoring = answers("Restore")
         menu_of("apps", "Blender")
@@ -14436,6 +14457,7 @@ WINDOW_PARTS = (
     "of several windows the one that was used last comes, and an app's main window before its palette. Shift with a click opens another "
     "one, and so does every click while the switch is off",
     "a developer build and its app are told apart by their programs, as their windows have the same names",
+    "a tile that asks an app to show itself brings its window forward after a tray start, even with an unrelated window class",
     "a window that could be another's is left alone and the app opens: a program that was started in the way of another entry, and one "
     "whose window no taskbar has. A web app without a menu entry isn't taken for its browser",
     "of an app that is there as a package and as a Flatpak, whose windows have one name, each tile brings its own window, and opens its own "
@@ -15082,6 +15104,8 @@ def start_session(scenario):
         entry("deck-tool-safe", "CADCraft", f"{deck} --safe")
         tray = tool(programs / "tray-tool", WINDOW_PROGRAM, LOG=str(started), KINDS=[("", ("tray-tool", "tray-tool", "Tray"))])
         entry("tray-tool", "SoundCraft", tray)
+        client = tool(programs / "chat", WINDOW_PROGRAM, LOG=str(started), KINDS=[("", ("client", "client", "Chat"))])
+        entry("chat", "LightCraft", f"{client} --show")
         for path, title in ((programs / "figcraft", "Released"), (build, "Nightly")):
             tool(path, WINDOW_PROGRAM, LOG=str(started), KINDS=[("", ("ai.storyteller.figcraft", "ai.storyteller.figcraft", title))])
         entry("ai.storyteller.figcraft", "FigCraft", programs / "figcraft", "ai.storyteller.figcraft")
@@ -15177,6 +15201,8 @@ def start_session(scenario):
                   ["Fonts", "Fonts 2"]], *several)
             told([["Nightly", "Nightly 1"], ["Released 1"], ["Nightly 1"]],
                  click("FigCraft Nightly", "Nightly 1"), click("FigCraft", "Released 1"), click("FigCraft Nightly", "Nightly 1"))
+            told([True, ["Browser 1"], ["Chat 1"]],
+                 opened("Chat 1", client, "--tray"), click("GridCraft", "Browser 1"), click("LightCraft", "Chat 1"))
             told([True, ["Browser 1"], True, ["Deck", "Deck 1"], ["Browser 1"], ["Deck 1"], ["Safe", "Safe 2"], True, ["Tray", "Tray 2"]],
                  opened("Other 1", browser, "--app-id=other"), click("GridCraft", "Browser 1"),
                  opened("Safe 1", deck, "--safe"), click("DeckCraft", "Deck 1"), click("GridCraft", "Browser 1"), click("DeckCraft", "Deck 1"),
