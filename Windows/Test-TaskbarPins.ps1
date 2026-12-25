@@ -119,5 +119,20 @@ $byLetters = @(Install-BetterIconTheme @options -StateDirectory $state -Applicat
 & $module { param($Apps) Use-BetterIconApplications '' '' $Apps } @($plusApp)
 $returned = @(& $module { param($State) Restore-StrayShortcuts $State } $state | ForEach-Object { (Split-Path -Leaf (Split-Path -Parent $_.Shortcut)) + ' ' + (Split-Path -Leaf $_.Shortcut) + ' ' + $_.Status } | Sort-Object) -join '|'
 Check ($byLetters -eq 4 -and $returned -ceq 'pins Notepad.lnk Restored|user Notepad.lnk Restored' -and (Hash $plainPin) -eq $plainPinHash) "The pin of another program gets its own icon back with its shortcut, and a renamed pin of the added app keeps the app's ($byLetters; $returned)"
+# Up to 1.42.1 Explorer's list followed a shortcut that was moved aside for a moment. The names of the list below stand at even and odd places
+# among other bytes: two lost pins, one of them a second time, one in order, one whose shortcut has gone as well, and what only looks alike.
+$real = Join-Path $root 'User Pinned\TaskBar'; $null = [IO.Directory]::CreateDirectory($real); $named = ([char]0xDC).ToString() + 'bung (2).lnk'
+foreach ($name in 'PhotoCraft.lnk','My edits.lnk','Craft.lnk',$named) { [IO.File]::WriteAllText((Join-Path $real $name), 'x') }
+$list = [Collections.Generic.List[byte]]::new(); $list.AddRange([byte[]]@(0,7,1,0,0))
+foreach ($name in 'PhotoCraft.lnk~RF23607936.TMP','My edits.lnk',"$named~RFa1.TMP",'Gone.lnk~RF2b.TMP','PhotoCraft.lnk~RF23607936.TMP','My edits.lnk~RF.TMP','My edits.lnk~RF12.') {
+    $list.AddRange([Text.Encoding]::Unicode.GetBytes($name)); $list.AddRange([byte[]]@(0,0,0x1D,0,0xEF))
+}
+$list.Add(255)
+$lost = @([BetterIcon.Windows.TaskbarPins]::Lost($list.ToArray(), $real) | ForEach-Object { Split-Path -Leaf $_ } | Sort-Object) -join '|'
+$none = @([BetterIcon.Windows.TaskbarPins]::Lost($null, $real)).Count + @([BetterIcon.Windows.TaskbarPins]::Lost([byte[]]@(255), $real)).Count + @([BetterIcon.Windows.TaskbarPins]::Lost($list.ToArray(), (Join-Path $root 'nowhere'))).Count
+# Craft.lnk ends as PhotoCraft.lnk does: Explorer has no pin of that name, so nothing comes of it.
+Check ($lost -ceq "Craft.lnk~RF23607936.TMP|PhotoCraft.lnk~RF23607936.TMP|$named~RFa1.TMP" -and $none -eq 0) "Pins that Explorer lists under the name of a shortcut moved aside are found by it ($lost)"
+$news = { param($Path) [BetterIcon.Windows.ShellLink]::News($Path) -join ' ' }
+Check ((& $news (Join-Path $real 'PhotoCraft.lnk')) -ceq '1 8192' -and (& $news $source) -ceq '8192') 'The taskbar is told of a new icon with the message that makes it draw a pin again, every other place that the shortcut changed'
 # All passed, so there is nothing left to look at. A failed check ends the run before this line, and its folder stays.
 [IO.Directory]::Delete($root, $true)

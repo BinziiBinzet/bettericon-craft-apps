@@ -1,6 +1,6 @@
 # BetterIcon-Craft Apps Windows support.
 Set-StrictMode -Version Latest
-$script:Version = '1.42.1'
+$script:Version = '1.42.2'
 $script:SvgArtworkType = $null
 # The WebP types (Get-WebpArtworkType), and the program they and the others come from (Get-BuiltProgram).
 $script:WebpArtworkType = $null
@@ -1366,9 +1366,9 @@ function Invoke-BetterIconReapply {
     Assert-RegularPath $directory
     $state = Read-ReapplyState $directory $Scope
     if ($null -eq $state) { return }
-    # A worker that was ended by force can have left a shortcut out of its place.
-    try { [BetterIcon.Windows.NextShortcut]::RemoveLeft([string[]]@($state.Entries | Where-Object { -not [IO.File]::Exists($_.Path) } | ForEach-Object Path), (Get-ShortcutPlaces $Scope $null $directory)) }
-    catch { Write-Verbose "Cannot look for shortcuts that are out of place: $(Get-FailureText $_)" }
+    # A worker that was ended by force can have left a shortcut half done or, up to 1.42.1, out of its place.
+    try { [BetterIcon.Windows.NextShortcut]::RemoveLeft([string[]]@($state.Entries | Where-Object { $_.PendingHash -or -not [IO.File]::Exists($_.Path) } | ForEach-Object Path), (Get-ShortcutPlaces $Scope $null $directory)) }
+    catch { Write-Verbose "Cannot look for shortcuts that were left half done: $(Get-FailureText $_)" }
     $roots = if ($ShortcutDirectory) { @($ShortcutDirectory | ForEach-Object { Get-FullPath $_ }) } else { @(Get-ShortcutRoots $Scope) }
     $work = @(Get-ReapplyWork $Scope $directory $state $roots $SkipApplication $Repository $PackDirectory (-not $ShortcutDirectory) ([bool]$NoNewShortcuts) (Get-LegacyManifestTime $directory))
     $writes = New-Object 'Collections.Generic.List[object]'

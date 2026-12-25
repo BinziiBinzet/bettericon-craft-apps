@@ -26,12 +26,12 @@ static class PackTests
         check(omega.Any(t => t.FullTitle == "Skewd / OmegaDarling" && t.Name == "Skewd_filetypes") && !omega.Any(t => t.ToString().Contains("_filetypes")) && new ThemeEntry { Name = "My_filetypes", Managed = true }.PackTitle == "My_filetypes",
             "A published file type pack goes by its name without the ending of its folder, and one of the user's own by the name they gave it");
         int icons = catalog.Themes.Where(t => !t.Expanded).Sum(t => t.IconCount), more = catalog.Themes.Where(t => t.Expanded).Sum(t => t.IconCount);
-        check(catalog.Themes.Length == 130 && icons == 1403 && more == 312 && !catalog.Themes.Any(t => t.Name == "OilSlick"), "Thirteen OmegaDarling app packs are present in the 130-theme catalog with 1403 app icons, and their expanded packs with 24 each (" + catalog.Themes.Length + " themes, " + icons + " and " + more + " icons)");
+        check(catalog.Themes.Length == 135 && icons == 1403 && more == 312 && !catalog.Themes.Any(t => t.Name == "OilSlick"), "Thirteen OmegaDarling app packs are present in the 135-theme catalog with 1403 app icons, and their expanded packs with 24 each (" + catalog.Themes.Length + " themes, " + icons + " and " + more + " icons)");
         ThemeEntry[] komplett = catalog.Themes.Where(t => t.Pack == "Craft-Icons-Komplett").ToArray(), mike = catalog.Themes.Where(t => t.Pack == "Craft-Icons-Mike22").ToArray();
         check(komplett.Length == 5 && komplett.All(t => t.IconCount == 0 && t.Icons.Length == 0 && t.FileIconCount == 14 && t.AppFileIcons.Count == 14 && t.AppFileIcons.Values.All(File.Exists)),
             "Komplett's document artwork is file type artwork for the apps it draws");
         check(mike.Length == 3 && mike.All(t => t.IconCount == 15 && t.AppFileIcons.Count == 14 && t.AppFileIcons.ContainsKey("PhotoCraft") && t.AppFileIcons.Values.All(File.Exists))
-            && catalog.Themes.Count(t => t.HasFileIcons) == 19 && catalog.Themes.Sum(t => t.FileIconCount) == 1092,
+            && catalog.Themes.Count(t => t.HasFileIcons) == 24 && catalog.Themes.Sum(t => t.FileIconCount) == 1387,
             "A pack can carry app icons and file type artwork together (" + catalog.Themes.Count(t => t.HasFileIcons) + " packs with file icons, " + catalog.Themes.Sum(t => t.FileIconCount) + " file icons)");
         FileArtwork documents = ProjectFormat.Artwork(komplett[0]);
         check(documents.Tiles().Count == 14 && documents.Expanded().ContainsKey(".pdf") && documents.Expanded().ContainsKey(".docx") && documents.Expanded().ContainsKey(".pcraft") && !documents.Formats.Any(),
