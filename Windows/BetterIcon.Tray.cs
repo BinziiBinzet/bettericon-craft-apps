@@ -1253,6 +1253,8 @@ namespace BetterIcon.Tray
             UpdateHotkeyHint();
             InitializeLoginItem();
             OpenReapplyStore();
+            // Fixtures leave this PC's taskbar alone.
+            if (fixtureSettings == null) Task.Run(() => BetterIcon.Windows.TaskbarPins.Return());
             BeginInvoke(new Action(async delegate {
                 // The apps and packs of the last start are drawn before the window opens, so that it opens complete. They are
                 // read again in the background while the window is in use. Without them, as after an update, the window

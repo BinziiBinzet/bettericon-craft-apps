@@ -882,7 +882,7 @@ namespace BetterIcon.Tray
         bool ShortcutChanged(string path)
         {
             // The watcher's "*.lnk" also lets through names such as "PhotoCraft.lnk~RF1a2b3c.TMP", which Windows makes for a moment
-            // while it replaces a file.
+            // while a program replaces a file.
             if (String.IsNullOrEmpty(path) || !String.Equals(Path.GetExtension(path), ".lnk", StringComparison.OrdinalIgnoreCase)) return false;
             // What a pack says of apps that are not added counts a new shortcut of any name (OtherAppsText).
             if (shortcutFiles != null && !shortcutFiles.Contains(path, StringComparer.OrdinalIgnoreCase)) shortcutFiles = shortcutFiles.Concat(new[] { path }).ToArray();

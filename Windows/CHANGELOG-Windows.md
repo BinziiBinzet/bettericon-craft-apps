@@ -1,5 +1,10 @@
 # Windows installer changelog
 
+## Unreleased
+
+- **Your taskbar pins stay.** On Windows, changing an app's icon could break its pin on the taskbar. The pin went blank and opened nothing, or it disappeared after the next sign-in. BetterIcon now writes the new icon into the pin's shortcut and no longer replaces the file. A pin that is blank comes back when this version starts. One that has disappeared already has to be pinned again.
+- **Shortcuts on the Windows desktop keep their places** when their icons change.
+
 ## 1.42.1 - 2026-12-25
 
 - On Windows, **Change icon now** works on shortcuts such as Bambu Studio and System Informer when Windows adds folder information while saving. BetterIcon still verifies the original launch settings before replacing a shortcut.

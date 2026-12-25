@@ -10,6 +10,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
 namespace BetterIcon.Windows
@@ -89,7 +90,7 @@ namespace BetterIcon.Windows
         [DllImport("msi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
         private static extern int MsiGetComponentPathW(string product, string component, StringBuilder path, ref uint length);
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-        private static extern void SHChangeNotify(uint eventId, uint flags, [MarshalAs(UnmanagedType.LPWStr)] string path, IntPtr item2);
+        private static extern void SHChangeNotify(uint eventId, uint flags, [MarshalAs(UnmanagedType.LPWStr)] string path, [MarshalAs(UnmanagedType.LPWStr)] string name);
 
         public static bool IsRedirectedPath(string path)
         {
@@ -224,10 +225,50 @@ namespace BetterIcon.Windows
             finally { Marshal.FinalReleaseComObject(instance); }
         }
 
-        public static void Notify(string path)
+        public const uint Renamed = 1, Updated = 0x2000; // SHCNE_RENAMEITEM, SHCNE_UPDATEITEM
+        // What Explorer is told of a shortcut that has another icon. The taskbar goes on showing the icon a pin had, unless the pin gets a
+        // name, be it the one it has. An empty icon it draws again only for an update.
+        public static uint[] News(string path) { return TaskbarPins.Is(path) ? new[] { Renamed, Updated } : new[] { Updated }; }
+        // Never kill Explorer.
+        public static void Notify(string path) { foreach (uint what in News(path)) Tell(what, path, what == Renamed ? path : null); }
+        // SHCNF_PATHW, without waiting for Explorer.
+        internal static void Tell(uint what, string path, string name) { SHChangeNotify(what, 0x2005, path, name); }
+    }
+
+    // The pins on the taskbar. Each has a shortcut in a folder, and Explorer a list of these files.
+    public static class TaskbarPins
+    {
+        public static bool Is(string path) { return Path.GetDirectoryName(path).EndsWith(@"\User Pinned\TaskBar", StringComparison.OrdinalIgnoreCase); }
+
+        // Up to 1.42.1 a change moved the old shortcut aside, as PhotoCraft.lnk~RF1a2b3c.TMP, and deleted it (File.Replace). Explorer's list
+        // went along with the name, so the pin was left with an empty icon and nothing to open. The names of that kind in the list whose
+        // shortcut is still in the folder. The list is Explorer's own business, but for the names that stand in it as text.
+        public static string[] Lost(byte[] list, string folder)
         {
-            // SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSH. Never kill Explorer.
-            SHChangeNotify(0x2000, 0x2005, path, IntPtr.Zero);
+            var lost = new List<string>();
+            if (list == null || list.Length < 2 || !Directory.Exists(folder)) return lost.ToArray();
+            string even = Encoding.Unicode.GetString(list), odd = Encoding.Unicode.GetString(list, 1, list.Length - 1);
+            foreach (string shortcut in Directory.GetFiles(folder, "*.lnk"))
+                foreach (string text in new[] { even, odd })
+                    foreach (Match name in Regex.Matches(text, Regex.Escape(Path.GetFileName(shortcut)) + @"(~RF[0-9a-f]+\.TMP)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                        if (!lost.Contains(shortcut + name.Groups[1].Value)) lost.Add(shortcut + name.Groups[1].Value);
+            return lost.ToArray();
+        }
+        // Explorer takes the pins back once it hears that their shortcuts have their own names again. After a new sign-in it has let go of
+        // them, and they have to be pinned again.
+        public static void Return()
+        {
+            try
+            {
+                byte[] list;
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband")) list = key == null ? null : key.GetValue("Favorites") as byte[];
+                foreach (string lost in Lost(list, ShortcutPlaces.Taskbar))
+                {
+                    string shortcut = lost.Substring(0, lost.LastIndexOf('~'));
+                    ShellLink.Tell(ShellLink.Renamed, lost, shortcut); ShellLink.Notify(shortcut);
+                }
+            }
+            catch (Exception error) { System.Diagnostics.Trace.WriteLine("BetterIcon taskbar pins: " + error.Message); }
         }
     }
 
@@ -356,32 +397,57 @@ namespace BetterIcon.Windows
             foreach (Thread thread in threads) thread.Join();
             return all;
         }
-        // Takes the place of the shortcut, if that still is the one it was made from (current: its digest).
-        public void Place(string current)
+        // The shortcut becomes this one, if it still is the one this was made from (current: its digest).
+        public void Place(string current) { Write(Shortcut, bytes, Digest, current, DateTime.UtcNow); }
+        // The shortcut becomes the original again: the copy that was kept of it (original: its digest), which has the original's time as well.
+        // That tells the shortcuts of an installer from others.
+        public static void Restore(string shortcut, string kept, string original, string current) { Write(shortcut, File.ReadAllBytes(kept), original, current, File.GetLastWriteTimeUtc(kept)); }
+        [DllImport("kernel32.dll")] static extern bool SetFileTime(SafeFileHandle file, IntPtr created, IntPtr read, ref long written);
+        // Into the file that is there, as Windows' own window for a shortcut does it. Explorer goes along with a file that is moved aside for
+        // another one: a pin on the taskbar was lost with it (TaskbarPins), and a shortcut on the desktop its place.
+        static void Write(string shortcut, byte[] next, string digest, string current, DateTime written)
         {
-            Place(Shortcut, Shortcut, bytes, Digest, current);
+            long time = written.ToFileTimeUtc();
+            if (FileFacts.Digest(next) != digest) throw new IOException("The new shortcut failed integrity verification. Left untouched.");
+            Again(() => {
+                using (FileStream file = Open(shortcut))
+                {
+                    byte[] now = All(file);
+                    if (FileFacts.Digest(now) != current) throw new InvalidDataException("Shortcut changed before replacement. Left untouched.");
+                    file.Position = 0; file.Write(next, 0, next.Length);
+                    if (next.Length < now.Length) file.SetLength(next.Length);
+                    SetFileTime(file.SafeFileHandle, IntPtr.Zero, IntPtr.Zero, ref time);
+                }
+            });
         }
-        // Puts the original back: the copy that was kept of the shortcut (original: its digest).
-        public static void Restore(string shortcut, string kept, string original, string current) { Place(shortcut, kept, null, original, current); }
-        // from: the file whose attributes and streams the new one has. bytes: its contents, or null for those of the file.
-        static void Place(string shortcut, string from, byte[] bytes, string digest, string current)
+        // Nobody else writes while it is open. Without a buffer the new contents go in at once, and they are on the disk before the file
+        // gets shorter.
+        static FileStream Open(string shortcut) { return new FileStream(shortcut, FileMode.Open, FileAccess.ReadWrite, FileShare.Read, 1, FileOptions.WriteThrough); }
+        static byte[] All(FileStream file)
         {
-            string copy = Beside(shortcut);
-            try
+            byte[] all = new byte[file.Length];
+            for (int at = 0, got; at < all.Length && (got = file.Read(all, at, all.Length - at)) > 0; at += got) { }
+            return all;
+        }
+        // A worker was ended after the new contents went in and before the rest of longer old ones was cut off. A shortcut ends with four
+        // zeros, and these contents are known by their digest.
+        static void CutRest(string shortcut, string digest)
+        {
+            using (FileStream file = Open(shortcut))
             {
-                File.Copy(from, copy, false);
-                if (bytes != null) Again(() => { using (FileStream file = new FileStream(copy, FileMode.Truncate, FileAccess.Write)) file.Write(bytes, 0, bytes.Length); });
-                if (FileFacts.Digest(copy) != digest) throw new IOException("The new shortcut failed integrity verification. Left untouched.");
-                Again(() => {
-                    if (FileFacts.Digest(shortcut) != current) throw new InvalidDataException("Shortcut changed before replacement. Left untouched.");
-                    File.Replace(copy, shortcut, null);
-                });
+                byte[] all = All(file);
+                if (FileFacts.Digest(all) == digest) return;
+                for (int end = 80; end < all.Length; end++)
+                {
+                    if (BitConverter.ToInt32(all, end - 4) != 0) continue;
+                    byte[] start = new byte[end]; Buffer.BlockCopy(all, 0, start, 0, end);
+                    if (FileFacts.Digest(start) == digest) { file.SetLength(end); return; }
+                }
             }
-            finally { Delete(copy); }
         }
-        // What a worker left that was ended by force: copies, and a shortcut that File.Replace had moved aside, which goes back where no
-        // new one is. A change looks for them beside its shortcuts, and as an administrator only in the folders for everyone, whatever the
-        // records name.
+        // What a worker left that was ended by force: copies, a shortcut that isn't cut off yet, and up to 1.42.1 one that File.Replace had
+        // moved aside, which goes back where no new one is. A change looks for them beside its shortcuts, and as an administrator only in
+        // the folders for everyone, whatever the records name.
         public static void RemoveLeft(string[] shortcuts, ShortcutPlaces places)
         {
             HashSet<string> folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -397,6 +463,12 @@ namespace BetterIcon.Windows
                     if (Array.Exists(shortcuts, one => one.Equals(shortcut, StringComparison.OrdinalIgnoreCase))) { if (File.Exists(shortcut)) Delete(file); else File.Move(file, shortcut); }
                 }
             }
+            // The records name what a change was about to write, until it has written all.
+            List<ShortcutRecord> records = ShortcutRecord.Read(places);
+            if (records == null) return;
+            foreach (ShortcutRecord record in records)
+                if (!String.IsNullOrEmpty(record.PendingHash) && Array.Exists(shortcuts, one => one.Equals(record.Path, StringComparison.OrdinalIgnoreCase)) && File.Exists(record.Path) && folders.Contains(Path.GetDirectoryName(record.Path)) && !FileFacts.IsLinked(record.Path))
+                    try { CutRest(record.Path, record.PendingHash); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
     }
 

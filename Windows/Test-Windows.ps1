@@ -337,20 +337,20 @@ $m = Import-Module $Module -Force -PassThru
     # ---- One change of many shortcuts -----------------------------------------------------------------------------
     Add-Type -TypeDefinition @'
 using System; using System.Collections.Generic; using System.IO; using System.Threading; using System.Threading.Tasks;
-// Counts the copies that a change makes beside the shortcuts of a folder. hold: another program opens each of them for a tenth of a
-// second, when it has appeared and whenever it was written.
+// Counts the copies that a change makes beside the shortcuts of a folder, and the shortcuts that another file takes the place of (Moved).
+// hold: another program opens each copy for a tenth of a second, when it has appeared and whenever it was written.
 public sealed class CopyWatch : IDisposable {
-    readonly FileSystemWatcher watcher; readonly HashSet<string> there = new HashSet<string>();
-    public int Made, Most, MadeBeforeFirst = -1;
+    readonly FileSystemWatcher watcher; readonly HashSet<string> there = new HashSet<string>(), written = new HashSet<string>();
+    public int Made, Most, MadeBeforeFirst = -1, Moved;
+    public int Written { get { lock (there) return written.Count; } }
     public CopyWatch(string folder, bool hold) {
-        watcher = new FileSystemWatcher(folder, "*.tmp") { InternalBufferSize = 65536, NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite };
-        watcher.Created += (sender, e) => { if (!Ours(e.Name)) return; lock (there) { there.Add(e.Name); Made++; Most = Math.Max(Most, there.Count); } if (hold) Task.Run(() => Hold(e.FullPath, 100)); };
-        watcher.Changed += (sender, e) => { if (hold && Ours(e.Name)) Task.Run(() => Hold(e.FullPath, 100)); };
-        watcher.Deleted += (sender, e) => { lock (there) there.Remove(e.Name); };
-        watcher.Renamed += (sender, e) => { if (!Ours(e.OldName)) return; lock (there) { there.Remove(e.OldName); if (MadeBeforeFirst < 0) MadeBeforeFirst = Made; } };
+        watcher = new FileSystemWatcher(folder, "*.*") { InternalBufferSize = 65536, NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite };
+        watcher.Created += (sender, e) => { if (!Ours(e.Name)) { Interlocked.Increment(ref Moved); return; } lock (there) { there.Add(e.Name); Made++; Most = Math.Max(Most, there.Count); } if (hold) Task.Run(() => Hold(e.FullPath, 100)); };
+        watcher.Changed += (sender, e) => { if (!Ours(e.Name)) { lock (there) { written.Add(e.Name); if (MadeBeforeFirst < 0) MadeBeforeFirst = Made; } } else if (hold) Task.Run(() => Hold(e.FullPath, 100)); };
+        watcher.Deleted += (sender, e) => { if (Ours(e.Name)) lock (there) there.Remove(e.Name); else Interlocked.Increment(ref Moved); };
+        watcher.Renamed += (sender, e) => { Interlocked.Increment(ref Moved); };
         watcher.EnableRaisingEvents = true;
     }
-    // Windows has files of its own there for a moment while it replaces one.
     static bool Ours(string name) { return name != null && name.StartsWith(".bettericon-", StringComparison.Ordinal); }
     public static void Hold(string path, int milliseconds) { try { using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)) Thread.Sleep(milliseconds); } catch (IOException) { } }
     // How often another file is put in the place of this one while something is done, and how often this one is taken away for it.
@@ -384,10 +384,12 @@ public sealed class CopyWatch : IDisposable {
     $writes = { & (Get-Module BetterIcon.Windows) { $script:writes -join '; '; $script:writes.Clear() } }
     $change = { param($Theme) @(Install-BetterIconTheme -Theme "Mine/$Theme" -Repository $manyRepository -ShortcutDirectory $manyLinks -StateDirectory $manyState -Confirm:$false) }
     $watch = [CopyWatch]::new($manyLinks, $false); try { $results = & $change 'First' } finally { $watch.Dispose() }
-    $applied = & $writes; $done = @($results | Where-Object Status -eq 'Applied').Count; $null = Restore-BetterIcon -StateDirectory $manyState -Confirm:$false; $restored = & $writes
+    $applied = & $writes; $done = @($results | Where-Object Status -eq 'Applied').Count
+    $back = [CopyWatch]::new($manyLinks, $false); try { $null = Restore-BetterIcon -StateDirectory $manyState -Confirm:$false } finally { $back.Dispose() }; $restored = & $writes
     Assert ($done -eq 12 -and $applied -ceq '12 to change, 0 changed; 0 to change, 12 changed' -and $restored -ceq '0 to change, 0 changed' -and (& $changed) -eq 0) "An Apply writes its records once before the first shortcut changes and once after the last, and a Restore once ($applied / $restored)"
-    # With the first of the copies that take the shortcuts' places.
-    Assert ($watch.MadeBeforeFirst -eq 13 -and $watch.Most -le 4 -and (& $left) -eq 0) "The new shortcuts are all made before the first one is replaced, never more than four copies are beside them, and none stays ($($watch.MadeBeforeFirst) made, at most $($watch.Most) at a time, $(& $left) left)"
+    Assert ($watch.MadeBeforeFirst -eq 12 -and $watch.Most -le 4 -and (& $left) -eq 0) "The new shortcuts are all made before the first one is written, never more than four copies are beside them, and none stays ($($watch.MadeBeforeFirst) made, at most $($watch.Most) at a time, $(& $left) left)"
+    # Explorer follows a file that gets another name: pins on the taskbar were lost with it, and shortcuts on the desktop their places.
+    Assert ($watch.Written -eq 12 -and $watch.Moved -eq 0 -and $back.Written -eq 12 -and $back.Moved -eq 0 -and $back.Made -eq 0) "Applying and restoring write into the shortcuts that are there, and none is moved aside, renamed or made anew ($($watch.Written) written, $($watch.Moved) moved / $($back.Written) written, $($back.Moved) moved)"
     # Copies of a worker that was ended by force lie around, one of now and a file that only looks alike.
     $old = Join-Path $manyLinks ('.bettericon-' + 'a' * 32 + '.tmp'); $now = Join-Path $manyLinks ('.bettericon-' + 'b' * 32 + '.tmp'); $other = Join-Path $manyLinks '.bettericon-notes.tmp'
     foreach ($file in $old, $now, $other) { [IO.File]::WriteAllText($file, 'x') }; foreach ($file in $old, $other) { [IO.File]::SetCreationTimeUtc($file, [DateTime]::UtcNow.AddMinutes(-5)) }
@@ -397,7 +399,7 @@ public sealed class CopyWatch : IDisposable {
     $states = (@($results | Group-Object Status | ForEach-Object { "$($_.Count) $($_.Name)" }) -join ', ')
     Assert ($states -ceq '12 Applied' -and (& $changed) -eq 12 -and (& $left) -eq 0) "Copies that another program opens for a moment cost no shortcut its icon, and none stays behind ($states, $(& $left) left)"
     Assert ($swept -ceq 'False True True') "A change removes the copies that an earlier one left behind, and nothing else ($swept)"
-    # Windows moves a shortcut aside before it puts the new one in its place. A worker was ended between the two, another right after them.
+    # Up to 1.42.1 Windows moved a shortcut aside before it put the new one in its place. A worker was ended between the two, another right after.
     $away = @($many.Keys)[2]; $there = @($many.Keys)[3]; $worn = Digest $away; $others = Join-Path $manyLinks 'Notes.lnk~RF2b.TMP'; [IO.File]::Move($away, "$away~RF1a.TMP"); foreach ($file in "$there~RF1b.TMP", $others) { [IO.File]::Copy("$away~RF1a.TMP", $file) }
     $null = Invoke-BetterIconReapply -ShortcutDirectory $manyLinks -StateDirectory $manyState -Repository $manyRepository
     Assert ([IO.File]::Exists($away) -and (Digest $away) -ceq $worn) 'A shortcut that was out of its place as a worker was ended is back with the next look after app updates'
@@ -405,8 +407,8 @@ public sealed class CopyWatch : IDisposable {
     Assert ($aside -ceq 'Notes.lnk~RF2b.TMP') "A change removes what Windows had moved aside of BetterIcon's shortcuts, and nothing else ($aside)"
     $manyManifest = Join-Path $manyState 'manifest.json'; $moves = [CopyWatch]::Moves($manyManifest, { $null = Restore-BetterIcon -StateDirectory $manyState -Confirm:$false })
     Assert ($moves -ceq '1 put, 0 taken') "The records are there at any moment while they are written anew, so a worker that is ended by force leaves the old ones or the new ones ($moves)"
-    # So is every other file of the program's: only NextShortcut replaces one as Windows does, which RemoveLeft knows of, and Put where another
-    # program keeps the old file open and allows it. What can't be replaced stays as it is.
+    # So is every other file of the program's: only Put replaces one in two steps as Windows does, where another program keeps the old file open
+    # and allows it. What can't be replaced stays as it is.
     $twoSteps = @(Select-String -Path (Join-Path $PSScriptRoot 'BetterIcon.*.cs'), (Join-Path $PSScriptRoot 'BetterIcon.*.psm1') -Pattern '^[^/#]*(?<![.\w])(File\.Replace|IO\.File\]::Replace)\(' | ForEach-Object Filename)
     $old = Join-Path $testRoot 'old file.json'; $new = Join-Path $testRoot 'new file.json'
     $told = foreach ($case in 'free','synced','held','read-only','none') {
@@ -415,17 +417,21 @@ public sealed class CopyWatch : IDisposable {
         try { [BetterIcon.Windows.FileFacts]::Put($new, $old); $what = 'put' } catch { $what = $_.Exception.InnerException.GetType().Name } finally { if ($held) { $held.Dispose() } }
         [IO.File]::SetAttributes($old, 'Normal'); "$case $what $([IO.File]::ReadAllText($old))"
     }
-    Assert (($twoSteps -join ' ') -ceq 'BetterIcon.ShellLink.cs BetterIcon.ShellLink.cs' -and ($told -join ', ') -ceq 'free put new, synced put new, held IOException old, read-only UnauthorizedAccessException old, none put new') "No file of the program's is replaced in two steps by itself, and one that can't be replaced stays ($($twoSteps -join ' '); $($told -join ', '))"
+    Assert (($twoSteps -join ' ') -ceq 'BetterIcon.ShellLink.cs' -and ($told -join ', ') -ceq 'free put new, synced put new, held IOException old, read-only UnauthorizedAccessException old, none put new') "No file of the program's is replaced in two steps by itself, and one that can't be replaced stays ($($twoSteps -join ' '); $($told -join ', '))"
     # The records are held for a moment, then for longer.
     [CopyWatch]::HoldAside($manyManifest, 200); $results = & $change 'Second'; $short = @($results | Where-Object Status -eq 'Applied').Count
     $look = { @($many.Keys | ForEach-Object { Digest $_ }) -join ' ' }; $before = & $look; $said = ''; $held = [IO.File]::Open($manyManifest, 'Open', 'Read', 'Read')
     try { $null = & $change 'First' } catch { $said = $_.Exception.Message } finally { $held.Dispose() }
     Assert ($short -eq 12 -and $said -ceq "BetterIcon can't write its record of the shortcuts (manifest.json) now. Another program may be using it. No icons changed. Choose Apply icons again." -and (& $look) -ceq $before -and (& $left) -eq 0) "Records that another program holds for a moment cost nothing. Held for longer, no icon changes, and plain words say so ($short; $said)"
-    # Another program reads one of the shortcuts just as they are replaced.
+    # Another program reads one of the shortcuts just as they are written.
     & (Get-Module BetterIcon.Windows) { param($Path) $script:reading = $Path } @($many.Keys)[4]; $results = & $change 'First'; $states = (@($results | Group-Object Status | ForEach-Object { "$($_.Count) $($_.Name)" }) -join ', ')
     Assert ($states -ceq '12 Applied') "A shortcut that another program reads for a moment gets its icon all the same ($states)"
     # This time the records can't be written once the shortcuts are replaced. The next change then fails for one of them.
     & (Get-Module BetterIcon.Windows) { $script:writes.Clear(); $script:failing = 2 }; $said = ''; try { $null = & $change 'Second' } catch { $said = $_.Exception.Message }
+    # A worker was ended here as well, before it had cut the rest of a longer shortcut off behind the new contents of two of them.
+    $torn = @(foreach ($half in @($many.Keys)[5, 6]) { $whole = Digest $half; $rest = [IO.File]::Open($half, 'Append'); $rest.Write([byte[]]@(7,0,0,0,0,7,0,0,0,0), 0, 10); $rest.Dispose(); [pscustomobject]@{ Path = $half; Whole = $whole; Torn = (Digest $half) } })
+    $null = Invoke-BetterIconReapply -ShortcutDirectory $manyLinks -StateDirectory $manyState -Repository $manyRepository
+    Assert (@($torn | Where-Object { $_.Torn -cne $_.Whole -and (Digest $_.Path) -ceq $_.Whole }).Count -eq 2) 'A shortcut that was half done as a worker was ended is finished with the next look after app updates'
     & (Get-Module BetterIcon.Windows) { $script:failing = 0 }; $held = [IO.File]::Open(@($many.Keys)[4], 'Open', 'Read', 'Read'); try { $results = & $change 'First' } finally { $held.Dispose() }
     $failed = @($results | Where-Object Status -ne 'Applied'); $undone = @(Restore-BetterIcon -StateDirectory $manyState -Confirm:$false | Where-Object Status -ne 'Restored')
     Assert ($said.EndsWith('Your icons changed. Choose Apply icons again.') -and $failed.Count -eq 1 -and $failed[0].Status -eq 'Failed' -and $failed[0].Message -and $undone.Count -eq 0 -and (& $changed) -eq 0) "Every shortcut can be restored after records that could not be written and a change that failed ($($failed.Count) failed, $($undone.Count) not restored, $(& $changed) differ from their originals)"
@@ -1347,7 +1353,7 @@ public static class BetterIconTestAppId
     $newLink = New-AppLink (Join-Path $u.Links 'MailCraft.lnk') $mailExe $mailIcon; Set-Installed $newLink
     Set-LastApply $u.State 10
     Set-InstallerSessions @((New-InstallerSession $mailPackage))
-    $installed = Digest $newLink; $installedLaunch = [BetterIcon.Windows.ShellLink]::Read($newLink).LaunchFingerprint
+    $installed = Digest $newLink; $installedAt = [IO.File]::GetLastWriteTimeUtc($newLink); $installedLaunch = [BetterIcon.Windows.ShellLink]::Read($newLink).LaunchFingerprint
     $rows = Get-Plan $u
     $planned = $rows.Count -eq 1 -and $rows[0].Status -eq 'Ready' -and $rows[0].Change -eq 'New' -and $rows[0].Application -eq 'MailCraft' -and (Digest $newLink) -ceq $installed
     $rows = Invoke-Reapply $u
@@ -1356,7 +1362,7 @@ public static class BetterIconTestAppId
         $record.Theme -ceq (Get-Record $u.State $u.Link).Theme -and $record.OriginalHash -ceq $installed -and (Digest (Join-Path (Join-Path $u.State 'backups') $record.BackupFile)) -ceq $installed -and
         (Get-LinkIcon $newLink) -ieq (Join-Path (Join-Path $u.State 'icons') $record.IconFile) -and [BetterIcon.Windows.ShellLink]::Read($newLink).LaunchFingerprint -ceq $installedLaunch -and (Invoke-Reapply $u).Count -eq 0) 'A shortcut an installer adds after the last Apply gets the applied pack''s icon, with a backup and a record'
     $rows = @(Restore-BetterIcon -Application MailCraft -StateDirectory $u.State -Confirm:$false)
-    Assert ($rows.Count -eq 1 -and $rows[0].Status -eq 'Restored' -and (Digest $newLink) -ceq $installed) 'Restore returns a shortcut themed that way to the bytes the installer wrote'
+    Assert ($rows.Count -eq 1 -and $rows[0].Status -eq 'Restored' -and (Digest $newLink) -ceq $installed -and [IO.File]::GetLastWriteTimeUtc($newLink) -eq $installedAt) 'Restore returns a shortcut themed that way to the bytes the installer wrote, and to their time'
     $offered = Get-Plan $u; $rows = Invoke-Reapply $u
     Assert ($offered.Count -eq 0 -and $rows.Count -eq 0 -and (Digest $newLink) -ceq $installed -and @((Read-Manifest $u.State).KeepOriginal) -contains 'MailCraft') 'A shortcut restored one at a time is not themed again as new'
     $manifest = Read-Manifest $u.State

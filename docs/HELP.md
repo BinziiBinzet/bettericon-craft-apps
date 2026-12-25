@@ -323,6 +323,7 @@ Start with the line at the bottom of **Manage Icons**. It says what BetterIcon l
 | BetterIcon still looks for apps in a folder (Mac) | macOS may be asking whether BetterIcon can open the folder. Answer it, or click **Skip this folder**. |
 | The preview changed but the app didn't | Click **Apply icons…**. On a Mac, quit the app to see its icon in the Dock. |
 | A Windows shortcut has its old icon | Click **Apply your icons to shared shortcuts…** if BetterIcon offers it, else **Apply icons…**. If a pin on the taskbar stays the same, unpin it and pin the app again from Start. |
+| A pin on the Windows taskbar is blank, opens nothing or has disappeared | BetterIcon 1.42.1 and older could cause this when they changed the pin's icon. Update BetterIcon: a blank pin comes back when it starts. If the pin has disappeared, pin the app again from Start. |
 | macOS doesn't allow an icon change | Turn on BetterIcon in **System Settings → Privacy & Security → App Management**, then quit and reopen BetterIcon. |
 | A pack or image is missing or damaged | Choose the pack again while online to repair it. In a pack of your own, open **Edit pack…** and choose the image again, or clear it. |
 | The shortcut doesn't work | Another program may use it. Choose other keys. On a Mac, VoiceOver uses **Control + Option + A**. On Linux with Wayland, other desktops than GNOME can run `bettericon --launcher` from their own keyboard settings. |

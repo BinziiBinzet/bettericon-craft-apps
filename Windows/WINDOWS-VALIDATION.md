@@ -2,6 +2,29 @@
 
 Each section tells of the version it names. What has been replaced since is in the newest one.
 
+## Unreleased: shortcuts are written in place - 2026-12-25
+
+**What was wrong.** Up to 1.42.1 a change put a new file in the place of a shortcut (`File.Replace`). Windows first gives the old one another name, such as `PhotoCraft.lnk~RF1a2b3c.TMP`, and then deletes it. Explorer follows a file that gets another name, so its list of the taskbar pins named a file that was gone.
+
+**On a real taskbar**, a test PC with Windows 11 build 26300, with pinned stand-ins whose icons are plain colors, so that a picture of the taskbar tells which icon it shows:
+
+| How the icon was changed | The pin | Its place on the desktop | The new icon on the taskbar |
+| --- | --- | --- | --- |
+| `File.Replace`, as 1.42.1 does | lost 21 of 21 times | lost | mostly |
+| Written into the file that is there, as now | kept 36 of 36 times, also three at once | kept | 36 of 36 times, within a second or so |
+
+- **What Explorer is told.** For a pin that shows an icon, the message for a changed file (`SHCNE_UPDATEITEM`) does nothing, also after Windows' own way to save a shortcut. The one for another name (`SHCNE_RENAMEITEM`), with the pin's own name twice, makes the taskbar draw it. An empty icon needs the first message. BetterIcon sends both, the name first (`ShellLink.News`).
+- **Lost pins** (`TaskbarPins`). At its start BetterIcon looks for names with `~RF` in Explorer's list whose shortcut is still in the folder, and tells Explorer that the file has its own name again. That brought a lost pin back 11 of 11 times, and no file is touched. Once Explorer has started anew, as after a sign-in, it has let go of the pin, and pinning the app again is what helps.
+- **The Start menu** keeps an icon for longer, whichever way the shortcut was written. This is as before.
+
+**Ended by force.** A program that did nothing but write shortcuts was ended 150 times in the middle, with the old way and the new. The old one left 12 shortcuts missing and 58 moved aside. The new one left none of either, but 27 with a rest of longer old contents behind the new ones. They open and show the right icon, and the next look after app updates cuts the rest off (`NextShortcut.RemoveLeft`). The real worker was ended 60 times, ten of them in the middle of a change. The next look and Apply put everything in order, and every original came back byte for byte.
+
+**Checks.** `Test-Windows.ps1`: an Apply and a Restore write into 12 shortcuts, and none is moved aside, renamed or made anew; two half done shortcuts are finished. `Test-TaskbarPins.ps1`: the names of lost pins in a list of made-up bytes, and the two messages. No suite pins anything: Windows lets only a person do that, so the taskbar was tried by hand.
+
+**The numbers**, on 1.42.1 with this change: `Test-TrayUI.ps1`, all 16 groups, 1,547 and `Test-Tray.ps1` 39, `Test-Windows.ps1` 239, `Test-TaskbarPins.ps1` 20, `Test-TaskbarWindows.ps1` 36, `Test-ProjectFileIcons.ps1` 94, `Test-PackEditions.ps1` 116, `Test-PackCatalog.ps1` 80, `Test-AppInstaller.ps1` 488 and `Test-InstallerLifecycle.ps1` 14, none failed. One check of `packlist` (downloads without curl) could not run where a firewall asks about every new program, and `Test-PackEditions.ps1 -Refresh` fails until the five file type packs of December 25 are in the list that comes with BetterIcon.
+
+**Not checked:** a lost pin that is blank by then, Windows 10, and other builds of Windows 11.
+
 ## 1.42.0: one window before a change, and a quicker app - 2026-12-24
 
 **One window before a change** (groups `scopes` and `filetypes`). An Apply or a Restore of app or file icons is asked for in `IconChangeDialog`: the sentence and its count, the box for the shortcuts all users share, the list with the reason for everything that stays, each whole at four text sizes. No window opens where nothing would change. After a No to Windows the shared shortcuts, the records and the settings are the same byte for byte, and Windows is asked once for all apps that leave together (`beyond`).
