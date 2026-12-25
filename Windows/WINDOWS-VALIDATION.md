@@ -14,7 +14,7 @@ Each section tells of the version it names. What has been replaced since is in t
 | Written into the file that is there, as now | kept 36 of 36 times, also three at once | kept | 36 of 36 times, within a second or so |
 
 - **What Explorer is told.** For a pin that shows an icon, the message for a changed file (`SHCNE_UPDATEITEM`) does nothing, also after Windows' own way to save a shortcut. The one for another name (`SHCNE_RENAMEITEM`), with the pin's own name twice, makes the taskbar draw it. An empty icon needs the first message. BetterIcon sends both, the name first (`ShellLink.News`).
-- **Lost pins** (`TaskbarPins`). At its start BetterIcon looks for names with `~RF` in Explorer's list whose shortcut is still in the folder, and tells Explorer that the file has its own name again. That brought a lost pin back 11 of 11 times, and no file is touched. Once Explorer has started anew, as after a sign-in, it has let go of the pin, and pinning the app again is what helps.
+- **Lost pins** (`TaskbarPins`). At its start BetterIcon looks for names with `~RF` in Explorer's list whose shortcut is still in the folder, and tells Explorer that the file has its own name again. That brought a lost pin back 13 of 13 times, and no file is touched. Two of them had been blank for hours, on the PC where this was found. Once Explorer has started anew, as after a sign-in, it has let go of the pin, and pinning the app again is what helps.
 - **The Start menu** keeps an icon for longer, whichever way the shortcut was written. This is as before.
 
 **Ended by force.** A program that did nothing but write shortcuts was ended 150 times in the middle, with the old way and the new. The old one left 12 shortcuts missing and 58 moved aside. The new one left none of either, but 27 with a rest of longer old contents behind the new ones. They open and show the right icon, and the next look after app updates cuts the rest off (`NextShortcut.RemoveLeft`). The real worker was ended 60 times, ten of them in the middle of a change. The next look and Apply put everything in order, and every original came back byte for byte.
@@ -23,7 +23,7 @@ Each section tells of the version it names. What has been replaced since is in t
 
 **The numbers**, on 1.42.1 with this change: `Test-TrayUI.ps1`, all 16 groups, 1,547 and `Test-Tray.ps1` 39, `Test-Windows.ps1` 239, `Test-TaskbarPins.ps1` 20, `Test-TaskbarWindows.ps1` 36, `Test-ProjectFileIcons.ps1` 94, `Test-PackEditions.ps1` 116, `Test-PackCatalog.ps1` 80, `Test-AppInstaller.ps1` 488 and `Test-InstallerLifecycle.ps1` 14, none failed. One check of `packlist` (downloads without curl) could not run where a firewall asks about every new program, and `Test-PackEditions.ps1 -Refresh` fails until the five file type packs of December 25 are in the list that comes with BetterIcon.
 
-**Not checked:** a lost pin that is blank by then, Windows 10, and other builds of Windows 11.
+**Not checked:** Windows 10, and other builds of Windows 11.
 
 ## 1.42.0: one window before a change, and a quicker app - 2026-12-24
 
