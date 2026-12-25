@@ -2,7 +2,7 @@
 
 Each section tells of the version it names. What has been replaced since is in the newest one.
 
-## Unreleased: shortcuts are written in place - 2026-12-25
+## 1.42.2: shortcuts are written in place - 2026-12-25
 
 **What was wrong.** Up to 1.42.1 a change put a new file in the place of a shortcut (`File.Replace`). Windows first gives the old one another name, such as `PhotoCraft.lnk~RF1a2b3c.TMP`, and then deletes it. Explorer follows a file that gets another name, so its list of the taskbar pins named a file that was gone.
 
@@ -21,7 +21,7 @@ Each section tells of the version it names. What has been replaced since is in t
 
 **Checks.** `Test-Windows.ps1`: an Apply and a Restore write into 12 shortcuts, and none is moved aside, renamed or made anew; two half done shortcuts are finished. `Test-TaskbarPins.ps1`: the names of lost pins in a list of made-up bytes, and the two messages. No suite pins anything: Windows lets only a person do that, so the taskbar was tried by hand.
 
-**The numbers**, on 1.42.1 with this change: `Test-TrayUI.ps1`, all 16 groups, 1,547 and `Test-Tray.ps1` 39, `Test-Windows.ps1` 239, `Test-TaskbarPins.ps1` 20, `Test-TaskbarWindows.ps1` 36, `Test-ProjectFileIcons.ps1` 94, `Test-PackEditions.ps1` 116, `Test-PackCatalog.ps1` 80, `Test-AppInstaller.ps1` 488 and `Test-InstallerLifecycle.ps1` 14, none failed. One check of `packlist` (downloads without curl) could not run where a firewall asks about every new program, and `Test-PackEditions.ps1 -Refresh` fails until the five file type packs of December 25 are in the list that comes with BetterIcon.
+**The numbers** on 1.42.1 with this change, before the version number was set: `Test-TrayUI.ps1`, all 16 groups, 1,547 and `Test-Tray.ps1` 39, `Test-Windows.ps1` 239, `Test-TaskbarPins.ps1` 20, `Test-TaskbarWindows.ps1` 36, `Test-ProjectFileIcons.ps1` 94, `Test-PackEditions.ps1` 116, `Test-PackCatalog.ps1` 80, `Test-AppInstaller.ps1` 488 and `Test-InstallerLifecycle.ps1` 14, none failed. Those of the release's own run are in its pull request.
 
 **Not checked:** Windows 10, and other builds of Windows 11.
 
