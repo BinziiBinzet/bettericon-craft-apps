@@ -678,6 +678,39 @@ static class LauncherEyeTests
         expect("Blender itself", null, Blender + "blender.exe", " ", false, all, 3);
         expect("another Blender", null, Older + "blender-launcher.exe", "", false, all, 0);
         nothing("Blender with a file to open", null, Blender + "blender-launcher.exe", "\"C:\\scene.blend\"");
+        // A service, a login task or a tray launcher can start the app with extra arguments. Use the
+        // process command line as Windows supplies it, including individually quoted arguments.
+        const string stream = @"C:\Program Files\Parsec\parsecd.exe", otherTool = @"C:\Programs\Tool\tool.exe";
+        Func<int, string, string, string, OpenWindow> started = (handle, program, id, args) => {
+            OpenWindow item = window(handle, id, program, "");
+            item.Options = RunningApp.OptionsOf("\"" + program + "\" " + args);
+            return item;
+        };
+        const string service = "\":app_silent=1\" \"SERVICE_LAUNCHED_V13\" \"LOADER_V18\" \"PARSEC_IPC_0123456789abcdef\"";
+        OpenWindow silent = started(11, stream, null, service), tray = started(12, otherTool, null, "--tray");
+        int startupCases = cases;
+        expect("Parsec started by the service", null, stream, "", false, new[] { silent }, 11);
+        expect("another service with a different loader", null, otherTool, "", false,
+            new[] { started(12, otherTool, null, "--silent SERVICE_LAUNCHED_V3 LOADER_V2 TOOL_IPC_123abc") }, 12);
+        expect("tray window for a show shortcut", null, otherTool, "--show", false, new[] { tray }, 12);
+        expect("login launch without a window ID", "Tool", otherTool, "", false, new[] { started(12, otherTool, null, "--autostart --background") }, 12);
+        expect("started minimized", null, otherTool, "", false, new[] { started(12, otherTool, "Tool", "/minimized") }, 12);
+        expect("exact launch beats login launch", null, otherTool, "", false, new[] { tray, window(13, null, otherTool, "") }, 13);
+        expect("unrelated executable", null, otherTool, "", false, new[] { silent }, 0);
+        expect("service with explicit profile", null, stream, "", false, new[] { started(11, stream, null, service + " --profile=studio") }, 0);
+        expect("service with a file shortcut", null, stream, "\"D:\\scene.blend\"", false, new[] { silent }, 0);
+        expect("shortcut with a specific mode", null, otherTool, "--safe-mode", false, new[] { tray }, 0);
+        expect("tray with another mode", null, otherTool, "", false, new[] { started(12, otherTool, null, "--tray --safe-mode") }, 0);
+        expect("show does not override a profile", null, otherTool, "--show", false, new[] { started(12, otherTool, null, "--tray --profile=work") }, 0);
+        expect("unknown launch arguments", null, otherTool, "", false, new[] { started(12, otherTool, null, "--tray --unknown") }, 0);
+        expect("loader alone", null, otherTool, "", false, new[] { started(12, otherTool, null, "LOADER_V18") }, 0);
+        expect("different window ID", "Other", otherTool, "", false, new[] { started(12, otherTool, "Tool", "--background") }, 0);
+        expect("conflicting window IDs", null, otherTool, "", false, new[] { started(12, otherTool, "Tool", "--background"), started(13, otherTool, "Other", "--tray") }, 0);
+        expect("a named window beside an unidentified one", null, otherTool, "", false, new[] { tray, started(13, otherTool, "Tool", "--background") }, 0);
+        expect("a web app with a silent launch", null, Brave, "", false, new[] { started(12, Brave, Messages, "--silent") }, 0);
+        expect("a host with a silent launch", null, Python, "", false, new[] { started(12, Python, null, "--silent") }, 0);
+        among("two tiles use this program", null, otherTool, "", false, new[] { tray }, 0, new string[] { null });
+        check(cases - startupCases == 20 && wrong.Count == 0, "Startup options allow switching only when the app is unambiguous" + String.Concat(wrong.Select(one => "; " + one)));
         // Discord runs from a folder of its version.
         expect("Discord", "com.squirrel.Discord.Discord", Discord + "Discord.exe", "--processStart Discord.exe", false, all, 4);
         expect("Discord without an ID", null, Discord + "Discord.exe", "", false, all, 4);

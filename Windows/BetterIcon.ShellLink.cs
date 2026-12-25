@@ -256,6 +256,73 @@ namespace BetterIcon.Windows
         }
         // What stays in spite of that goes with a later change (RemoveLeft).
         static void Delete(string path) { try { Again(() => File.Delete(path)); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
+
+        // On the first save of some installer shortcuts the Shell adds references to a known folder (often Program Files).
+        // They can affect resolution, so don't exclude them from LaunchFingerprint. Undo only additions on the scratch
+        // copy, then ask the Shell to verify the whole link again. A changed or missing original block still fails.
+        static bool UndoAddedFolders(string original, string copy)
+        {
+            byte[] saved = File.ReadAllBytes(copy);
+            Dictionary<uint, int> before = FolderBlocks(File.ReadAllBytes(original)), after = FolderBlocks(saved);
+            if (before == null || after == null) return false;
+            int length = saved.Length;
+            // Remove the later one first so the other offset stays valid.
+            var added = new List<int>();
+            foreach (var block in after) if (!before.ContainsKey(block.Key)) added.Add(block.Value);
+            if (added.Count == 0) return false;
+            added.Sort();
+            for (int i = added.Count - 1; i >= 0; i--)
+            {
+                int at = added[i];
+                int size = BitConverter.ToInt32(saved, at);
+                length -= size;
+                Buffer.BlockCopy(saved, at + size, saved, at, length - at);
+            }
+            Again(() => { using (var file = new FileStream(copy, FileMode.Truncate, FileAccess.Write)) file.Write(saved, 0, length); });
+            return true;
+        }
+
+        // MS-SHLLINK sections 2.1–2.5. Walk the optional sections by their lengths, never by looking for a signature
+        // inside a path or another block. A malformed or ambiguous layout is not eligible for repair.
+        static Dictionary<uint, int> FolderBlocks(byte[] link)
+        {
+            if (link.Length < 76 || BitConverter.ToUInt32(link, 0) != 76) return null;
+            uint flags = BitConverter.ToUInt32(link, 20);
+            int at = 76;
+            if ((flags & 1) != 0) { // LinkTargetIDList
+                if (link.Length - at < 2) return null;
+                at += 2 + BitConverter.ToUInt16(link, at);
+            }
+            if ((flags & 2) != 0) { // LinkInfo includes its own size
+                if (link.Length - at < 4) return null;
+                int size = BitConverter.ToInt32(link, at);
+                if (size < 28 || size > link.Length - at) return null;
+                at += size;
+            }
+            int width = (flags & 128) != 0 ? 2 : 1;
+            for (uint bit = 4; bit <= 64; bit <<= 1) { // five counted strings
+                if ((flags & bit) == 0) continue;
+                if (link.Length - at < 2) return null;
+                int size = 2 + width * BitConverter.ToUInt16(link, at);
+                if (size > link.Length - at) return null;
+                at += size;
+            }
+            var folders = new Dictionary<uint, int>();
+            while (link.Length - at >= 4)
+            {
+                int size = BitConverter.ToInt32(link, at);
+                if (size == 0 && link.Length - at == 4) return folders;
+                if (size < 8 || size > link.Length - at) return null;
+                uint type = BitConverter.ToUInt32(link, at + 4);
+                if (type == 0xA0000005 || type == 0xA000000B) {
+                    if (size != (type == 0xA0000005 ? 16 : 28) || folders.ContainsKey(type)) return null;
+                    folders.Add(type, at);
+                }
+                at += size;
+            }
+            return null;
+        }
+
         void Make(bool recorded)
         {
             string copy = Beside(Shortcut);
@@ -267,6 +334,7 @@ namespace BetterIcon.Windows
                 File.Copy(Shortcut, copy, false);
                 Again(() => ShellLink.SetIcon(copy, Icon));
                 LinkInfo after = ShellLink.Read(copy);
+                if (before.LaunchFingerprint != after.LaunchFingerprint && UndoAddedFolders(Shortcut, copy)) after = ShellLink.Read(copy);
                 if (before.LaunchFingerprint != after.LaunchFingerprint) throw new IOException("Windows changed launch metadata while saving. Original shortcut left untouched.");
                 if (!Icon.Equals(after.IconPath, StringComparison.OrdinalIgnoreCase) || after.IconIndex != 0) throw new IOException("Windows did not preserve the requested icon.");
                 bytes = File.ReadAllBytes(copy); Digest = FileFacts.Digest(bytes);

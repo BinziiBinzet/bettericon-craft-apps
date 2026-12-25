@@ -115,6 +115,22 @@ try {
         (New-TestLink $links 'PhotoCraft with custom launcher'),
         (New-TestLink $links 'MailCraft')
     )
+    # Some installers omit the special and known folder blocks. Saving the icon makes the Shell add
+    # both for System32, just as it does for Bambu Studio and System Informer under Program Files.
+    # Leave one link with just the special folder block, one with neither, and the rest with both.
+    $specialOnly = $paths[3]; $withoutHints = $paths[4]
+    foreach ($path in $specialOnly, $withoutHints) {
+        $linkBytes = [Collections.Generic.List[byte]]::new([IO.File]::ReadAllBytes($path))
+        $headers = @('1C-00-00-00-0B-00-00-A0')
+        if ($path -eq $withoutHints) { $headers += '10-00-00-00-05-00-00-A0' }
+        foreach ($header in $headers) {
+            $offset = [BitConverter]::ToString($linkBytes.ToArray()).IndexOf($header, [StringComparison]::Ordinal)
+            if ($offset -lt 0) { throw "Missing folder block in the disposable shortcut: $header" }
+            $at = $offset / 3 # Two hex digits and a dash per byte.
+            $linkBytes.RemoveRange($at, $linkBytes[$at])
+        }
+        [IO.File]::WriteAllBytes($path, $linkBytes.ToArray())
+    }
     $unrelated = New-TestLink $links 'Unrelated App'
     $uninstaller = New-TestLink $links 'PhotoCraft Uninstall'
     $unrelatedHash = Digest $unrelated; $uninstallerHash = Digest $uninstaller
@@ -151,6 +167,8 @@ $m = Import-Module $Module -Force -PassThru
         $further.Paper -ceq 'PaperInkCraft' -and $further.Display -ceq 'Paper Ink Craft' -and $further.Files -eq $true -and $further.Launcher -ceq 'ArtCraftLauncher' -and
         $further.Art -ceq 'ArtCraft' -and $further.Uninstall -ceq '' -and (@($further.Apps) -join ',') -ceq ($builtinApps + ',PaperInkCraft,ArtCraft')) 'StencilCraft and FontCraft are apps, and so are the further apps BETTERICON_APPS names, checked as the tray checks them'
     foreach ($path in $paths) { $originals[$path] = Digest $path; $launch[$path] = [BetterIcon.Windows.ShellLink]::Read($path).LaunchFingerprint }
+    Assert ($launch[$paths[0]].Contains('2684354565:') -and $launch[$paths[0]].Contains('2684354571:') -and
+        !$launch[$withoutHints].Contains('2684354565:') -and !$launch[$withoutHints].Contains('2684354571:')) 'The fixtures include shortcuts with and without the two folder records'
 
     $rejected = $false
     try { [BetterIcon.Windows.ShellLink]::SetIcon($paths[0], ('C:\' + ('x' * 260) + '.ico')) }
@@ -173,12 +191,20 @@ $m = Import-Module $Module -Force -PassThru
     $manifestPath = Join-Path $state 'manifest.json'
     $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert ($manifest.Entries.Count -eq 5) 'Manifest owns exactly the changed shortcuts'
+    $hintlessRecord = $manifest.Entries | Where-Object Path -eq $withoutHints
+    $hintlessInfo = [BetterIcon.Windows.ShellLink]::Read($withoutHints)
+    Assert ($hintlessInfo.IconPath -ieq (Join-Path $state ('icons\' + $hintlessRecord.IconFile)) -and $hintlessInfo.IconIndex -eq 0 -and
+        $hintlessInfo.LaunchFingerprint -ceq $launch[$withoutHints]) 'The requested icon is saved without introducing folder records or changing launch settings'
+    Assert ($launch[$specialOnly].Contains('2684354565:') -and !$launch[$specialOnly].Contains('2684354571:') -and
+        [BetterIcon.Windows.ShellLink]::Read($specialOnly).LaunchFingerprint -ceq $launch[$specialOnly]) 'Apply preserves the existing special folder record while removing only the newly added known folder record'
     foreach ($entry in $manifest.Entries) { Assert ((Digest (Join-Path (Join-Path $state 'backups') $entry.BackupFile)) -ceq $originals[$entry.Path]) 'Original backup has exact original bytes' }
     $backupCount = @(Get-ChildItem -LiteralPath (Join-Path $state 'backups') -File).Count
     $again = @(Install-BetterIconTheme -Theme Cardboard -ShortcutDirectory $links -StateDirectory $state -Confirm:$false)
     Assert (@($again | Where-Object Status -eq 'Unchanged').Count -eq 5) 'Applying the same theme is idempotent'
     $switch = @(Install-BetterIconTheme -Theme HyGel -ShortcutDirectory $links -StateDirectory $state -Confirm:$false)
     Assert (@($switch | Where-Object Status -eq 'Applied').Count -eq 5) 'Switch themes'
+    Assert ([BetterIcon.Windows.ShellLink]::Read($withoutHints).LaunchFingerprint -ceq $launch[$withoutHints] -and
+        [BetterIcon.Windows.ShellLink]::Read($paths[0]).LaunchFingerprint -ceq $launch[$paths[0]]) 'Switching themes keeps absent folder records absent and existing records intact'
     Assert (@(Get-ChildItem -LiteralPath (Join-Path $state 'backups') -File).Count -eq $backupCount) 'Theme switching never overwrites or duplicates the original backup'
     $appliedHashes = @{}; foreach ($path in $paths) { $appliedHashes[$path] = Digest $path }
     $restorePreview = @(Restore-BetterIcon -StateDirectory $state -WhatIf)
