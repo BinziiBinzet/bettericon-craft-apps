@@ -47,24 +47,28 @@ BetterIcon looks at once when a folder with apps changes, when it starts and eve
 
 BetterIcon gives each file type an icon in your account, in every icon theme you have. It never changes which app opens your files.
 
-- **ArtCraft's own formats**, such as `.pcraft`, always change.
+- **ArtCraft's own formats**, such as `.pcraft`, can get an icon even when you haven't chosen a default app.
 - **Common formats**, such as PDF, change while an ArtCraft app opens them by default. If you choose another app, the pack's icon goes away at the next check, and it comes back when you return to the ArtCraft app.
 - **Files shows previews** of pictures and some other files instead of their icon.
 - **Press F5** in an open Files window to see new icons.
 
-BetterIcon knows [104 extensions](../Windows/ProjectFileTypes.json). Two that Linux counts as one type share an icon.
+BetterIcon 1.42.2 includes 104 extensions. **Settings → Look now** checks for additions to the [file list](../Windows/ProjectFileTypes.json). Extensions Linux groups under one MIME type share an icon.
 
 ### Other file types
 
-An image named after the app and `-files`, such as `FileTypes/TextureCraft-files.png`, also draws the types that aren't among those 104, as long as the app opens them by default.
+For eligible unlisted types, BetterIcon uses artwork for the app that opens them by default. Use `FileTypes/TextureCraft-files.png` for TextureCraft or `FileTypes/Blender-files.png` for Blender after [adding it](../docs/HELP.md#add-other-apps). Added apps can cover eligible unlisted types only.
 
 - Between the app's name and `files` stands exactly one space, underscore, dot or hyphen. If a pack has several images for all of an app's files, each needs such a name.
-- An image named for a format, such as `FileTypes/PhotoCraft-PSD.png`, draws only the known formats.
+- `FileTypes/PhotoCraft-PSD.png` supplies a default for listed PhotoCraft files. Use `FileTypes/psd.png` for the PSD and PSB group and add `FileTypes/psb.png` to give PSB its own icon where Linux distinguishes the two.
 - Very general types never change, such as plain text, ZIP archives and folders. Neither does a type that shares its file names with a known one.
 - The window before **Apply** lists each type with the file names it stands for.
 
 ## Packs
 
+In **Manage Icons**, use **••• → Import…** beside either list. The [folder example](../docs/HELP.md#name-images-for-import) shows where to put ArtCraft icons, other apps and file icons.
+
+- **ZIPs** can contain up to 512 entries, including directories and metadata. Use images up to 4,096 pixels a side and 16 MiB each. For [sharing across desktops](../docs/HELP.md#check-and-share-a-pack), keep the pack under 128 MiB unpacked and leave room for PNG conversion.
+- **SVGs** need to be static and self-contained. Omit style blocks, embedded images, scripts and external references. For complex artwork, export a transparent PNG.
 - **Images** can be WebP, PNG, SVG, ICO, ICNS or JPEG. Where an app has several, the one with exactly its name counts, then the first in this order that can be read.
 - **WebP** needs nothing more: WebKitGTK brings what reads it. The installer says if your computer can't.
 - **A damaged image** in a downloaded pack is repaired when you choose the pack again while online. In a pack of your own it shows as **Missing or damaged** until you choose another. The apps and files it drew keep the icon they have.

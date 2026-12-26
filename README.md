@@ -76,7 +76,7 @@ circleb's Origami Animals are a ZIP to import.
 
 ### Community file icons
 
-Refresh the available packs in **Manage Icons** and choose a file pack independently of your app icons. The five collections below include 295 designs. Some drawings cover several extensions, and your operating system may group related file types.
+In **Manage Icons**, choose a **File type icon pack** independently of your app icons. If a pack is missing, try **Settings → Look now**. The five collections below include 295 designs. Some drawings cover several extensions, and your operating system may group related file types.
 
 | Preview | File pack | Artwork | Designs | File types | Downloads |
 | --- | --- | --- | ---: | ---: | --- |

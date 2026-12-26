@@ -47,7 +47,7 @@ BetterIcon sets the icon of the app itself, as you can in Finder's **Get Info** 
 
 macOS takes a file's icon from the app that opens it, so BetterIcon gives each file an icon of its own. That is why **Apply file icons…** asks for files or folders.
 
-- **BetterIcon knows [104 extensions](../Windows/ProjectFileTypes.json).** On a Mac it doesn't matter which app opens such a file.
+- **Listed formats** can get their icons regardless of the app that opens them. BetterIcon 1.42.2 includes 104 extensions. **Settings → Look now** checks for additions to the [file list](../Windows/ProjectFileTypes.json).
 - **A folder you choose is kept up to date** while BetterIcon runs, and when it starts. You can rename or move it. A folder inside it that you gave another pack keeps that pack.
 - **Some things never change:** hidden files and folders, apps, and packages that Finder shows as one file, such as a Photos library.
 - **A file with an icon of its own** is left alone. If you put an icon over BetterIcon's, yours stays.
@@ -57,14 +57,17 @@ To take the icons off again, choose **Restore file icons…** and pick the same 
 
 ### Other file types
 
-An image named after the app and `-files`, such as `FileTypes/PhotoCraft-files.png`, also draws files whose type isn't among those 104, as long as that app opens the file. An app you chose for one file in **Get Info** counts.
+For an unlisted type, BetterIcon checks which app opens the file, including a choice you made for just that file in **Get Info → Open with**. Use `FileTypes/PhotoCraft-files.png` for PhotoCraft or `FileTypes/Blender-files.png` for Blender after [adding it](../docs/HELP.md#add-other-apps). Added apps can cover eligible unlisted types only.
 
 - Between the app's name and `files` stands exactly one space, underscore, dot or hyphen. If a pack has several images for all of an app's files, each needs such a name.
-- An image named for a format, such as `FileTypes/PhotoCraft-PSD.png`, draws only the known formats.
+- `FileTypes/PhotoCraft-PSD.png` supplies a default for listed PhotoCraft files. Use `FileTypes/psd.png` for the PSD and PSB group and add `FileTypes/psb.png` to give PSB its own icon.
 - When another app opens the file later, BetterIcon takes the icon off the next time it looks at the file.
 
 ## Packs
 
+In **Manage Icons**, use **••• → Import…** beside either list. The [folder example](../docs/HELP.md#name-images-for-import) shows where to put ArtCraft icons, other apps and file icons.
+
+- **ZIP limits** are 1,024 entries and 128 MiB unpacked on the Mac. Allow room for metadata and conversion to PNG. Use images up to 4,096 pixels a side and 16 MiB each. Follow the [portable limits](../docs/HELP.md#check-and-share-a-pack) when sharing with Windows or Linux.
 - **Images** can be SVG, ICO, WebP, PNG or ICNS. Where an app has several, the one with exactly its name counts, then the first in this order that can be read. BetterIcon for Windows can't read ICNS, so **Export ZIP…** turns it into PNG.
 - **A damaged image** in a downloaded pack is repaired when you choose the pack again while online. In a pack of your own it shows as **Missing or damaged** until you choose another. Your apps and files keep the icons they have.
 

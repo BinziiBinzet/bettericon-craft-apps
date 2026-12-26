@@ -56,7 +56,7 @@ BetterIcon changes the icons of shortcuts: those on the Desktop and in the Start
 - **An app needs a shortcut** in one of those places to appear in BetterIcon.
 - **A shortcut belongs to an app by its name.** `PhotoCraft` and `PhotoCraft with custom launcher` are PhotoCraft's, and keep their options. Shortcuts for setup, help and uninstalling are left out.
 - **Shared shortcuts** need permission. Windows asks once for all of them, after your own have changed. If you answer no, your own stay changed.
-- **Taskbar pins** change when you apply or restore. If one still looks old, unpin it and pin the app again from Start.
+- **Taskbar pins** change when you apply or restore. Starting with 1.42.2, BetterIcon repairs blank pins left by older versions when it starts. If a pin has disappeared, pin the app again from Start.
 - **Open windows** of the app show your icon on the taskbar too while BetterIcon runs. Programs that run as an administrator, and some that set their own taskbar icon, can show another.
 - **Your apps are found by themselves.** If a new one takes too long, click **Settings → Look now**.
 
@@ -68,7 +68,7 @@ When an app is updated, repaired or installed again, its shortcuts are written a
 - **What you changed yourself stays.** If you give a shortcut the app's own icon, BetterIcon treats it as restored. It also leaves a shortcut alone that starts another program now.
 - **What you restored stays restored**, also after the next update.
 - **If Windows refuses a change**, BetterIcon says so once and tries again only after that shortcut changes. One that keeps changing back is left alone after three tries in a day, until you click **Apply icons...** again.
-- **Taskbar pins** never change by themselves.
+- **Taskbar pins** keep their current icons after an app update. Apply the pack again if needed.
 - **File icons** of an app installed for your account come back after its update too. An app installed for all users doesn't change them.
 
 BetterIcon saves the shortcut the update made before it changes it, so restoring gives you exactly that one.
@@ -91,18 +91,18 @@ The same goes for a shortcut that an update gave another name. Nothing new chang
 
 ## Icons for files
 
-Windows has one icon for each file class, not for each extension. Formats that an app registers together, such as the images PhotoCraft opens, change together. [ProjectFileTypes.json](ProjectFileTypes.json) lists the 104 extensions BetterIcon knows, with their apps.
+Windows shows one icon per file class. Formats that an app registers together, such as PNG and JPEG in PhotoCraft, change together. BetterIcon 1.42.2 includes 104 extensions. **Settings → Look now** checks the [published file list](ProjectFileTypes.json) for additions.
 
-- **ArtCraft's own formats**, such as `.pcraft`, always change, even if no app opens them yet.
+- **ArtCraft's own formats**, such as `.pcraft`, can get an icon even if no app opens them yet.
 - **Common formats**, such as PDF, change only while an ArtCraft app opens them by default. That includes an app you chose through **Open with**. Windows has one icon for that choice, so the app's entry in **Open with** menus can change too.
 - **A pack can have an icon for one extension, for a group of related formats and for all of an app's files.** The most exact one counts. For a class with several extensions, Windows shows one of them.
 - **What can't change stays as it is**, such as a type whose saved original can't be read or whose image in the pack is damaged. The window before the change, and **Show** afterwards, say why.
 
 ### File types outside BetterIcon's list
 
-A type that isn't on the list, such as `.afdesign`, can change too, if the pack has art for all of an app's files and an ArtCraft app opens the type by default.
+A type outside the list can get artwork from the app that opens it by default. This works for ArtCraft apps and [apps you add](#added-apps). For example, use `FileTypes/Blender-files.png` for eligible unlisted types that Blender opens.
 
-**For pack makers:** name that image `FileTypes/<App>-files.<ext>`, such as `FileTypes/PhotoCraft-files.png`. Between the app's name and `files` stands exactly one space, underscore, dot or hyphen. Capitals don't matter. `PhotoCraft files.webp` counts, `PhotoCraft - files.png` and `PhotoCraft-files-v2.png` don't. In a published pack every file of that art needs such a name, the WebP and the PNG alike. An image named for a format, such as `FileTypes/PhotoCraft-PSD.png`, draws only types on the list.
+Use `FileTypes/PhotoCraft-files.png` for PhotoCraft. Put exactly one hyphen, space, underscore or period before `files`. Case doesn't matter. Use the same name for the WebP and PNG copies. `FileTypes/PhotoCraft-PSD.png` supplies a default for listed PhotoCraft files only. For PSD and PSB, use `FileTypes/psd.png`. See [how file icons are matched](../docs/HELP.md#how-file-icons-are-matched).
 
 **What Windows changes:**
 
@@ -121,8 +121,8 @@ With **Customize icons beyond ArtCraft?** on, [you can add any app](https://gith
 - **Add app...** lists the shortcuts on your Desktop and in the Start menu that BetterIcon doesn't change yet. The ones it can't add are gray, with the reason.
 - **Browse...** takes a program file (`.exe`, `.com`, `.bat`, `.cmd` or `.msc`) or a shortcut. For a program without a shortcut, BetterIcon makes one in your Start menu. **Remove** deletes it again, and **Remove, keep shortcut** leaves it.
 - **An added app is one program.** When an update moves it to another folder, BetterIcon follows it.
-- **Its name** needs between 1 and 40 letters or digits. Packs find their icon for it by these, so `Blender 4` isn't `Blender`.
-- **Its files** are all types that its program opens by default. An app whose shortcut starts the program with options has none, such as a script that Python runs.
+- **Its name** can use any script. Use the full app or shortcut name in `Beyond/`. Digits matter, so `Blender 4` and `Blender` match different images.
+- **Its files** must be eligible unlisted types that the program opens by default. A shortcut that starts the program with options, such as a script that Python runs, has no file types of its own.
 
 Removing an app gives its shortcuts and files their own icons back. If shared shortcuts have your icon, Windows asks for permission first. Answer no, and the app stays in BetterIcon.
 
@@ -134,17 +134,17 @@ If the list of your packs can't be read, BetterIcon keeps it as `library.damaged
 
 **What an import looks for**
 
-- An image is an app's by its name, such as `PhotoCraft.png`. Folders inside the pack don't matter, except `FileTypes` and `Beyond`.
+- Put `PhotoCraft.png` at the top level, `Beyond/Blender.png` beside other added apps and `FileTypes/pcraft.png` with other file artwork. See the [sample folder layout](../docs/HELP.md#name-images-for-import).
 - Where an app has several images, the one with the app's own name counts. Of several formats, BetterIcon uses SVG first, then ICO, WebP and PNG. Two images of the same format stop the import, because BetterIcon can't tell which one you want.
 - An image that can't be read gives way to the next format.
 - Images named after setup, help or uninstalling are no app icons.
 - A name in `FileTypes` is an extension, such as `pcraft.png`, or an app's name, best with `-files`, such as `PhotoCraft-files.png`.
 
-**Limits.** One image can have 4,096 pixels a side and 16 MB, and a pack 1,024 files and 128 MB. A WebP is kept as PNG, and has to fit as PNG too. ICNS files don't work on Windows.
+**Windows limits.** Use at most 4,096 pixels per side and 16 MiB per image. Windows accepts up to 1,024 ZIP entries and 128 MiB unpacked. Leave room for metadata, copies of shared artwork and conversion of still WebP to PNG. The PNG must also fit the image limit. For [cross-platform ZIPs](../docs/HELP.md#check-and-share-a-pack), stay within 512 entries. ICNS files don't work on Windows.
 
 **SVG** files have to be complete: links to other files or websites, scripts and embedded HTML are refused. BetterIcon draws them itself, sharp at any size.
 
-**A ZIP to share** has the images and a file `bettericon-pack.json`:
+**Export ZIP…** includes `bettericon-pack.json` alongside your images. If you supply it yourself, use one UTF-8 file up to 16 KiB. Give it a name and an optional author credit of up to 64 characters each.
 
 ```json
 { "Format": "BetterIcon.IconPack", "Version": 1, "Name": "My pack", "Author": "Me", "ClearedFileTypes": [".pcraft"] }
