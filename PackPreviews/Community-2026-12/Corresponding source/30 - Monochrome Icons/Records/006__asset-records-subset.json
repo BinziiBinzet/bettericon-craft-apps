@@ -1,0 +1,170 @@
+[
+  {
+    "key": "artcraft-launcher",
+    "name": "ArtCraft Launcher",
+    "file": "icons/artcraft-launcher.svg",
+    "sha256": "a2f5822bc227a95ea1ec0f93a226a8ad50318df468c81c36ac58f6df4247eced",
+    "changes": "Original four-tile suite launcher with craft sparks on the shared black rounded-square frame; created 2026-11-04.",
+    "modified_date": "2026-11-04",
+    "source": {
+      "project_url": null,
+      "asset_reference": "Original vector artwork",
+      "license": "GPL-3.0-only",
+      "verification": "Original project artwork; functional geometric shapes; no vendor mark copied",
+      "notices": [
+        "LICENSE",
+        "ATTRIBUTION.md"
+      ]
+    },
+    "review_status": "cleared",
+    "copyright": "2026 Monochrome Icons contributors",
+    "license": "GPL-3.0-only",
+    "desktop_ids": [
+      "ai.storyteller.artcraft-launcher.desktop"
+    ]
+  },
+  {
+    "key": "photocraft",
+    "name": "PhotoCraft",
+    "file": "icons/photocraft.svg",
+    "sha256": "b2e45796dc057907fb1536f72eae1b347fa03c22d3fe02563fa676591ed6565b",
+    "changes": "Original camera and landscape drawing on the shared black rounded-square frame; created 2026-11-04.",
+    "modified_date": "2026-11-04",
+    "source": {
+      "project_url": null,
+      "asset_reference": "Original vector artwork",
+      "license": "GPL-3.0-only",
+      "verification": "Original project artwork; functional geometric shapes; no vendor mark copied",
+      "notices": [
+        "LICENSE",
+        "ATTRIBUTION.md"
+      ]
+    },
+    "review_status": "cleared",
+    "copyright": "2026 Monochrome Icons contributors",
+    "license": "GPL-3.0-only",
+    "desktop_ids": [
+      "ai.storyteller.photocraft.desktop"
+    ]
+  },
+  {
+    "key": "vectorcraft",
+    "name": "VectorCraft",
+    "file": "icons/vectorcraft.svg",
+    "sha256": "14690dca1f1b51b9bf61e7062ae4c15364b9a60fa4791ec4a2c12c3649ac0b36",
+    "changes": "Original Bézier curve and control-node drawing on the shared black rounded-square frame; created 2026-11-04.",
+    "modified_date": "2026-11-04",
+    "source": {
+      "project_url": null,
+      "asset_reference": "Original vector artwork",
+      "license": "GPL-3.0-only",
+      "verification": "Original project artwork; functional geometric shapes; no vendor mark copied",
+      "notices": [
+        "LICENSE",
+        "ATTRIBUTION.md"
+      ]
+    },
+    "review_status": "cleared",
+    "copyright": "2026 Monochrome Icons contributors",
+    "license": "GPL-3.0-only",
+    "desktop_ids": [
+      "ai.storyteller.vectorcraft.desktop"
+    ]
+  },
+  {
+    "key": "wordcraft",
+    "name": "WordCraft",
+    "file": "icons/wordcraft.svg",
+    "sha256": "9e4223d7728b72fb613ba15dda0af2e81d2f0b72480bcfefc7aeaed35e567465",
+    "changes": "Original folded document and text-line drawing on the shared black rounded-square frame; created 2026-11-04.",
+    "modified_date": "2026-11-04",
+    "source": {
+      "project_url": null,
+      "asset_reference": "Original vector artwork",
+      "license": "GPL-3.0-only",
+      "verification": "Original project artwork; functional geometric shapes; no vendor mark copied",
+      "notices": [
+        "LICENSE",
+        "ATTRIBUTION.md"
+      ]
+    },
+    "review_status": "cleared",
+    "copyright": "2026 Monochrome Icons contributors",
+    "license": "GPL-3.0-only",
+    "desktop_ids": [
+      "ai.storyteller.wordcraft.desktop"
+    ]
+  },
+  {
+    "key": "gridcraft",
+    "name": "GridCraft",
+    "file": "icons/gridcraft.svg",
+    "sha256": "c62741434acb25f48950f4f834785bbf5b97b60e63dc839712d056b9147604da",
+    "changes": "Original spreadsheet grid and selected-cell drawing on the shared black rounded-square frame; created 2026-11-04.",
+    "modified_date": "2026-11-04",
+    "source": {
+      "project_url": null,
+      "asset_reference": "Original vector artwork",
+      "license": "GPL-3.0-only",
+      "verification": "Original project artwork; functional geometric shapes; no vendor mark copied",
+      "notices": [
+        "LICENSE",
+        "ATTRIBUTION.md"
+      ]
+    },
+    "review_status": "cleared",
+    "copyright": "2026 Monochrome Icons contributors",
+    "license": "GPL-3.0-only",
+    "desktop_ids": [
+      "ai.storyteller.gridcraft.desktop"
+    ]
+  },
+  {
+    "key": "deckcraft",
+    "name": "DeckCraft",
+    "file": "icons/deckcraft.svg",
+    "sha256": "9c164cea33ea6f5519efb8e7315d3cc2a0973c2b91176cdd47685af7ae8cff25",
+    "changes": "Original presentation screen, chart and stand drawing on the shared black rounded-square frame; created 2026-11-04.",
+    "modified_date": "2026-11-04",
+    "source": {
+      "project_url": null,
+      "asset_reference": "Original vector artwork",
+      "license": "GPL-3.0-only",
+      "verification": "Original project artwork; functional geometric shapes; no vendor mark copied",
+      "notices": [
+        "LICENSE",
+        "ATTRIBUTION.md"
+      ]
+    },
+    "review_status": "cleared",
+    "copyright": "2026 Monochrome Icons contributors",
+    "license": "GPL-3.0-only",
+    "desktop_ids": [
+      "ai.storyteller.deckcraft.desktop"
+    ]
+  },
+  {
+    "key": "pdfcraft",
+    "name": "PdfCraft",
+    "file": "icons/pdfcraft.svg",
+    "sha256": "b8fef402b468acd5909a37790721396bcabd2d0a03cbe14a839e51f30035ee28",
+    "changes": "Original folded document and inspection-lens drawing on the shared black rounded-square frame; created 2026-11-04.",
+    "modified_date": "2026-11-04",
+    "source": {
+      "project_url": null,
+      "asset_reference": "Original vector artwork",
+      "license": "GPL-3.0-only",
+      "verification": "Original project artwork; functional geometric shapes; no vendor mark copied",
+      "notices": [
+        "LICENSE",
+        "ATTRIBUTION.md"
+      ]
+    },
+    "review_status": "cleared",
+    "copyright": "2026 Monochrome Icons contributors",
+    "license": "GPL-3.0-only",
+    "desktop_ids": [
+      "ai.storyteller.pdfcraft.desktop"
+    ]
+  }
+]
