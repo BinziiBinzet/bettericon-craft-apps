@@ -94,7 +94,9 @@ OmegaDarling's 13 styles also come as expanded packs. Each has the style's 24 Ar
 
 ## Make a pack
 
-BetterIcon's own editor is the easiest way: **New pack…** in the **•••** menu of **Manage Icons**. [Help](docs/HELP.md#make-and-share-packs) shows how, and how to lay out a folder or ZIP to import. The [Daybreak starter pack](docs/community/daybreak-starter-pack.zip?raw=true) is a small example, and the [Community Guide (PDF)](docs/community/making-icons-for-artcraft.pdf) covers drawing for small sizes.
+In **Manage Icons**, open the **•••** menu beside either pack list and choose **New pack…**. To try a matching app and project icon, [download the Daybreak starter pack](docs/community/daybreak-starter-pack.zip?raw=true) and choose **Import…** then **From ZIP…**. [Help](docs/HELP.md#make-and-share-packs) walks you through the editor.
+
+The [Community Guide (PDF)](docs/community/making-icons-for-artcraft.pdf) shows how to draw icons for small sizes, name the 24 built-in apps, add other apps in `Beyond/` and package your artwork for Windows, macOS and Linux. Its index covers all 104 file extensions built into BetterIcon 1.42.2. Check the current [app names](Windows/ArtCraftApps.json) and [file types](Windows/ProjectFileTypes.json) for later additions.
 
 ### Artwork for files
 
