@@ -2082,7 +2082,7 @@ static class TrayTests
             Group("packlist", () => { DownloadTests.Run(root, args[1], Check); PackListTests.Run(root, args[1], Check); PackListTests.Words(Check); ManageIconsTests.Run(root, args[1], Check); });
             Group("saved", () => SavedDataTests.Run(root, args[1], Check));
             Group("speed", () => SpeedTests.Run(root, args[1], Check));
-            Group("beyond", () => { BeyondTests.Run(root, args[1], Check); BeyondTests.Twins(root, args[1], Check); BeyondTests.Earlier(root, args[1], Check); BeyondTests.Moved(root, args[1], Check); BeyondTests.Places(root, args[1], Check); BeyondTests.Later(root, args[1], Check); BeyondTests.Made(root, args[1], Check); BeyondTests.Lists(root, args[1], Check); BeyondTests.Permission(root, args[1], Check); BeyondTests.Foot(root, args[1], Check); });
+            Group("beyond", () => { BeyondTests.Run(root, args[1], Check); BeyondTests.Twins(root, args[1], Check); BeyondTests.Earlier(root, args[1], Check); BeyondTests.Moved(root, args[1], Check); BeyondTests.Places(root, args[1], Check); BeyondTests.Later(root, args[1], Check); BeyondTests.Made(root, args[1], Check); BeyondTests.Lists(root, args[1], Check); BeyondTests.Store(root, args[1], Check); BeyondTests.Permission(root, args[1], Check); BeyondTests.Foot(root, args[1], Check); });
         }
         catch (Exception error) { failure = error.ToString(); Console.Error.WriteLine(failure); }
         finally { File.WriteAllText(Path.Combine(root, "results.json"), new JavaScriptSerializer().Serialize(new { Passed = failure == null, Error = failure, Checks = checks, Groups = groups, Chosen = chosen, ArtifactDirectory = root })); }

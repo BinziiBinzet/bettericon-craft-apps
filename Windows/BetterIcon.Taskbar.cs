@@ -712,7 +712,8 @@ namespace BetterIcon.Tray
             // way is a link, as Scoop makes one for each app.
             Func<string, string> real = path => DeveloperBuilds.FinalPath(path) ?? path;
             Task<OpenWindow> found = Task.Run(() => {
-                string id = shortcuts.Select(RunningApp.AppIdOf).FirstOrDefault(one => one != null), program = ProgramPath(target) ?? target;
+                // A Store app goes by its own ID there, which its shortcut names only as what it starts.
+                string id = shortcuts.Select(RunningApp.AppIdOf).FirstOrDefault(one => one != null) ?? StoreApp.Of(target, arguments), program = ProgramPath(target) ?? target;
                 HashSet<string> apart = new HashSet<string>(builds.Concat(builds.Select(real)), StringComparer.OrdinalIgnoreCase);
                 OpenWindow[] open = list().Where(window => !apart.Contains(window.Program ?? "")).ToArray(); string[] ids = others.Select(RunningApp.AppIdOf).ToArray();
                 return RunningApp.Match(id, program, arguments, build, open, ids) ?? RunningApp.Match(id, real(program), arguments, build, open, ids);

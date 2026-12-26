@@ -118,11 +118,14 @@ Applying another pack changes only the classes that pack has art for. Restore th
 
 With **Customize icons beyond ArtCraft?** on, [you can add any app](https://github.com/BinziiBinzet/bettericon-craft-apps/blob/main/docs/HELP.md#add-other-apps). On Windows:
 
-- **Add app...** lists the shortcuts on your Desktop and in the Start menu that BetterIcon doesn't change yet. The ones it can't add are gray, with the reason.
+- **Add app...** lists the apps on your Desktop and in the Start menu that BetterIcon doesn't change yet, with those from the Microsoft Store. The ones it can't add are gray, with the reason.
 - **Browse...** takes a program file (`.exe`, `.com`, `.bat`, `.cmd` or `.msc`) or a shortcut. For a program without a shortcut, BetterIcon makes one in your Start menu. **Remove** deletes it again, and **Remove, keep shortcut** leaves it.
 - **An added app is one program.** When an update moves it to another folder, BetterIcon follows it.
+- **Microsoft Store apps** move to another folder with every update, and so do other apps that come as a package, such as Claude. BetterIcon goes by the ID that Windows knows the app by, so it stays added. With **Browse...** you can also pick its program file. Your icon shows in the Launcher. In Start and on the taskbar, Windows keeps the app's own icon, and the icons of its files don't change either.
 - **Its name** can use any script. Use the full app or shortcut name in `Beyond/`. Digits matter, so `Blender 4` and `Blender` match different images.
 - **Its files** must be eligible unlisted types that the program opens by default. A shortcut that starts the program with options, such as a script that Python runs, has no file types of its own.
+
+BetterIcon opens a Store app by a shortcut in `%LOCALAPPDATA%\BetterIcon-Craft Apps\store-apps`. Don't move it to the Start menu: while a shortcut to a Store app is there, Windows can show an empty square for the open app on the taskbar.
 
 Removing an app gives its shortcuts and files their own icons back. If shared shortcuts have your icon, Windows asks for permission first. Answer no, and the app stays in BetterIcon.
 

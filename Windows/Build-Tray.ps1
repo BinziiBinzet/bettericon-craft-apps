@@ -32,7 +32,7 @@ $projectSources += (Join-Path $PSScriptRoot 'BetterIcon.DevBuilds.cs')
 # The Launcher's eye, which shows hidden apps in place, and hiding, showing and arranging them.
 $projectSources += (Join-Path $PSScriptRoot 'BetterIcon.Eye.cs')
 # Icons beyond ArtCraft's apps: the apps the user adds.
-$projectSources += (Join-Path $PSScriptRoot 'BetterIcon.Beyond.cs')
+$projectSources += @((Join-Path $PSScriptRoot 'BetterIcon.Beyond.cs'), (Join-Path $PSScriptRoot 'BetterIcon.StoreApps.cs'))
 # What the window reads of the shortcuts by itself.
 $projectSources += (Join-Path $PSScriptRoot 'BetterIcon.OwnReading.cs')
 # What the worker's module uses as well: the scaler of all artwork, the icons made with it, the readers of the shortcuts and of the

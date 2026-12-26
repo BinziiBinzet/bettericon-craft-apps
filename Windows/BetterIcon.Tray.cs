@@ -112,7 +112,7 @@ namespace BetterIcon.Tray
         // folder of its shortcut, or the shortcut.
         public static string[] Places(string[] programs, string[] shortcuts)
         {
-            Func<string, string> folder = path => { try { return System.IO.Path.GetDirectoryName(Environment.ExpandEnvironmentVariables((path ?? "").Trim('"'))) ?? ""; } catch (ArgumentException) { return ""; } catch (PathTooLongException) { return ""; } };
+            Func<string, string> folder = path => { if (StoreApp.Of(path) != null) return StoreApps.Place; try { return System.IO.Path.GetDirectoryName(Environment.ExpandEnvironmentVariables((path ?? "").Trim('"'))) ?? ""; } catch (ArgumentException) { return ""; } catch (PathTooLongException) { return ""; } };
             foreach (string[] places in new[] { programs.Select(path => System.IO.Path.GetFileName(folder(path))).ToArray(), programs.Select(folder).ToArray(), shortcuts.Select(folder).ToArray() })
                 if (!places.Contains("") && places.Distinct(StringComparer.OrdinalIgnoreCase).Count() == places.Length) return places;
             return shortcuts;
@@ -339,11 +339,11 @@ namespace BetterIcon.Tray
         // Set by the program from --config, so the login entry starts the same fixture.
         public string ConfigPath { get; set; }
     }
-    // A program that is an added app: its file as a shortcut spells it, and the options where they say what runs
-    // (ProgramIdentity). Shortcuts: the ones that started it when it was recorded.
+    // A program that is an added app: its file as a shortcut spells it, or a Store app (StoreApp), and the options where they
+    // say what runs (ProgramIdentity). Shortcuts: the ones that started it when it was recorded.
     public sealed class AddedProgram { public string Target { get; set; } public string Arguments { get; set; } public string[] Shortcuts { get; set; } }
-    // A Start menu shortcut BetterIcon made, and the SHA-256 of the file as it wrote it. Null for one that 1.40 or 1.41
-    // made, which kept the path alone.
+    // A shortcut BetterIcon made, in the Start menu or for a Store app in its own folder (ShortcutPlaces.StoreApps), and the SHA-256 of
+    // the file as it wrote it. Null for one that 1.40 or 1.41 made, which kept the path alone.
     public sealed class MadeShortcut { public string Path { get; set; } public string Digest { get; set; } }
     // An app the user added. A shortcut is its own when it has the letters of its name and starts one of its programs. The
     // key names its artwork only: the letters of its name, or for a second app with the same ones those and "also2".
@@ -1140,6 +1140,7 @@ namespace BetterIcon.Tray
             fixtureSettings = fixture; sourceDirectory = source;
             // A test copy never looks at the real desktop: it finds no windows unless a check gives it some.
             openWindows = fixture == null ? (Func<IList<OpenWindow>>)RunningApp.Windows : () => new OpenWindow[0];
+            storeApps = fixture == null ? (Func<string, KeyValuePair<string, string>[]>)StoreApps.Installed : only => new KeyValuePair<string, string>[0];
             automaticPackChecks = fixture == null || fixture.AutomaticPackChecks;
             string state = fixture == null ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BetterIcon-Craft Apps") : fixture.StateDirectory;
             // Before anything lists the apps: the further apps of ArtCraft Launcher's catalog and of the published list.
@@ -1884,6 +1885,8 @@ namespace BetterIcon.Tray
         internal static Bitmap TryThumbnail(string path, int size, int iconIndex)
         {
             try {
+                string store = StoreApp.Of(path);
+                if (store != null) using (Bitmap picture = StoreApps.Picture(store, size)) return Fitted(picture, size);
                 if (String.IsNullOrEmpty(path) || !File.Exists(path)) throw new IOException();
                 // Windows draws the upper part of a PNG that was cut short.
                 if ((path.EndsWith(".png", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".svg", StringComparison.OrdinalIgnoreCase)) && ArtworkFile.Problem(path) != null) throw new IOException();
@@ -2004,7 +2007,7 @@ namespace BetterIcon.Tray
                         }
                     }
                 }
-                else if (extension == ".exe" || extension == ".dll" || extension == ".icl") maximum = 256;
+                else if (extension == ".exe" || extension == ".dll" || extension == ".icl" || StoreApp.Of(path) != null) maximum = 256;
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
@@ -2502,6 +2505,7 @@ namespace BetterIcon.Tray
                     }
                     else {
                         if (!File.Exists(entry.Shortcut)) throw new FileNotFoundException("This shortcut is no longer available. Choose Look now in Settings to look for your apps again.");
+                        if (StoreApp.Of(entry.Target) != null && !StoreApp.IsThere(entry.Target)) throw new FileNotFoundException("This app is no longer installed. Choose Look now in Settings to look for your apps again.");
                         using (Process.Start(new ProcessStartInfo(entry.Shortcut) { UseShellExecute = true })) { }
                     }
                 });

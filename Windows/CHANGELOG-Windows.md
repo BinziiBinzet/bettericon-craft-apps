@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Add apps from the Microsoft Store.** On Windows, **Add app...** now also lists apps such as ChatGPT, Claude, Spotify and WhatsApp. They keep their place in the Launcher and your icon when they update. In Start and on the taskbar, Windows keeps the app's own icon.
 - **Each color has its own words and highlights.** The text, switches, sliders, chosen rows and main buttons now show the color of the BetterIcon icon you chose, on all three systems. Everything stays easy to read. Grayscale and High contrast stay without color.
 - **Settings is easier to take in.** Every other group stands on a band in the color you chose.
 - **The icon size slider and the scroll bars have round ends** on Windows, like the progress bars. The slider is filled up to its thumb, as on the Mac and Linux.

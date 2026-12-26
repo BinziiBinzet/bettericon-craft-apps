@@ -927,7 +927,7 @@ namespace BetterIcon.Tray
                 catch (DllNotFoundException) { }
                 catch (EntryPointNotFoundException) { }
             }
-            else if (control is ListView || control is TextBoxBase || control is DataGridView || (control is Panel && ((Panel)control).AutoScroll)) {
+            else if (control is ListView || control is ListBox || control is TextBoxBase || control is DataGridView || (control is Panel && ((Panel)control).AutoScroll)) {
                 // Older Windows builds may ignore this style; explicit control colors still apply.
                 // A scrolling panel, like Manage Icons in a small window, takes it for its scroll bar.
                 SetWindowTheme(control.Handle, p.Dark && !p.HighContrast ? "DarkMode_Explorer" : "Explorer", null);
@@ -942,14 +942,14 @@ namespace BetterIcon.Tray
             }
             // Windows' scroll bars take the theme's colors from a skin laid over them (ScrollSkin): a list's, a scrolling
             // panel's, a table's (its scroll bar controls) and a list dropdown's.
-            if (control is ListView || control is RichTextBox || (control is Panel && ((Panel)control).AutoScroll)) Skin(hook, control, control.Handle, false);
+            if (control is ListView || control is ListBox || control is RichTextBox || (control is Panel && ((Panel)control).AutoScroll)) Skin(hook, control, control.Handle, false);
             else if (control is ScrollBar) Skin(hook, control, control.Handle, true);
             else if (control is ComboBox) {
                 ComboInfo info = new ComboInfo { Size = Marshal.SizeOf(typeof(ComboInfo)) };
                 if (GetComboBoxInfo(control.Handle, ref info)) Skin(hook, control, info.List, false);
             }
             // The border of a text box, a list or a table, drawn in the theme's border color.
-            if (control is TextBoxBase || control is ListView || control is DataGridView) {
+            if (control is TextBoxBase || control is ListView || control is ListBox || control is DataGridView) {
                 if (hook.Border == null || hook.Border.Handle != control.Handle) hook.Border = new FrameBorder(control);
                 RedrawWindow(control.Handle, IntPtr.Zero, IntPtr.Zero, 0x0001 | 0x0400); // RDW_INVALIDATE | RDW_FRAME
             }
