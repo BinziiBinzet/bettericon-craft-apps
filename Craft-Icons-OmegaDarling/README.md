@@ -18,7 +18,7 @@ Each theme contains 24 app icons. NoteCraft uses its koala mascot in the nine an
 | [Skewd on Circles](Skewd%20on%20Circles/) | [Preview](Skewd%20on%20Circles.png) | [Download](Skewd%20on%20Circles/Skewd%20on%20Circles.zip?raw=1) |
 | [Skewd on Squares](Skewd%20on%20Squares/) | [Preview](Skewd%20on%20Squares.png) | [Download](Skewd%20on%20Squares/Skewd%20on%20Squares.zip?raw=1) |
 
-BetterIcon discovers NoteCraft and LoopCraft through ArtCraft Launcher’s app catalog. Refresh the catalog in **Manage Icons** to see the updated previews. The ZIPs also include full-resolution PNGs for manual use.
+BetterIcon 1.42.2 includes NoteCraft and LoopCraft in its app list. Use **Settings → Look now** to check for new apps and pack updates. The ZIPs also include full-resolution PNGs for manual use.
 
 Edgework and Foldmark include editable SVG sources and full-resolution PNGs. Editable glasswing artwork is also available for Ink, Negative Space, and Pop. CADCraft uses the ant mascot in all nine animal themes.
 
@@ -38,7 +38,7 @@ Skewd uses each app’s color on a tool associated with its work. DesignCraft us
 
 Pair any of these app packs with Skewd in the file type picker. The 22 catch-all designs put the tools on folded ivory sheets and cover eligible unlisted files that open in the app by default and listed formats without dedicated artwork. [Preview the file icons](Skewd_filetypes/Preview.png) · [Skewd file type ZIP](Skewd_filetypes/Skewd_filetypes.zip?raw=1)
 
-Refresh the catalog in **Manage Icons** to find the app and file packs. LoopCraft’s drum pads and SoundCraft’s waveform editor appear on the matching file jackets. NoteCraft’s shared file icon places a raised storyboard sheet on the folded Skewd page.
+Choose the two packs separately in **Manage Icons**. LoopCraft’s drum pads and SoundCraft’s waveform editor appear on the matching file jackets. NoteCraft’s shared file icon places a raised storyboard sheet on the folded Skewd page.
 
 ## DomiSkew
 
