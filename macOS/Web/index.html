@@ -266,5 +266,17 @@
         </div>
       </form>
     </dialog>
+    <dialog id="rename" aria-labelledby="renameTitle">
+      <form method="dialog" novalidate>
+        <h1 id="renameTitle"></h1>
+        <label class="field" title="The name you want to see for this app.">Name in the Launcher<input id="tileName" type="text" maxlength="60" autocomplete="off" spellcheck="false" aria-describedby="renameHint" /></label>
+        <p id="renameHint"></p>
+        <p class="error" id="renameError" role="alert"></p>
+        <div class="end">
+          <button type="button" value="cancel" title="Close without changing the name.">Cancel</button
+          ><button id="saveName" type="submit" class="primary" title="Use this name.">Save</button>
+        </div>
+      </form>
+    </dialog>
   </body>
 </html>

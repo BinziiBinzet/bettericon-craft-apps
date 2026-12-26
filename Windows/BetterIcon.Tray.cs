@@ -393,6 +393,8 @@ namespace BetterIcon.Tray
         // none is hidden, and the apps are in their usual order.
         public string[] HiddenApps { get; set; }
         public string[] AppOrder { get; set; }
+        // The names the user gave apps in the Launcher, by the same keys. Null while there are none.
+        public Dictionary<string, string> LauncherNames { get; set; }
         // Whether a Launcher tile brings its app's window forward while the app is open. On in settings that don't say.
         public bool SwitchToOpen { get; set; }
         public Size LauncherWindowSize { get; set; }
@@ -829,8 +831,8 @@ namespace BetterIcon.Tray
             if (!IsHandleCreated) return;
             for (int index = 0; index < Items.Count; index++) {
                 LauncherTile tile = Items[index] as LauncherTile;
-                if (tile == null || !tile.Hidden && tile.Source.Place == null) continue;
-                ItemText name = new ItemText { Text = tile.Text + (tile.Source.Place == null ? "" : ", " + tile.Source.Place) + (tile.Hidden ? LauncherForm.LauncherTexts.HiddenName : "") };
+                if (tile == null || !tile.Hidden && tile.Source.Where == null) continue;
+                ItemText name = new ItemText { Text = tile.Text + (tile.Source.Where == null ? "" : ", " + tile.Source.Where) + (tile.Hidden ? LauncherForm.LauncherTexts.HiddenName : "") };
                 SendMessage(Handle, 0x1074, new IntPtr(index), ref name); // LVM_SETITEMTEXTW
             }
         }
@@ -1370,11 +1372,12 @@ namespace BetterIcon.Tray
             ExplainControls();
             BuildLoadingIndicator();
             iconMenu.ShowItemToolTips = true; iconMenu.Items.Add(chooseAppIcon); iconMenu.Items.Add(restoreIconDefault);
-            iconMenu.Items.Add(hideAppLine); iconMenu.Items.Add(hideApp);
+            iconMenu.Items.Add(hideAppLine); iconMenu.Items.Add(renameApp); iconMenu.Items.Add(hideApp);
             // An app the user added, beyond ArtCraft's, can leave BetterIcon again. Nothing is uninstalled.
             iconMenu.Items.Add(removeFromBetterIconLine); iconMenu.Items.Add(removeFromBetterIcon);
             removeFromBetterIcon.ToolTipText = BeyondTexts.RemoveItemTip;
             removeFromBetterIcon.Click += async delegate { AppEntry target = iconMenuTarget; if (!busy && target != null) await FromLauncher(() => RemoveAddedApp(target.Application, true)); };
+            renameApp.Click += async delegate { await FromLauncher(() => { RenameTarget(); return Task.FromResult(0); }); };
             hideApp.ToolTipText = LauncherTexts.HideTip;
             hideApp.Click += async delegate { await FromLauncher(() => { HideOrShowTarget(); return Task.FromResult(0); }); };
             apps.Reordered += async (moved, before) => await FromLauncher(() => { ReorderApps(moved, before); return Task.FromResult(0); });
@@ -1454,7 +1457,7 @@ namespace BetterIcon.Tray
             // An operation may change the apps and packs. A reading in the background starts again once it is over
             // (ConfirmCatalog), and what it leaves on screen is kept for the next start.
             if (value) catalogEpoch++; else KeepCatalogSoon();
-            if (value) { iconMenu.Close(); packMenu.Close(); iconMenuTarget = null; chooseAppIcon.Enabled = restoreIconDefault.Enabled = hideApp.Enabled = false; }
+            if (value) { iconMenu.Close(); packMenu.Close(); iconMenuTarget = null; chooseAppIcon.Enabled = restoreIconDefault.Enabled = renameApp.Enabled = hideApp.Enabled = false; }
             iconSizeSlider.Enabled = iconSizeValue.Enabled = resetIconSize.Enabled = !value;
             showAppNames.Enabled = !value;
             launcherShortcut.Enabled = !value && hotkey != null;
@@ -2175,7 +2178,7 @@ namespace BetterIcon.Tray
             // Hidden in the tray menu, the developer builds stay out, and the shortcuts are all the Launcher shows.
             if (preferences.ShowDeveloperBuilds) entries = DeveloperBuilds.Merge(entries, developerBuilds);
             KnowTiles(entries, shortcuts);
-            return entries;
+            return ByName(entries);
         }
         // An app's name in the Launcher, which it is hidden and ordered by while no other tile has it (TileKey). A developer
         // build is apart from its stable app.
@@ -2335,7 +2338,7 @@ namespace BetterIcon.Tray
             ListViewItem inFocus = keepPlace && apps.SelectedItems.Count == 1 ? apps.SelectedItems[0] : null;
             int scrolled = apps.ScrollTop;
             if (keepPlace) apps.Settle();
-            LauncherTile[] wanted = appTiles.Where(tile => revealHidden || !tile.Hidden).Select(tile => new { Tile = tile, Place = MatchPlace(tile.Text, filterText) })
+            LauncherTile[] wanted = appTiles.Where(tile => revealHidden || !tile.Hidden).Select(tile => new { Tile = tile, Place = PlaceFound(tile) })
                 .Where(one => one.Place >= 0).OrderBy(one => one.Place).Select(one => one.Tile).ToArray();
             bool[] faint = wanted.Select(tile => tile.Hidden).ToArray();
             // With the same apps there the grid is left alone: Windows takes a while to fill it, and draws it again after that.
@@ -2456,13 +2459,13 @@ namespace BetterIcon.Tray
         void ShowIconMenu(IconGridView grid, Point? point)
         {
             iconMenu.Close(); launcherMenu.Close(); iconMenuTarget = null;
-            chooseAppIcon.Enabled = restoreIconDefault.Enabled = hideApp.Enabled = false;
+            chooseAppIcon.Enabled = restoreIconDefault.Enabled = renameApp.Enabled = hideApp.Enabled = false;
             if (busy || !Enabled || catalog == null) return;
             ListViewItem item = point.HasValue ? grid.GetItemAt(point.Value.X, point.Value.Y) : grid.SelectedItems.Cast<ListViewItem>().FirstOrDefault();
             // The Launcher's empty space has a menu of its own: Add app..., while apps beyond ArtCraft are on.
             if (item == null) { if (grid == apps) ShowLauncherMenu(point); return; }
             AppEntry target = item.Tag as AppEntry;
-            // A developer build has no shortcut to give an icon to. Its tile follows its stable app's: it can only be hidden.
+            // A developer build has no shortcut to give an icon to. Its tile follows its stable app's: it can only be renamed and hidden.
             bool developer = target != null && target.DeveloperBuild;
             if (developer && grid != apps) return;
             if (target == null) {
@@ -2476,9 +2479,9 @@ namespace BetterIcon.Tray
             item.Selected = item.Focused = true; grid.Focus();
             if (!point.HasValue) item.EnsureVisible();
             iconMenuTarget = target;
-            // Hiding is the Launcher's: the pack preview shows a pack's artwork, not the apps to launch.
-            hideApp.Visible = hideAppLine.Visible = grid == apps;
-            hideApp.Enabled = grid == apps;
+            // A name and hiding are the Launcher's: the pack preview shows a pack's artwork, not the apps to launch.
+            renameApp.Visible = hideApp.Visible = hideAppLine.Visible = grid == apps;
+            renameApp.Enabled = hideApp.Enabled = grid == apps;
             DescribeHiding(target, grid == apps);
             chooseAppIcon.Enabled = !developer && PackLibrary.Applications.Contains(target.Application);
             iconMenuOnLauncher = grid == apps;
@@ -2528,8 +2531,8 @@ namespace BetterIcon.Tray
             if (catalog != null) foreach (AppEntry entry in LauncherEntries()) {
                 AppEntry captured = entry;
                 // Two apps of one name are told apart by where they are.
-                string place = TileOf(entry).Place;
-                ToolStripMenuItem item = new ToolStripMenuItem((entry.Name + (place == null ? entry.Scope == "AllUsers" ? " (shared)" : "" : " (" + place + (entry.Scope == "AllUsers" ? ", shared)" : ")"))).Replace("&", "&&"));
+                string place = TileOf(entry).Where;
+                ToolStripMenuItem item = new ToolStripMenuItem((TileOf(entry).Title + (place == null ? entry.Scope == "AllUsers" ? " (shared)" : "" : " (" + place + (entry.Scope == "AllUsers" ? ", shared)" : ")"))).Replace("&", "&&"));
                 if (entry.DeveloperBuild) item.ToolTipText = "Open this developer build, version " + entry.Version + ".";
                 item.Click += delegate { OpenApp(captured, (ModifierKeys & Keys.Shift) != 0); }; launchMenu.DropDownItems.Add(item);
             }

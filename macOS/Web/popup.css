@@ -1142,7 +1142,8 @@ dialog p {
 .end button {
   min-width: 90px;
 }
-#hotkey {
+#hotkey,
+#rename {
   width: min(420px, 90vw);
 }
 #modifiers {

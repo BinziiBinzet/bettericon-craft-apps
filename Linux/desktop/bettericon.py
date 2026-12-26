@@ -567,6 +567,22 @@ class Tile:
     key: str
     # Where its program is, when the name alone does not tell it from another tile.
     where: str = ""
+    # The name the user gave it in the Launcher, or none.
+    given: str = ""
+
+    @property
+    def shown(self):
+        return self.given or self.name
+
+    @property
+    def both(self):
+        """The name it shows, and beside one the user gave its own."""
+        return f"{self.given} ({self.name})" if self.given else self.name
+
+
+def name_typed(text):
+    """What was typed as a name of one line, or nothing."""
+    return " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", text).split())[:60].rstrip() if isinstance(text, str) else ""
 
 
 class BetterIcon(Gtk.Application):
@@ -1338,6 +1354,7 @@ class BetterIcon(Gtk.Application):
     def name_tiles(self, entries):
         """The Tile of each of these entries and developer builds, in their order."""
         groups, tiles = {}, {}
+        given = {key.casefold(): name for key, name in self.given_names().items()}
         for entry in entries:
             groups.setdefault(self.app_key(entry.name, entry.dev).casefold(), []).append(entry)
         for alike in groups.values():
@@ -1348,7 +1365,7 @@ class BetterIcon(Gtk.Application):
             for entry, (kind, place) in zip(alike, marks):
                 plain, own = self.app_key(entry.name, entry.dev), "id:" + writable(entry.id)
                 tiles[entry.id] = Tile(f"{entry.name} ({kind})" if several and kind else entry.name, plain, own, entry.dev,
-                                       own if several else plain, place)
+                                       own if several else plain, place, given.get(own.casefold()) or given.get(plain.casefold(), ""))
         return [tiles[entry.id] for entry in entries]
 
     def tile(self, key):
@@ -1358,6 +1375,8 @@ class BetterIcon(Gtk.Application):
     def app_title(self, key):
         """The name of the tile with this key, as the status line writes it."""
         tile = self.tile(key)
+        if tile is not None and tile.given:
+            return tile.given
         name = tile.name if tile is not None else "The app" if key.startswith("id:") else key.removeprefix("dev:")
         return name + (" (developer build)" if (tile.dev if tile is not None else key.startswith("dev:")) else "")
 
@@ -1430,6 +1449,39 @@ class BetterIcon(Gtk.Application):
         self.catalog.update(**changes)
         self.status = f"{self.app_title(key)} is back in the Launcher."
         self.render()
+
+    # ---- The names the user gives the Launcher's tiles, by the same keys. Menu entries keep their own. ----
+    def given_names(self):
+        saved = self.catalog.prefs.get("launcherNames")
+        return {key: name_typed(name) for key, name in saved.items() if name_typed(name)} if isinstance(saved, dict) else {}
+
+    def open_rename(self, key):
+        """The page's dialog for the name of one tile."""
+        tile = self.tile(key or "")
+        if tile is not None:
+            self.popup.modal, self.error_field = True, "renameError"
+            self.popup.js("rename", dict(key=tile.key, own=tile.name, name=tile.shown))
+
+    def name_app(self, key, typed):
+        """Nothing, and the app's own name, take back the one the user gave."""
+        tile, name = self.tile(key or ""), name_typed(typed)
+        if tile is not None and name == name_typed(tile.name):
+            name = ""
+        if tile is not None and name != tile.given:
+            # Each tile's name goes under the key the tile has now. One saved for a name can be that of two apps by now, and only
+            # one of them is renamed here.
+            keys = {old.casefold() for other in self.tiles for old in (other.plain, other.own)}
+            names = {old: kept for old, kept in self.given_names().items() if old.casefold() not in keys}
+            names.update({other.key: other.given for other in self.tiles if other.given and other is not tile})
+            if name:
+                names[tile.key] = name
+            before = self.app_title(tile.key)
+            self.catalog.update(launcherNames=names)
+            tile.given = name
+            self.status = (f"{before} is now called {name} in the Launcher." if name else
+                           f"{before} is called {self.app_title(tile.key)} again.")
+            self.render()
+        self.popup.js("doneDialog", "rename")
 
     def switches(self):
         """Whether a tile brings its app to the front while the app is open, instead of opening it once more. On from the
@@ -2128,7 +2180,12 @@ class BetterIcon(Gtk.Application):
         listed = [entry for entry in launch_entries(list(self.catalog.entries.values())) if with_dev or not entry.dev]
         listed = with_developer_builds(listed, self.dev_builds if with_dev else [])
         self.tiles = self.name_tiles(listed)
+        # The usual order goes by the names the tiles show.
+        if any(tile.given for tile in self.tiles):
+            by_name = sorted(zip(listed, self.tiles), key=lambda pair: (pair[0].craft != LEAD, (pair[1].given or pair[0].name).casefold()))
+            listed, self.tiles = [entry for entry, _ in by_name], [tile for _, tile in by_name]
         for entry, tile in zip(listed, self.tiles):
+            told = {**({"own": tile.name} if tile.given else {}), **({"where": tile.where} if tile.where and not tile.given else {})}
             if not hasattr(entry, "info"):
                 # A developer build looks like its app: the applied pack's artwork for it, or its own picture with the
                 # original icons, and while every entry of the stable app was given its own icon back.
@@ -2138,10 +2195,9 @@ class BetterIcon(Gtk.Application):
                 if p.get("appliedPack") != DEFAULT_ID and entry.craft and not kept:
                     saved = recorded.get(entry.craft)
                     art = Path(saved) if saved and Path(saved).is_file() else applied_icons.get(entry.craft)
-                apps.append(dict(id=entry.id, name=tile.name, craft=entry.craft, dev=True, key=tile.key,
-                                 hint=f"{entry.name}\nDeveloper build {entry.version}",
-                                 image=picture(art or entry.badge or self.generic_icon()),
-                                 **({"where": tile.where} if tile.where else {})))
+                apps.append(dict(id=entry.id, name=tile.shown, craft=entry.craft, dev=True, key=tile.key,
+                                 hint=f"{tile.both if tile.given else entry.name}\nDeveloper build {entry.version}",
+                                 image=picture(art or entry.badge or self.generic_icon()), **told))
                 continue
             original = own[entry.id]
             art = None
@@ -2155,11 +2211,12 @@ class BetterIcon(Gtk.Application):
                 art = art or self.system_icon(entry)
             # What a tile starts tells it from another of its name. The files of both can be BetterIcon's copies.
             hint = [str(entry.file)] if tile.key == tile.plain else [described(entry.command, entry.file), str(entry.file)]
-            apps.append(dict(id=entry.id, name=tile.name, craft=entry.craft, hint="\n".join(dict.fromkeys(hint)),
+            if tile.given:
+                hint.insert(0, tile.both)
+            apps.append(dict(id=entry.id, name=tile.shown, craft=entry.craft, hint="\n".join(dict.fromkeys(hint)),
                              dev=entry.dev, key=tile.key, image=picture(art or original),
                              # An added app's tile restores its own icon, and can leave BetterIcon again.
-                             **({"added": True} if entry.craft in CUSTOM else {}),
-                             **({"where": tile.where} if tile.where else {})))
+                             **({"added": True} if entry.craft in CUSTOM else {}), **told))
         # Every tile takes the user's order, the hidden ones too: the page shows them, faintly, while the Launcher's eye
         # is open. An app the order does not name, such as one installed since, follows those it names, in its usual
         # place among such.
@@ -4114,6 +4171,10 @@ class BetterIcon(Gtk.Application):
             self.hide_app(v.get("key"))
         elif name == "showApp":
             self.show_app(v.get("key"))
+        elif name == "renameApp" and not pop.modal:
+            self.open_rename(v.get("key"))
+        elif name == "nameApp" and pop.modal:
+            self.name_app(v.get("key"), v.get("name"))
         # Icons beyond ArtCraft: the switch, Add app… and an added app's Remove….
         elif name == "beyond":
             self.set_beyond(v.get("value"))

@@ -852,11 +852,29 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         /// Where the app is, in a word or two, while another one has its name. Two such are different programs, since copies of
         /// one share a tile.
         let place: String?
+        /// The name the user gave it in the Launcher, or nil.
+        let given: String?
         /// What the page knows it by: its name, or its own key while another tile has that name.
         var key: String { place == nil ? name : own }
         /// What the status line calls it.
         var title: String {
-            name.hasPrefix("dev:") ? String(name.dropFirst(4)) + " (developer build)" : name + (place.map { " (\($0))" } ?? "")
+            given ?? (name.hasPrefix("dev:") ? String(name.dropFirst(4)) + " (developer build)" : name + (place.map { " (\($0))" } ?? ""))
+        }
+        /// The app's own name, and the one the tile shows.
+        var label: String {
+            switch what {
+            case .app(let app): return app.name
+            case .build(let build): return build.name
+            }
+        }
+        var shown: String { given ?? label }
+        /// Where the app is, as far as its name doesn't say it: one the user gave tells it from the others by itself.
+        var whereabouts: String? { given == nil ? place : nil }
+        var leads: Bool {
+            switch what {
+            case .app(let app): return app.craft == Pack.lead
+            case .build(let build): return build.craft == Pack.lead
+            }
         }
         /// Whether one of these saved keys means it. A name means every tile that has it: one saved before another app came
         /// with the same name, or by an earlier version.
@@ -873,7 +891,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     /// Every tile in the user's order, the hidden ones too. An app the order does not name, such as one installed since,
     /// follows those it names, in its usual place among such.
     private func orderedLaunchTiles() -> [Tile] {
-        let all = tiles(allLaunchTiles()), order = savedOrder(all)
+        let all = Self.byName(tiles(allLaunchTiles())), order = savedOrder(all)
         guard !order.isEmpty else { return all }
         var place: [String: Int] = [:]
         for (index, key) in order.enumerated() where place[key.lowercased()] == nil { place[key.lowercased()] = index }
@@ -882,6 +900,17 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 let first = place[a.element.key.lowercased()] ?? Int.max
                 let second = place[b.element.key.lowercased()] ?? Int.max
                 return first != second ? first < second : a.offset < b.offset
+            }
+            .map(\.element)
+    }
+    /// The usual order, by the names the tiles show. ArtCraft Launcher leads.
+    private static func byName(_ tiles: [Tile]) -> [Tile] {
+        guard tiles.contains(where: { $0.given != nil }) else { return tiles }
+        return tiles.enumerated()
+            .sorted { a, b in
+                if a.element.leads != b.element.leads { return a.element.leads }
+                let order = a.element.shown.localizedCaseInsensitiveCompare(b.element.shown)
+                return order == .orderedSame ? a.offset < b.offset : order == .orderedAscending
             }
             .map(\.element)
     }
@@ -927,16 +956,58 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         func name(_ app: AppEntry) -> String { app.name.trimmingCharacters(in: .whitespaces) }
         var named = [String: [URL]]()
         for case .app(let app) in all { named[name(app).lowercased(), default: []].append(app.url) }
-        return all.map { tile in
-            switch tile {
+        let names = givenNames()
+        func tile(_ what: LaunchTile, _ name: String, _ own: String, _ place: String?) -> Tile {
+            Tile(what: what, name: name, own: own, place: place, given: names[own.lowercased()]?.name ?? names[name.lowercased()]?.name)
+        }
+        return all.map { what in
+            switch what {
             case .app(let app):
                 let twins = named[name(app).lowercased()] ?? []
-                return Tile(what: tile, name: name(app), own: "at:" + app.url.path, place: twins.count > 1 ? Self.folder(of: app.url, beside: twins) : nil)
+                return tile(what, name(app), "at:" + app.url.path, twins.count > 1 ? Self.folder(of: app.url, beside: twins) : nil)
             case .build(let build):
                 let key = "dev:" + build.name.trimmingCharacters(in: .whitespaces)
-                return Tile(what: tile, name: key, own: key, place: nil)
+                return tile(what, key, key, nil)
             }
         }
+    }
+    /// The names the user gave, by the keys their tiles had then, in small letters.
+    private func givenNames() -> [String: (key: String, name: String)] {
+        var names = [String: (key: String, name: String)]()
+        for (key, typed) in prefs.launcherNames ?? [:] { if let name = Self.nameTyped(typed) { names[key.lowercased()] = (key, name) } }
+        return names
+    }
+    /// What was typed as a name of one line, or nil for none.
+    static func nameTyped(_ text: String) -> String? {
+        let plain = String(String.UnicodeScalarView(text.unicodeScalars.map { $0.properties.generalCategory == .control ? " " : $0 }))
+        let name = plain.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(60).trimmingCharacters(in: .whitespaces)
+        return name.isEmpty ? nil : name
+    }
+    /// The page's dialog for the name of one tile.
+    private func openRename(_ key: String) {
+        guard let tile = orderedLaunchTiles().first(where: { $0.key.lowercased() == key.lowercased() }) else { return }
+        modal = true
+        call("rename", ["info": ["key": tile.key, "own": tile.label, "name": tile.shown]])
+    }
+    /// Nothing, and the app's own name, take back the one the user gave.
+    private func nameApp(_ key: String, _ typed: String) {
+        defer { call("doneDialog", ["id": "rename"]) }
+        let tiles = orderedLaunchTiles()
+        guard let tile = tiles.first(where: { $0.key.lowercased() == key.lowercased() }) else { return }
+        var name = Self.nameTyped(typed)
+        if name == Self.nameTyped(tile.label) { name = nil }
+        guard name != tile.given else { return }
+        // Each tile's name goes under the key the tile has now. One saved for a name can be that of two apps by now, and only one of
+        // them is renamed here.
+        var names = givenNames()
+        for other in tiles { for old in [other.name, other.own] { names[old.lowercased()] = nil } }
+        for other in tiles where other.given != nil { names[other.key.lowercased()] = (other.key, other.shown) }
+        names[tile.key.lowercased()] = name.map { (tile.key, $0) }
+        prefs.launcherNames = Dictionary(uniqueKeysWithValues: names.values.map { ($0.key, $0.name) })
+        status = name.map { "\(tile.title) is now called \($0) in the Launcher." }
+            ?? "\(tile.title) is called \(Self.title(of: key, among: self.tiles(allLaunchTiles()))) again."
+        savePrefs()
+        render()
     }
     /// Where an app is, in a word or two: the name of its folder, or the folder's path where another of these is in one of that
     /// name.
@@ -1130,7 +1201,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             "update": ["next"], "reset": ["pageName"], "tab": ["name"], "busy": ["message", "light"], "editor": ["info"],
             "assignment": ["craft", "name"], "hotkey": ["info"], "keyStatus": ["message", "shortcut"], "doneDialog": ["id"],
             "showError": ["id", "message"], "packPreview": ["id", "token", "url"], "settings": ["from"], "updateDialog": ["state"],
-            "search": ["state"],
+            "search": ["state"], "rename": ["info"],
         ]
         // As text with sorted keys: a dictionary gives its keys in another order each time, and the page would take a state for new.
         guard let keys = order[fn], let text = try? JSONSerialization.data(withJSONObject: keys.map { args[$0] ?? NSNull() }, options: [.sortedKeys])
@@ -1205,22 +1276,27 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         let gone = hiddenKeys()
         let tiles: [[String: Any]] = orderedLaunchTiles().map { tile in
             let hidden = tile.isNamed(in: gone)
+            // The app's own name stands beside the one the user gave it.
+            let both = tile.given.map { $0 + " (" + tile.label + ")" } ?? tile.label
             switch tile.what {
             case .app(let app):
                 var item: [String: Any] = [
-                    "id": app.url.path, "name": app.name, "craft": app.craft, "hint": app.name + "\n" + app.url.path,
+                    "id": app.url.path, "name": tile.shown, "craft": app.craft, "hint": both + "\n" + app.url.path,
                     "image": current(app), "key": tile.key, "hidden": hidden,
                 ]
+                if tile.given != nil { item["own"] = tile.label }
                 // An app the user added: its menu puts its own icon back, and takes it out of BetterIcon.
                 if Craft.isCustom(app.craft) { item["added"] = true }
                 // Another app has its name: where this one is tells them apart.
-                if let place = tile.place { item["where"] = place }
+                if let place = tile.whereabouts { item["where"] = place }
                 return item
             case .build(let build):
-                return [
-                    "id": build.tileID, "name": build.name, "craft": build.craft, "dev": true, "key": tile.key,
-                    "hint": build.name + "\nDeveloper build " + build.version, "image": developerArt(build), "hidden": hidden,
+                var item: [String: Any] = [
+                    "id": build.tileID, "name": tile.shown, "craft": build.craft, "dev": true, "key": tile.key,
+                    "hint": both + "\nDeveloper build " + build.version, "image": developerArt(build), "hidden": hidden,
                 ]
+                if tile.given != nil { item["own"] = tile.label }
+                return item
             }
         }
         var preview: [[String: String]] = []
@@ -4160,6 +4236,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         case "addFolder": if !modal { addFolder() }
         case "hideApp": if !modal { hideApp(data["key"] as? String ?? "") }
         case "showApp": if !modal { showApp(data["key"] as? String ?? "") }
+        case "renameApp": if !modal { openRename(data["key"] as? String ?? "") }
+        case "nameApp": if modal { nameApp(data["key"] as? String ?? "", data["name"] as? String ?? "") }
         case "orderApps": if !modal { orderApps(data["keys"] as? [String] ?? []) }
         case "resetOrder": if !modal { resetOrder() }
         case "devBuilds": if (data["value"] as? Bool ?? devBuildsShown) != devBuildsShown { toggleDevBuilds() }
@@ -4233,9 +4311,9 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             switch tile.what {
             case .app(let app):
                 // Where it is, as on its tile, when another app has its name.
-                _ = add(app.name + (tile.place.map { " (\($0))" } ?? (app.scope == .shared ? " (shared)" : "")), to: launchMenu) { self.launch(app, fromMenu: true) }
+                _ = add(tile.shown + (tile.whereabouts.map { " (\($0))" } ?? (app.scope == .shared ? " (shared)" : "")), to: launchMenu) { self.launch(app, fromMenu: true) }
             case .build(let build):
-                add(build.name, to: launchMenu) { self.launch(build, fromMenu: true) }.toolTip =
+                add(tile.shown, to: launchMenu) { self.launch(build, fromMenu: true) }.toolTip =
                     "Open this developer build, version \(build.version)."
             }
         }

@@ -2078,7 +2078,7 @@ static class TrayTests
             Group("reapplyfix", () => ReapplyFixTests.Run(root, args[1], json, Check));
             Group("webp", () => WebPTests.Run(root, args[1], json, Check));
             Group("updates", () => AppUpdateTests.Run(root, args[1], Check));
-            Group("eye", () => { LauncherEyeTests.Run(root, args[1], Check); LauncherEyeTests.Keyboard(root, args[1], Check); LauncherEyeTests.Typing(root, args[1], Check); LauncherEyeTests.Results(root, args[1], Check); LauncherEyeTests.Switching(root, args[1], Check); });
+            Group("eye", () => { LauncherEyeTests.Run(root, args[1], Check); LauncherEyeTests.Keyboard(root, args[1], Check); LauncherEyeTests.Typing(root, args[1], Check); LauncherEyeTests.Results(root, args[1], Check); LauncherEyeTests.Renaming(root, args[1], Check); LauncherEyeTests.Switching(root, args[1], Check); });
             Group("packlist", () => { DownloadTests.Run(root, args[1], Check); PackListTests.Run(root, args[1], Check); PackListTests.Words(Check); ManageIconsTests.Run(root, args[1], Check); });
             Group("saved", () => SavedDataTests.Run(root, args[1], Check));
             Group("speed", () => SpeedTests.Run(root, args[1], Check));

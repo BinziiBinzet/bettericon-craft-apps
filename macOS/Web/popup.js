@@ -324,8 +324,8 @@ function colorMenu() {
     }
   atButton("brand", items, true);
 }
-// A developer build has no icon of its own to choose or restore: its tile follows its app's, and can only be hidden.
-// Hiding is the Launcher's: a pack's preview shows artwork, not the apps to launch.
+// A developer build has no icon of its own to choose or restore: its tile follows its app's, and can only be renamed and hidden.
+// A name and hiding are the Launcher's: a pack's preview shows artwork, not the apps to launch.
 // An icon chosen on a Launcher tile goes onto that app at once (now); one chosen in a pack's preview is saved in that pack.
 // The two items say so. An app the user added, beyond ArtCraft's, has no ArtCraft default, and can leave BetterIcon again.
 function tileMenu(item, x, y, launcher) {
@@ -337,6 +337,7 @@ function tileMenu(item, x, y, launcher) {
           [item.added ? "Restore original icon…" : "Restore ArtCraft default…", () => act("review", { restore: true, only: item.craft }), canRestoreApp(item.craft)],
         ];
 
+  if (launcher) items.push(["Rename…", () => askLauncher("renameApp", { key: item.key })]);
   if (launcher && item.hidden) items.push(["Show in Launcher", () => askLauncher("showApp", { key: item.key })]);
   else if (launcher) items.push(["Hide from Launcher", () => askLauncher("hideApp", { key: item.key })]);
   if (launcher && item.added && !item.dev) items.push(["Remove from BetterIcon…", () => askLauncher("removeApp", { key: item.craft })]);
@@ -529,9 +530,9 @@ function grid(id, items) {
     b.title = (item.hint || item.name) + "\n" + (faint
       ? "Click to open. Hidden from the Launcher: right-click and choose Show in Launcher."
       : item.dev
-      ? "Click to open. A developer build shows the applied pack's icon for its app. Right-click to hide it, or drag it to another place."
+      ? "Click to open. A developer build shows the applied pack's icon for its app. Right-click to rename or hide it, or drag it to another place."
       : id === "apps"
-        ? "Click to open. Right-click to change its icon, restore its own or hide it. Drag it to another place."
+        ? "Click to open. Right-click to change its icon, restore its own, rename it or hide it. Drag it to another place."
         : "Right-click to edit this app’s icon in the pack or restore its own.");
     b.setAttribute("role", "option");
     // Two apps can have one name: where each is tells them apart.
@@ -575,10 +576,15 @@ function filtered() {
   const shown = model.apps.filter((app) => revealHidden || !app.hidden);
   if (!prefix) return shown;
   return shown
-    .map((app) => [app, matchPlace(app.name, prefix)])
+    .map((app) => [app, placeFound(app)])
     .filter(([, place]) => place >= 0)
     .sort((one, other) => one[1] - other[1])
     .map(([app]) => app);
+}
+// Where what was typed is in a tile's name. An app that has it only in its own name, which the user replaced, comes last.
+function placeFound(app) {
+  const place = matchPlace(app.name, prefix);
+  return place < 0 && app.own && matchPlace(app.own, prefix) >= 0 ? 4 : place;
 }
 // Where a name has what was typed: 0 at its start, 1 at the start of a later word (also of the Craft in PhotoCraft), 2
 // inside a word, 3 for several words that are each somewhere in it, as "adobe cloud" is in Adobe Creative Cloud. -1: nowhere.
@@ -1379,10 +1385,20 @@ function hotkey(info) {
   text("keyStatus", info.status);
   openDialog("hotkey");
 }
+// The name of one tile. An empty one stands for the app's own.
+function rename(info) {
+  el("rename").dataset.key = info.key;
+  text("renameTitle", "Rename " + info.own);
+  text("renameHint", "Only BetterIcon shows this name. Leave it empty to go back to " + info.own + ".");
+  text("renameError", "");
+  el("tileName").value = info.name;
+  openDialog("rename");
+  el("tileName").select();
+}
 function doneDialog(id) {
   if (el(id).open) el(id).close();
 }
-for (const id of ["editor", "hotkey", "update"]) {
+for (const id of ["editor", "hotkey", "rename", "update"]) {
   el(id).addEventListener("close", () => send("dialogClosed", { id }));
   el(id).querySelector("button[value=cancel]").onclick = () => doneDialog(id);
 }
@@ -1540,6 +1556,10 @@ el("hotkey").querySelector("form").onsubmit = (e) => {
   for (const label of ["Control", "Option", "Shift", "Command"])
     k[label.toLowerCase()] = el("mod-" + label).checked;
   send("saveKey", k);
+};
+el("rename").querySelector("form").onsubmit = (e) => {
+  e.preventDefault();
+  askLauncher("nameApp", { key: el("rename").dataset.key, name: el("tileName").value });
 };
 document.addEventListener("pointerdown", (e) => {
   document.body.classList.remove("tabbed");
@@ -1711,6 +1731,7 @@ window.betterIcon = {
   editor,
   assignment,
   hotkey,
+  rename,
   keyStatus: (message, shortcut) => {
     text("keyStatus", message);
     showShortcut(shortcut);

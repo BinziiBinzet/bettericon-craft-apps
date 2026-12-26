@@ -794,9 +794,9 @@ static class LauncherChoiceTests
             if (packPreview.Items.Count > 0) {
                 pages.SelectedIndex = 1; Application.DoEvents();
                 Call(form, "ShowIconMenu", packPreview, (Point?)Middle(packPreview, packPreview.Items[0]));
-                bool none = !hide.Available && ((ToolStripMenuItem)Field(form, "chooseAppIcon")).Enabled;
+                bool none = !hide.Available && !((ToolStripMenuItem)Field(form, "renameApp")).Available && ((ToolStripMenuItem)Field(form, "chooseAppIcon")).Enabled;
                 iconMenu.Close(); pages.SelectedIndex = 0; Application.DoEvents();
-                check(none, "The menu of an icon in a pack's preview does not offer to hide the app: hiding is the Launcher's");
+                check(none, "The menu of an icon in a pack's preview does not offer to rename or hide the app: both are the Launcher's");
             }
 
             // The Settings page has no list of the hidden apps: the eye shows them, and an app's right-click menu puts one back.

@@ -10,7 +10,7 @@ Open your ArtCraft apps from the tray on Windows and Linux or from the menu bar 
 
 ## What it does
 
-- **Launcher.** Press a shortcut or click the tray or menu bar icon, then click an app or type part of its name. An app that is already open comes to the front. Arrange the apps as you like, and hide those you don't need.
+- **Launcher.** Press a shortcut or click the tray or menu bar icon, then click an app or type part of its name. An app that is already open comes to the front. Arrange and rename the apps as you like, and hide those you don't need.
 - **Icon packs.** Choose from 135 packs by 27 creators, one pack for your apps and another for your files. Rest the pointer on a pack to see its icons, then apply it.
 - **Files.** 104 file types can each have an icon of their own, from ArtCraft projects to common formats. Your files open in the same apps as before.
 - **Your own packs.** Make one from your images, start from a published pack, import one, or share yours as a ZIP.

@@ -146,7 +146,7 @@ static class LauncherEyeTests
             LauncherTile note = Tile(form, "NoteCraft");
             string native = null; object window; Guid accessible = new Guid("618736E0-3C3D-11CF-810C-00AA00389B71");
             if (AccessibleObjectFromWindow(grid.Handle, -4, ref accessible, out window) == 0) native = (string)window.GetType().InvokeMember("accName", BindingFlags.GetProperty, null, window, new object[] { note.Index + 1 });
-            check(note.ToolTipText.EndsWith("Shift+click opens another window. Hidden from the Launcher: right-click and choose Show in Launcher.", StringComparison.Ordinal) && note.ToolTipText.Contains("Click to open") && Tile(form, "PdfCraft").ToolTipText.Contains("Click to open") && Tile(form, "PdfCraft").ToolTipText.EndsWith(" Right-click to change its icon, restore its own or hide it. Drag it to another place.", StringComparison.Ordinal) && native == "NoteCraft, hidden" && note.Text == "NoteCraft",
+            check(note.ToolTipText.EndsWith("Shift+click opens another window. Hidden from the Launcher: right-click and choose Show in Launcher.", StringComparison.Ordinal) && note.ToolTipText.Contains("Click to open") && Tile(form, "PdfCraft").ToolTipText.Contains("Click to open") && Tile(form, "PdfCraft").ToolTipText.EndsWith(" Right-click to change its icon, restore its own, rename it or hide it. Drag it to another place.", StringComparison.Ordinal) && native == "NoteCraft, hidden" && note.Text == "NoteCraft",
                 "An app's tooltip says what can be done with it. That of a hidden one says that a click opens it and how to show it, and assistive technology hears that it is hidden (" + native + "; " + Tile(form, "PdfCraft").ToolTipText + ")");
             await Settled();
             int receipts = opened();
@@ -785,6 +785,119 @@ static class LauncherEyeTests
         string[] misread = lines.Where(line => RunningApp.OptionsOf(line[0]) != line[1]).Select(line => line[0] + " > " + RunningApp.OptionsOf(line[0])).ToArray();
         check(misread.Length == 0, "What a program was started with is told apart from the files and addresses it was to open, and where Windows doesn't say it, that counts as an option (" + lines.Length + String.Concat(misread.Select(one => "; " + one)) + ")");
     }
+    static T Part<T>(Form dialog, string name) where T : Control { return (T)dialog.Controls.Find(name, true).Single(); }
+    static LauncherTile TileOf(LauncherForm form, string shortcut) { return Grid(form).Items.Cast<LauncherTile>().FirstOrDefault(tile => tile.Entry.Shortcut == shortcut); }
+    static string Items(LauncherForm form)
+    {
+        return String.Join(" | ", ((ContextMenuStrip)Field(form, "iconMenu")).Items.Cast<ToolStripItem>().Where(item => item.Available).Select(item => item is ToolStripSeparator ? "-" : item.Text + (item.Enabled ? "" : " (off)")));
+    }
+    // Rename... in a tile's menu, with the window it opens answered.
+    static async Task Rename(LauncherForm form, LauncherTile tile, Func<RenameDialog, Task> answer)
+    {
+        Exception failure = null; bool done = false; RenameDialog asked = null;
+        foreach (LauncherTile other in Grid(form).Items) other.Selected = other.Focused = other == tile;
+        Call(form, "ShowIconMenu", Grid(form), null);
+        form.BeginInvoke(new Action(() => { try { ((ToolStripMenuItem)Field(form, "renameApp")).PerformClick(); } catch (Exception error) { failure = error; } done = true; }));
+        await AppUpdateTests.Until(() => (asked = Application.OpenForms.OfType<RenameDialog>().FirstOrDefault(open => open.Visible)) != null || done, 15);
+        if (asked == null) throw new Exception("No window for the name came.", failure);
+        await answer(asked);
+        if (!await AppUpdateTests.Until(() => done, 15) || failure != null) throw new Exception("The window for the name did not end.", failure);
+        ((ContextMenuStrip)Field(form, "iconMenu")).Close(); await Task.Delay(50);
+    }
+    static Task Name(LauncherForm form, LauncherTile tile, string typed)
+    {
+        return Rename(form, tile, asked => { Part<TextBox>(asked, "RenameField").Text = typed; Part<Button>(asked, "RenameSave").PerformClick(); return Task.FromResult(0); });
+    }
+    // The name a tile shows is the user's to choose, in its right-click menu. Its shortcut keeps its own.
+    public static void Renaming(string root, string source, Action<bool, string> check)
+    {
+        string x58 = new string('x', 58); string[] lines = { "  Adjust \r\n\t photos\u3000", " \u00A0\r\n", null, x58 + "x\U0001F3A8 more", x58 + "\U0001F3A8 more", x58 + "  more" }, read = lines.Select(LauncherForm.NameTyped).ToArray();
+        check(read.SequenceEqual(new[] { "Adjust photos", null, null, x58 + "x", x58 + "\U0001F3A8", x58 + " m" }), "What is typed becomes a name of one line and at most 60 characters, and nothing becomes none (" + String.Join("|", read) + ")");
+        FixtureConfig fixture = Fixture(root, "names", new string[0]); string saved = Path.Combine(fixture.StateDirectory, "tray-preferences.json"), word = Path.Combine(fixture.ShortcutDirectory[0], "WordCraft.lnk");
+        byte[] wordBefore = File.ReadAllBytes(word); string there = Path.Combine(root, "Second place", "PdfCraft.lnk");
+        // Among the others by name, Letters is between GridCraft and LightCraft.
+        string[] lettered = Names.Take(11).Concat(new[] { "Letters" }).Concat(Names.Skip(11).Take(12)).ToArray();
+        Func<LauncherForm, string> kept = form => String.Join(", ", (AppUpdateTests.Saved(fixture).LauncherNames ?? new Dictionary<string, string>()).OrderBy(one => one.Key, StringComparer.Ordinal).Select(one => one.Key + "=" + one.Value));
+
+        AppUpdateTests.Session(source, fixture, false, async form => {
+            ListView grid = Grid(form); Label status = (Label)Field(form, "status"); Preferences live = (Preferences)Field(form, "preferences"); ContextMenuStrip iconMenu = (ContextMenuStrip)Field(form, "iconMenu");
+            AppUpdateTests.Set(form, "trayAnchor", (Point?)Screen.PrimaryScreen.WorkingArea.Location);
+            form.ShowManager(); form.TopMost = true; ((TabControl)Field(form, "pages")).SelectedIndex = 0; await Task.Delay(200);
+            Tile(form, "WordCraft").Selected = true; Call(form, "ShowIconMenu", grid, null); string offers = Items(form); iconMenu.Close();
+            byte[] before = File.ReadAllBytes(saved); string window = "", outside = "", line = status.Text;
+            await Rename(form, Tile(form, "WordCraft"), async asked => {
+                await Task.Delay(100); TextBox field = Part<TextBox>(asked, "RenameField");
+                window = String.Join("|", asked.Text, field.Text, field.SelectedText, asked.ActiveControl == field, field.MaxLength, Part<Label>(asked, "RenameHint").Text);
+                outside = String.Join(", ", AllControls(asked).Where(control => control.Width < 1 || control.Height < 1 || !asked.ClientRectangle.Contains(asked.RectangleToClient(control.RectangleToScreen(control.ClientRectangle)))).Select(control => control.Name));
+                field.Text = "Something else"; await Key(field, Keys.Escape);
+            });
+            check(offers == "Change icon now... | Restore ArtCraft default... | - | Rename... | Hide from Launcher" && window == "Rename WordCraft|WordCraft|WordCraft|True|60|Only BetterIcon shows this name. Leave it empty to go back to WordCraft." && outside == "",
+                "Rename... in an app's menu opens a window with the name its tile has, ready to be typed over (" + offers + "; " + window + "; cut off: " + outside + ")");
+            check(File.ReadAllBytes(saved).SequenceEqual(before) && Shown(form).SequenceEqual(Names) && status.Text == line, "Escape there changes nothing");
+
+            await Rename(form, Tile(form, "WordCraft"), async asked => { TextBox field = Part<TextBox>(asked, "RenameField"); field.Text = " Letters "; await Key(field, Keys.Enter); });
+            string result = status.Text, tip = Tile(form, "Letters") == null ? "" : Tile(form, "Letters").ToolTipText;
+            check(Shown(form).SequenceEqual(lettered) && LaunchList(form).SequenceEqual(lettered) && kept(form) == "WordCraft=Letters" && grid.SelectedItems.Count == 1 && grid.SelectedItems[0].Text == "Letters",
+                "With Enter the tile and the tray's launch menu have the new name, at its place among the others, and it is saved (" + String.Join(", ", Shown(form).Skip(10).Take(3)) + "; " + kept(form) + ")");
+            check(result == "WordCraft is now called Letters in the Launcher." && (string)Field(form, "launcherResult") == result && tip.StartsWith("Letters (WordCraft)" + Environment.NewLine, StringComparison.Ordinal) && Tile(form, "PhotoCraft").ToolTipText.StartsWith("PhotoCraft" + Environment.NewLine, StringComparison.Ordinal),
+                "The Launcher's foot says so, and the tile's tooltip has the app's own name beside it (" + result + "; " + tip.Replace(Environment.NewLine, " / ") + ")");
+            check(File.ReadAllBytes(word).SequenceEqual(wordBefore) && Tile(form, "Letters").Entry.Name == "WordCraft", "The shortcut keeps its name and is not written");
+            Func<string, string> finds = text => { Call(form, "SetFilter", text); string found = String.Join(", ", Shown(form)); Call(form, "SetFilter", ""); return found; };
+            string byNew = finds("let"), byOwn = finds("wordc"), everything = finds("craft");
+            check(byNew == "Letters" && byOwn == "Letters" && everything.EndsWith(", Letters", StringComparison.Ordinal) && everything.Split(',').Length == 24, "Typing finds the app by its new name, and by its own after all the others (" + byNew + "; " + byOwn + "; " + everything + ")");
+            await Settled(); await Click(grid, Middle(form, "Letters"));
+            check(await AppUpdateTests.Until(() => LastUsed(fixture) == "Opened WordCraft", 20), "A click on it opens the app as before (" + LastUsed(fixture) + ")");
+            if (!form.Visible) form.ShowManager(); await Task.Delay(100);
+
+            // In the user's own order it keeps its place, and it is hidden and shown by the name it has.
+            Call(form, "ReorderApps", Tile(form, "Letters"), 0); await Name(form, Tile(form, "Letters"), "Zebra"); string again = status.Text; bool first = Shown(form)[0] == "Zebra" && live.AppOrder[0] == "WordCraft";
+            Call(form, "HideApp", Tile(form, "Zebra").Entry); string hidden = status.Text; bool gone = Tile(form, "Zebra") == null && live.HiddenApps.SequenceEqual(new[] { "WordCraft" }); Call(form, "ShowHiddenApps", "WordCraft");
+            check(first && gone && again == "Letters is now called Zebra in the Launcher." && hidden == "Zebra is hidden from the Launcher. The eye beside Settings still shows it." && status.Text == "Zebra is back in the Launcher." && Shown(form)[0] == "Zebra",
+                "In the user's own order a renamed app keeps its place, and hiding it says the name it has (" + again + " / " + hidden + " / " + status.Text + ")");
+            // Nothing typed, or the app's own name.
+            await Name(form, Tile(form, "Zebra"), "  "); string back = status.Text; bool own = Shown(form)[0] == "WordCraft" && kept(form) == "";
+            await Name(form, Tile(form, "WordCraft"), "R&D"); string inTray = LaunchItems(form)[0].Text; await Name(form, Tile(form, "R&D"), "WordCraft"); bool typedBack = Shown(form)[0] == "WordCraft" && kept(form) == "";
+            check(own && back == "Zebra is called WordCraft again." && inTray == "R&&D" && typedBack, "An empty name brings the app's own back, and so does typing that (" + back + ", " + own + ", " + inTray + ", " + typedBack + ")");
+            Call(form, "ResetAppOrder");
+
+            // Of two apps with one name the one whose menu it was gets the new one. A name saved while there was one app is that of both
+            // once the other comes, until one of them is renamed.
+            Catalog catalog = (Catalog)Field(form, "catalog"); AppEntry[] installed = catalog.Apps; AppEntry pdf = Tile(form, "PdfCraft").Entry; string here = pdf.Shortcut; object reader; Guid readerType = new Guid("618736E0-3C3D-11CF-810C-00AA00389B71");
+            AppEntry[] twins = installed.Concat(new[] { new AppEntry { Name = "PdfCraft", Application = "PdfCraft", Shortcut = there, Target = Path.Combine(root, "Second place", "ArgumentProbe.exe"), Scope = "AllUsers" } }).ToArray();
+            Action<AppEntry[]> use = apps => { catalog.Apps = apps; Call(form, "RenderApps"); Call(form, "BuildTrayMenu"); };
+            Func<string> pair = () => TileOf(form, here).Text + ", " + (TileOf(form, there) == null ? "none" : TileOf(form, there).Text); Func<string, string> spoken = shortcut => AccessibleObjectFromWindow(grid.Handle, -4, ref readerType, out reader) != 0 ? null : (string)reader.GetType().InvokeMember("accName", BindingFlags.GetProperty, null, reader, new object[] { TileOf(form, shortcut).Index + 1 });
+            use(twins); await Name(form, TileOf(form, there), "Papers"); string one = pair(), oneKept = kept(form), said = spoken(there) + "; " + spoken(here); string[] listed = LaunchList(form).Where(text => text.Contains("PdfCraft") || text.Contains("Papers")).OrderBy(text => text, StringComparer.Ordinal).ToArray();
+            check(one == "PdfCraft, Papers" && oneKept == "PdfCraft|" + there + "=Papers" && said.StartsWith("Papers; PdfCraft, ", StringComparison.Ordinal) && listed.Length == 2 && listed[0] == "Papers (shared)" && listed[1].StartsWith("PdfCraft (", StringComparison.Ordinal),
+                "One of two apps with the same name is renamed alone, and its new name needs no place beside it (" + one + "; " + oneKept + "; " + said + "; " + String.Join(", ", listed) + ")");
+            use(installed); await Name(form, TileOf(form, here), "Documents"); string alone = pair(), aloneKept = kept(form); use(twins); string joined = pair();
+            await Name(form, TileOf(form, there), ""); string apart = pair(), apartKept = kept(form); live.LauncherNames = new Dictionary<string, string> { { "pdfcraft", "Documents" } }; use(twins); string both = pair();
+            check(alone == "Documents, none" && aloneKept == "PdfCraft=Documents, PdfCraft|" + there + "=Papers" && joined == "Documents, Papers" && apart == "Documents, PdfCraft" && apartKept == "PdfCraft|" + here + "=Documents" && both == "Documents, Documents",
+                "A name is remembered while its app is away, and stays with the right one of two when the other gets its own back (" + String.Join(" / ", alone, aloneKept, joined, apart, apartKept, both) + ")");
+
+            // A developer build beside its stable app.
+            live.LauncherNames = null; AppUpdateTests.Set(form, "developerBuilds", new[] { new AppEntry { Name = "PhotoCraft Nightly", Application = "PhotoCraft", DeveloperBuild = true, Version = "9.9", Target = Path.Combine(root, "ArgumentProbe.exe") } }); live.ShowDeveloperBuilds = true; use(installed);
+            await Name(form, Tile(form, "PhotoCraft Nightly"), "Fresh photos"); LauncherTile build = Tile(form, "Fresh photos");
+            check(build != null && build.Entry.DeveloperBuild && build.ToolTipText.StartsWith("Fresh photos (PhotoCraft Nightly)" + Environment.NewLine + "Developer build 9.9", StringComparison.Ordinal) && Tile(form, "PhotoCraft") != null && kept(form) == "dev:PhotoCraft Nightly=Fresh photos" && status.Text == "PhotoCraft Nightly (developer build) is now called Fresh photos in the Launcher.",
+                "A developer build can be renamed apart from its stable app (" + kept(form) + "; " + status.Text + ")");
+            // While something runs nothing is renamed.
+            Call(form, "SetBusy", true, "Working..."); Call(form, "NameApp", "PhotoCraft", "Meanwhile"); Call(form, "ShowIconMenu", grid, null); bool rests = !((ToolStripMenuItem)Field(form, "renameApp")).Enabled && !iconMenu.Visible && Tile(form, "Meanwhile") == null; Call(form, "SetBusy", false, null);
+            check(rests, "Rename... rests while BetterIcon is busy");
+            await Name(form, Tile(form, "GridCraft"), "Tables");
+            return false;
+        });
+
+        // The next start, with names nobody can have typed among them.
+        Dictionary<string, object> settings = (Dictionary<string, object>)AppUpdateTests.Json.DeserializeObject(File.ReadAllText(saved)); Dictionary<string, object> names = (Dictionary<string, object>)settings["LauncherNames"];
+        names["FilmCraft"] = "  "; names["PhotoCraft"] = null; names["Gone app"] = "Elsewhere"; File.WriteAllText(saved, AppUpdateTests.Json.Serialize(settings));
+        AppUpdateTests.Session(source, fixture, false, async form => {
+            form.ShowManager(); await Task.Delay(100); string[] shown = Shown(form);
+            check(shown.SequenceEqual(Names.Where(name => name != "GridCraft").Concat(new[] { "Tables" }).OrderBy(name => name != "ArtCraft Launcher").ThenBy(name => name, StringComparer.CurrentCultureIgnoreCase)) && LaunchList(form).SequenceEqual(shown), "After a restart the names are there, and one that is empty is none (" + String.Join(", ", shown) + ")");
+            await Name(form, Tile(form, "Tables"), "Sheets"); string file = kept(form);
+            check(file == "Gone app=Elsewhere, GridCraft=Sheets, dev:PhotoCraft Nightly=Fresh photos", "The names of apps that are not there stay for when they are (" + file + ")");
+            return false;
+        });
+    }
+
     // Every tile switches to its app while that is open, by a click, by Enter and in the tray menu, until Settings says
     // otherwise. The windows are made up, and bringing one forward is noted.
     public static void Switching(string root, string source, Action<bool, string> check)
@@ -833,7 +946,7 @@ static class LauncherEyeTests
             check(plainAfter == Switched && untold == "none, 1, Opened NoteCraft" && alike == "none, 1, Opened WordCraft" && looks == 3, "The next click without Shift switches again. An app whose window can't be told opens as before, also one with an ID where other tiles start the same program (" + plainAfter + " / " + untold + " / " + alike + ", " + looks + ")");
             // The tile's menu has nothing of it, and its tooltip says what a click does.
             menu("FilmCraft"); string offers = items(form); iconMenu.Close(); string tip = Tile(form, "FilmCraft").ToolTipText;
-            check(offers.EndsWith(" | - | Hide from Launcher", StringComparison.Ordinal) && !offers.Contains("Switch") && !offers.Contains("another window") && tip.Contains("Click to open it, or to switch to it when it's open. Shift+click opens another window. Right-click to change its icon, restore its own or hide it."), "A tile's menu has no item for switching: its tooltip says what a click and Shift do (" + offers + "; " + tip.Replace(Environment.NewLine, " / ") + ")");
+            check(offers.EndsWith(" | - | Rename... | Hide from Launcher", StringComparison.Ordinal) && !offers.Contains("Switch") && !offers.Contains("another window") && tip.Contains("Click to open it, or to switch to it when it's open. Shift+click opens another window. Right-click to change its icon, restore its own, rename it or hide it."), "A tile's menu has no item for switching: its tooltip says what a click and Shift do (" + offers + "; " + tip.Replace(Environment.NewLine, " / ") + ")");
 
             // Where no window can be brought forward, the app opens as it did.
             allowed = false; string refused = await comes(() => click("FilmCraft", 0)); allowed = true;

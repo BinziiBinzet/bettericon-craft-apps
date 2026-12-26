@@ -3460,8 +3460,8 @@ def developer_builds_check(app, settle):
             t.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX: 5, clientY: 5})); return true; })()""")
         offers = script(pop, "!el('menu').hidden && selected.apps === 'dev:photocraft' && "
                              "[...el('menu').querySelectorAll('button')].map((item) => item.textContent.trim())")
-        check(offers == ["Hide from Launcher"],
-              f"a developer build's menu offers to hide it, and nothing else: it has no entry to change; {offers}")
+        check(offers == ["Rename…", "Hide from Launcher"],
+              f"a developer build's menu offers to rename and to hide it, and nothing else: it has no entry to change; {offers}")
         script(pop, "el('menu').hidden = true; true")
         app.menu(app.tray, 3, Gtk.get_current_event_time())
         labels = [i.get_label() for i in app.tray_menu.get_children() if not isinstance(i, Gtk.SeparatorMenuItem)]
@@ -7779,8 +7779,8 @@ def page_session():
             key("shift+F10")
             nightly = wait(labels) and labels()
             js("closeMenu(); true")
-            told(by_key == ["Change icon now…", "Restore ArtCraft default…", "Hide from Launcher"] and held and back and by_pointer == by_key and
-                 nightly == ["Hide from Launcher"], by_key, held, back, by_pointer, nightly)
+            told(by_key == ["Change icon now…", "Restore ArtCraft default…", "Rename…", "Hide from Launcher"] and held and back and
+                 by_pointer == by_key and nightly == ["Rename…", "Hide from Launcher"], by_key, held, back, by_pointer, nightly)
             app.render()
             js("el('manageTab').click(); true")
             wait(lambda: js("document.body.dataset.page") == "manage")
@@ -9639,7 +9639,7 @@ def launcher_choices(app, js):
     pop = app.popup
     sizes = dict(app.catalog.prefs["sizes"])
     manage, launcher = tuple(sizes["manage"]), tuple(sizes["launcher"])
-    before = {key: app.catalog.prefs.get(key) for key in ("hiddenApps", "appOrder")}
+    before = {key: app.catalog.prefs.get(key) for key in ("hiddenApps", "appOrder", "launcherNames")}
     names = "[...el('apps').children].map((tile) => tile.dataset.name)"
 
     def shown(tab, size):
@@ -9685,8 +9685,8 @@ def launcher_choices(app, js):
         at_manage = shown("manage", manage)
         preview = menu_of("preview", 0)
         js("el('menu').hidden = true; el('launcherTab').click(); true")
-        check(at_manage and preview and "Hide from Launcher" not in preview and shown("launcher", launcher),
-              f"The menu of an icon in a pack's preview does not offer to hide the app: {preview}")
+        check(at_manage and preview and not {"Rename…", "Hide from Launcher"} & set(preview) and shown("launcher", launcher),
+              f"The menu of an icon in a pack's preview does not offer to rename or hide the app: {preview}")
 
         js("el('launcherSettings').click(); true")
         on_page = shown("settings", manage)
@@ -9734,6 +9734,65 @@ def launcher_choices(app, js):
         js("el('settingsBack').click(); true")
         shown("launcher", launcher)
 
+        # A name of the user's own: Rename… asks for it, and the menu entry keeps its name.
+        typed_names = [desktop.name_typed(text) for text in ("  Adjust \r\n\t photos\u3000", " \u00a0\n", None, "x" * 59 + "  more")]
+        check(typed_names == ["Adjust photos", "", "", "x" * 59],
+              f"What is typed becomes a name of one line and at most 60 characters, and nothing becomes none: {typed_names}")
+        labels_now, own = "[...el('apps').children].map((tile) => tile.querySelector('span').textContent)", app.app_title(last)
+        written = [(entry.file, entry.file.read_bytes()) for entry in app.catalog.entries.values()]
+
+        def ask_name(index):
+            menu_of("apps", index)
+            js("[...el('menu').querySelectorAll('button')].find((item) => item.textContent.trim() === 'Rename…').click(); true")
+            wait(lambda: js("el('rename').open"))
+            return js("""(() => { const field = el('tileName');
+                return [el('renameTitle').textContent, field.value, el('renameHint').textContent, document.activeElement.id,
+                    field.value.slice(field.selectionStart, field.selectionEnd)]; })()""")
+
+        def answer_name(typed, button="el('saveName')"):
+            js(f"el('tileName').value = {json.dumps(typed)}; {button}.click(); true")
+            return wait(lambda: js("!el('rename').open") and not pop.modal)
+        dialog = ask_name(len(usual) - 1)
+        left = answer_name("Something else", "el('rename').querySelector('button[value=cancel]')")
+        shown_names = js(labels_now)
+        check(dialog == [f"Rename {own}", own, f"Only BetterIcon shows this name. Leave it empty to go back to {own}.", "tileName", own] and
+              left and js(names) == usual and shown_names[-1] == own and not app.catalog.prefs.get("launcherNames"),
+              f"Rename… in an app's menu opens a window with the name its tile has, ready to be typed over, and Cancel changes nothing: {dialog}, {shown_names}")
+        ask_name(len(usual) - 1)
+        answered = answer_name("  Aaa   first ")
+        # ArtCraft Launcher leads where it is there. The others follow by name.
+        head = usual[:1] if usual[0].startswith("ArtCraft") else []
+        renamed_order = head + [last] + [name for name in usual[:-1] if name not in head]
+        renamed = wait(lambda: js(names) == renamed_order)
+        told, place = f"{own} is now called Aaa first in the Launcher.", len(head)
+        around = js(f"[el('apps').children[{place}].title.split('\\n')[0], el('apps').children[{place}].getAttribute('aria-label'), el('filter').textContent]")
+        check(answered and renamed and js(labels_now)[place] == "Aaa first" and app.catalog.prefs.get("launcherNames") == {last: "Aaa first"} and
+              all(file.read_bytes() == data for file, data in written),
+              f"The tile has the new name, at its place among the others, it is saved, and no menu entry is written: {js(names)}, {js(labels_now)}")
+        check(app.status == told and around == [f"Aaa first ({own})", "Aaa first", told],
+              f"The Launcher's foot says so, and the tile's tooltip has the app's own name beside it: {around}")
+        found = [js(f"(() => {{ prefix = {json.dumps(text)}; const found = filtered().map((one) => one.key); prefix = ''; return found; }})()")
+                 for text in ("aaa", own[:-1], "craft")]
+        check(found[0] == [last] and found[1][-1] == last and found[2][-1] == last and len(found[2]) > 1,
+              f"Typing finds the app by its new name, and by its own after all the others: {found}")
+        app.hide_app(last)
+        hides = app.status
+        app.show_app(last)
+        shows, again = app.status, ask_name(place)
+        emptied = answer_name("  ")
+        check(hides.startswith("Aaa first is hidden from the Launcher.") and shows == "Aaa first is back in the Launcher." and
+              again[:2] == [f"Rename {own}", "Aaa first"] and emptied and wait(lambda: js(names) == usual) and
+              app.status == f"Aaa first is called {own} again." and app.catalog.prefs.get("launcherNames") == {} and
+              js("document.activeElement.id") == "apps",
+              f"A renamed app is hidden and shown by the name it has, and an empty name brings its own back, with the keys in the Launcher again: "
+              f"{hides}, {shows}, {again}, {app.status}, {js('document.activeElement.id')}")
+        # Settings that nobody can have made this way.
+        for saved in (["PhotoCraft"], {last: 7, usual[0]: "  "}, "x"):
+            app.catalog.update(launcherNames=saved)
+            app.render()
+        check(js(names) == usual and js(labels_now) == shown_names, f"Saved names that are none are passed over: {js(labels_now)}")
+        app.catalog.update(launcherNames={})
+
         # Both gears: one size, and equally far from the window's lower right corner.
         corner = "((id) => { const box = el(id).getBoundingClientRect(); return [Math.round(box.width), Math.round(box.height), Math.round(innerWidth - box.right), Math.round(innerHeight - box.bottom)]; })"
         at_launcher = js(corner + "('launcherSettings')")
@@ -9743,7 +9802,7 @@ def launcher_choices(app, js):
         check(at_launcher == at_manage and at_launcher[0] == at_launcher[1] >= 36,
               f"The Launcher's Settings gear is as large as the one in Manage Icons and as far from the window's corner: {at_launcher}, {at_manage}")
     finally:
-        app.catalog.update(hiddenApps=before["hiddenApps"] or [], appOrder=before["appOrder"] or [])
+        app.catalog.update(hiddenApps=before["hiddenApps"] or [], appOrder=before["appOrder"] or [], launcherNames=before["launcherNames"] or {})
         app.status = ""
         app.render()
         pop.hide()
@@ -10082,7 +10141,7 @@ def switching_in_app(app, js):
         opened()
         first = ["switchToOpen" in app.catalog.prefs, js("model.settings.switching"), js("model.apps.some((one) => 'switch' in one)"), held("GridCraft")]
         steps = [switch(False), switch(True)]
-        ok = (first == [False, True, False, ["Change icon now…", "Restore ArtCraft default…", "Hide from Launcher"]] and
+        ok = (first == [False, True, False, ["Change icon now…", "Restore ArtCraft default…", "Rename…", "Hide from Launcher"]] and
               steps == [[False, [False, False, "The Launcher opens an app each time, also while it is open."]],
                         [True, [False, True, "The Launcher switches to apps that are already open."]]])
         check(ok, SWITCH_TITLES[0] + ("" if ok else f"; {first}, {steps}"))
@@ -10168,7 +10227,7 @@ BEYOND_APP_TITLES = (
     "to the app that Add then takes",
     "an added app has a row in Settings, folded until Show, and a tile in the Launcher that shows its own icon, and a name that is an "
     "ArtCraft app's, is added already or can be no app's is refused with the reason",
-    "an added app's tile offers Change icon now, Restore original icon, Hide from Launcher and Remove from BetterIcon, and a "
+    "an added app's tile offers Change icon now, Restore original icon, Rename, Hide from Launcher and Remove from BetterIcon, and a "
     "pack's preview Edit icon in pack and Restore original icon",
     "an icon chosen on a Launcher tile goes onto that app at once, with no review: with the original icons applied it "
     "starts a pack of the user's own, which the status line names and the Launcher then shows as applied",
@@ -10415,8 +10474,8 @@ def beyond_in_app(app, js, settle):
         marked = js("model.preview.map((one) => [one.craft, Boolean(one.added)])")
         js("closeMenu(); el('launcherTab').click(); true")
         ok = (at_launcher and at_manage and shown("launcher", launcher) and
-              on_tile == ["Change icon now…", "Restore original icon…", "Hide from Launcher", "Remove from BetterIcon…"] and
-              other == ["Change icon now…", "Restore ArtCraft default…", "Hide from Launcher"] and
+              on_tile == ["Change icon now…", "Restore original icon…", "Rename…", "Hide from Launcher", "Remove from BetterIcon…"] and
+              other == ["Change icon now…", "Restore ArtCraft default…", "Rename…", "Hide from Launcher"] and
               in_preview == ["Edit icon in pack…", "Restore original icon…"] and marked == [["GridCraft", False], ["blender", True]])
         check(ok, BEYOND_APP_TITLES[3] + ("" if ok else f"; {on_tile}, {other}, {in_preview}, {marked}"))
 
@@ -10758,7 +10817,9 @@ SAME_NAME_TITLES = (
     "a program of an added app's name that is installed beside it, while BetterIcon runs, gets no icon and is in the list to add from, "
     "also after the app was uninstalled",
     "added then, it takes that app's place, with its row in Settings, and has the icon that packs have for it a moment later. Once the "
-    "app's first program is back BetterIcon asks which are meant. An app that an update has just given another entry keeps its place")
+    "app's first program is back BetterIcon asks which are meant. An app that an update has just given another entry keeps its place",
+    "of two tiles of one name the one that is renamed has the new name alone, without its place, and a name saved while there was one "
+    "is that of both until one of them is renamed")
 
 
 @group(*SAME_NAME_TITLES)
@@ -10996,6 +11057,29 @@ def same_names_in_app(app, js, settle):
               again == [[own_keys["flat"]], [own_keys["flat"], own_keys["deb"]]])
         check(ok, SAME_NAME_TITLES[3] + ("" if ok else f"; {by_name}, {apart}, {alone}, {again}"))
         app.catalog.update(hiddenApps=[], appOrder=[])
+        app.render()
+
+        def rename(key, name):
+            js(f"send('renameApp', {{key: {json.dumps(key)}}}); true")
+            wait(lambda: js("el('rename').open"))
+            field = js("el('tileName').value")
+            js(f"send('nameApp', {{key: {json.dumps(key)}, name: {json.dumps(name)}}}); true")
+            wait(lambda: js("!el('rename').open") and not pop.modal)
+            return [field, app.status]
+        flat = rename(own_keys["flat"], "Second twin")
+        beside = [app.catalog.prefs["launcherNames"], tiles(), js("model.apps.filter((one) => one.name === 'Second twin').map((one) => [one.key, one.own, one.hint.split('\\n')[0], one.where || ''])")]
+        app.catalog.update(launcherNames={"bitest twin": "Pair", "Gone app": "Elsewhere"})
+        app.render()
+        both = sorted(one[1] for one in tiles("Pair"))
+        back = rename(own_keys["deb"], "")
+        after = [app.catalog.prefs["launcherNames"], [one[1] for one in tiles("Pair")], [one[:2] for one in tiles()]]
+        ok = (flat == ["Bitest Twin (Flatpak)", "Bitest Twin (Flatpak) is now called Second twin in the Launcher."] and
+              beside == [{own_keys["flat"]: "Second twin"}, [twins[0]],
+                         [[own_keys["flat"], "Bitest Twin (Flatpak)", "Second twin (Bitest Twin (Flatpak))", ""]]] and
+              both == sorted([own_keys["deb"], own_keys["flat"]]) and back == ["Pair", "Pair is called Bitest Twin again."] and
+              after == [{"Gone app": "Elsewhere", own_keys["flat"]: "Pair"}, [own_keys["flat"]], [["Bitest Twin", own_keys["deb"]]]])
+        check(ok, SAME_NAME_TITLES[13] + ("" if ok else f"; {flat}, {beside}, {both}, {back}, {after}"))
+        app.catalog.update(launcherNames={})
         app.render()
 
         js("el('launcherSettings').click(); true")

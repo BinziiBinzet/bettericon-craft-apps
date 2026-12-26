@@ -82,6 +82,12 @@ Drag a tile until the bar appears where you want it, then let go. **Esc** during
 
 To return to the usual order, click **Settings → App order → Reset**.
 
+### Rename apps
+
+Right-click a tile, choose **Rename…** and type the name you want to see. Only BetterIcon shows it, in the Launcher and under **Open an app**. The app and its shortcut or menu entry keep theirs, and typing the app's own name still finds it.
+
+To go back to the app's own name, choose **Rename…** again and leave the field empty.
+
 ### Hide apps
 
 Right-click a tile and choose **Hide from Launcher**. The app stays installed and keeps its icon.

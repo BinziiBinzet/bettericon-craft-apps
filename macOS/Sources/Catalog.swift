@@ -1261,6 +1261,8 @@ struct Preferences: Codable {
     /// in their usual order.
     var hiddenApps: [String]?
     var appOrder: [String]?
+    /// The names the user gave apps in the Launcher, by the same keys. Nil or empty: each has its own.
+    var launcherNames: [String: String]?
     /// Whether BetterIcon looks for a newer version of itself. Nil is on.
     var checkForUpdates: Bool?
     /// A version the user chose to skip. Update available stays away until a later one comes out.
