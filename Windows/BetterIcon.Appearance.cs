@@ -121,6 +121,14 @@ namespace BetterIcon.Tray
         }
         protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); if (thumbHot) { thumbHot = false; RepaintThumb(); } }
         protected override void OnMouseCaptureChanged(EventArgs e) { base.OnMouseCaptureChanged(e); RepaintThumb(); }
+        // The channel is filled up to the thumb, so all of it changes with the value, and not only where the thumb was and is.
+        protected override void OnValueChanged(EventArgs e)
+        {
+            base.OnValueChanged(e);
+            if (!IsHandleCreated) return;
+            Rect all = new Rect { Right = ClientSize.Width, Bottom = ClientSize.Height };
+            InvalidateRect(Handle, ref all, false);
+        }
         protected override void WndProc(ref Message message)
         {
             // The parent reflects WM_NOTIFY back to the slider as WM_REFLECT + WM_NOTIFY. NM_CUSTOMDRAW is code -12.
@@ -133,9 +141,7 @@ namespace BetterIcon.Tray
                         Rectangle bounds = Rectangle.FromLTRB(draw.Bounds.Left, draw.Bounds.Top, draw.Bounds.Right, draw.Bounds.Bottom);
                         // CDDS_ITEMPREPAINT for the channel (TBCD_CHANNEL): draw it and skip Windows' own (CDRF_SKIPDEFAULT).
                         if (draw.Item.ToInt64() == 3) {
-                            Rectangle thumb = ThumbBounds();
-                            int split = Orientation == Orientation.Horizontal ? (thumb.Left + thumb.Right) / 2 : (thumb.Top + thumb.Bottom) / 2;
-                            if (AppAppearance.DrawSliderChannel(this, draw.Device, bounds, split)) { message.Result = (IntPtr)0x04; return; }
+                            if (AppAppearance.DrawSliderChannel(this, draw.Device, bounds, ThumbBounds())) { message.Result = (IntPtr)0x04; return; }
                         }
                         // The thumb (TBCD_THUMB): the accent, pressed while the slider holds the mouse (CDIS_SELECTED or capture).
                         if (draw.Item.ToInt64() == 2) {
@@ -230,6 +236,32 @@ namespace BetterIcon.Tray
             if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(canvas, Rectangle.Inflate(Rectangle.Round(track), 3, 3), ForeColor, BackColor);
         }
     }
+    // A group of the Settings page. Every other one in view is shaded: it stands on a band with round corners.
+    public sealed class SettingsGroup : TableLayoutPanel
+    {
+        const int Corner = 24;
+        bool shaded;
+        public SettingsGroup() { SetStyle(ControlStyles.ResizeRedraw | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true); }
+        public bool Shaded
+        {
+            get { return shaded; }
+            set {
+                if (shaded == value) return;
+                shaded = value;
+                // Its rows stand on the same color.
+                AppearancePalette p = AppAppearance.PaletteOf(this); if (p != null) AppAppearance.Apply(this, p);
+            }
+        }
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            AppearancePalette p = AppAppearance.PaletteOf(this);
+            if (!shaded || p == null || p.HighContrast || Parent == null) { base.OnPaintBackground(e); return; }
+            using (Brush page = new SolidBrush(Parent.BackColor)) e.Graphics.FillRectangle(page, ClientRectangle);
+            GraphicsState saved = e.Graphics.Save();
+            try { AppAppearance.FillRound(e.Graphics, BackColor, ClientRectangle, LogicalToDeviceUnits(Corner)); }
+            finally { e.Graphics.Restore(saved); }
+        }
+    }
     // Draws a text box's, list's or table's border in the theme's border color, in place of Windows' own frame on screen
     // and over it when the window is printed.
     sealed class FrameBorder : NativeWindow
@@ -322,6 +354,8 @@ namespace BetterIcon.Tray
         readonly Overlay[] overlays = new Overlay[3]; // the vertical bar, the horizontal bar, and the square where they meet
         int hotBar, hotPart;
         internal AppearancePalette Palette;
+        // What scrolls, whose color is seen around the round ends of the track.
+        internal Color Behind;
         // The skins of this thread's windows. A bar can change without a message to its window: when a scrolling panel's
         // page grows or is scrolled by the program, WinForms gives the bar its new range and place (SetScrollInfo) and
         // Windows redraws the real bar itself, under the skin. So every skin is also brought up to date each time the
@@ -425,13 +459,18 @@ namespace BetterIcon.Tray
             path.AddArc(area.Right - d, area.Bottom - d, d, d, 0, 90); path.AddArc(area.X, area.Bottom - d, d, d, 90, 90);
             path.CloseFigure(); return path;
         }
-        // The track in the input color; the thumb rounded, thin until the pointer is on the bar; arrows while it is.
+        // The track in the input color, with round ends as a progress bar has; the thumb rounded, thin until the pointer is on
+        // the bar; arrows while it is. The square where two bars meet belongs to neither.
         void Draw(Overlay overlay, Graphics canvas, Size size)
         {
             AppearancePalette p = Palette; if (p == null) return;
-            using (Brush track = new SolidBrush(p.ScrollTrack)) canvas.FillRectangle(track, 0, 0, size.Width, size.Height);
+            using (Brush behind = new SolidBrush(Behind)) canvas.FillRectangle(behind, 0, 0, size.Width, size.Height);
             BarInfo info = overlay.Info;
-            if (overlay.Id == 0 || (info.States[0] & Unavailable) != 0) return;
+            if (overlay.Id == 0) return;
+            GraphicsState saved = canvas.Save();
+            AppAppearance.FillPill(canvas, p.ScrollTrack, new Rectangle(Point.Empty, size));
+            canvas.Restore(saved);
+            if ((info.States[0] & Unavailable) != 0) return;
             bool vertical = overlay.Id == Vertical || (overlay.Id == Client && barVertical);
             int thickness = vertical ? size.Width : size.Height, length = vertical ? size.Height : size.Width, hot = overlay.HotPart;
             canvas.SmoothingMode = SmoothingMode.AntiAlias;
@@ -479,7 +518,8 @@ namespace BetterIcon.Tray
                 if (!shown || at != placed || !top)
                     SetWindowPos(Handle, popup ? new IntPtr(-1) : IntPtr.Zero, at.X, at.Y, at.Width, at.Height, 0x0010 | 0x0040 | 0x0200); // NOACTIVATE, SHOWWINDOW, NOOWNERZORDER
                 shown = true; placed = at; Info = info; HotPart = hot;
-                string state = at.Width + "x" + at.Height + " " + info.Button + " " + info.ThumbTop + " " + info.ThumbBottom + " " + String.Join(",", info.States) + " " + hot + " " + skin.Palette.GetHashCode();
+                Color behind = skin.Behind;
+                string state = at.Width + "x" + at.Height + " " + info.Button + " " + info.ThumbTop + " " + info.ThumbBottom + " " + String.Join(",", info.States) + " " + hot + " " + skin.Palette.GetHashCode() + " " + behind.ToArgb();
                 if (state != painted) { painted = state; InvalidateRect(Handle, IntPtr.Zero, false); UpdateWindow(Handle); }
             }
             internal void Hide() { if (shown && Handle != IntPtr.Zero) ShowWindow(Handle, 0); shown = false; painted = null; }
@@ -581,13 +621,17 @@ namespace BetterIcon.Tray
     {
         public bool Dark, HighContrast;
         public Color Background, Surface, Input, Text, Muted, Border, Accent, Selection, SelectionText, InactiveTab, Error;
+        // Under every other group of the Settings page.
+        public Color Band;
         // A primary action's label, and how it and an ordinary button look under the pointer and while pressed.
         public Color AccentText, AccentHover, AccentPressed, Pressed;
-        // Parts Windows draws light gray in every theme: a list's dropdown button (its face, the line beside the
-        // list's text, its outline and its arrow) and the slider's channel (its face, and its edges before and after the thumb).
-        public Color ControlFace, ControlLight, ControlOutline, ControlGlyph, ChannelEdgeBefore, ChannelEdge;
+        // A list's dropdown button, which Windows draws light gray in every theme: its face, which is a progress bar's track as
+        // well, the line beside the list's text, its outline and its arrow.
+        public Color ControlFace, ControlLight, ControlOutline, ControlGlyph;
         // The theme's own scroll bars: the track, and the thumb at rest, under the pointer and while it is dragged.
         public Color ScrollTrack, ScrollThumb, ScrollThumbHot, ScrollThumbPressed;
+        // What a slider has left, after its thumb. The part before it has the accent.
+        public Color SliderTrack;
     }
 
     public static class AppAppearance
@@ -655,6 +699,17 @@ namespace BetterIcon.Tray
             }
             return target;
         }
+        // The icon's tones are quiet. The words and what stands out in the window take more of their color, so that every theme
+        // shows its own: each channel moves away from the tone's gray, which leaves it as light as it was. A quiet tone moves
+        // further than a strong one, and a gray has nowhere to go.
+        static Color Vivid(Color color, double strength)
+        {
+            double gray = 0.299 * color.R + 0.587 * color.G + 0.114 * color.B;
+            int spread = Math.Max(color.R, Math.Max(color.G, color.B)) - Math.Min(color.R, Math.Min(color.G, color.B));
+            double times = 1 + strength / (spread + 22);
+            Func<int, int> moved = value => (int)Math.Round(Math.Max(0, Math.Min(255, gray + (value - gray) * times)));
+            return Color.FromArgb(moved(color.R), moved(color.G), moved(color.B));
+        }
         // The app takes its colors from the chosen app icon: the icon's dark tone is the
         // dark theme's background and its light tone the light theme's.
         static AppearancePalette Scheme(string style, bool dark)
@@ -667,37 +722,37 @@ namespace BetterIcon.Tray
                 bool strong = style == "contrast";
                 Color low = strong ? Color.Black : tones[0], high = strong ? Color.White : tones[1];
                 p = new AppearancePalette { Dark = dark };
+                // glow: the tone the window's highlights are made of.
                 if (dark) {
+                    Color glow = Vivid(high, 60);
                     p.Surface = low; p.Background = strong ? low : Mix(low, Color.Black, 0.18); p.Input = strong ? low : Mix(low, Color.Black, 0.12);
-                    p.InactiveTab = Mix(low, high, 0.18); p.Selection = Mix(low, high, 0.28); p.Pressed = Mix(low, high, 0.40);
-                    p.Border = strong ? high : Mix(low, high, 0.42);
-                    p.Text = Readable(Readable(Mix(high, Color.White, 0.65), 7, p.Surface, p.Input, p.Background), 4.5, p.Selection, p.InactiveTab, p.Pressed);
-                    p.Muted = strong ? p.Text : Readable(high, 4.5, p.Surface, p.Background, p.InactiveTab);
-                    p.Accent = high; p.AccentHover = Mix(high, Color.White, 0.22); p.AccentPressed = Mix(high, Color.White, 0.40);
+                    p.Band = strong ? Mix(low, high, 0.11) : Vivid(Mix(low, Color.Black, 0.16), 8);
+                    p.InactiveTab = Mix(low, glow, 0.18); p.Selection = Mix(low, glow, 0.25); p.Pressed = Mix(low, glow, 0.33);
+                    p.Border = strong ? high : Mix(low, glow, 0.42);
+                    p.Text = Readable(Readable(Mix(glow, Color.White, 0.60), 7, p.Surface, p.Input, p.Background, p.Band), 4.5, p.Selection, p.InactiveTab, p.Pressed);
+                    p.Muted = strong ? p.Text : Readable(Vivid(high, 42), 4.5, p.Surface, p.Background, p.InactiveTab, p.Band);
+                    p.Accent = glow; p.AccentHover = Mix(glow, Color.White, 0.22); p.AccentPressed = Mix(glow, Color.White, 0.40);
                     p.AccentText = Readable(low, 4.5, p.Accent, p.AccentHover, p.AccentPressed);
-                    p.Error = Readable(Color.FromArgb(255, 161, 154), 4.5, p.Surface, p.Background);
+                    p.Error = Readable(Color.FromArgb(255, 161, 154), 4.5, p.Surface, p.Background, p.Band);
                 } else {
+                    Color glow = Vivid(low, 50);
                     p.Surface = high; p.Background = strong ? high : Mix(high, low, 0.07); p.Input = strong ? high : Mix(high, Color.White, 0.55);
-                    p.InactiveTab = Mix(high, low, 0.16); p.Selection = Mix(high, low, 0.16); p.Pressed = Mix(high, low, 0.28);
-                    p.Border = strong ? low : Mix(high, low, 0.55);
-                    p.Text = Readable(Readable(Mix(low, Color.Black, 0.55), 7, p.Surface, p.Input, p.Background), 4.5, p.Selection, p.InactiveTab, p.Pressed);
-                    p.Muted = strong ? p.Text : Readable(Mix(low, Color.Black, 0.10), 4.5, p.Surface, p.Background, p.InactiveTab);
+                    p.Band = strong ? Mix(high, low, 0.08) : Vivid(Mix(high, glow, 0.115), 6);
+                    p.InactiveTab = Mix(high, glow, 0.16); p.Selection = Mix(high, glow, 0.16); p.Pressed = Mix(high, glow, 0.28);
+                    p.Border = strong ? low : Mix(high, glow, 0.55);
+                    p.Text = Readable(Readable(Mix(glow, Color.Black, 0.42), 7, p.Surface, p.Input, p.Background, p.Band), 4.5, p.Selection, p.InactiveTab, p.Pressed);
+                    p.Muted = strong ? p.Text : Readable(Mix(Vivid(low, 42), Color.Black, 0.10), 4.5, p.Surface, p.Background, p.InactiveTab, p.Band);
                     p.AccentText = Color.White;
-                    p.Accent = Readable(low, 4.5, p.AccentText); p.AccentHover = Mix(p.Accent, Color.Black, 0.15); p.AccentPressed = Mix(p.Accent, Color.Black, 0.30);
-                    p.Error = Readable(Color.Firebrick, 4.5, p.Surface, p.Background);
+                    p.Accent = Readable(glow, 4.5, p.AccentText); p.AccentHover = Mix(p.Accent, Color.Black, 0.15); p.AccentPressed = Mix(p.Accent, Color.Black, 0.30);
+                    p.Error = Readable(Color.Firebrick, 4.5, p.Surface, p.Background, p.Band);
                 }
-                // Windows draws a list's dropdown button and the slider's channel light gray in every theme. They take the
-                // background instead, lightened for Dark and darkened for Light, so they keep its tint.
-                if (dark) {
-                    p.ControlOutline = Mix(p.Surface, Color.White, 0.225); p.ControlFace = Mix(p.Surface, Color.White, 0.29);
-                    p.ControlLight = Mix(p.Surface, Color.White, 0.33);
-                    p.ChannelEdgeBefore = Mix(p.Surface, Color.White, 0.45); p.ChannelEdge = Mix(p.Surface, Color.White, 0.515);
-                } else {
-                    p.ControlOutline = p.Border; p.ControlFace = Mix(p.Surface, Color.Black, 0.07); p.ControlLight = p.Input;
-                    p.ChannelEdgeBefore = Mix(p.Surface, Color.Black, 0.14); p.ChannelEdge = Mix(p.Surface, Color.Black, 0.17);
-                }
-                // The black and white scheme keeps its own border around the button and along the channel.
-                if (strong) p.ControlOutline = p.ControlLight = p.ChannelEdgeBefore = p.ChannelEdge = p.Border;
+                // Windows draws a list's dropdown button light gray in every theme. It takes the background instead, lightened
+                // for Dark and darkened for Light, so it keeps its tint. The black and white scheme keeps its own border around it.
+                if (dark) { p.ControlOutline = Mix(p.Surface, Color.White, 0.225); p.ControlFace = Mix(p.Surface, Color.White, 0.29); p.ControlLight = Mix(p.Surface, Color.White, 0.33); }
+                else { p.ControlOutline = p.Border; p.ControlFace = Mix(p.Surface, Color.Black, 0.07); p.ControlLight = p.Input; }
+                if (strong) p.ControlOutline = p.ControlLight = p.Border;
+                // Black and white have a gray between them, or a slider would look the same before and after its thumb.
+                p.SliderTrack = strong ? p.Pressed : p.Border;
                 // Scroll bars run in the input color, with a thumb in the button's gray that stands out more under the pointer.
                 p.ScrollTrack = strong ? p.Surface : p.Input;
                 if (strong) p.ScrollThumb = p.ScrollThumbHot = p.ScrollThumbPressed = p.Border;
@@ -715,13 +770,12 @@ namespace BetterIcon.Tray
             bool contrast = highContrast ?? SystemInformation.HighContrast;
             bool dark = mode == "Dark" || (mode != "Light" && (systemDark ?? SystemIsDark()));
             if (contrast) return new AppearancePalette { HighContrast = true, Dark = SystemColors.Window.GetBrightness() < 0.5F,
-                Background = SystemColors.Control, Surface = SystemColors.Window, Input = SystemColors.Window, Text = SystemColors.WindowText,
+                Background = SystemColors.Control, Surface = SystemColors.Window, Band = SystemColors.Window, Input = SystemColors.Window, Text = SystemColors.WindowText,
                 Muted = SystemColors.WindowText, Border = SystemColors.WindowText, Accent = SystemColors.Highlight,
                 AccentText = SystemColors.HighlightText, AccentHover = SystemColors.Highlight, AccentPressed = SystemColors.Highlight, Pressed = SystemColors.Highlight,
                 Selection = SystemColors.Highlight, SelectionText = SystemColors.HighlightText, InactiveTab = SystemColors.Control, Error = SystemColors.WindowText,
                 ControlFace = SystemColors.Control, ControlLight = SystemColors.Window, ControlOutline = SystemColors.WindowText, ControlGlyph = SystemColors.ControlText,
-                ChannelEdgeBefore = SystemColors.ControlDark, ChannelEdge = SystemColors.ControlDark,
-                ScrollTrack = SystemColors.Control, ScrollThumb = SystemColors.ControlDark, ScrollThumbHot = SystemColors.ControlDarkDark, ScrollThumbPressed = SystemColors.Highlight };
+                SliderTrack = SystemColors.ControlDark, ScrollTrack = SystemColors.Control, ScrollThumb = SystemColors.ControlDark, ScrollThumbHot = SystemColors.ControlDarkDark, ScrollThumbPressed = SystemColors.Highlight };
             return Scheme(AppBranding.Styles.Contains(style) ? style : "sage", dark);
         }
         public static void Apply(Control control, AppearancePalette palette)
@@ -808,7 +862,8 @@ namespace BetterIcon.Tray
             Color parent = control.Parent == null ? palette.Background : control.Parent.BackColor;
             // The popup's resize margin and pages share one surface. A contrasting
             // rectangular inner panel otherwise appears to cut through its curves.
-            control.BackColor = control is LauncherForm && !palette.HighContrast ? palette.Surface : control is Form ? palette.Background : control is TabPage || control is ListView || control.Name.EndsWith("Section", StringComparison.Ordinal) ? palette.Surface : parent;
+            SettingsGroup group = control as SettingsGroup;
+            control.BackColor = control is LauncherForm && !palette.HighContrast ? palette.Surface : control is Form ? palette.Background : group != null && group.Shaded ? palette.Band : control is TabPage || control is ListView || control.Name.EndsWith("Section", StringComparison.Ordinal) ? palette.Surface : parent;
             control.ForeColor = role == "ErrorText" ? palette.Error : role == "SecondaryText" ? palette.Muted
                 : role == "AccentTag" ? palette.AccentText : palette.Text;
             LinkLabel link = control as LinkLabel;
@@ -823,7 +878,8 @@ namespace BetterIcon.Tray
             if (button != null) {
                 bool primary = role == "PrimaryAction";
                 button.FlatStyle = FlatStyle.Flat; button.UseVisualStyleBackColor = false;
-                button.BackColor = primary ? palette.Accent : palette.Surface;
+                // On a band it is filled with the band's color, as elsewhere with the page's.
+                button.BackColor = primary ? palette.Accent : parent == palette.Band ? palette.Band : palette.Surface;
                 button.ForeColor = primary ? palette.AccentText : palette.Text;
                 button.FlatAppearance.BorderColor = palette.Border;
                 // A primary action keeps its own label color, so it stays in its accent family under the pointer.
@@ -993,7 +1049,9 @@ namespace BetterIcon.Tray
         {
             if (target == IntPtr.Zero) return;
             if (hook.Skin == null || hook.Skin.Handle != target) hook.Skin = new ScrollSkin(target, barControl, owner is VScrollBar);
-            hook.Skin.Palette = hook.Palette; hook.Skin.Sync();
+            // A table has bars of its own, which stand on its background.
+            DataGridView table = owner.Parent as DataGridView;
+            hook.Skin.Palette = hook.Palette; hook.Skin.Behind = barControl && table != null ? table.BackgroundColor : owner.BackColor; hook.Skin.Sync();
         }
         // Draws the border Windows gives a text box, list or table in the theme's border color, over Windows' own, and fills
         // a sunken border's inner line with the control's background. Into deviceContext when printing, else the window's
@@ -1078,11 +1136,12 @@ namespace BetterIcon.Tray
             return true;
         }
         // A shape with round ends, whichever way it is longer.
-        static void FillPill(Graphics canvas, Color color, Rectangle area)
+        internal static void FillPill(Graphics canvas, Color color, Rectangle area) { FillRound(canvas, color, area, Math.Min(area.Width, area.Height) / 2f); }
+        internal static void FillRound(Graphics canvas, Color color, Rectangle area, float corner)
         {
             if (area.Width <= 0 || area.Height <= 0) return;
             canvas.SmoothingMode = SmoothingMode.AntiAlias; canvas.PixelOffsetMode = PixelOffsetMode.HighQuality;
-            using (Brush brush = new SolidBrush(color)) using (GraphicsPath shape = ScrollSkin.Rounded(area, Math.Min(area.Width, area.Height) / 2f)) canvas.FillPath(brush, shape);
+            using (Brush brush = new SolidBrush(color)) using (GraphicsPath shape = ScrollSkin.Rounded(area, corner)) canvas.FillPath(brush, shape);
         }
         // A progress bar: the button's gray track and an accent chunk, moving while a marquee runs. Both have round ends.
         internal static void DrawProgress(ProgressBar bar, Graphics canvas, bool running, int offset)
@@ -1166,25 +1225,26 @@ namespace BetterIcon.Tray
             using (Brush arrow = new SolidBrush(combo.Enabled ? p.ControlGlyph : Mix(p.ControlGlyph, p.ControlFace, 0.5)))
                 canvas.FillPolygon(arrow, new[] { new Point(middle.X - offset, middle.Y - 1), new Point(middle.X + offset + 1, middle.Y - 1), new Point(middle.X, middle.Y + offset) });
         }
-        // Draws the slider's channel with round ends: a one-pixel edge in one color before the thumb and another after it, and
-        // its face inside. It is half as high again as Windows' channel, around the same middle, so the round ends show.
-        // False leaves the channel to Windows.
-        internal static bool DrawSliderChannel(TrackBar slider, IntPtr deviceContext, Rectangle channel, int split)
+        // Draws the slider's channel as a progress bar is drawn, with round ends: the accent up to the thumb and a quiet color after
+        // it, as on the Mac and Linux. It is twice as high as Windows' channel, so the ends show, and lies around the middle of the
+        // thumb: Windows' own lies above it, for a thumb with a point. False leaves the channel to Windows.
+        internal static bool DrawSliderChannel(TrackBar slider, IntPtr deviceContext, Rectangle channel, Rectangle thumb)
         {
             Hook hook;
             if (deviceContext == IntPtr.Zero || channel.Width < 3 || channel.Height < 3 || !hooks.TryGetValue(slider, out hook)
                 || hook.Palette == null || hook.Palette.HighContrast) return false;
             AppearancePalette p = hook.Palette;
             bool across = slider.Orientation == Orientation.Horizontal;
-            int more = Math.Max(1, (across ? channel.Height : channel.Width) / 4);
-            channel.Inflate(across ? 0 : more, across ? more : 0);
+            int high = 2 * (across ? channel.Height : channel.Width), over = (across ? thumb.Height : thumb.Width) - high;
+            if (over % 2 != 0) { high--; over++; }
+            channel = across ? new Rectangle(channel.Left, thumb.Top + over / 2, channel.Width, high) : new Rectangle(thumb.Left + over / 2, channel.Top, high, channel.Height);
+            int split = across ? (thumb.Left + thumb.Right) / 2 : (thumb.Top + thumb.Bottom) / 2;
             int middle = across ? Math.Max(channel.Left, Math.Min(channel.Right, split)) : Math.Max(channel.Top, Math.Min(channel.Bottom, split));
             Rectangle before = across ? Rectangle.FromLTRB(channel.Left, channel.Top, middle, channel.Bottom) : Rectangle.FromLTRB(channel.Left, channel.Top, channel.Right, middle);
             Rectangle after = across ? Rectangle.FromLTRB(middle, channel.Top, channel.Right, channel.Bottom) : Rectangle.FromLTRB(channel.Left, middle, channel.Right, channel.Bottom);
             using (Graphics canvas = Graphics.FromHdc(deviceContext)) {
-                canvas.SetClip(before); FillPill(canvas, p.ChannelEdgeBefore, channel);
-                canvas.SetClip(after); FillPill(canvas, p.ChannelEdge, channel);
-                canvas.ResetClip(); FillPill(canvas, p.ControlFace, Rectangle.Inflate(channel, -1, -1));
+                canvas.SetClip(before); FillPill(canvas, slider.Enabled ? p.Accent : Mix(p.Accent, p.Surface, 0.55), channel);
+                canvas.SetClip(after); FillPill(canvas, p.SliderTrack, channel);
             }
             return true;
         }
@@ -1197,7 +1257,7 @@ namespace BetterIcon.Tray
             if (button.Enabled || button.Text.Length == 0 || !hooks.TryGetValue(button, out hook) || hook.Palette == null) return;
             AppearancePalette p = hook.Palette; int border = button.FlatAppearance.BorderSize;
             Rectangle inside = Rectangle.Inflate(button.ClientRectangle, -border, -border);
-            using (Brush face = new SolidBrush(p.Surface)) canvas.FillRectangle(face, inside);
+            using (Brush face = new SolidBrush(button.Tag as string == "PrimaryAction" ? p.Surface : button.BackColor)) canvas.FillRectangle(face, inside);
             const TextFormatFlags centered = TextFormatFlags.HorizontalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix;
             int height = TextRenderer.MeasureText(canvas, button.Text, button.Font, inside.Size, centered).Height;
             TextRenderer.DrawText(canvas, button.Text, button.Font, new Rectangle(inside.Left, inside.Top + (inside.Height - height) / 2, inside.Width, height), p.HighContrast ? SystemColors.GrayText : p.Muted, centered);

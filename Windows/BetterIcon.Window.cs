@@ -41,7 +41,7 @@ namespace BetterIcon.Tray
             public const string HotkeyName = "Change the Launcher shortcut", OrderName = "Reset the app order", RemovedName = "Show the removed packs again";
             public const string SharedName = "Apply your icons to shared shortcuts", WebPName = "Install WebP support", SetupName = "Download what you chose in Setup";
         }
-        sealed class SettingRow { public TableLayoutPanel Section, Panel; public Label Title, Hint; public Control Control; public string Tip; public bool Offered = true; }
+        sealed class SettingRow { public SettingsGroup Section; public TableLayoutPanel Panel; public Label Title, Hint; public Control Control; public string Tip; public bool Offered = true; }
         readonly TableLayoutPanel appSettingsView = new TableLayoutPanel(), appSettingsContent = new TableLayoutPanel();
         readonly Panel appSettingsScroll = new Panel();
         readonly Button appSettingsBack = new Button();
@@ -67,11 +67,11 @@ namespace BetterIcon.Tray
         List<Control> appSettingsPending;
         T Pending<T>(T table) where T : Control { table.SuspendLayout(); appSettingsPending.Add(table); return table; }
 
-        TableLayoutPanel AppSettingsSection(string name, string title)
+        SettingsGroup AppSettingsSection(string name, string title)
         {
-            TableLayoutPanel section = Pending(SettingsTable(1)); section.Name = name; section.BackColor = Color.White;
+            SettingsGroup section = Pending(SettingsTable(new SettingsGroup(), 1)); section.Name = name; section.BackColor = Color.White;
             section.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            section.Padding = new Padding(16, 14, 16, 2); section.Margin = new Padding(0, 0, 0, 14);
+            section.Padding = new Padding(24, 14, 24, 2); section.Margin = new Padding(0, 0, 0, 14);
             SettingsRow(section, new Label { Text = title, AutoSize = true, UseMnemonic = false, Font = new Font(Font, FontStyle.Bold), Margin = new Padding(0, 0, 0, 12) });
             SettingsRow(appSettingsContent, section);
             return section;
@@ -79,7 +79,7 @@ namespace BetterIcon.Tray
         // One setting: what it is and one short line about it on the left, its switch or button on the right. What takes more
         // words is in the tooltip. beside: a button of its own before a switch. line: the label for the line, where it is a
         // link as well.
-        void AddSetting(TableLayoutPanel section, string name, string title, string hint, string tip, Control control, Button beside = null, LinkLabel line = null)
+        void AddSetting(SettingsGroup section, string name, string title, string hint, string tip, Control control, Button beside = null, LinkLabel line = null)
         {
             int columns = beside == null ? 2 : 3;
             TableLayoutPanel panel = Pending(SettingsTable(columns)); panel.Name = name; panel.Margin = new Padding(0, 0, 0, 14);
@@ -131,10 +131,10 @@ namespace BetterIcon.Tray
             appSettingsScroll.Name = "AppSettingsScroll"; appSettingsScroll.Dock = DockStyle.Fill; appSettingsScroll.AutoScroll = true; appSettingsScroll.Margin = Padding.Empty;
             appSettingsContent.Name = "AppSettingsContent"; appSettingsContent.Dock = DockStyle.Top; appSettingsContent.AutoSize = true; appSettingsContent.AutoSizeMode = AutoSizeMode.GrowAndShrink;
             appSettingsContent.ColumnCount = 1; appSettingsContent.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            appSettingsContent.Padding = new Padding(32, 8, 32, 8); appSettingsContent.Margin = Padding.Empty;
+            appSettingsContent.Padding = new Padding(24, 8, 24, 8); appSettingsContent.Margin = Padding.Empty;
             appSettingsScroll.Controls.Add(appSettingsContent); appSettingsView.Controls.Add(appSettingsScroll, 0, 1);
 
-            TableLayoutPanel general = AppSettingsSection("GeneralSettingsSection", SettingsTexts.General);
+            SettingsGroup general = AppSettingsSection("GeneralSettingsSection", SettingsTexts.General);
             loginSwitch.Name = "OpenAtLoginSwitch";
             AddSetting(general, "OpenAtLoginSetting", SettingsTexts.Login, "", SettingsTexts.LoginTip, loginSwitch);
             AddSetting(general, "LauncherShortcutSetting", SettingsTexts.Hotkey, SettingsTexts.HotkeyOff, SettingsTexts.HotkeyTip, SettingButton(hotkeySetting, "LauncherShortcutButton", SettingsTexts.HotkeyButton, SettingsTexts.HotkeyName));
@@ -145,7 +145,7 @@ namespace BetterIcon.Tray
             updateSwitch.Click += delegate { if (!busy) ToggleUpdateChecks(); };
             updateSetting.Click += delegate { if (UpdateReady) OpenUpdate(); else CheckNow(); };
 
-            TableLayoutPanel launcher = AppSettingsSection("LauncherSettingsSection", SettingsTexts.Launcher);
+            SettingsGroup launcher = AppSettingsSection("LauncherSettingsSection", SettingsTexts.Launcher);
             openAppsSwitch.Name = "SwitchToOpenSwitch"; devBuildsSwitch.Name = "DeveloperBuildsSwitch"; devTagSwitch.Name = "DevTagSwitch";
             AddSetting(launcher, "SwitchToOpenSetting", SwitchTexts.Setting, SwitchTexts.SettingHint, SwitchTexts.SettingTip, openAppsSwitch);
             AddSetting(launcher, "DeveloperBuildsSetting", DevBuildsItem, SettingsTexts.DevBuildsHint, SettingsTexts.DevBuildsTip, devBuildsSwitch);
@@ -156,7 +156,7 @@ namespace BetterIcon.Tray
             AddSetting(launcher, "AppOrderSetting", SettingsTexts.AppOrder, SettingsTexts.OrderHint, SettingsTexts.OrderTip, SettingButton(resetOrderSetting, "ResetAppOrderButton", SettingsTexts.OrderButton, SettingsTexts.OrderName));
             resetOrderSetting.Click += delegate { ResetAppOrder(); };
 
-            TableLayoutPanel packs = AppSettingsSection("AppsAndPacksSettingsSection", SettingsTexts.Apps);
+            SettingsGroup packs = AppSettingsSection("AppsAndPacksSettingsSection", SettingsTexts.Apps);
             AddSetting(packs, "LookAgainSetting", SettingsTexts.Look, SettingsTexts.Looking, SettingsTexts.LookTip, SettingButton(lookAgainSetting, "LookAgainButton", SettingsTexts.LookButton, SettingsTexts.Look));
             AddSetting(packs, "RemovedPacksSetting", SettingsTexts.Removed, SettingsTexts.RemovedOne, SettingsTexts.RemovedTip, SettingButton(removedPacksSetting, "RemovedPacksButton", SettingsTexts.RemovedButton, SettingsTexts.RemovedName));
             lookAgainSetting.Click += async delegate { await LookAgain(); };
@@ -168,14 +168,14 @@ namespace BetterIcon.Tray
             };
             BuildBeyondSettings(packs);
 
-            TableLayoutPanel shared = AppSettingsSection("SharedShortcutsSettingsSection", SettingsTexts.Shared);
+            SettingsGroup shared = AppSettingsSection("SharedShortcutsSettingsSection", SettingsTexts.Shared);
             autoSharedSwitch.Name = "AutomaticSharedSwitch";
             AddSetting(shared, "AutomaticSharedSetting", ReapplyTexts.Automatic, SettingsTexts.AutomaticHint, SettingsTexts.AutomaticTip, autoSharedSwitch);
             AddSetting(shared, "SharedShortcutsSetting", SettingsTexts.SharedOne, SettingsTexts.SharedHint, SharedTip, SettingButton(sharedShortcutsSetting, "SharedShortcutsButton", SettingsTexts.SharedButton, SettingsTexts.SharedName));
             autoSharedSwitch.Click += delegate { if (!busy) ToggleAutomaticShared(); };
             sharedShortcutsSetting.Click += async delegate { await ReapplySharedIcons(false); };
 
-            TableLayoutPanel downloads = AppSettingsSection("DownloadsSettingsSection", SettingsTexts.Downloads);
+            SettingsGroup downloads = AppSettingsSection("DownloadsSettingsSection", SettingsTexts.Downloads);
             AddSetting(downloads, "WebPSupportSetting", SettingsTexts.WebP, SettingsTexts.WebPHint, DownloadTexts.WebPActionTip, SettingButton(webpSetting, "WebPSupportButton", SettingsTexts.WebPButton, SettingsTexts.WebPName));
             AddSetting(downloads, "SetupDownloadsSetting", SettingsTexts.Setup, SettingsTexts.SetupHint, DownloadTexts.SetupRetryTip, SettingButton(setupDownloadsSetting, "SetupDownloadsButton", SettingsTexts.SetupButton, SettingsTexts.SetupName));
             // Both go on in Manage Icons, as from the tray menu before: its status line names what loads again, and a download
@@ -370,7 +370,13 @@ namespace BetterIcon.Tray
                 OfferSetting("SetupDownloadsSetting", setupOffered); setupDownloadsSetting.Enabled = !setupDownloading;
                 UpdateBeyondSettings(idle);
 
-                foreach (IGrouping<TableLayoutPanel, SettingRow> section in appSettingsRows.Values.GroupBy(row => row.Section)) section.Key.Visible = section.Any(row => row.Offered);
+                // Every other group in view is shaded, from the first one on.
+                bool shaded = false;
+                foreach (IGrouping<SettingsGroup, SettingRow> section in appSettingsRows.Values.GroupBy(row => row.Section)) {
+                    bool offered = section.Any(row => row.Offered);
+                    section.Key.Visible = offered;
+                    if (offered) section.Key.Shaded = shaded = !shaded;
+                }
             }
             finally { appSettingsView.ResumeLayout(true); }
             // The row that had the keys is gone, as Reset is once it was pressed. They go on from the next row, or from Back:

@@ -473,12 +473,12 @@ namespace BetterIcon.Tray
 
         // ---- Settings -------------------------------------------------------------------------------------------
         // The switch is the last row of Apps and icon packs. Its own section follows, and is there only while it is on.
-        void BuildBeyondSettings(TableLayoutPanel packs)
+        void BuildBeyondSettings(SettingsGroup packs)
         {
             beyondSwitch.Name = "BeyondArtCraftSwitch";
             AddSetting(packs, "BeyondArtCraftSetting", BeyondTexts.Setting, BeyondTexts.SettingHint, BeyondTexts.SettingTip, beyondSwitch);
             beyondSwitch.Click += async delegate { await ToggleBeyond(); };
-            TableLayoutPanel beyond = AppSettingsSection("BeyondArtCraftSettingsSection", BeyondTexts.Section);
+            SettingsGroup beyond = AppSettingsSection("BeyondArtCraftSettingsSection", BeyondTexts.Section);
             addedAppsLine.Name = "AddedAppsLine"; addedAppsLine.LinkBehavior = LinkBehavior.AlwaysUnderline;
             AddSetting(beyond, "AddedAppsSetting", BeyondTexts.Apps, BeyondTexts.AppsNone, BeyondTexts.AddTip, SettingButton(addAppSetting, "AddAppButton", BeyondTexts.AddButton), null, addedAppsLine);
             // A link's words begin a little further left than a label's. A line with one asks for more height than it draws in: its row is

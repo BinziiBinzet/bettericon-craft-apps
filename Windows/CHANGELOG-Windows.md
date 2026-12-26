@@ -1,5 +1,11 @@
 # Windows installer changelog
 
+## Unreleased
+
+- **Each color has its own words and highlights.** The text, switches, sliders, chosen rows and main buttons now show the color of the BetterIcon icon you chose, on all three systems. Everything stays easy to read. Grayscale and High contrast stay without color.
+- **Settings is easier to take in.** Every other group stands on a band in the color you chose.
+- **The icon size slider and the scroll bars have round ends** on Windows, like the progress bars. The slider is filled up to its thumb, as on the Mac and Linux.
+
 ## 1.42.2 - 2026-12-25
 
 - **Your taskbar pins stay.** On Windows, changing an app's icon could break its pin on the taskbar. The pin went blank and opened nothing, or it disappeared after the next sign-in. BetterIcon now writes the new icon into the pin's shortcut and no longer replaces the file. A pin that is blank comes back when this version starts. One that has disappeared already has to be pinned again.

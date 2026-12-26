@@ -8,20 +8,22 @@
   /* The app takes its colors from the chosen BetterIcon app icon (Catalog/themes.json).
      These are Sage, the icon of a fresh install, until the first update arrives. */
   --surface: #e8eae2;
+  --band: #d8dece;
   --background: #dfe2d9;
   --input: #f5f6f2;
-  --ink: #2e3329;
-  --muted: #535d4a;
-  --border: #a0a898;
-  --accent: #66725b;
+  --ink: #38462a;
+  --muted: #4e613d;
+  --border: #9dac8d;
+  --accent: #607948;
   --accent-ink: #ffffff;
-  --accent-hover: #57614d;
-  --accent-pressed: #475040;
-  --selection: #d3d7cc;
-  --inactive: #d3d7cc;
-  --pressed: #c4c8bc;
+  --accent-hover: #52673d;
+  --accent-pressed: #435532;
+  --selection: #d2d8c9;
+  --inactive: #d2d8c9;
+  --pressed: #c2cab7;
   --warn: #b22222;
   --control-face: #d8dad2;
+  --slider-track: #9dac8d;
   --scroll-track: #f5f6f2;
   --scroll-thumb: #a2a49e;
   --scroll-thumb-hot: #8b8c88;
@@ -87,9 +89,11 @@ html[data-gtk] ::-webkit-scrollbar-corner {
 :root[data-gtk] .grid {
   margin-right: -12px;
 }
-:root[data-gtk] .settings,
-:root[data-gtk] .options {
+:root[data-gtk] .settings {
   padding-right: 20px;
+}
+:root[data-gtk] .options {
+  padding-right: 12px;
 }
 :root[data-gtk] dialog {
   padding-right: 10px;
@@ -112,20 +116,22 @@ html[data-gtk] ::-webkit-scrollbar-corner {
 :root[data-dark="true"] {
   color-scheme: dark;
   --surface: #2f3d36;
+  --band: #25342d;
   --background: #27322c;
   --input: #293630;
-  --ink: #edf0ea;
-  --muted: #bbc6b2;
-  --border: #657264;
-  --accent: #afbca4;
+  --ink: #dce8d1;
+  --muted: #b6cba4;
+  --border: #61765b;
+  --accent: #a7c58d;
   --accent-ink: #2f3d36;
-  --accent-hover: #c1cbb8;
-  --accent-pressed: #cfd7c8;
-  --selection: #536155;
-  --inactive: #46544a;
-  --pressed: #627062;
+  --accent-hover: #bad2a6;
+  --accent-pressed: #cadcbb;
+  --selection: #4d5f4c;
+  --inactive: #455546;
+  --pressed: #576a53;
   --warn: #ffa19a;
   --control-face: #6b7570;
+  --slider-track: #61765b;
   --scroll-track: #293630;
   --scroll-thumb: #6b7570;
   --scroll-thumb-hot: #828b86;
@@ -353,22 +359,23 @@ body[data-page="settings"] #offer {
 .options {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 4px 32px 8px;
+  gap: 14px;
+  padding: 4px 24px 8px;
 }
-/* Each group is a card, as the notes under the tabs are. */
+/* Every other group that is there stands on a band in the theme's color, the first one too, as on Windows. */
 .options > section {
-  padding: 12px 16px 0;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--background);
+  padding: 14px 24px 2px;
+  border-radius: 24px;
+}
+.options > section:nth-child(odd of :not([hidden])) {
+  background: var(--band);
 }
 .option {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
 }
 .option > :first-child {
   flex: 1;
@@ -388,6 +395,7 @@ body[data-page="settings"] #offer {
 .option button {
   flex: none;
   min-width: 110px;
+  background: transparent;
 }
 .option button.link {
   min-width: 0;
@@ -886,7 +894,7 @@ body.noDevTag .tile .devTag {
   appearance: none;
   height: 6px;
   border-radius: 4px;
-  background: linear-gradient(to right, var(--accent) 0 var(--fraction, 0%), var(--border) var(--fraction, 0%) 100%);
+  background: linear-gradient(to right, var(--accent) 0 var(--fraction, 0%), var(--slider-track) var(--fraction, 0%) 100%);
 }
 #slider::-webkit-slider-thumb {
   appearance: none;

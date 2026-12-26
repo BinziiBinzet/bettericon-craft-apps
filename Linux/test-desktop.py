@@ -3931,6 +3931,17 @@ def contrast(first, second):
     return (high + 0.05) / (low + 0.05)
 
 
+def color_troubles(themes):
+    """Where words of a color scheme would be hard to read, and which of its colors another scheme has as well."""
+    need = (("ink", 7, ("surface", "input", "background", "band")), ("ink", 4.5, ("selection", "inactive", "pressed")),
+            ("muted", 4.5, ("surface", "background", "inactive", "band")), ("accentInk", 4.5, ("accent", "accentHover", "accentPressed")),
+            ("warn", 4.5, ("surface", "background", "band")), ("band", 1.1, ("surface",)), ("sliderTrack", 1.5, ("surface", "accent")))
+    faint = [f"{style} {mode}: {part} on {back}" for style, modes in themes.items() for mode, colors in modes.items()
+             for part, least, backs in need for back in backs if contrast(colors[part], colors[back]) < least]
+    return faint + [f"{mode}: {part} is shared" for mode in ("dark", "light") for part in ("ink", "muted", "accent", "selection", "band")
+                    if len({modes[mode][part] for modes in themes.values()}) != 10]
+
+
 # A scroll bar's thumb in a color scheme: at rest, under the pointer and while it is dragged.
 THUMB_STATES = ("scrollThumb", "scrollThumbHot", "scrollThumbPressed")
 
@@ -8674,7 +8685,7 @@ def page_session():
                 open_at("manage")
                 js("size(Math.round((24 + model.maxSize) / 2)); true")
                 # The filled part of the slider ends under its thumb.
-                ends[color, "slider"] = bar("el('slider')", "border")[:1]
+                ends[color, "slider"] = bar("el('slider')", "slider-track")[:1]
                 js("size(48); true")
             told(len(ends) == 8 and all(map(all, ends.values())), ends)
 
@@ -9616,6 +9627,8 @@ SETTINGS_TITLES = (
     "entry was turned off or deleted in the desktop's own settings. A copy that was only unpacked has no such row",
     "its switch deletes that entry and puts it back as the installer keeps it, and the status line says so, or why it can't",
     "with the shortcut turned off the Launcher's foot and Settings say Off",
+    "every other group of the Settings page that is there stands on a band in the theme's color, with round corners",
+    "each of the 20 color schemes has words, highlights and bands of its own, and its words read on every background",
 )
 
 
@@ -12393,6 +12406,34 @@ def settings_page(app, js):
         !el('appsRow').hidden && !el('folderRow').hidden && !el('beyondRow').hidden &&
         el('settingsVersion').textContent === el('version').textContent""")
     check(opened, f"{SETTINGS_TITLES[1]}: {pop.bounds()}, {page()}")
+    # Whichever groups are there: first without the Launcher's, then with it.
+    bands = js("""(() => {
+      const hex = (color) => '#' + color.match(/[\\d.]+/g).slice(0, 3).map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
+      const clear = (color) => color === 'transparent' || /, 0\\)$/.test(color), band = getComputedStyle(document.documentElement).getPropertyValue('--band').trim();
+      const look = () => [...document.querySelectorAll('#settings .options > section')].filter((one) => !one.hidden).map((one) => {
+        const style = getComputedStyle(one);
+        return clear(style.backgroundColor) ? 'page' : hex(style.backgroundColor) === band && parseFloat(style.borderTopLeftRadius) >= 20 ? 'band' : 'other';
+      }).join(' ');
+      const group = el('launcherSettingsGroup'), was = group.hidden, seen = [true, false].map((gone) => { group.hidden = gone; return look(); });
+      group.hidden = was;
+      const box = (one) => { const r = one.getBoundingClientRect(); return [r.left, r.top, r.height].map(Math.round).join(' '); };
+      return [...seen, String([...document.querySelectorAll('.option button')].every((one) => clear(getComputedStyle(one).backgroundColor))),
+        box(el('generalSettings')), box(was ? el('appsSettings') : group)];
+    })()""")
+    themes = json.loads((payload / "Catalog/themes.json").read_text(encoding="utf8"))
+    look = themes[app.catalog.prefs["color"]]["dark" if js("model.dark") else "light"]
+
+    def stands():
+        """The colors of the first group at its corner and inside, and of the second inside."""
+        shot = Gdk.pixbuf_get_from_window(pop.win.get_window(), 0, 0, *pop.win.get_size())
+        (left, top, height), (left2, top2, height2) = ([int(part) for part in box.split()] for box in bands[3:])
+        return ["#%02x%02x%02x" % rgba(shot, x, y)[:3] for x, y in
+                ((left + 2, top + 2), (left + 10, top + height // 2), (left2 + 10, top2 + height2 // 2))]
+    want = [look["surface"], look["band"], look["surface"]]
+    ok = bands[:3] == ["band page", "band page band", "true"] and wait(lambda: stands() == want, 5)
+    check(ok, SETTINGS_TITLES[18] + ("" if ok else f"; {bands}, {stands()} for {want}"))
+    wrong = color_troubles(themes)
+    check(not wrong, SETTINGS_TITLES[19] + ("" if not wrong else f"; {wrong[:6]}"))
     js("el('settingsBack').click(); true")
     check(shown("launcher", launcher) and
           js("el('settings').hidden && !el('launcher').hidden && getComputedStyle(document.querySelector('nav')).display !== 'none'"),

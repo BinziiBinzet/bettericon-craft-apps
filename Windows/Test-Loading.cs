@@ -540,6 +540,24 @@ static class SettingsTests
             Func<string, bool> section = name => view.Controls.Find(name, true).Single().Visible;
             string[] usual = { "Open BetterIcon", "Open an app", "Manage Icons...", "Settings...", "-", "Exit BetterIcon" };
             string[] waiting = { "Open BetterIcon", "Open an app", "Manage Icons...", "Settings...", "-", "Apply your icons to shared shortcuts...", "-", "Exit BetterIcon" };
+            // Every other group in view stands on a band with round corners, in the theme's color, and its rows and buttons with it. The
+            // others stand on the page. Which ones is counted among those that are there.
+            Control groups = view.Controls.Find("AppSettingsContent", true).Single(); List<string> unshaded = new List<string>(); List<int> inView = new List<int>();
+            Action<string> bands = when => {
+                bool shade = false; int many = 0;
+                using (Bitmap page = new Bitmap(groups.Width, groups.Height)) {
+                    groups.DrawToBitmap(page, new Rectangle(Point.Empty, groups.Size));
+                    foreach (SettingsGroup group in inOrder(groups).Where(part => part.Visible)) {
+                        shade = !shade; many++; AppearancePalette now = (AppearancePalette)Field(form, "appearancePalette"); Color wanted = shade ? now.Band : now.Surface;
+                        Color[] corners = new[] { new Point(group.Left, group.Top), new Point(group.Right - 1, group.Top), new Point(group.Left, group.Bottom - 1), new Point(group.Right - 1, group.Bottom - 1) }.Select(at => page.GetPixel(at.X, at.Y)).ToArray();
+                        Color[] edges = new[] { new Point(group.Left, group.Top + group.Height / 2), new Point(group.Right - 1, group.Top + group.Height / 2), new Point(group.Left + group.Width / 2, group.Top), new Point(group.Left + group.Width / 2, group.Bottom - 1) }.Select(at => page.GetPixel(at.X, at.Y)).ToArray();
+                        Control[] inside = every.Select(name => SettingsPage.Any(form, name).Panel).Where(panel => panel.Parent == group && panel.Visible).SelectMany(panel => new Control[] { panel }.Concat(panel.Controls.Cast<Control>())).ToArray();
+                        if (group.Shaded != shade || !corners.All(color => Same(color, now.Surface)) || !edges.All(color => Same(color, wanted)) || inside.Length < 3 || !inside.All(part => Same(part.BackColor, wanted)))
+                            unshaded.Add(when + ", " + group.Name + ": shaded " + group.Shaded + ", corners " + String.Join(" ", corners) + ", edges " + String.Join(" ", edges) + ", wanted " + wanted);
+                    }
+                }
+                inView.Add(many);
+            };
             bool bare, full, plainMenu, sharedMenu, switchDrawn, named; List<string> trouble = new List<string>(); string[] orderBefore = live.AppOrder; int removedBefore = (int)Field(form, "removedPacks");
             try {
                 Set(form, "pendingShared", new ResultItem[0]); Set(form, "developerBuilds", new AppEntry[0]); Set(form, "webpOffered", false); Set(form, "setupOffered", false); Set(form, "removedPacks", 0); live.AppOrder = new string[0];
@@ -548,7 +566,7 @@ static class SettingsTests
                 bare = always.All(shown) && sometimes.All(gone) && // The Launcher's section always has the switch for open apps.
                     section("GeneralSettingsSection") && section("AppsAndPacksSettingsSection") && section("LauncherSettingsSection") &&
                     section("SharedShortcutsSettingsSection") == automatic && !section("DownloadsSettingsSection");
-                plainMenu = Menu(form).SequenceEqual(usual);
+                plainMenu = Menu(form).SequenceEqual(usual); bands("what applies always");
                 Set(form, "pendingShared", new[] { new ResultItem { Shortcut = Path.Combine(Path.GetTempPath(), "PhotoCraft.lnk"), Hash = "a" } });
                 Set(form, "developerBuilds", new[] { new AppEntry { Application = "PhotoCraft", Name = "PhotoCraft Nightly", DeveloperBuild = true, Version = "0.1.0", Target = Application.ExecutablePath } });
                 Set(form, "webpOffered", true); Set(form, "setupOffered", true); Set(form, "removedPacks", 2); live.AppOrder = new[] { "PhotoCraft" };
@@ -557,7 +575,11 @@ static class SettingsTests
                 full = always.All(shown) && sometimes.All(shown) && new[] { "GeneralSettingsSection", "LauncherSettingsSection", "AppsAndPacksSettingsSection", "SharedShortcutsSettingsSection", "DownloadsSettingsSection" }.All(section) &&
                     builds.Checked == live.ShowDeveloperBuilds && tag.Checked == live.ShowDevTag && tag.Enabled == live.ShowDeveloperBuilds && SettingsPage.Above(builds, tag) &&
                     shared.Text == "1 shared shortcut waits for your icons" && shared.Hint.Text == "Windows asks for permission." && shared.Enabled && SettingsPage.Any(form, "RemovedPacksSetting").Hint.Text == "2 packs you took off the lists." && SettingsPage.Any(form, "AppOrderSetting").Hint.Text == "You arranged the apps yourself.";
-                sharedMenu = Menu(form).SequenceEqual(waiting);
+                sharedMenu = Menu(form).SequenceEqual(waiting); bands("everything");
+                // Another theme, with the page open, and back.
+                string modeWas = live.AppearanceMode, styleWas = live.AppIconStyle;
+                try { foreach (string look in new[] { "Light mauve", "Dark contrast" }) { live.AppearanceMode = look.Split(' ')[0]; live.AppIconStyle = look.Split(' ')[1]; Call(form, "ApplyAppearance"); bands(look); } }
+                finally { live.AppearanceMode = modeWas; live.AppIconStyle = styleWas; Call(form, "ApplyAppearance"); }
                 // Every row at once: its switch says what it is and its button what it does, with the line under it or, where there is
                 // none, with what its tooltip says.
                 named = every.All(name => {
@@ -592,6 +614,7 @@ static class SettingsTests
                 Set(form, "pendingShared", pendingBefore); Set(form, "developerBuilds", buildsBefore); Set(form, "webpOffered", webpBefore); Set(form, "setupOffered", setupBefore); Set(form, "removedPacks", removedBefore); live.AppOrder = orderBefore;
                 Call(form, "BuildTrayMenu");
             }
+            check(unshaded.Count == 0 && inView.Count == 4 && inView[1] > inView[0] && inView[1] >= 5, "Every other group in view stands on a band in the theme's color with round corners, the first one too, whichever groups are there (" + String.Join(", ", inView) + " groups" + (unshaded.Count == 0 ? "" : "; " + String.Join("; ", unshaded)) + ")");
             check(bare && full, "The page offers what applies now, and hides the rows and the whole sections that do not (" + bare + ", " + full + ")");
             check(trouble.Count == 0, "Every row says what it says in one line, also in the smallest window, and stands straight (" + String.Join("; ", trouble) + ")");
             check(plainMenu && sharedMenu, "The tray menu holds Open, Launch, Manage Icons, Settings and Exit, and the shared shortcuts' item only while some wait");

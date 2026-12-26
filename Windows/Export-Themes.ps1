@@ -13,12 +13,12 @@ $assembly = [Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $Executab
 $appearance = $assembly.GetType('BetterIcon.Tray.AppAppearance', $true)
 $styles = $assembly.GetType('BetterIcon.Tray.AppBranding', $true).GetField('Styles').GetValue($null)
 # The names the shared interface uses for each color.
-$names = [ordered]@{ surface = 'Surface'; background = 'Background'; input = 'Input'; inactive = 'InactiveTab'; selection = 'Selection'
+$names = [ordered]@{ surface = 'Surface'; band = 'Band'; background = 'Background'; input = 'Input'; inactive = 'InactiveTab'; selection = 'Selection'
     pressed = 'Pressed'; border = 'Border'; ink = 'Text'; muted = 'Muted'; accent = 'Accent'; accentHover = 'AccentHover'
     accentPressed = 'AccentPressed'; accentInk = 'AccentText'; warn = 'Error'
-    # A loading bar's track, and the scroll bars, as the Windows app draws them: the track, and the thumb at rest,
-    # under the pointer and while it is dragged.
-    controlFace = 'ControlFace'; scrollTrack = 'ScrollTrack'; scrollThumb = 'ScrollThumb'
+    # A loading bar's track, a slider's after its thumb, and the scroll bars, as the Windows app draws them: the track, and
+    # the thumb at rest, under the pointer and while it is dragged.
+    controlFace = 'ControlFace'; sliderTrack = 'SliderTrack'; scrollTrack = 'ScrollTrack'; scrollThumb = 'ScrollThumb'
     scrollThumbHot = 'ScrollThumbHot'; scrollThumbPressed = 'ScrollThumbPressed' }
 $lines = [Collections.Generic.List[string]]::new()
 foreach ($style in $styles) {

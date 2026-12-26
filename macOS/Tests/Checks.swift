@@ -3657,6 +3657,34 @@ import WebKit
         try check(
             ready && opened && over && sized(.manage),
             "the menu's Settings item opens the Settings page in place of the tabs, at the size of Manage Icons: \(host.window.frame.size)")
+        // Every other group that is there stands on a band with round corners in the theme's color, whichever groups are there.
+        let bands = await texts(host, """
+            (() => {
+              const hex = (color) => '#' + color.match(/[\\d.]+/g).slice(0, 3).map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
+              const clear = (color) => color === 'transparent' || /, 0\\)$/.test(color), band = getComputedStyle(document.documentElement).getPropertyValue('--band').trim();
+              const look = () => [...document.querySelectorAll('#settings .options > section')].filter((one) => !one.hidden).map((one) => {
+                const style = getComputedStyle(one);
+                return clear(style.backgroundColor) ? 'page' : hex(style.backgroundColor) === band && parseFloat(style.borderTopLeftRadius) >= 20 ? 'band' : 'other';
+              }).join(' ');
+              const group = el('launcherSettingsGroup'), was = group.hidden, seen = [true, false].map((gone) => { group.hidden = gone; return look(); });
+              group.hidden = was;
+              const box = (one) => { const r = one.getBoundingClientRect(); return [r.left, r.top, r.height].map(Math.round).join(' '); };
+              return [...seen, String([...document.querySelectorAll('.option button')].every((one) => clear(getComputedStyle(one).backgroundColor))),
+                box(el('generalSettings')), box(was ? el('appsSettings') : group)];
+            })()
+            """)
+        let upper = (bands.dropFirst(3).first ?? "").split(separator: " ").compactMap { Double($0) }
+        let lower = (bands.last ?? "").split(separator: " ").compactMap { Double($0) }
+        let drawn = try await drawing(host)
+        var stands: [String] = []
+        if upper.count == 3, lower.count == 3 {
+            for (x, y) in [(upper[0] + 2, upper[1] + 2), (upper[0] + 10, upper[1] + upper[2] / 2), (lower[0] + 10, lower[1] + lower[2] / 2)] {
+                stands.append(await color(host, drawn(x, y), among: ["surface", "band"]))
+            }
+        }
+        try check(
+            Array(bands.prefix(3)) == ["band page", "band page band", "true"] && stands == ["surface", "band", "surface"],
+            "every other group of the Settings page that is there stands on a band in the theme's color, with round corners: \(bands) \(stands)")
         _ = await js(host, "el('settingsBack').click(); true")
         let backToLauncher = await jsUntil(host, """
             document.body.dataset.page === 'launcher' && el('settings').hidden && !el('launcher').hidden
@@ -8351,6 +8379,25 @@ import WebKit
             there == "apply" && rings == ["10"] && edge == "accent" && inside == "accent-ink",
             "with the keys on Apply icons its ring stands out in every color scheme: \(there) \(rings) \(edge) \(inside)")
 
+        // Each color scheme has words, highlights and bands in its own color, and its words read on all it is made of.
+        let own = await js(host, """
+            (() => {
+              const light = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+                .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+              const ratio = (a, b) => (Math.max(light(a), light(b)) + 0.05) / (Math.min(light(a), light(b)) + 0.05), wrong = [], all = \(schemes);
+              const need = [['ink', 7, ['surface', 'input', 'background', 'band']], ['ink', 4.5, ['selection', 'inactive', 'pressed']], ['muted', 4.5, ['surface', 'background', 'inactive', 'band']],
+                ['accentInk', 4.5, ['accent', 'accentHover', 'accentPressed']], ['warn', 4.5, ['surface', 'background', 'band']], ['band', 1.1, ['surface']], ['sliderTrack', 1.5, ['surface', 'accent']]];
+              for (const mode of ['dark', 'light']) {
+                for (const [name, modes] of Object.entries(all)) for (const [part, least, backs] of need) for (const back of backs)
+                  if (!(ratio(modes[mode][part], modes[mode][back]) >= least)) wrong.push([name, mode, part, 'on', back].join(' '));
+                for (const part of ['ink', 'muted', 'accent', 'selection', 'band'])
+                  if (new Set(Object.values(all).map((modes) => modes[mode][part])).size !== 10) wrong.push(mode + ' ' + part + ' is shared');
+              }
+              return wrong;
+            })()
+            """) as? [String]
+        try check(own == [], "each of the 20 color schemes has words, highlights and bands of its own, and its words read on every background: \((own ?? ["no answer"]).prefix(6))")
+
         // The menu of BetterIcon's icon opens on the one in use, which it marks. Tab leaves it and goes on from its button.
         _ = await js(host, "send('brand', {color: 'contrast', variant: 'light'}); true")
         _ = await jsUntil(host, "model.prefs.color === 'contrast' && !working", 10)
@@ -8637,7 +8684,7 @@ import WebKit
             _ = await js(host, "el('busy').hidden = true; true")
             // The size slider in the middle: its line is filled up to the thumb, which is as wide as it is high.
             _ = await js(host, "el('slider').value = (24 + model.maxSize) / 2; el('slider').style.setProperty('--fraction', '50%'); true")
-            try await look("el('slider')", "the slider in \(scheme)", from: 0, to: 1, on: "surface", track: "border", part: "accent")
+            try await look("el('slider')", "the slider in \(scheme)", from: 0, to: 1, on: "surface", track: "slider-track", part: "accent")
             let r = await js(host, "(() => { const r = el('slider').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()") as? [Double] ?? [0, 0]
             let points = try await drawing(host), names = ["surface", "accent"]
             var thumb = [await color(host, points(r[0], r[1]), among: names)]
