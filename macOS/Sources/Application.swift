@@ -1929,7 +1929,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         // Copies that got their icon, or keep another icon from now on, leave the standing note. Copies that macOS
         // refused, or that could not get their icon, join it.
         for path in result.restored.map(\.url.path) + result.finished.map(\.url.path) + result.adopted.map(\.url.path)
-            + result.resized.map(\.url.path) + original + result.yielded
+            + result.resized.map(\.url.path) + result.narrowed.map(\.url.path) + original + result.yielded
         {
             outstanding[path] = nil
         }
@@ -1958,6 +1958,12 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         if !result.finished.isEmpty {
             let done = list(result.finished.map(\.url.path))
             lines.append("Finished applying your \(done.one ? "icon" : "icons") to \(done.text).")
+        }
+        if !result.narrowed.isEmpty {
+            let done = list(result.narrowed.map(\.url.path))
+            lines.append(
+                done.one ? "\(done.text) was updated, and this account can’t change it any more. Its icon shows in the Launcher only."
+                    : "\(done.text) were updated, and this account can’t change them any more. Their icons show in the Launcher only.")
         }
         if !result.resized.isEmpty {
             let done = list(result.resized.map(\.url.path))
@@ -3295,8 +3301,10 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 for row in plan.rows where result.declined.contains(row.app.url.path) && icons.awaitsIcon(row.app) { self.outstanding[row.app.url.path] = "" }
                 var changes = IconChanges(plan.rows, pack: pack, only: name)
                 changes.note(result.failed, told: Set(self.outstanding.keys))
+                let inside = plan.rows.allSatisfy { $0.launcher || !$0.change }
                 self.status = (done == 0 ? "The icon is saved in \(pack.name), but no copy of \(name) could be changed."
-                    : "\(name) now has the icon you chose" + (done == 1 ? "." : ", on \(done) copies.")) + changes.left + Self.leftOut(plan.left)
+                    : "\(name) now has the icon you chose" + (inside ? " in the Launcher." : done == 1 ? "." : ", on \(done) copies.")) + changes.left
+                    + Self.leftOut(plan.left)
                 self.sweep()
                 self.removeUnusedArtwork()
             },
@@ -3650,7 +3658,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         guard beyondOn,
             let chosen = chooseApp(
                 "Add an app", "Choose the app to add, from any folder. BetterIcon gives it a tile in the Launcher and can change its icon.",
-                prompt: "Add")
+                prompt: "Add").map(AppCatalog.behind)
         else { return }
         if let problem = addProblem(chosen) { return report(problem) }
         let bundle = chosen.standardizedFileURL, name = bundle.deletingPathExtension().lastPathComponent
@@ -3659,6 +3667,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         // An app outside the folders BetterIcon looks in is found where it was chosen.
         let elsewhere = !install.catalog.holds(bundle, extraFolders: prefs.folders)
         let places = elsewhere ? beyondPlaces + [bundle.path] : nil, told = "Added \(name). Right-click its tile in the Launcher to choose an icon for it."
+            + (AppCatalog.entry(of: bundle).map(AppIcons.isClosed) == true ? " In Finder and the Dock, macOS keeps the app’s own icon." : "")
         if var known = known(bundle) {
             let lost = unfound.contains(known.key)
             known.copies = known.copies.filter { $0.path != copy.path } + [copy]

@@ -717,6 +717,17 @@ struct AppCatalog {
         guard let found = Self.identify(target, id) else { return nil }
         return AppEntry(name: basename, craft: found.craft, url: url, launchURL: target, bundleID: found.bundleID, scope: scope)
     }
+    /// Whether an app bundle is an iPhone or iPad app from the App Store. It has nothing in Contents: macOS wraps a bundle of its own
+    /// around the app's.
+    static func isWrapped(_ bundle: URL) -> Bool {
+        !fm.fileExists(atPath: bundle.appendingPathComponent("Contents/Info.plist").path)
+            && fm.fileExists(atPath: bundle.appendingPathComponent("WrappedBundle/Info.plist").path)
+    }
+    /// The app at a place that the user chose. Safari in Applications is a link of macOS's own, to where it keeps the app.
+    static func behind(_ chosen: URL) -> URL {
+        let real = chosen.resolvingSymlinksInPath()
+        return real.path.hasPrefix("/System/") ? real : chosen
+    }
     /// The bundle ID of an app bundle that can start: it has one, and its main executable.
     private static func startID(_ bundle: URL) -> String? {
         // Read from the files. Bundle keeps what it read first for the life of the process, so a copy looked at before
@@ -767,13 +778,17 @@ struct AppCatalog {
     }
     /// An app bundle's Info.plist, read from the file.
     static func bundleInfo(_ bundle: URL) -> [String: Any]? {
-        guard let data = try? Data(contentsOf: bundle.appendingPathComponent("Contents/Info.plist")) else { return nil }
+        guard let data = infoData(bundle) else { return nil }
         return (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any]
+    }
+    static func infoData(_ bundle: URL) -> Data? {
+        (try? Data(contentsOf: bundle.appendingPathComponent("Contents/Info.plist")))
+            ?? (try? Data(contentsOf: bundle.appendingPathComponent("WrappedBundle/Info.plist")))
     }
     /// The main executable an app bundle's Info.plist names.
     static func executable(_ bundle: URL, _ info: [String: Any]) -> URL? {
         guard let name = info["CFBundleExecutable"] as? String, !name.isEmpty, !name.contains("/") else { return nil }
-        return bundle.appendingPathComponent("Contents/MacOS/" + name)
+        return bundle.appendingPathComponent((isWrapped(bundle) ? "WrappedBundle/" : "Contents/MacOS/") + name)
     }
     /// Whether an .app folder is not whole yet, as while it is copied into place file by file: its Info.plist or its main
     /// executable is not there yet. A whole bundle of another app is not unfinished.

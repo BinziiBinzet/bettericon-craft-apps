@@ -18,6 +18,8 @@ struct IconChanges: ChangeWords {
     /// A copy of an app, or an alias of it.
     struct Item {
         let path: String, shared: Bool, alias: Bool
+        /// Its icon shows in the Launcher only.
+        var launcher = false
         /// Why it stays as it is. Nil for one that changes.
         var stays: Stays?
     }
@@ -40,11 +42,13 @@ struct IconChanges: ChangeWords {
         self.pack = pack?.shortTitle
         self.only = only
         let about = rows.filter { $0.change || $0.stays != nil && (pack != nil || only != nil || !$0.record.isEmpty || $0.stays == .unread) }
-        let states = Dictionary(about.map { ($0.app.url.path, $0.stays) }) { first, _ in first }
+        let states = Dictionary(about.map { ($0.app.url.path, $0) }) { first, _ in first }
         // An app has the name of its tile, also where only an alias of it is concerned.
         let all = AppCatalog.named(rows.map(\.app)).compactMap { name, family -> App? in
             let items = family.compactMap { app in
-                states[app.url.path].map { Item(path: app.url.path, shared: app.scope == .shared, alias: app.isAlias, stays: $0) }
+                states[app.url.path].map {
+                    Item(path: app.url.path, shared: app.scope == .shared, alias: app.isAlias, launcher: $0.launcher && pack != nil, stays: $0.stays)
+                }
             }
             return items.isEmpty ? nil : App(name: name, items: items)
         }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
@@ -92,10 +96,19 @@ struct IconChanges: ChangeWords {
     var heading: String {
         pack.map { "Apply \($0)?" } ?? only.map { "Restore \(Self.of($0)) icon?" } ?? "Restore the original icons?"
     }
-    /// How many apps change, and which stay for want of a right. `shared`: the apps all users share change too.
+    /// Whether what changes of an app shows in the Launcher only.
+    private static func inside(_ app: App, _ shared: Bool) -> Bool {
+        app.items.allSatisfy { $0.launcher || $0.stays != nil || $0.shared && !shared }
+    }
+    /// How many apps change, which of them in the Launcher only, and which stay for want of a right. `shared`: the apps all users
+    /// share change too.
     func sentence(shared: Bool) -> String {
         let going = apps.filter { $0.items.contains { $0.stays == nil && (shared || !$0.shared) } }, one = going.count == 1
+        let inside = going.filter { Self.inside($0, shared) }
         let what = Self.soon(one ? going[0].name : "\(going.count) \(pack == nil ? "apps" : "of your apps")", one: one, apply: pack != nil)
+            + (inside.isEmpty ? "" : inside.count == 1
+                ? " \(one ? "It" : Self.of(inside[0].name) + " icon") shows in the Launcher only, because this account can’t change the app itself."
+                : " \(inside.count == going.count ? "They" : "\(inside.count) of them") show in the Launcher only, because this account can’t change those apps.")
         let closed = apps.filter { app in
             !app.items.contains { $0.stays == nil } && app.items.contains { $0.stays == .noAccess && (shared || !$0.shared) }
         }
@@ -111,9 +124,12 @@ struct IconChanges: ChangeWords {
             let left = app.items.filter { why($0) != nil }, stays = left.count == app.items.count
             let first = (left.first { $0.stays != nil } ?? left.first).flatMap(why)
             let some = left.count == 1 ? "1 \(Self.noun(left)) stays" : "\(left.count) \(Self.noun(left)) stay"
+            let what = what + (!stays && Self.inside(app, shared) ? " in the Launcher" : "")
             return (stays, Line(
                 name: app.name, what: stays ? "Stays: \(first ?? "")" : left.isEmpty ? what : "\(what), but \(some)",
-                tip: app.items.map { ($0.path as NSString).abbreviatingWithTildeInPath + (why($0).map { " · " + $0 } ?? "") }.joined(separator: "\n")))
+                tip: app.items.map {
+                    ($0.path as NSString).abbreviatingWithTildeInPath + ((why($0) ?? ($0.launcher ? "in the Launcher only" : nil)).map { " · " + $0 } ?? "")
+                }.joined(separator: "\n")))
         }
         return all.filter { !$0.stays }.map(\.line) + all.filter(\.stays).map(\.line)
     }

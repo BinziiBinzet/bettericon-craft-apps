@@ -1,5 +1,10 @@
 # Windows installer changelog
 
+## Unreleased
+
+- **Your icon for every Mac app, in the Launcher.** Apps from the App Store, Apple's own and some that came with an installer belong to the system, so BetterIcon can't change them. The Launcher now shows your icon for them. In Finder and the Dock, macOS keeps the app's own.
+- **Add iPhone and iPad apps, and Safari, on a Mac.** **Add app...** turned them away before.
+
 ## 1.43.0 - 2026-12-27
 
 - **Add apps from the Microsoft Store.** On Windows, **Add app...** now also lists apps such as ChatGPT, Claude, Spotify and WhatsApp. They keep their place in the Launcher and your icon when they update. In Start and on the taskbar, Windows keeps the app's own icon.
