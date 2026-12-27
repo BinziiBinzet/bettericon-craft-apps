@@ -67,6 +67,7 @@ When an app is updated, repaired or installed again, its shortcuts are written a
 - **Shared shortcuts** need permission. Where Windows gives it without asking, BetterIcon changes them by itself, and you can turn that off with **Apply icons to shared shortcuts automatically** in Settings. Elsewhere it never asks by itself: click **Apply your icons to shared shortcuts...** in Manage Icons or the tray menu. **Not now** hides the offer until those shortcuts change again.
 - **What you changed yourself stays.** If you give a shortcut the app's own icon, BetterIcon treats it as restored. It also leaves a shortcut alone that starts another program now.
 - **What you restored stays restored**, also after the next update.
+- **ArtCraft Launcher** can put its own copy of your icon on your shortcuts when it starts, if **Update app shortcuts** is on in its settings. BetterIcon puts its icon back, which is sharp in every size.
 - **If Windows refuses a change**, BetterIcon says so once and tries again only after that shortcut changes. One that keeps changing back is left alone after three tries in a day, until you click **Apply icons...** again.
 - **Taskbar pins** keep their current icons after an app update. Apply the pack again if needed.
 - **File icons** of an app installed for your account come back after its update too. An app installed for all users doesn't change them.

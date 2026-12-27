@@ -11,6 +11,8 @@ struct Installation {
     let developerBuilds: URL?
     /// Where ArtCraft Launcher keeps its catalog of apps. A fixture has only its own, in its "ArtCraft Launcher" folder.
     let artcraftCatalog: URL?
+    /// The icons BetterIcon gives ArtCraft Launcher. A fixture's go to the "Profile" folder in its "ArtCraft Launcher" folder.
+    let launcherIcons: LauncherIcons
     var notificationName: Notification.Name {
         .init("com.omegadarling.bettericon." + digest(Data(state.standardizedFileURL.path.utf8)))
     }
@@ -29,11 +31,14 @@ struct Installation {
             let builds = fixture.appendingPathComponent("Developer Builds")
             developerBuilds = builds
             artcraftCatalog = fixture.appendingPathComponent("ArtCraft Launcher/launcher-catalog.json")
+            launcherIcons = LauncherIcons(
+                folder: fixture.appendingPathComponent("ArtCraft Launcher/Profile"), record: state.appendingPathComponent("launcher-icons.json"))
             catalog = AppCatalog(locations: [(user, .personal), (all, .shared)], developerBuilds: builds)
         } else {
-            state = try fm.url(
-                for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
-            ).appendingPathComponent("BetterIcon")
+            let support = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            state = support.appendingPathComponent("BetterIcon")
+            launcherIcons = LauncherIcons(
+                folder: support.appendingPathComponent("ai.storyteller.artcraft-launcher"), record: state.appendingPathComponent("launcher-icons.json"))
             let builds = DeveloperBuilds.defaultRoot()
             developerBuilds = builds
             artcraftCatalog = ArtCraftCatalog.defaultURL()
@@ -1245,6 +1250,12 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             if let file = prefs.appliedArt?[craft].map({ URL(fileURLWithPath: $0) }), Artwork.usable(file) { return file }
             return applied?.icons[craft]
         }
+        /// The artwork that ArtCraft's apps show, by their keys. ArtCraft Launcher gets it as well.
+        var shown = [String: URL]()
+        func link(_ art: URL, _ app: AppEntry) -> String {
+            shown[app.craft] = shown[app.craft] ?? art
+            return scheme.link(art)
+        }
         func current(_ app: AppEntry) -> String {
             // With no pack applied, as after the preferences were lost, an app can still carry the artwork it was given.
             if (appliedDefault && !icons.keepsIcon(app)) || prefs.defaultPaths.contains(app.url.path) { return original(app) }
@@ -1256,13 +1267,13 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             case .kept(let id, let file)?:
                 // Each copy shows the artwork BetterIcon put on it. The artwork applied last keeps the pack's own file,
                 // as Manage Icons shows it.
-                if let art = appliedFile(app.craft), artDigest(art) == id { return scheme.link(art) }
-                return scheme.link(file ?? app.url, system: file == nil)
+                if let art = appliedFile(app.craft), artDigest(art) == id { return link(art, app) }
+                return file.map { link($0, app) } ?? scheme.link(app.url, system: true)
             case nil:
                 // A custom icon BetterIcon holds no record of, such as one a new app arrived with, is the user's.
                 if icons.carriesOwnIcon(app) { return scheme.link(app.url, system: true) }
             }
-            return appliedFile(app.craft).map { scheme.link($0) } ?? original(app)
+            return appliedFile(app.craft).map { link($0, app) } ?? original(app)
         }
         // A developer build looks like its app: the applied pack's artwork for it, or its own icon with the original
         // icons, while every copy of the stable app keeps its original icon, or when the pack has no art for the app.
@@ -1299,6 +1310,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 return item
             }
         }
+        giveLauncherIcons(shown, applied: appliedDefault ? { _ in nil } : appliedFile)
         var preview: [[String: String]] = []
         if pack.isDefault {
             var seen = Set<String>()
@@ -1391,6 +1403,28 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             state["downloads"] = ["line": line, "done": downloadProgress == nil]
         }
         call("update", ["next": state])
+    }
+    private var givingIcons: DispatchWorkItem?
+    private static let launcherQueue = DispatchQueue(label: "com.omegadarling.bettericon.launcher-icons", qos: .utility)
+    /// ArtCraft Launcher gets the icons of its apps a moment after the last change here (LauncherIcons). An app that isn't on this Mac has
+    /// the applied pack's there, as it gets it here once it is installed.
+    private func giveLauncherIcons(_ shown: [String: URL], applied: @escaping (String) -> URL?) {
+        givingIcons?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.givingIcons = nil
+            guard self.appsSearched else { return }
+            let kept = self.prefs.defaultPaths.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent }
+            var icons = [String: (art: URL, digest: String)]()
+            for craft in Craft.names {
+                let name = Craft.displayName(craft), absent = !kept.contains(name) && !self.apps.contains { $0.craft == craft }
+                if let art = shown[craft] ?? (absent ? applied(craft) : nil), let digest = self.artDigest(art) { icons[LauncherIcons.id(name)] = (art, digest) }
+            }
+            let launcher = self.install.launcherIcons
+            Self.launcherQueue.async { launcher.give(icons) }
+        }
+        givingIcons = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
     }
     /// The pack last applied on each side, by the ID its row has now: the default pack's while the original icons are in use, and
     /// nil where that is not known. `left`: BetterIcon has changed icons there that it can put back, or a pack counts as in use.

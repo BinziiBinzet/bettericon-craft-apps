@@ -143,6 +143,8 @@ Afterwards a line says how it went, such as **24 apps have Skewd's icons.** It a
 
 **Keep BetterIcon running.** An app's update brings back the app's own icon, and BetterIcon then puts yours back. Apps you install later get the pack's icons too. Where Windows has to ask first, click **Apply your icons to shared shortcuts…** in Manage Icons or the tray menu.
 
+**ArtCraft Launcher shows your icons too**, from the next time it starts. It has to be version 0.21 or later. If you picked an icon in its own settings, under **Appearance → App icons**, that one stays. **Reset** there brings back an app's own icon until you apply another one in BetterIcon.
+
 ### Change one icon
 
 Right-click the app's tile in the Launcher, choose **Change icon now…** and pick an image. The app gets it at once.

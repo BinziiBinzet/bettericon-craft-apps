@@ -25,7 +25,7 @@ $repository = Get-BetterIconRepository
 $files += @('BetterIcon.ProjectFiles.cs','BetterIcon.ProjectFiles.UI.cs','ProjectFileTypes.json','ArtCraftApps.json','BetterIcon.Catalog.ps1','ArtworkRevision.txt',
     'Test-ProjectFileIcons.ps1','Test-PackEditions.ps1','Test-PackEditions.cs','BetterIcon.PackPreviews.cs',
     'PreviewArtworkRevision.txt','Licenses/ImageSharp.txt','Licenses/ImageSharp-NOTICES.txt','Test-HoverPreviews.cs','Test-PackCatalog.ps1','Test-FileTypes.cs',
-    'BetterIcon.WebP.cs','BetterIcon.Downloads.UI.cs','LibWebP.ini','Test-WebP.cs','BetterIcon.DevBuilds.cs','Test-DevBuilds.cs','BetterIcon.Eye.cs','BetterIcon.Names.cs','BetterIcon.Beyond.cs','BetterIcon.StoreApps.cs','BetterIcon.OwnReading.cs','BetterIcon.Updates.cs','BetterIcon.Updates.UI.cs','Test-AppUpdate.cs','Test-Eye.cs','Test-Beyond.cs','Test-Speed.cs')
+    'BetterIcon.WebP.cs','BetterIcon.Downloads.UI.cs','LibWebP.ini','Test-WebP.cs','BetterIcon.DevBuilds.cs','Test-DevBuilds.cs','Test-LauncherIcons.cs','BetterIcon.Eye.cs','BetterIcon.Names.cs','BetterIcon.Beyond.cs','BetterIcon.StoreApps.cs','BetterIcon.OwnReading.cs','BetterIcon.LauncherIcons.cs','BetterIcon.Updates.cs','BetterIcon.Updates.UI.cs','Test-AppUpdate.cs','Test-Eye.cs','Test-Beyond.cs','Test-Speed.cs')
 $buildDirectory = Join-Path $output ('build-' + [guid]::NewGuid().ToString('N'))
 $build = & (Join-Path $PSScriptRoot 'Build-Tray.ps1') -OutputDirectory $buildDirectory
 $fileCount = 0; $appIconCount = 0

@@ -717,10 +717,11 @@ namespace BetterIcon.Tray
             // What the chosen packs leave out is on the status line already.
             status.Text = String.Join(" ", new[] { result, strays, failed ?? status.Text }.Where(part => !String.IsNullOrEmpty(part)));
         }
-        // What is on screen is kept for the next start: a moment after it last changed, and as BetterIcon closes.
+        // What is on screen is kept for the next start: a moment after it last changed, and as BetterIcon closes. ArtCraft Launcher
+        // gets the icons of its apps then as well (GiveLauncherIcons).
         void KeepCatalogSoon()
         {
-            if (savedCatalogPath == null || IsDisposed || Disposing) return;
+            if ((savedCatalogPath == null && launcherIcons == null) || IsDisposed || Disposing) return;
             catalogSaveTimer.Stop(); catalogSaveTimer.Start();
         }
         void KeepCatalog()

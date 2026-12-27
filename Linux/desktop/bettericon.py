@@ -65,6 +65,7 @@ from catalog import (CRAFT, CUSTOM, DEFAULT_ID, DEFAULT_KEY, EXTRA_APPS, LEAD, M
                      developer_root, developer_stamp, launch_entries, load_json, log, reason, short_path,
                      with_developer_builds)
 from project_icons import REVIEWED, ProjectIcons, ReviewChanged
+import launcher_icons
 import switching
 import updates
 import webp
@@ -616,6 +617,8 @@ class BetterIcon(Gtk.Application):
         # the Launcher's tiles then go on opening their apps.
         self.catalog_busy = self.light = False
         self.worker = ThreadPoolExecutor(max_workers=1)
+        # The timer of give_launcher_icons, or 0.
+        self.giving_icons = 0
         self.pack_check_timer = None
         # Whether GitHub is being asked for new packs.
         self.pack_check_active = False
@@ -1098,6 +1101,7 @@ class BetterIcon(Gtk.Application):
         fresh, folders = self.fresh(), list(self.catalog.prefs["folders"])
 
         def check():
+            launcher_icons.take_back(self.icons)
             result = self.projects.reconcile(themes, art, fresh)
             try:
                 # The Launcher follows the apps that were installed and removed, also those a check gives no icon.
@@ -2168,7 +2172,12 @@ class BetterIcon(Gtk.Application):
         applied = self.packs.all.get(p.get("appliedPack"))
         applied_icons = applied.icons if applied and applied.status != "Download" else {}
         recorded = p.get("appliedArt") or {}
-        own = {}
+
+        def artwork(craft):
+            """The applied pack's artwork for an app, or None."""
+            saved = recorded.get(craft)
+            return Path(saved) if saved and Path(saved).is_file() else applied_icons.get(craft)
+        own, shown = {}, {}
         for entry in self.catalog.entries.values():
             own[entry.id] = self.system_icon(entry, records)
             originals.setdefault(entry.craft, own[entry.id])
@@ -2193,8 +2202,7 @@ class BetterIcon(Gtk.Application):
                 stable = [e.id for e in self.catalog.entries.values() if e.craft == entry.craft and not e.dev]
                 kept = bool(stable) and all(key in (p.get("restored") or []) for key in stable)
                 if p.get("appliedPack") != DEFAULT_ID and entry.craft and not kept:
-                    saved = recorded.get(entry.craft)
-                    art = Path(saved) if saved and Path(saved).is_file() else applied_icons.get(entry.craft)
+                    art = artwork(entry.craft)
                 apps.append(dict(id=entry.id, name=tile.shown, craft=entry.craft, dev=True, key=tile.key,
                                  hint=f"{tile.both if tile.given else entry.name}\nDeveloper build {entry.version}",
                                  image=picture(art or entry.badge or self.generic_icon()), **told))
@@ -2205,10 +2213,9 @@ class BetterIcon(Gtk.Application):
             # changes nothing, and until an Apply or an icon chosen for it the tile shows the icon the app has.
             given = entry.craft not in CUSTOM or str(entry.target) in records
             if p.get("appliedPack") != DEFAULT_ID and entry.id not in (p.get("restored") or []) and given:
-                saved = recorded.get(entry.craft)
-                art = Path(saved) if saved and Path(saved).is_file() else applied_icons.get(entry.craft)
                 # When the pack's artwork is not on this computer, the entry's own icon is the one that was applied.
-                art = art or self.system_icon(entry)
+                art = artwork(entry.craft) or self.system_icon(entry)
+                shown.setdefault(entry.craft, art)
             # What a tile starts tells it from another of its name. The files of both can be BetterIcon's copies.
             hint = [str(entry.file)] if tile.key == tile.plain else [described(entry.command, entry.file), str(entry.file)]
             if tile.given:
@@ -2217,6 +2224,7 @@ class BetterIcon(Gtk.Application):
                              dev=entry.dev, key=tile.key, image=picture(art or original),
                              # An added app's tile restores its own icon, and can leave BetterIcon again.
                              **({"added": True} if entry.craft in CUSTOM else {}), **told))
+        self.give_launcher_icons(shown, artwork if p.get("appliedPack") != DEFAULT_ID else lambda craft: None)
         # Every tile takes the user's order, the hidden ones too: the page shows them, faintly, while the Launcher's eye
         # is open. An app the order does not name, such as one installed since, follows those it names, in its usual
         # place among such.
@@ -2289,6 +2297,29 @@ class BetterIcon(Gtk.Application):
         if line:
             state["downloads"] = dict(line=line, done=self.download_progress is None)
         self.popup.js("update", state)
+
+    def give_launcher_icons(self, shown, artwork):
+        """ArtCraft Launcher gets the icons of its apps a moment after the last change here (launcher_icons): what their tiles show, by app.
+        One that isn't on this computer has the applied pack's there, as it gets it here once it is installed."""
+        def due():
+            self.giving_icons = 0
+            here = {entry.craft for entry in self.catalog.entries.values() if not entry.dev}
+            restored = " ".join(self.catalog.prefs.get("restored") or []).lower()
+            wanted = {}
+            for craft in CRAFT:
+                app = launcher_icons.app_id(app_name(craft))
+                art = None if craft in CUSTOM else shown.get(craft) or (artwork(craft) if craft not in here and app not in restored else None)
+                if art:
+                    wanted[app] = art
+            try:
+                self.worker.submit(launcher_icons.give, self.icons, wanted)
+            except RuntimeError:
+                # The app is quitting.
+                pass
+            return False
+        if self.giving_icons:
+            GLib.source_remove(self.giving_icons)
+        self.giving_icons = GLib.timeout_add(2000, due)
 
     @property
     def status(self):
@@ -3759,6 +3790,7 @@ class BetterIcon(Gtk.Application):
         name, image, seen, counts = app_name(craft), pack.icons.get(craft), [], [0, 0]
 
         def items():
+            launcher_icons.take_back(self.icons)
             self.catalog.discover()
             seen[:] = self.icons.review(self.catalog.entries, {craft: image}, False, craft) if image else []
             return seen
@@ -3877,6 +3909,7 @@ class BetterIcon(Gtk.Application):
             """The review as things are now, and the apps it is about. An Apply is also about those that have the pack's icon
             already, and about those whose artwork the pack has lost, which stay as they are. A developer build only counts where
             it changes."""
+            launcher_icons.take_back(self.icons)
             items = self.icons.review(self.catalog.entries, pack.icons, restore, only)
             named = {str(path) for path, _, _ in items}
             others = [] if restore else [entry for entry in self.catalog.entries.values() if not entry.dev and str(entry.target) not in named]

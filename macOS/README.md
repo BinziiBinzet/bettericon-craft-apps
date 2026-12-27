@@ -37,7 +37,7 @@ macOS can ask whether BetterIcon may open a folder. If a folder doesn't answer, 
 
 BetterIcon sets the icon of the app itself, as you can in Finder's **Get Info** window. It draws the artwork at the size of the Mac's own app icons. The program and its signed files stay as they are, although a strict signature check reports the added icon until you restore it.
 
-- **The Dock** shows an open app's own picture for many ArtCraft apps, and your icon again once you quit them. ArtCraft Launcher's list has pictures of its own.
+- **The Dock** shows an open app's own picture for many ArtCraft apps, and your icon again once you quit them.
 - **If macOS doesn't allow a change**, turn on BetterIcon in **System Settings → Privacy & Security → App Management**, then quit and reopen BetterIcon.
 - **Some apps show your icon in the Launcher only.** BetterIcon can't change apps that belong to the system: those from the App Store, Apple's own and some that came with an installer. Finder and the Dock keep their own icon. The same goes for iPhone and iPad apps. The question before **Apply** says which apps these are.
 - **After an app's update** BetterIcon puts your icon back within seconds, or the next time it starts. An icon you gave the app yourself stays, and an app you restored keeps its own.

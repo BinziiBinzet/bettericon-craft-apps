@@ -2059,6 +2059,7 @@ static class TrayTests
             Group("devbuilds", () => {
                 DevBuildTests.Run(root, args[1], json, Check);
                 Check(!File.Exists(Path.Combine(root, "state", StartupCatalog.FileName)), "A fixture that does not ask for it keeps no apps and packs for its next start");
+                LauncherIconTests.Own(root, Check); LauncherIconTests.Run(root, args[1], json, Check);
             });
             Group("startup", () => { StartupTests.Run(root, args[1], json, Check); StartupTests.Workers(root, args[1], json, Check); StartupTests.Held(root, args[1], json, Check); });
             Group("scopes", () => {

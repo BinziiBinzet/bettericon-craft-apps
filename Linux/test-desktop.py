@@ -2938,6 +2938,162 @@ def new_app_shown(app, settle):
           "is written or said, also where the apps can't be looked for" + ("" if ok else f"; {seen}, {came}, {went}, {failed}, {app.status!r}"))
 
 
+def launcher_starts(pictures, apps):
+    """What ArtCraft Launcher (0.21.3, shortcut_icons.rs) does as it starts with "Update app shortcuts" on: the menu entry it wrote for an
+    AppImage names a copy of the app's picture."""
+    for picture in sorted(pictures.glob("*.png")):
+        entry, data, number = apps / f"ai.storyteller.{picture.stem}.desktop", picture.read_bytes(), 0xCBF29CE484222325
+        if not entry.is_file() or "X-ArtCraft-Launcher=true" not in entry.read_text().splitlines():
+            continue
+        for byte in data:
+            number = (number ^ byte) * 0x100000001B3 % 2**64
+        copy = pictures / f"{picture.stem}-{number:016x}.png"
+        copy.write_bytes(data)
+        old = re.search(r"(?m)^Icon=(.*)$", entry.read_text()).group(1)
+        if old == str(copy):
+            continue
+        kept = pictures / "shortcut-backups" / picture.stem / hashlib.sha256(str(entry).encode()).hexdigest()[:16]
+        written = kept.with_suffix(".written")
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        if not kept.is_file() or not written.is_file() or hashlib.sha256(old.encode()).hexdigest() not in written.read_text().split():
+            kept.write_text(old)
+        written.write_text(hashlib.sha256(str(copy).encode()).hexdigest())
+        fresh = entry.with_suffix(".tmp")
+        fresh.write_text(re.sub(r"(?m)^Icon=.*$", f"Icon={copy}", entry.read_text(), count=1))
+        fresh.replace(entry)
+
+
+def launcher_pictures(app, settle):
+    """The icons BetterIcon gives ArtCraft Launcher: one for each of ArtCraft's apps, as its tile shows it here or, for an app that isn't
+    here, as the applied pack has it. A picture that the user chose in the Launcher, or took away there, is left alone, and a menu entry
+    that the Launcher gave a copy of BetterIcon's picture is as BetterIcon left it again."""
+    import launcher_icons
+    from catalog import entry_icon
+    apps = app.icons.apps
+    profiles = [Path(os.environ["XDG_DATA_HOME"]) / launcher_icons.NAME,
+                home / ".var/app" / launcher_icons.NAME / "data" / launcher_icons.NAME]
+    pictures, record = [profile / "app-icon-overrides" for profile in profiles], app.icons.data / "launcher-icons.json"
+    word = apps / "ai.storyteller.wordcraft.desktop"
+    plain = ("[Desktop Entry]\nType=Application\nName=WordCraft\nExec=\"/usr/bin/true\" %F\nIcon=ai.storyteller.wordcraft\n"
+             "Terminal=false\nX-ArtCraft-Launcher=true\n").encode()
+    colors = {"P": 0x2060A0FF, "Q": 0xA06020FF}
+    packs = {tag: app.packs.save(f"Launcher pack {tag}", "Fixture", {craft: png_square(300, color) for craft in crafts})
+             for (tag, color), crafts in zip(colors.items(), (("PhotoCraft", "FilmCraft", "WordCraft", "CraftAnything", "DeckCraft"),
+                                                              ("PhotoCraft", "FilmCraft", "WordCraft", "DeckCraft")))}
+    previous = {key: app.catalog.prefs.get(key) for key in ("selected", "appliedPack", "appliedArt")}
+    previous["restored"] = list(app.catalog.prefs.get("restored") or [])
+
+    def has(folder):
+        """What the Launcher has, each picture by the pack it is of, or 'own' for the user's."""
+        found = {}
+        for file in sorted(folder.glob("*.png")):
+            if not re.search("-[0-9a-f]{16}$", file.stem):
+                picture = GdkPixbuf.Pixbuf.new_from_file(str(file))
+                middle = int.from_bytes(bytes(picture.new_subpixbuf(128, 128, 1, 1).get_pixels())[:4], "big") if picture.get_width() == 256 else 0
+                tag = next((tag for tag, color in colors.items() if color == middle), "?")
+                found[file.stem] = tag if launcher_icons.is_ours(file) else "own"
+        return found
+
+    def look():
+        app.render()
+        wait(lambda: not app.giving_icons, 10)
+        settle()
+    word.write_bytes(plain)
+    own = png_square(64, 0x10101010)
+    try:
+        with patch.object(app, "confirm", lambda *_: True):
+            settle()
+            app.catalog.update(selected=packs["P"])
+            app.review(False, None)
+            themed = word.read_bytes()
+            look()
+            without = not any(profile.exists() for profile in profiles)
+            # The Launcher has run by now, as a package and as a Flatpak, with a picture that the user chose for FilmCraft.
+            for folder in pictures:
+                folder.mkdir(parents=True)
+                (folder.parent / "app.ron").write_text("{}")
+                (folder / "filmcraft.png").write_bytes(own)
+            look()
+            wanted = {"craft-anything": "P", "deckcraft": "P", "filmcraft": "own", "photocraft": "P", "wordcraft": "P"}
+            first = [has(folder) for folder in pictures]
+            # The user takes two away in the Launcher (Reset), and the Launcher starts.
+            (pictures[0] / "craft-anything.png").unlink()
+            (pictures[0] / "deckcraft.png").unlink()
+            look()
+            away = has(pictures[0])
+            app.status = "Something was done."
+            launcher_starts(pictures[0], apps)
+            changed = entry_icon(word.read_bytes())
+            back = wait(lambda: word.read_bytes() == themed, 30)
+            settle()
+            said = app.status
+            # Another pack, right after the Launcher has changed the entry once more.
+            launcher_starts(pictures[0], apps)
+            app.catalog.update(selected=packs["Q"])
+            app.review(False, None)
+            another = entry_icon(word.read_bytes()) != entry_icon(themed) and app.icons.asset(entry_icon(word.read_bytes()))
+            look()
+            second = has(pictures[0])
+            launcher_starts(pictures[0], apps)
+            app.review(True, "WordCraft")
+            look()
+            one, plainly = has(pictures[0]), word.read_bytes() == plain
+            app.review(False, None)
+            look()
+            launcher_starts(pictures[0], apps)
+            app.review(True, None)
+            look()
+            last, restored, kept = [has(folder) for folder in pictures], word.read_bytes() == plain, json.loads(record.read_text())
+        # An entry BetterIcon never changed has the Launcher's copy until the picture goes.
+        app.worker.submit(launcher_icons.give, app.icons, {"wordcraft": app.packs.all[packs["P"]].icons["WordCraft"]}).result(30)
+        launcher_starts(pictures[0], apps)
+        launcher_icons.take_back(app.icons)
+        copied = word.read_bytes() != plain
+        app.worker.submit(launcher_icons.give, app.icons, {}).result(30)
+        returned = word.read_bytes() == plain
+        # The folder was emptied, and the record is damaged.
+        record.write_text("[")
+        shutil.rmtree(pictures[1])
+        broken = home / "broken-art.png"
+        broken.write_bytes(b"no picture")
+        app.worker.submit(launcher_icons.give, app.icons, {"wordcraft": broken, "photocraft": app.packs.all[packs["Q"]].icons["PhotoCraft"]}).result(30)
+        again = [has(folder) for folder in pictures]
+        broken.unlink()
+        app.worker.submit(launcher_icons.give, app.icons, {}).result(30)
+    finally:
+        with patch.object(app, "confirm", lambda *_: True):
+            app.review(True, None)
+        settle()
+        word.unlink(missing_ok=True)
+        for profile in (profiles[0], home / ".var"):
+            shutil.rmtree(profile, ignore_errors=True)
+        record.unlink(missing_ok=True)
+        app.catalog.update(**previous)
+        for key in packs.values():
+            app.packs.remove(app.packs.all[key])
+        app.catalog.discover()
+        app.status = ""
+        app.render()
+        settle()
+    ok = without and first == [wanted, wanted]
+    check(ok, "once ArtCraft Launcher has run on this computer, as a package or as a Flatpak, it gets the applied pack's icons, also of apps "
+          "that aren't here, and keeps the one the user chose there" + ("" if ok else f"; {without}, {first}"))
+    ok = away == {"filmcraft": "own", "photocraft": "P", "wordcraft": "P"} and second == {
+        "deckcraft": "Q", "filmcraft": "own", "photocraft": "Q", "wordcraft": "Q"}
+    check(ok, "a picture the user took away in the Launcher stays away until there is another icon, and an app the pack doesn't draw has none" +
+          ("" if ok else f"; {away}, {second}"))
+    ok = changed.startswith(str(pictures[0])) and back and said == "Something was done." and another
+    check(ok, "a menu entry that the Launcher gave its copy of BetterIcon's picture is as BetterIcon left it again, without a word, also right "
+          "before another Apply" + ("" if ok else f"; {changed}, {back}, {said!r}, {another}"))
+    ok = (plainly and one == {"deckcraft": "Q", "filmcraft": "own", "photocraft": "Q"} and restored and
+          last == [{"filmcraft": "own"}, {"filmcraft": "own"}] and not any(kept.values()))
+    check(ok, "an app that has its own icon back has no picture in the Launcher, and with the original icons only the user's own is left there" +
+          ("" if ok else f"; {plainly}, {one}, {restored}, {last}, {kept}"))
+    ok = copied and returned and again == [{"filmcraft": "own", "photocraft": "Q"}, {"photocraft": "Q"}]
+    check(ok, "an entry BetterIcon never changed has its own icon again as the picture goes, pictures come again in a folder that was emptied, "
+          "and artwork that can't be read makes none" + ("" if ok else f"; {copied}, {returned}, {again}"))
+
+
 def backstop_check(app, settle):
     """The periodic check follows half an hour after the last check began, within a minute, also when that check fell
     between two pack checks, which come every half hour."""
@@ -16480,6 +16636,7 @@ def gui():
     launcher_route(app, settle)
     arrival_status(app, settle)
     developer_builds_check(app, settle)
+    launcher_pictures(app, settle)
     superseded_in_app(app, settle)
     light_work(app, js, settle)
     unused_in_app(app, js, settle)

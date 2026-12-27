@@ -9172,6 +9172,104 @@ import WebKit
                 && kept == "No icons changed. 1 file was left as it is: own1.psd (it has an icon that BetterIcon didn’t give it).",
             "a Restore of files says how many have their own icons back, and what is true where there was nothing to do: \(back) \(all) \(already) \(kept ?? "")")
     }
+    /// The icons BetterIcon gives ArtCraft Launcher: one for each of ArtCraft's apps, as its tile shows it here or, for an app that isn't
+    /// here, as the applied pack has it. A picture that the user chose in the Launcher, or took away there, is left alone.
+    @MainActor static func launcherIconChecks(resources: URL, root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let redArt = try paint(root.appendingPathComponent("red.png"), .systemRed), tealArt = try paint(root.appendingPathComponent("teal.png"), .systemTeal)
+        let red = try Data(contentsOf: redArt), teal = try Data(contentsOf: tealArt)
+        let packs = try PackBench(resources, root, "launcher"), bench = packs.bench, profile = bench.install.launcherIcons.folder
+        let pictures = profile.appendingPathComponent("app-icon-overrides"), record = bench.install.launcherIcons.record
+        ModalStub.install()
+        defer {
+            ModalStub.remove()
+            ModalStub.answer = { _, _ in nil }
+            ModalStub.response = .cancel
+            Craft.useCustom([])
+            retire([bench.host].compactMap { $0 })
+        }
+        ModalStub.answer = { _, buttons in buttons.first }
+        for (name, id) in [("PhotoCraft", "photo"), ("FilmCraft", "film"), ("Diver", "diver")] { try bench.app("Applications/" + name, id) }
+        try await bench.start()
+        /// What the Launcher has: each picture with its color, and whose it is.
+        func has() -> [String] {
+            let files = ((try? fm.contentsOfDirectory(at: pictures, includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == "png" }
+            return files.map { file in
+                guard let picture = NSImage(contentsOf: file), let image = (try? Data(contentsOf: file)).flatMap({ NSBitmapImageRep(data: $0) }),
+                    let color = image.colorAt(x: image.pixelsWide / 2, y: image.pixelsHigh / 2)?.usingColorSpace(.sRGB)
+                else { return file.lastPathComponent + ": unreadable" }
+                let size = picture.size == .zero || image.pixelsWide != 256 || image.pixelsHigh != 256 ? " of another size" : ""
+                return file.deletingPathExtension().lastPathComponent + ": " + (color.redComponent > color.blueComponent ? "red" : "teal") + size
+                    + (LauncherIcons.isOurs(file) ? "" : " (the user’s)")
+            }.sorted()
+        }
+        func becomes(_ wanted: [String]) async -> Bool { await waitUntil(12) { has() == wanted } }
+        func look() async {
+            await refreshApps(packs.host)
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+        }
+        _ = await bench.add(bench.folder.appendingPathComponent("Applications/Diver.app"))
+        _ = try await packs.bring("Ink", ["PhotoCraft.png": red, "FilmCraft.png": red, "CraftAnything.png": red, "WordCraft.png": teal, "Beyond/Diver.png": red])
+        _ = try await packs.bring("Sea", ["PhotoCraft.png": teal, "FilmCraft.png": teal, "WordCraft.png": red])
+        _ = await packs.choose("Ink")
+        let applied = await bench.send("'review', {restore: false}", "3 apps have Ink’s icons.")
+        await look()
+        let without = fm.fileExists(atPath: profile.path)
+        // The Launcher has run by now, with a picture that the user chose for FilmCraft.
+        try fm.createDirectory(at: pictures, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: profile.appendingPathComponent("app.ron"))
+        try Artwork.png(NSImage(contentsOf: tealArt)!, pixels: 256).write(to: pictures.appendingPathComponent("filmcraft.png"))
+        await refreshApps(packs.host)
+        let first = await becomes(["craft-anything: red", "filmcraft: teal (the user’s)", "photocraft: red", "wordcraft: teal"]), given = has()
+        try check(
+            applied && !without && first,
+            "once ArtCraft Launcher has run on this Mac it gets the applied pack's icons, also of apps that aren't here, and keeps the one the user chose there: \(without) \(given)")
+
+        // The user takes one away in the Launcher (Reset). It is there again with another pack.
+        try fm.removeItem(at: pictures.appendingPathComponent("wordcraft.png"))
+        await look()
+        let away = has()
+        _ = await packs.choose("Sea")
+        _ = await bench.send("'review', {restore: false}", "2 apps have Sea’s icons.")
+        let second = await becomes(["filmcraft: teal (the user’s)", "photocraft: teal", "wordcraft: red"]), next = has()
+        try check(
+            away == ["craft-anything: red", "filmcraft: teal (the user’s)", "photocraft: red"] && second,
+            "a picture the user took away in the Launcher stays away until there is another icon, and an app the pack doesn't draw has none: \(away) \(next)")
+        let chosen = await bench.give(redArt, "PhotoCraft"), third = await becomes(["filmcraft: teal (the user’s)", "photocraft: red", "wordcraft: red"])
+        let one = await bench.send("'review', {restore: true, only: 'PhotoCraft'}", "PhotoCraft has its own icon back.")
+        let fourth = await becomes(["filmcraft: teal (the user’s)", "wordcraft: red"]), left = has()
+        try check(chosen && third && one && fourth, "an icon chosen on a tile goes to the Launcher, and that of an app with its own icon leaves it: \(chosen) \(third) \(one) \(left)")
+        // An app that has its own icon, and isn't on this Mac any more, keeps it there as well.
+        try fm.removeItem(at: bench.folder.appendingPathComponent("Applications/PhotoCraft.app"))
+        try await bench.start()
+        await look()
+        let gone = has(), all = await bench.send("'review', {restore: true}", "have their own icons back.")
+        let fifth = await becomes(["filmcraft: teal (the user’s)"]), kept = try saved([String: String].self, at: record, fallback: ["none": ""])
+        try check(
+            gone == ["filmcraft: teal (the user’s)", "wordcraft: red"] && all && fifth && kept.isEmpty,
+            "with the original icons only the user's own picture is left in the Launcher: \(gone) \(all) \(has()) \(kept)")
+
+        // The files by themselves: every kind of artwork, a folder that was emptied, a damaged record and a picture that can't be made.
+        let icons = LauncherIcons(folder: root.appendingPathComponent("Profile"), record: root.appendingPathComponent("given.json"))
+        let own = icons.folder.appendingPathComponent("app-icon-overrides"), drawn = root.appendingPathComponent("drawn.svg"), broken = root.appendingPathComponent("broken.png")
+        try fm.createDirectory(at: icons.folder, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: icons.folder.appendingPathComponent("app.ron"))
+        try Data(#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="red"/></svg>"#.utf8).write(to: drawn)
+        try Data("no picture".utf8).write(to: broken)
+        let wanted = ["photocraft": (art: drawn, digest: "a"), "wordcraft": (art: broken, digest: "b"), "pdfcraft": (art: resources.appendingPathComponent("BetterIcon.icns"), digest: "c")]
+        func names() -> [String] { ((try? fm.contentsOfDirectory(atPath: own.path)) ?? []).sorted() }
+        icons.give(wanted)
+        let made = names(), sized = made.allSatisfy { (NSImageRep(contentsOf: own.appendingPathComponent($0))?.pixelsWide ?? 0) == 256 && LauncherIcons.isOurs(own.appendingPathComponent($0)) }
+        try fm.removeItem(at: own)
+        icons.give(wanted)
+        let again = names()
+        try Data("{".utf8).write(to: icons.record)
+        icons.give(["photocraft": (art: redArt, digest: "d")])
+        let after = try saved([String: String].self, at: icons.record, fallback: [:])
+        try check(
+            made == ["pdfcraft.png", "photocraft.png"] && sized && again == made && after == ["photocraft": "d"],
+            "every kind of artwork makes a picture, all come again once the folder was emptied, and a damaged record is made again: \(made) \(sized) \(again) \(after)")
+    }
     /// An iPhone or iPad app as the App Store installs one: the app's own bundle, without Contents, in one that macOS wraps around it.
     static func wrappedApp(_ dir: URL, _ name: String, id: String) throws -> URL {
         let app = dir.appendingPathComponent(name + ".app", isDirectory: true), own = "Wrapper/\(name).iOS.app"
@@ -15927,6 +16025,7 @@ import WebKit
         try await part("change words") { try changeWordChecks() }
         try await part("file words") { try fileWordChecks() }
         try await part("closed apps") { try closedAppChecks(resources: resources, root: out.appendingPathComponent("closed")) }
+        try await part("icons for ArtCraft Launcher") { try await launcherIconChecks(resources: resources, root: out.appendingPathComponent("launcher-icons")) }
         try await part("closed apps in the window") { try await closedAppWindowChecks(resources: resources, root: out.appendingPathComponent("closed-window")) }
         try await part("one window") { try await oneWindowChecks(resources: resources, root: out.appendingPathComponent("one-window")) }
         try await part("file window") { try await fileWindowChecks(resources: resources, root: out.appendingPathComponent("file-window")) }
