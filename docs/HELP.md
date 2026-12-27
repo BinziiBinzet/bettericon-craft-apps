@@ -189,12 +189,14 @@ BetterIcon changes only ArtCraft's apps until you add others, and never touches 
 | | What **Add app…** offers |
 | --- | --- |
 | **Windows** | Desktop and Start menu shortcuts, and Microsoft Store apps such as ChatGPT. **Browse…** also accepts a program file (`.exe`, `.com`, `.bat`, `.cmd` or `.msc`). If it needs a shortcut, BetterIcon creates one in Start. |
-| **Mac** | Any app, in any folder. |
+| **Mac** | Any Mac app, in any folder. iPhone and iPad apps can't be added. |
 | **Linux** | The apps in your applications menu and on your Desktop. **Choose program…** takes any program file, AppImages included. A program without a menu entry gets one. |
 
 An added app is the one program you chose. Another program with the same name is left alone, and you can add it as well. BetterIcon keeps up to 64 added apps.
 
 **A Microsoft Store app** shows your icon in the Launcher. In Start and on the taskbar, Windows keeps the app's own icon.
+
+**On a Mac, some apps keep their own icon.** Apps from the App Store, Apple's own and some that came with an installer belong to the system, so BetterIcon can't change them. You can still add them to the Launcher and rename them there.
 
 | To | Do this |
 | --- | --- |
