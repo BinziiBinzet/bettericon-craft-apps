@@ -2,6 +2,27 @@
 
 Each section tells of the version it names. What has been replaced since is in the newest one.
 
+## 1.43.0: Microsoft Store apps, names of your own, colors - 2026-12-27
+
+**Microsoft Store apps** (group `beyond`, with `loading` and `Test-TrayUI.cs`). Every update moves such an app to another folder, so BetterIcon goes by the ID that Windows knows it by, such as `Microsoft.WindowsCalculator_8wekyb3d8bbwe!App`. Where the shortcut may be was tried on the real taskbar of a test PC with Windows 11 build 26300, with Calculator:
+
+| Where a shortcut to the app is | What happens |
+| --- | --- |
+| In the Start menu, of any kind and with any icon | The open app's button on the taskbar is an empty gray square, until the shortcut is gone |
+| In the Start menu, as `explorer.exe shell:AppsFolder\<ID>` with the app's own ID | It opens itself without end: about 90 Explorer processes in 20 seconds |
+| In a folder of BetterIcon's own, as now | Start and the taskbar show the app as before |
+
+- **Opening one** was tried by hand on that PC's own desktop, with the code of the built program. From BetterIcon's shortcut Calculator opened in 0.7 s, again after the shortcut had another icon, and no Explorer process stayed behind. A click then brought the open app in front of another window, as it does Notepad. The suites can't do this, because Windows opens these apps on the visible desktop only. They check everything up to that point, with the Settings app that is part of Windows.
+- **The list of them** takes 0.8 s on a PC with 576 programs, beside the shortcuts. One app is looked up by its ID alone.
+
+**Names of your own** (`eye`, `loading`, `devbuilds`). A name shows on the tile, in its tooltip and in the tray's list. The shortcut isn't written, and the packs go by the app's own name. The usual order follows the names that show, the user's own order stays, and typing finds an app by both names.
+
+**Colors** (`Test-Appearance.cs`). In all 20 looks the words keep a contrast of at least 7:1 and everything else at least 4.5:1, on the page and on a band in Settings. Grayscale and High contrast stay without color.
+
+**The numbers** before the version number was set: `Test-TrayUI.ps1`, all 16 groups, 1,645 and `Test-Tray.ps1` 38, `Test-Windows.ps1` 239, `Test-TaskbarPins.ps1` 20, `Test-TaskbarWindows.ps1` 36, `Test-ProjectFileIcons.ps1` 94, `Test-PackEditions.ps1` 116 and with `-Refresh` 18, `Test-PackCatalog.ps1` 80, `Test-AppInstaller.ps1` 488 and `Test-InstallerLifecycle.ps1` 14, none failed. Those of the release's own run are in its pull request.
+
+**Not checked:** Windows 10, and other builds of Windows 11.
+
 ## 1.42.2: shortcuts are written in place - 2026-12-25
 
 **What was wrong.** Up to 1.42.1 a change put a new file in the place of a shortcut (`File.Replace`). Windows first gives the old one another name, such as `PhotoCraft.lnk~RF1a2b3c.TMP`, and then deletes it. Explorer follows a file that gets another name, so its list of the taskbar pins named a file that was gone.

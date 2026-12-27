@@ -1,6 +1,6 @@
 # Windows installer changelog
 
-## Unreleased
+## 1.43.0 - 2026-12-27
 
 - **Add apps from the Microsoft Store.** On Windows, **Add app...** now also lists apps such as ChatGPT, Claude, Spotify and WhatsApp. They keep their place in the Launcher and your icon when they update. In Start and on the taskbar, Windows keeps the app's own icon.
 - **Rename apps in the Launcher.** Right-click an app and choose **Rename...**, on all three systems. Only BetterIcon shows the name you give: the app and its shortcut keep theirs. You can still find it by its own name. Leave the name empty to go back.
