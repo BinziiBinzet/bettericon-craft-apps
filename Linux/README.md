@@ -37,6 +37,7 @@ BetterIcon shows the ArtCraft apps in your applications menu, on your Desktop an
 An app's icon is in its menu entry. For an app that everybody on the computer has, BetterIcon puts an entry of your own in `~/.local/share/applications`. Restoring removes it again.
 
 - **After an app's update** your entry follows the new one and keeps the icon. When the app is removed, your entry goes too.
+- **ArtCraft Launcher** can put its own copy of your icon in the menu entry of an AppImage when it starts, if **Update app shortcuts** is on in its settings. BetterIcon puts its icon back.
 - **New apps** get the pack you applied last, also those you put on your Desktop later.
 - **An entry you edited yourself** stays as it is.
 - **An entry that is away**, as on a drive that isn't connected, is restored once it is back.
@@ -52,7 +53,7 @@ BetterIcon gives each file type an icon in your account, in every icon theme you
 - **Files shows previews** of pictures and some other files instead of their icon.
 - **Press F5** in an open Files window to see new icons.
 
-BetterIcon 1.43.0 includes 104 extensions. **Settings → Look now** checks for additions to the [file list](../Windows/ProjectFileTypes.json). Extensions Linux groups under one MIME type share an icon.
+BetterIcon 1.44.0 includes 104 extensions. **Settings → Look now** checks for additions to the [file list](../Windows/ProjectFileTypes.json). Extensions Linux groups under one MIME type share an icon.
 
 ### Other file types
 

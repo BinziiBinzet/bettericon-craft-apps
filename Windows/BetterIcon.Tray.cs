@@ -302,6 +302,8 @@ namespace BetterIcon.Tray
         public string DeveloperBuildsDirectory { get; set; }
         // ArtCraft Launcher's catalog of apps for a fixture, or none: a fixture never reads this account's.
         public string ArtCraftCatalog { get; set; }
+        // The folder that stands in for ArtCraft Launcher's own, with the pictures of its apps (LauncherIcons). Without it, a fixture has none.
+        public string LauncherDirectory { get; set; }
         public string StateDirectory { get; set; }
         // The folders that stand in for the shared Desktop and Start menu, and the folder for their records. Without both,
         // a fixture has no shared shortcuts.
@@ -438,6 +440,9 @@ namespace BetterIcon.Tray
         // from the worker then, so that nobody is refused over and over.
         bool refused;
         public WorkerClient(string source, FixtureConfig config) { sourceFolder = source; fixture = config; }
+        // What ArtCraft Launcher did to BetterIcon's shortcuts is put right before anybody looks at them.
+        public LauncherIcons Launcher;
+        void PutRight() { if (Launcher != null) Launcher.Return(); }
         public static string Quote(string value)
         {
             if (value.IndexOf('"') >= 0) throw new ArgumentException("Invalid quote in a file path.");
@@ -461,7 +466,7 @@ namespace BetterIcon.Tray
         Task<T[]> Read<T>(Func<WorkerRequest, T[]> reading)
         {
             return Task.Run(delegate {
-                WorkerRequest request = new WorkerRequest(); Complete(request);
+                WorkerRequest request = new WorkerRequest(); Complete(request); PutRight();
                 try { return reading(request); }
                 catch (Exception error) { Trace.WriteLine("BetterIcon apps: " + error.Message); return null; }
             });
@@ -504,7 +509,7 @@ namespace BetterIcon.Tray
         public Task<WorkerReply> Run(WorkerRequest request, bool elevate, Task<WorkerRequest> answer = null)
         {
             return Task.Run(delegate {
-                Complete(request);
+                Complete(request); PutRight();
                 bool question = request.Action == "Preview" || request.Action == "RestorePreview";
                 // Whatever is in the way of this program, the worker is asked, and says why it can't either.
                 if (question && !refused) {
@@ -1153,7 +1158,9 @@ namespace BetterIcon.Tray
             stateDirectory = state;
             // The apps and packs as the last start left them (StartupCatalog): this start shows them at once.
             if (fixture == null || fixture.SavedCatalog) { savedCatalogPath = Path.Combine(state, StartupCatalog.FileName); savedCatalogBuild = StartupCatalog.BuildOf(source); }
-            catalogSaveTimer.Tick += delegate { KeepCatalog(); };
+            if (fixture == null || fixture.LauncherDirectory != null)
+                worker.Launcher = launcherIcons = new LauncherIcons(fixture == null ? LauncherIcons.Folder : fixture.LauncherDirectory, ShortcutPlaces.Of("CurrentUser", fixture == null ? null : fixture.ShortcutDirectory, fixture == null ? null : state));
+            catalogSaveTimer.Tick += delegate { KeepCatalog(); GiveLauncherIcons(); };
             preferencesPath = Path.Combine(state, "tray-preferences.json");
             previewStore = new PackPreviewStore(source, state);
             themes.EnablePreviews(previewStore); fileThemes.EnablePreviews(previewStore, true);

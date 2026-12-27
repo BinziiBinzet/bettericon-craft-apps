@@ -284,6 +284,8 @@ struct ReviewRow: Equatable {
     var stale: StaleRecord?
     /// Another icon is in place, so BetterIcon leaves the app alone, now and after its updates.
     var preserved = false
+    /// The icon shows in the Launcher only, and nothing changes on the app itself: this account may not change it.
+    var launcher = false
     /// Whether a Restore finds an icon of BetterIcon's on it, also one that has to stay for now.
     var isOurs: Bool { change || stays == .unread || stays != nil && !record.isEmpty && !preserved }
     /// Whether the icon it has now becomes its original one, as BetterIcon has no record that describes it.
@@ -316,6 +318,9 @@ private struct IconRecord: Codable {
     var sized: Bool?
     /// What the pending change does: apply, reapply (after an update) or restore.
     var intent: String?
+    /// The artwork shows in the Launcher only. This account may not change the app, as one from the App Store, so nothing of
+    /// BetterIcon's is on it.
+    var launcher: Bool?
     /// The places the app has left, renamed or moved. A new version that is installed in one of them later gets the icon as after
     /// an update, which versions up to 1.41 did by leaving the record there. None are left once the user gives the app another
     /// icon where it is now: that says nothing of a new version, which is a new app then.
@@ -368,6 +373,8 @@ struct Reconciled {
     var applying = Set<String>()
     /// Apps whose icon an earlier version had drawn larger than the system's app icons, now at their size.
     var resized = [AppEntry]()
+    /// Apps an update had replaced by a copy that this account may not change. Their icon shows in the Launcher only from now on.
+    var narrowed = [AppEntry]()
     /// New apps that got the applied pack by themselves.
     var adopted = [AppEntry]()
     /// New apps that keep their own icon from now on: they arrived with a custom icon BetterIcon did not set, or they are
@@ -750,7 +757,7 @@ final class AppIcons {
             guard let own = try readRecord(app) else { return .own }
             rec = own
         } catch { return nil }
-        if rec.gaveWay != nil || restoring(rec) || !hasCustomIcon(app) { return .own }
+        if rec.gaveWay != nil || restoring(rec) || rec.launcher != true && !hasCustomIcon(app) { return .own }
         guard let id = rec.art else { return nil }
         // The private copy is named by its checksum and written whole, so the Launcher reads no artwork to find it.
         let file = Artwork.formats.lazy.map { self.artworkFolder.appendingPathComponent(id + "." + $0) }
@@ -778,6 +785,11 @@ final class AppIcons {
         let machO: Set<UInt32> = [0xfeed_face, 0xcefa_edfe, 0xfeed_facf, 0xcffa_edfe, 0xcafe_babe, 0xbeba_feca, 0xcafe_babf]
         return machO.contains(magic) || head.starts(with: Array("#!".utf8))
     }
+    /// Whether an app can't take an icon itself. This account may not change it, as one from the App Store or one of Apple's, or it
+    /// is an iPhone or iPad app: whether macOS would still open one with an icon beside its wrapped bundle is not known.
+    static func isClosed(_ app: AppEntry) -> Bool {
+        !app.usesFileFork && (!fm.isWritableFile(atPath: app.url.path) || AppCatalog.isWrapped(app.url))
+    }
     /// Whether the app carries a custom icon BetterIcon holds no record of: the user's own, or another tool's.
     func carriesOwnIcon(_ app: AppEntry) -> Bool {
         !app.isDocument && !hasRecord(app.url.path) && hasCustomIcon(app)
@@ -790,7 +802,7 @@ final class AppIcons {
     }
     /// The app's Info.plist, read from the file. Bundle caches what it read first, even after an update.
     private func bundleInfo(_ app: AppEntry) -> (data: Data, plist: [String: Any])? {
-        guard let data = try? Data(contentsOf: app.launchURL.appendingPathComponent("Contents/Info.plist")),
+        guard let data = AppCatalog.infoData(app.launchURL),
             let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)
                 as? [String: Any]
         else { return nil }
@@ -864,6 +876,12 @@ final class AppIcons {
     /// Compare an app with BetterIcon's record of it. Documents keep the stricter rule that any difference is
     /// preserved, because a project file is often saved as a new file.
     private func drift(_ app: AppEntry, _ rec: IconRecord, identity: String, snapshot: FinderIcon) -> Drift {
+        if rec.launcher == true {
+            // Nothing of BetterIcon's is on the app, so an icon that came there since is someone else's. An update that dropped that
+            // one again leaves the app as it was at first.
+            if snapshot.clean ? rec.gaveWay != nil : rec.current != snapshot.signature { return snapshot.clean ? .updated : .changed }
+            return rec.identity == identity ? .intact : .moved
+        }
         let interrupted =
             rec.pending != nil && [rec.pending, rec.intermediate].contains(snapshot.artworkSignature)
         let ours = rec.current == snapshot.signature || interrupted
@@ -940,7 +958,7 @@ final class AppIcons {
                     let state = drift(app, found, identity: row.identity, snapshot: snapshot)
                     switch state {
                     case .intact, .moved:
-                        _ = try original(found)
+                        if found.launcher != true { _ = try original(found) }
                     case .changed:
                         row.preserved = true
                         throw stays(.because("changed outside BetterIcon"), "App or icon changed outside BetterIcon. Preserved.")
@@ -954,6 +972,12 @@ final class AppIcons {
                         rec = nil
                     }
                 }
+                let closed = Self.isClosed(app)
+                // By now this account may change the app: it gets the icon itself, as a new version of it does.
+                if !restore, rec?.launcher == true, !closed {
+                    row.stale = .updated
+                    rec = nil
+                }
                 let note: String
                 switch row.stale {
                 case .updated?: note = " • updated since BetterIcon changed it"
@@ -961,7 +985,7 @@ final class AppIcons {
                 case nil: note = ""
                 }
                 if restore {
-                    guard let rec, row.before != rec.original else {
+                    guard let rec, rec.launcher == true || row.before != rec.original else {
                         row.alreadyDefault = rec != nil || !snapshot.custom
                         row.message =
                             row.alreadyDefault
@@ -984,11 +1008,14 @@ final class AppIcons {
                             && (rec.sized == true || !sizesArtwork || app.isDocument)
                     } ?? false
                 }
-                guard fm.isWritableFile(atPath: app.url.path) else {
+                // An icon that BetterIcon put on the app itself, while it could, is still there: that one would show everywhere else.
+                row.launcher = rec?.launcher == true || !restore && rec == nil && closed
+                guard row.launcher || !closed && fm.isWritableFile(atPath: app.url.path) else {
                     throw stays(.noAccess, "Read-only • this account needs write access to the app.")
                 }
                 row.change = true
-                row.message = restore ? "Restore original icon" : (app.isAlias ? "Change Finder alias icon" : "Change application icon") + note
+                row.message = restore ? "Restore original icon"
+                    : (row.launcher ? "Show the icon in the Launcher only" : app.isAlias ? "Change Finder alias icon" : "Change application icon") + note
             } catch {
                 row.message = error.localizedDescription
                 if row.stays == nil { row.stays = .of(error) }
@@ -1037,7 +1064,7 @@ final class AppIcons {
         guard let art = row.art else { throw Problem("The pack’s artwork for it is missing.") }
         let data = try Artwork.load(art)
         guard digest(data) == row.artHash else { throw Problem("The pack’s artwork for it changed in the meantime.") }
-        let icon = try stagedIcon(data, before: before, app: app, sized: sizesArtwork && !app.isDocument)
+        let icon = row.launcher ? before : try stagedIcon(data, before: before, app: app, sized: sizesArtwork && !app.isDocument)
         // The app keeps this artwork after an update, whatever happens to the pack.
         if !app.isDocument { _ = try keepArtwork(data, ext: art.pathExtension) }
         return (icon, row.isNew ? try pictures[app.url.path]?.value ?? picture(app) : nil)
@@ -1129,7 +1156,7 @@ final class AppIcons {
                 var rec = try (row.stale == nil ? readRecord(app) : nil) ?? backup(before, new?.picture ?? picture(app), row.identity)
                 // Another copy of the same app may still carry BetterIcon's icon. The record follows it.
                 rec.identity = row.identity
-                let desired = try new?.icon ?? original(rec)
+                let desired = row.launcher ? before : try new?.icon ?? original(rec)
                 // Durably record both sides before touching the application. A
                 // restart can recognize a completed or unapplied write.
                 rec.current = before.signature
@@ -1154,24 +1181,30 @@ final class AppIcons {
                         rec.gaveWay = nil
                     }
                 }
-                try save(rec, at: recordURL(app))
-                guard try identity(app) == row.identity,
-                    try FinderIcon.capture(app.url, alias: app.usesFileFork) == before
-                else { throw Problem("It changed in the meantime.") }
-                guard writeIcon(desired, path) else {
-                    result.declined.append(path)
-                    // App Management is about apps alone.
-                    result.failed[path] = app.isDocument ? .because(Stays.refused.words) : .refused
-                    throw Problem(
-                        "macOS declined the icon change. Check write access and App Management in System Settings."
-                    )
-                }
-                ws.noteFileSystemChanged(path)
-                let actual = try FinderIcon.capture(app.url, alias: app.usesFileFork)
-                guard plan.restore ? actual == desired : actual.artworkSignature == desired.artworkSignature else {
-                    try before.write(app.url, alias: app.usesFileFork)
+                var actual = before
+                if row.launcher {
+                    // The record is all there is to change.
+                    rec.launcher = true
+                } else {
+                    try save(rec, at: recordURL(app))
+                    guard try identity(app) == row.identity,
+                        try FinderIcon.capture(app.url, alias: app.usesFileFork) == before
+                    else { throw Problem("It changed in the meantime.") }
+                    guard writeIcon(desired, path) else {
+                        result.declined.append(path)
+                        // App Management is about apps alone.
+                        result.failed[path] = app.isDocument ? .because(Stays.refused.words) : .refused
+                        throw Problem(
+                            "macOS declined the icon change. Check write access and App Management in System Settings."
+                        )
+                    }
                     ws.noteFileSystemChanged(path)
-                    throw Problem("macOS wrote unexpected icon data. The prior icon was restored.")
+                    actual = try FinderIcon.capture(app.url, alias: app.usesFileFork)
+                    guard plan.restore ? actual == desired : actual.artworkSignature == desired.artworkSignature else {
+                        try before.write(app.url, alias: app.usesFileFork)
+                        ws.noteFileSystemChanged(path)
+                        throw Problem("macOS wrote unexpected icon data. The prior icon was restored.")
+                    }
                 }
                 if plan.restore {
                     try fm.removeItem(at: recordURL(app))
@@ -1251,6 +1284,11 @@ final class AppIcons {
         do { id = try identity(app) } catch { return .waiting }
         // macOS refused this copy before. It is tried again after a restart or a manual Apply.
         if refused.contains(id) { return .none }
+        // This account may change the app by now, as a copy that the user installed themselves in its place.
+        if rec.launcher == true, rec.gaveWay == nil, !Self.isClosed(app) {
+            if Self.installing(beside: app.url) { return .waiting }
+            return artwork(rec, app, appliedArt).map { .reapply($0) } ?? .missing(Self.lostArtwork)
+        }
         // Cheap first: the same copy, with its custom-icon flag set and its icon file as BetterIcon last saw it. Only
         // otherwise is the icon data read. A pasted icon replaces the file, so it is never mistaken for BetterIcon's.
         if !app.isAlias, id == rec.identity, rec.pending == nil, let seen = rec.iconFile, hasCustomIcon(app),
@@ -1350,13 +1388,16 @@ final class AppIcons {
     /// - a change BetterIcon prepared that never arrived or was cut short: finished, or recorded as done;
     /// - its icon drawn larger than the system's app icons by an earlier version: put on again at their size, and reported
     ///   in `resized`;
+    /// - updated by a copy that this account may not change: the Launcher alone shows its artwork, and it is reported in
+    ///   `narrowed`. The app itself gets it once this account may change it;
     /// - missing, unreadable or being updated: reported in `waiting`.
     /// First of all the records of apps that were renamed or moved follow them, reported in `moved`.
     /// With `adopt`, a new app that BetterIcon holds no record of gets the applied pack's artwork the way Apply gives
     /// it, with a backup of its own icon and a record, so Restore works on it. It is reported in `adopted`. Only an app
     /// in a location the last Apply covered counts. An app that carries a custom icon of its own, or that is a copy of an
     /// app that keeps its original icon, is left alone from now on and reported in `leftAlone`. An app in the middle of
-    /// an install or a copy is reported in `waiting`.
+    /// an install or a copy is reported in `waiting`. One that this account may not change shows the artwork in the Launcher,
+    /// which is not reported: nothing changes on the app.
     /// A pass that finds every icon of a recorded app as BetterIcon last saw it reads no icon data for it and takes no
     /// lock; a new app that may get the pack costs a look at its icon and its signature. Otherwise the pass takes the
     /// operations lock without waiting and throws `LockBusy` when another operation holds it. `stop` is asked before each
@@ -1485,8 +1526,7 @@ final class AppIcons {
         }
         return result
     }
-    /// Whether a new app can take the applied pack now. `own`: it keeps its own icon from now on. `leave`: not now, as
-    /// with a read-only app.
+    /// Whether a new app can take the applied pack now. `own`: it keeps its own icon from now on. `leave`: not now.
     private enum Arrival { case ready, waiting, own, leave }
     private func arrival(_ app: AppEntry, _ adopt: Adoption) -> Arrival {
         // A renamed, moved or duplicated copy of an app the user restored, or that keeps its original icon otherwise.
@@ -1495,10 +1535,9 @@ final class AppIcons {
         // A custom icon BetterIcon did not set is the user's, or another tool's. A custom-icon flag without any icon is a
         // change someone left unfinished, and is looked at again later.
         if !snapshot.clean { return snapshot.unfinished ? .leave : .own }
-        // A read-only app could not take an icon.
-        guard fm.isWritableFile(atPath: app.url.path) else { return .leave }
-        // Still being installed, or still being copied into the folder.
-        if Self.installing(beside: app.url) || !Self.complete(app.launchURL) { return .waiting }
+        // Still being installed, or still being copied into the folder. Where only the Launcher shows the icon, the app need not be
+        // whole for it, and checking one as large as Xcode takes minutes.
+        if Self.installing(beside: app.url) || !Self.isClosed(app) && !Self.complete(app.launchURL) { return .waiting }
         return .ready
     }
     /// Give a new app the applied pack's artwork, through the same review and perform as an Apply.
@@ -1507,14 +1546,14 @@ final class AppIcons {
         let pack = Pack(id: id, name: "Applied pack", author: "", icons: [app.craft: art])
         let plan = review(apps: [app], pack: pack, scope: nil, restore: false)
         guard let row = plan.rows.first, row.change, row.stale == nil else {
-            // Gone or replaced for a moment. Anything else, such as a read-only app, is left alone.
+            // Gone or replaced for a moment. Anything else is left alone.
             if (try? identity(app)) == nil || Self.installing(beside: app.url) { result.waiting.append(path) }
             return
         }
         do {
             let done = try performLocked(plan, apps: [app], pack: pack, intent: .apply)
             if done.changed.contains(path) {
-                result.adopted.append(app)
+                if !row.launcher { result.adopted.append(app) }
             } else if done.declined.contains(path) {
                 result.declined[path] = row.identity
                 result.applying.insert(path)
@@ -1553,7 +1592,7 @@ final class AppIcons {
             if done.changed.contains(path) {
                 // A second swap during the write could have taken the icon away with it. Check the copy in place.
                 if (try? identity(app)) == row.identity, (try? readRecord(app))?.identity == row.identity {
-                    if intent == .reapply { result.restored.append(app) } else { result.finished.append(app) }
+                    if row.launcher { result.narrowed.append(app) } else if intent == .reapply { result.restored.append(app) } else { result.finished.append(app) }
                 } else {
                     result.waiting.append(path)
                 }
@@ -1598,7 +1637,7 @@ final class AppIcons {
     /// Whether BetterIcon means this copy to carry its icon while it has none: an update dropped it, macOS refused
     /// it, or a change was cut short. The Launcher then draws the icon the app has, not the pack's.
     func awaitsIcon(_ app: AppEntry) -> Bool {
-        guard !app.isDocument, let rec = try? readRecord(app), rec.gaveWay == nil, !restoring(rec) else { return false }
+        guard !app.isDocument, let rec = try? readRecord(app), rec.gaveWay == nil, !restoring(rec), rec.launcher != true else { return false }
         return !hasCustomIcon(app)
     }
 }

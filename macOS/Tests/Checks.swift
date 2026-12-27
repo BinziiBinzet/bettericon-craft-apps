@@ -9039,6 +9039,34 @@ import WebKit
                 + "WordCraft (changed outside BetterIcon)." + allow,
             "the line after it says how many have the icons and what was left, and why, but nothing of apps the pack has no icon for: \(all.outcome)")
 
+        // Apps this account may not change: their icon shows in the Launcher.
+        func inside(_ app: AppEntry) -> ReviewRow {
+            var row = row(app)
+            row.launcher = true
+            return row
+        }
+        let safari = app("Safari", "All"), mail = app("Mail"), start = " You can put the original ones back at any time. "
+        let some = [[inside(safari)], [inside(safari), row(photo)], [inside(safari), inside(mail), row(photo)], [inside(safari), inside(mail)], [inside(safari), inside(mail), row(photo)]]
+            .enumerated().map { IconChanges($1, pack: ink).sentence(shared: $0 < 4) }
+        try check(
+            some == [
+                "Safari gets its icon. You can put the original one back at any time. It shows in the Launcher only, because this account can’t change the app itself.",
+                "2 of your apps get its icons." + start + "Safari’s icon shows in the Launcher only, because this account can’t change the app itself.",
+                "3 of your apps get its icons." + start + "2 of them show in the Launcher only, because this account can’t change those apps.",
+                "2 of your apps get its icons." + start + "They show in the Launcher only, because this account can’t change those apps.",
+                "2 of your apps get its icons." + start + "Mail’s icon shows in the Launcher only, because this account can’t change the app itself.",
+            ],
+            "the window of an Apply says which icons show in the Launcher only: \(some)")
+        let insides = IconChanges([inside(safari), inside(app("PhotoCraft", "All")), row(photo)], pack: ink), back = IconChanges([inside(safari)], pack: nil)
+        let rows = listed(insides) + listed(insides, shared: false) + listed(back) + [back.sentence(shared: true)]
+        try check(
+            rows == [
+                "PhotoCraft: Gets the pack’s icon", "Safari: Gets the pack’s icon in the Launcher",
+                "PhotoCraft: Gets the pack’s icon, but 1 copy stays", "Safari: Stays: all users share it",
+                "Safari: Gets its own icon back", "Safari gets its own icon back.",
+            ],
+            "and so does its list, but not of an app with a copy that changes itself, nor of a Restore: \(rows)")
+
         var one = IconChanges([row(photo, record: "r"), row(photoAll, record: "r")], pack: nil, only: "PhotoCraft")
         let asked = [one.heading, one.sentence(shared: true)] + listed(one)
         one.note([photoAll.url.path: .because("being updated right now")])
@@ -9144,6 +9172,308 @@ import WebKit
                 && kept == "No icons changed. 1 file was left as it is: own1.psd (it has an icon that BetterIcon didn’t give it).",
             "a Restore of files says how many have their own icons back, and what is true where there was nothing to do: \(back) \(all) \(already) \(kept ?? "")")
     }
+    /// The icons BetterIcon gives ArtCraft Launcher: one for each of ArtCraft's apps, as its tile shows it here or, for an app that isn't
+    /// here, as the applied pack has it. A picture that the user chose in the Launcher, or took away there, is left alone.
+    @MainActor static func launcherIconChecks(resources: URL, root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let redArt = try paint(root.appendingPathComponent("red.png"), .systemRed), tealArt = try paint(root.appendingPathComponent("teal.png"), .systemTeal)
+        let red = try Data(contentsOf: redArt), teal = try Data(contentsOf: tealArt)
+        let packs = try PackBench(resources, root, "launcher"), bench = packs.bench, profile = bench.install.launcherIcons.folder
+        let pictures = profile.appendingPathComponent("app-icon-overrides"), record = bench.install.launcherIcons.record
+        ModalStub.install()
+        defer {
+            ModalStub.remove()
+            ModalStub.answer = { _, _ in nil }
+            ModalStub.response = .cancel
+            Craft.useCustom([])
+            retire([bench.host].compactMap { $0 })
+        }
+        ModalStub.answer = { _, buttons in buttons.first }
+        for (name, id) in [("PhotoCraft", "photo"), ("FilmCraft", "film"), ("Diver", "diver")] { try bench.app("Applications/" + name, id) }
+        try await bench.start()
+        /// What the Launcher has: each picture with its color, and whose it is.
+        func has() -> [String] {
+            let files = ((try? fm.contentsOfDirectory(at: pictures, includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == "png" }
+            return files.map { file in
+                guard let picture = NSImage(contentsOf: file), let image = (try? Data(contentsOf: file)).flatMap({ NSBitmapImageRep(data: $0) }),
+                    let color = image.colorAt(x: image.pixelsWide / 2, y: image.pixelsHigh / 2)?.usingColorSpace(.sRGB)
+                else { return file.lastPathComponent + ": unreadable" }
+                let size = picture.size == .zero || image.pixelsWide != 256 || image.pixelsHigh != 256 ? " of another size" : ""
+                return file.deletingPathExtension().lastPathComponent + ": " + (color.redComponent > color.blueComponent ? "red" : "teal") + size
+                    + (LauncherIcons.isOurs(file) ? "" : " (the user’s)")
+            }.sorted()
+        }
+        func becomes(_ wanted: [String]) async -> Bool { await waitUntil(12) { has() == wanted } }
+        func look() async {
+            await refreshApps(packs.host)
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+        }
+        _ = await bench.add(bench.folder.appendingPathComponent("Applications/Diver.app"))
+        _ = try await packs.bring("Ink", ["PhotoCraft.png": red, "FilmCraft.png": red, "CraftAnything.png": red, "WordCraft.png": teal, "Beyond/Diver.png": red])
+        _ = try await packs.bring("Sea", ["PhotoCraft.png": teal, "FilmCraft.png": teal, "WordCraft.png": red])
+        _ = await packs.choose("Ink")
+        let applied = await bench.send("'review', {restore: false}", "3 apps have Ink’s icons.")
+        await look()
+        let without = fm.fileExists(atPath: profile.path)
+        // The Launcher has run by now, with a picture that the user chose for FilmCraft.
+        try fm.createDirectory(at: pictures, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: profile.appendingPathComponent("app.ron"))
+        try Artwork.png(NSImage(contentsOf: tealArt)!, pixels: 256).write(to: pictures.appendingPathComponent("filmcraft.png"))
+        await refreshApps(packs.host)
+        let first = await becomes(["craft-anything: red", "filmcraft: teal (the user’s)", "photocraft: red", "wordcraft: teal"]), given = has()
+        try check(
+            applied && !without && first,
+            "once ArtCraft Launcher has run on this Mac it gets the applied pack's icons, also of apps that aren't here, and keeps the one the user chose there: \(without) \(given)")
+
+        // The user takes one away in the Launcher (Reset). It is there again with another pack.
+        try fm.removeItem(at: pictures.appendingPathComponent("wordcraft.png"))
+        await look()
+        let away = has()
+        _ = await packs.choose("Sea")
+        _ = await bench.send("'review', {restore: false}", "2 apps have Sea’s icons.")
+        let second = await becomes(["filmcraft: teal (the user’s)", "photocraft: teal", "wordcraft: red"]), next = has()
+        try check(
+            away == ["craft-anything: red", "filmcraft: teal (the user’s)", "photocraft: red"] && second,
+            "a picture the user took away in the Launcher stays away until there is another icon, and an app the pack doesn't draw has none: \(away) \(next)")
+        let chosen = await bench.give(redArt, "PhotoCraft"), third = await becomes(["filmcraft: teal (the user’s)", "photocraft: red", "wordcraft: red"])
+        let one = await bench.send("'review', {restore: true, only: 'PhotoCraft'}", "PhotoCraft has its own icon back.")
+        let fourth = await becomes(["filmcraft: teal (the user’s)", "wordcraft: red"]), left = has()
+        try check(chosen && third && one && fourth, "an icon chosen on a tile goes to the Launcher, and that of an app with its own icon leaves it: \(chosen) \(third) \(one) \(left)")
+        // An app that has its own icon, and isn't on this Mac any more, keeps it there as well.
+        try fm.removeItem(at: bench.folder.appendingPathComponent("Applications/PhotoCraft.app"))
+        try await bench.start()
+        await look()
+        let gone = has(), all = await bench.send("'review', {restore: true}", "have their own icons back.")
+        let fifth = await becomes(["filmcraft: teal (the user’s)"]), kept = try saved([String: String].self, at: record, fallback: ["none": ""])
+        try check(
+            gone == ["filmcraft: teal (the user’s)", "wordcraft: red"] && all && fifth && kept.isEmpty,
+            "with the original icons only the user's own picture is left in the Launcher: \(gone) \(all) \(has()) \(kept)")
+
+        // The files by themselves: every kind of artwork, a folder that was emptied, a damaged record and a picture that can't be made.
+        let icons = LauncherIcons(folder: root.appendingPathComponent("Profile"), record: root.appendingPathComponent("given.json"))
+        let own = icons.folder.appendingPathComponent("app-icon-overrides"), drawn = root.appendingPathComponent("drawn.svg"), broken = root.appendingPathComponent("broken.png")
+        try fm.createDirectory(at: icons.folder, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: icons.folder.appendingPathComponent("app.ron"))
+        try Data(#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="red"/></svg>"#.utf8).write(to: drawn)
+        try Data("no picture".utf8).write(to: broken)
+        let wanted = ["photocraft": (art: drawn, digest: "a"), "wordcraft": (art: broken, digest: "b"), "pdfcraft": (art: resources.appendingPathComponent("BetterIcon.icns"), digest: "c")]
+        func names() -> [String] { ((try? fm.contentsOfDirectory(atPath: own.path)) ?? []).sorted() }
+        icons.give(wanted)
+        let made = names(), sized = made.allSatisfy { (NSImageRep(contentsOf: own.appendingPathComponent($0))?.pixelsWide ?? 0) == 256 && LauncherIcons.isOurs(own.appendingPathComponent($0)) }
+        try fm.removeItem(at: own)
+        icons.give(wanted)
+        let again = names()
+        try Data("{".utf8).write(to: icons.record)
+        icons.give(["photocraft": (art: redArt, digest: "d")])
+        let after = try saved([String: String].self, at: icons.record, fallback: [:])
+        try check(
+            made == ["pdfcraft.png", "photocraft.png"] && sized && again == made && after == ["photocraft": "d"],
+            "every kind of artwork makes a picture, all come again once the folder was emptied, and a damaged record is made again: \(made) \(sized) \(again) \(after)")
+    }
+    /// An iPhone or iPad app as the App Store installs one: the app's own bundle, without Contents, in one that macOS wraps around it.
+    static func wrappedApp(_ dir: URL, _ name: String, id: String) throws -> URL {
+        let app = dir.appendingPathComponent(name + ".app", isDirectory: true), own = "Wrapper/\(name).iOS.app"
+        try fm.createDirectory(at: app.appendingPathComponent(own), withIntermediateDirectories: true)
+        try fm.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: app.appendingPathComponent(own + "/\(name).iOS"))
+        let plist: [String: Any] = ["CFBundleIdentifier": id, "CFBundleName": name, "CFBundleExecutable": name + ".iOS", "CFBundleVersion": "1", "LSRequiresIPhoneOS": true]
+        try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: app.appendingPathComponent(own + "/Info.plist"))
+        try fm.createSymbolicLink(atPath: app.appendingPathComponent("WrappedBundle").path, withDestinationPath: own)
+        return app
+    }
+    /// Apps that this account may not change, such as those from the App Store, and iPhone apps: the Launcher shows the artwork, nothing
+    /// is written on the app, and it stays so after updates, until this account may change the app.
+    static func closedAppChecks(resources: URL, root: URL) throws {
+        let icon = resources.appendingPathComponent("BetterIcon.icns"), s = try scene(root, "closed")
+        let red = try paint(root.appendingPathComponent("red.png"), .systemRed), teal = try paint(root.appendingPathComponent("teal.png"), .systemTeal)
+        let redArt = digest(try Data(contentsOf: red)), tealArt = digest(try Data(contentsOf: teal)), id = "local.bettericon.closed."
+        let crafts = ["GridCraft", "FilmCraft", "WordCraft", "PhotoCraft"]
+        let ink = Pack(id: "Checks/Ink", name: "Ink", author: "Checks", icons: Dictionary(uniqueKeysWithValues: crafts.map { ($0, red) }))
+        let sea = Pack(id: "Checks/Sea", name: "Sea", author: "Checks", icons: Dictionary(uniqueKeysWithValues: crafts.map { ($0, teal) }))
+        var shut = [URL]()
+        defer { for app in shut { chmod(app.path, 0o755) } }
+        /// An app in the folder all users share that can't be written to. `version`: this one takes the place of an earlier one.
+        func close(_ name: String, version: String? = nil, open: Bool = false) throws -> URL {
+            let app = s.all.appendingPathComponent(name + ".app", isDirectory: true)
+            if let version {
+                chmod(app.path, 0o755)
+                try launcherUpdate(app, with: release(root, name, id: id + name, icon: icon, version: version))
+            } else { _ = try fixtureApp(s.all, name, id: id + name, icon: icon) }
+            shut.append(app)
+            if !open { chmod(app.path, 0o555) }
+            return app
+        }
+        func shown(_ craft: String) throws -> String {
+            guard let app = s.apps().first(where: { $0.craft == craft }) else { throw Problem(craft + " was not found") }
+            switch s.store.launcherArt(app) {
+            case nil: return "none"
+            case .own?: return "its own"
+            case .kept(let art, let file)?: return (art == redArt ? "red" : art == tealArt ? "teal" : "other") + (file == nil ? " without a file" : "")
+            }
+        }
+        func inside(_ app: URL) -> [String] { ((try? fm.contentsOfDirectory(atPath: app.path)) ?? []).sorted() }
+        func pass(_ adopt: Adoption? = nil) throws -> [String] {
+            let done = try s.store.reconcile(s.apps(), appliedPack: ink.id, defaultPaths: [], appliedArt: nil, adopt: adopt)
+            let lists: [(String, [String])] = [
+                ("restored", done.restored.map(\.name)), ("narrowed", done.narrowed.map(\.name)), ("adopted", done.adopted.map(\.name)), ("finished", done.finished.map(\.name)),
+                ("yielded", done.yielded.map { ($0 as NSString).lastPathComponent }), ("optedOut", done.optedOut), ("leftAlone", done.leftAlone), ("waiting", done.waiting),
+                ("declined", Array(done.declined.keys)), ("errors", done.errors),
+            ]
+            return lists.filter { !$0.1.isEmpty }.map { $0.0 + ": " + $0.1.joined(separator: ", ") }
+        }
+
+        // An iPhone app is an app, and what macOS wraps is none by itself.
+        let pocket = try wrappedApp(s.all, "WordCraft", id: id + "WordCraft"), own = pocket.appendingPathComponent("Wrapper/WordCraft.iOS.app")
+        let place = s.catalog.places().first { $0.id == s.all.standardizedFileURL.path }, bundles = place.map { s.catalog.read($0).bundles.map(\.lastPathComponent) } ?? []
+        let half = root.appendingPathComponent("Half.app", isDirectory: true)
+        try fm.createDirectory(at: half, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: half.appendingPathComponent("WrappedBundle").path, withDestinationPath: "Wrapper/Half.iOS.app")
+        try check(
+            AppCatalog.appID(pocket) == id + "WordCraft" && AppCatalog.isWrapped(pocket) && AppCatalog.appID(own) == nil && !s.catalog.unfinished(at: pocket)
+                && bundles == ["WordCraft.app"] && s.apps().map(\.url.path) == [pocket.standardizedFileURL.path] && s.catalog.unfinished(at: half) && !AppCatalog.startable(half),
+            "an iPhone app counts as an app by the bundle macOS wrapped, which is none by itself, and a half installed one is not whole: \(bundles)")
+
+        // Applied: nothing is written on either, and the Launcher shows the pack's artwork.
+        let grid = try close("GridCraft"), film = try fixtureApp(s.user, "FilmCraft", id: id + "FilmCraft", icon: icon), before = [inside(grid), inside(pocket)]
+        let plan = s.store.review(apps: s.apps(), pack: ink, scope: nil, restore: false), done = try s.store.perform(plan, apps: s.apps(), pack: ink)
+        let said = plan.rows.map { "\($0.app.name): \($0.message)\($0.launcher ? " (Launcher)" : "")" }.sorted()
+        let looks = try ["GridCraft", "WordCraft", "FilmCraft"].map(shown), apps = s.apps()
+        try check(
+            said == ["FilmCraft: Change application icon", "GridCraft: Show the icon in the Launcher only (Launcher)", "WordCraft: Show the icon in the Launcher only (Launcher)"]
+                && done.changed.count == 3 && done.errors.isEmpty && done.declined.isEmpty && looks == ["red", "red", "red"] && !clean(film) && clean(grid) && clean(pocket)
+                && [inside(grid), inside(pocket)] == before && record(s.state, grid.standardizedFileURL.path)?["launcher"] as? Bool == true
+                && record(s.state, film.standardizedFileURL.path)?["launcher"] == nil
+                && apps.allSatisfy { s.store.keepsIcon($0) && s.store.canRestore($0) && !s.store.awaitsIcon($0) && !s.store.carriesOwnIcon($0) },
+            "an app that can't be changed and an iPhone app get the artwork in the Launcher, and stay as they are: \(said) \(looks) \(done.errors)")
+        let same = s.store.review(apps: s.apps(), pack: ink, scope: nil, restore: false).rows.allSatisfy(\.current), quiet = try pass()
+        try s.apply(sea, only: "GridCraft")
+        try check(
+            same && quiet.isEmpty && (try shown("GridCraft")) == "teal" && (try shown("WordCraft")) == "red",
+            "a second Apply has nothing to change, a pass finds nothing to do, and one of them can get other artwork: \(same) \(quiet)")
+
+        // An update by a copy that can't be changed either, and then one by a copy that can, and the other way round.
+        _ = try close("GridCraft", version: "2")
+        let updated = try pass(), after = record(s.state, grid.standardizedFileURL.path), kept = try shown("GridCraft")
+        _ = try close("GridCraft", version: "3", open: true)
+        let opened = try pass(), wears = !clean(grid), onApp = record(s.state, grid.standardizedFileURL.path)?["launcher"] == nil
+        _ = try close("GridCraft", version: "4")
+        let shutAgain = try pass(), later = try pass()
+        try check(
+            updated.isEmpty && after?["version"] as? String == "2" && after?["launcher"] as? Bool == true && kept == "teal",
+            "its icon in the Launcher stays after an update, without a word: \(updated) \(after?["version"] ?? "") \(kept)")
+        try check(
+            opened == ["restored: GridCraft"] && wears && onApp && shutAgain == ["narrowed: GridCraft"] && clean(grid) && later.isEmpty && (try shown("GridCraft")) == "teal",
+            "a copy that can be changed gets the icon itself, and one that can't after that shows it in the Launcher again: \(opened) \(wears) \(shutAgain) \(later)")
+
+        // Someone gives the app itself another icon: it shows, and a Restore of it is not BetterIcon's.
+        chmod(grid.path, 0o755)
+        guard let other = NSImage(contentsOf: red), setFinderIcon(other, grid.path) else { throw Problem("could not paste an icon") }
+        chmod(grid.path, 0o555)
+        let gave = try pass(), seen = try shown("GridCraft"), left = s.store.review(apps: s.apps(), pack: ink, scope: nil, restore: false).rows.first { $0.app.name == "GridCraft" }
+        chmod(grid.path, 0o755)
+        guard setFinderIcon(nil, grid.path) else { throw Problem("could not take the icon off") }
+        chmod(grid.path, 0o555)
+        let gone = try pass(), out = [s.store.hasRecord(grid.standardizedFileURL.path), left?.preserved == true]
+        try check(
+            gave == ["yielded: GridCraft.app"] && seen == "its own" && gone.count == 1 && gone[0].hasPrefix("optedOut: ") && out == [false, true],
+            "an icon that someone gives such an app is left alone, and the app keeps its own once that is gone: \(gave) \(seen) \(gone) \(out)")
+
+        // Restored. Then new ones get the applied pack by themselves, without a word, and one that keeps its own icon doesn't.
+        try s.apply(ink)
+        let back = try s.apply(.defaults, restore: true), none = try ["GridCraft", "WordCraft", "FilmCraft"].map(shown)
+        let photo = try close("PhotoCraft"), adopt = Adoption(pack: ink.id, art: ink.icons, scopes: [.personal, .shared], roots: s.catalog.roots())
+        let restored = Set([grid, pocket, film].map(\.standardizedFileURL.path))
+        func adopted() throws -> Bool {
+            let found = try s.store.reconcile(s.apps(), appliedPack: ink.id, defaultPaths: restored, appliedArt: nil, adopt: adopt)
+            return found.adopted.isEmpty && found.leftAlone.isEmpty && found.waiting.isEmpty && found.errors.isEmpty
+        }
+        let came = try [adopted(), adopted()]
+        try check(
+            back.changed.count == 3 && back.defaults.count == 3 && none == ["none", "none", "none"] && came == [true, true] && (try shown("PhotoCraft")) == "red" && clean(photo)
+                && (try shown("GridCraft")) == "none",
+            "a Restore brings their own icons back, and a new app that can't be changed shows the applied pack's in the Launcher: \(back.changed.count) \(none) \(came)")
+
+        // BetterIcon's icon is on the app itself, and then this account may not change it any more: that icon would still show everywhere else.
+        chmod(photo.path, 0o755)
+        try s.apply(sea, only: "PhotoCraft")
+        chmod(photo.path, 0o555)
+        let stuck = [false, true].compactMap { s.store.review(apps: s.apps(), pack: ink, scope: nil, restore: $0, only: "PhotoCraft").rows.first }
+        try check(
+            !clean(photo) && stuck.map(\.stays) == [.noAccess, .noAccess] && stuck.allSatisfy { !$0.change && !$0.launcher },
+            "an app that has BetterIcon's icon itself stays as it is while it can't be changed: \(stuck.map(\.message))")
+
+        // Safari in Applications is macOS's own link. A link of the user's stays one.
+        let safari = AppCatalog.behind(URL(fileURLWithPath: "/Applications/Safari.app")), link = root.appendingPathComponent("Film link.app")
+        try fm.createSymbolicLink(at: link, withDestinationURL: film)
+        try check(
+            AppCatalog.appID(safari) == "com.apple.Safari" && (try? safari.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false
+                && AppCatalog.behind(link) == link && AppCatalog.behind(film) == film,
+            "macOS's own link to Safari leads to the app, and no other link does: \(safari.path)")
+    }
+    /// The same in the app: added, given a pack and an icon of their own, restored and removed.
+    @MainActor static func closedAppWindowChecks(resources: URL, root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let red = try Data(contentsOf: paint(root.appendingPathComponent("red.png"), .systemRed)), teal = try paint(root.appendingPathComponent("teal.png"), .systemTeal)
+        let packs = try PackBench(resources, root, "closed"), bench = packs.bench, tealArt = digest(try Data(contentsOf: teal))
+        ModalStub.install()
+        let film = try bench.app("Applications/FilmCraft", "film"), diver = try bench.app("Shared/Diver", "diver"), krita = try bench.app("Shared/Krita", "krita")
+        let pocket = try wrappedApp(bench.folder.appendingPathComponent("Shared"), "Pocket", id: "local.bettericon.bench.pocket")
+        defer {
+            ModalStub.remove()
+            ModalStub.answer = { _, _ in nil }
+            ModalStub.response = .cancel
+            chmod(diver.path, 0o755)
+            Craft.useCustom([])
+            retire([bench.host].compactMap { $0 })
+        }
+        chmod(diver.path, 0o555)
+        ModalStub.answer = { _, buttons in buttons.first }
+        try await bench.start()
+        var lines = [String]()
+        for app in [diver, pocket, krita] {
+            _ = await bench.add(app)
+            lines.append(await statusText(packs.host))
+        }
+        let closed = " In Finder and the Dock, macOS keeps the app’s own icon.", choose = "Right-click its tile in the Launcher to choose an icon for it."
+        let shows = await bench.shows(["Diver:diver", "FilmCraft:FilmCraft", "Krita:krita", "Pocket:pocket"])
+        try check(
+            lines == ["Added Diver. \(choose)\(closed)", "Added Pocket. \(choose)\(closed)", "Added Krita. \(choose)"] && shows,
+            "an app that can't be changed and an iPhone app can be added, and are told of where their icon will show: \(lines)")
+
+        /// What the tile draws: the app's own icon, or a file.
+        func tile(_ name: String) async -> String {
+            let link = await js(packs.host, "model.apps.find((app) => app.name === '\(name)').image") as? String ?? ""
+            return packs.host.scheme.source(of: link).map { $0.app ? "its own" : digest((try? Data(contentsOf: $0.url)) ?? Data()) == tealArt ? "teal" : "the pack’s" } ?? "nothing"
+        }
+        func tiles() async -> [String] {
+            var seen = [String]()
+            for name in ["Diver", "Pocket", "FilmCraft"] { seen.append(await tile(name)) }
+            return seen
+        }
+        let first = await tiles()
+        _ = try await packs.bring("Ink", ["FilmCraft.png": red, "Beyond/Diver.png": red, "Beyond/Pocket.png": red])
+        _ = await packs.choose("Ink")
+        let done = await bench.send("'review', {restore: false}", "3 apps have Ink’s icons."), asked = ModalStub.alerts.last?.info ?? "", rows = ModalStub.lines.map { $0.name + ": " + $0.what }
+        let second = await tiles()
+        try check(
+            first == ["its own", "its own", "its own"] && done && second == ["the pack’s", "the pack’s", "the pack’s"] && clean(diver) && clean(pocket) && !clean(film)
+                && asked == "3 of your apps get its icons. You can put the original ones back at any time. 2 of them show in the Launcher only, because this account can’t change those apps."
+                && rows == [
+                    "Diver: Gets the pack’s icon in the Launcher", "FilmCraft: Gets the pack’s icon", "Pocket: Gets the pack’s icon in the Launcher", "Krita: Stays: the pack has no icon for it",
+                ],
+            "a pack's icons for them show on their tiles, and the window before says so: \(first) \(second) \(asked) \(rows)")
+        let chosen = await bench.give(teal, "diver", "Diver now has the icon you chose in the Launcher."), third = await tiles()
+        try await bench.start()
+        let fourth = await tiles()
+        try check(
+            chosen && third == ["teal", "the pack’s", "the pack’s"] && fourth == third && clean(diver),
+            "an icon chosen on the tile shows there, also after a start: \(chosen) \(third) \(fourth)")
+        let one = await bench.send("'review', {restore: true, only: 'diver'}", "Diver has its own icon back."), fifth = await tiles()
+        let all = await bench.send("'review', {restore: true}", "2 apps have their own icons back."), sixth = await tiles()
+        let removed = await bench.send("'removeApp', {key: 'pocket'}", "Pocket"), left = AppIcons(bench.store).recorded().map(\.name)
+        try check(
+            one && fifth == ["its own", "the pack’s", "the pack’s"] && all && sixth == ["its own", "its own", "its own"] && removed && left.isEmpty,
+            "a Restore, of one or of all, shows their own icons again, and nothing of them stays behind: \(one) \(fifth) \(all) \(sixth) \(removed) \(left)")
+    }
     /// An Apply and a Restore in the app: the one window before, the line after it, and no other alert.
     @MainActor static func oneWindowChecks(resources: URL, root: URL) async throws {
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
@@ -9182,20 +9512,23 @@ import WebKit
         }
         func themed() -> [Bool] { [photo, film, filmAll, grid].map { !clean($0) } + [(try? customFlag(link)) == true] }
 
-        // GridCraft can't be written to.
+        // GridCraft can't be written to: its icon shows in the Launcher.
         chmod(grid.path, 0o555)
         ModalStub.answer = { _, buttons in buttons.first }
-        let first = await go(false, "2 apps have Ink’s icons."), tips = ModalStub.lines.prefix(2).map { bench.short($0.tip) }
+        let first = await go(false, "3 apps have Ink’s icons."), tips = ModalStub.lines.prefix(3).map { bench.short($0.tip) }
         try check(
             first.count == 1 && first.title == "Apply Ink?" && first.buttons == ["Apply", "Cancel"] && first.box
-                && first.info == "2 of your apps get its icons. You can put the original ones back at any time. GridCraft stays as it is, because this account needs write access to it."
+                && first.info == "3 of your apps get its icons. You can put the original ones back at any time. "
+                    + "GridCraft’s icon shows in the Launcher only, because this account can’t change the app itself."
                 && first.rows == [
-                    "FilmCraft: Gets the pack’s icon", "PhotoCraft: Gets the pack’s icon", "GridCraft: Stays: this account needs write access",
+                    "FilmCraft: Gets the pack’s icon", "GridCraft: Gets the pack’s icon in the Launcher", "PhotoCraft: Gets the pack’s icon",
                     "SoundCraft: Stays: the pack has no icon for it",
-                ] && tips == ["Applications/FilmCraft.app\nShared/FilmCraft.app", "Applications/PhotoCraft.app\nShared/Photo shortcut"],
+                ] && tips == [
+                    "Applications/FilmCraft.app\nShared/FilmCraft.app", "Shared/GridCraft.app · in the Launcher only", "Applications/PhotoCraft.app\nShared/Photo shortcut",
+                ],
             "an Apply is one window, which names the apps that change and those that stay, each once: \(first) \(tips)")
         try check(
-            first.line == "2 apps have Ink’s icons. 1 app was left as it is: GridCraft (this account needs write access)." && themed() == [true, true, true, false, true],
+            first.line == "3 apps have Ink’s icons." && themed() == [true, true, true, false, true] && AppIcons(bench.store).hasRecord(grid.path),
             "and the line after it says what became of them: \(first.line) \(themed())")
         ModalStub.ownOnly = true
         let own = await go(true, "their own icons back.")
@@ -9204,12 +9537,14 @@ import WebKit
         chmod(grid.path, 0o755)
         try check(
             own.count == 1 && own.title == "Restore the original icons?" && own.buttons == ["Restore", "Cancel"] && own.info == "2 apps get their own icons back."
-                && own.rows == ["FilmCraft: Gets its own icon back, but 1 copy stays", "PhotoCraft: Gets its own icon back, but 1 alias stays"]
+                && own.rows == [
+                    "FilmCraft: Gets its own icon back, but 1 copy stays", "PhotoCraft: Gets its own icon back, but 1 alias stays", "GridCraft: Stays: all users share it",
+                ]
                 && own.line == "2 apps have their own icons back." && half == [false, false, true, false, true] && kept == packs.id("Ink"),
             "a Restore without the shared apps leaves these the pack, and says nothing of them: \(own) \(half)")
         try check(
-            rest.count == 1 && !rest.box && rest.rows == ["FilmCraft: Gets its own icon back", "PhotoCraft: Gets its own icon back"]
-                && rest.line == "2 apps have their own icons back." && themed() == Array(repeating: false, count: 5) && storedPrefs(bench.install)?.appliedPack == Pack.defaults.id,
+            rest.count == 1 && !rest.box && rest.rows == ["FilmCraft", "GridCraft", "PhotoCraft"].map { $0 + ": Gets its own icon back" }
+                && rest.line == "3 apps have their own icons back." && !AppIcons(bench.store).hasRecord(grid.path) && themed() == Array(repeating: false, count: 5) && storedPrefs(bench.install)?.appliedPack == Pack.defaults.id,
             "the next one puts back what was left, under the names of the tiles: \(rest) \(themed())")
 
         // Cancelled, and an app that changes while the window is open.
@@ -15689,6 +16024,9 @@ import WebKit
         try await part("launcher results") { try await launcherResultChecks(resources: resources, root: out.appendingPathComponent("results")) }
         try await part("change words") { try changeWordChecks() }
         try await part("file words") { try fileWordChecks() }
+        try await part("closed apps") { try closedAppChecks(resources: resources, root: out.appendingPathComponent("closed")) }
+        try await part("icons for ArtCraft Launcher") { try await launcherIconChecks(resources: resources, root: out.appendingPathComponent("launcher-icons")) }
+        try await part("closed apps in the window") { try await closedAppWindowChecks(resources: resources, root: out.appendingPathComponent("closed-window")) }
         try await part("one window") { try await oneWindowChecks(resources: resources, root: out.appendingPathComponent("one-window")) }
         try await part("file window") { try await fileWindowChecks(resources: resources, root: out.appendingPathComponent("file-window")) }
         try await part("questions") { try await questionChecks(resources: resources, root: out.appendingPathComponent("questions")) }

@@ -1,5 +1,11 @@
 # Windows installer changelog
 
+## 1.44.0 - 2026-12-27
+
+- **Your icons in ArtCraft Launcher.** ArtCraft Launcher 0.21 and later shows the icons your ArtCraft apps have in BetterIcon, from the next time it starts, on all three systems. An icon you picked in its own settings stays.
+- **Your icon for every Mac app, in BetterIcon's Launcher.** Apps from the App Store, Apple's own and some that came with an installer belong to the system, so BetterIcon can't change them. Its Launcher now shows your icon for them. In Finder and the Dock, macOS keeps the app's own.
+- **Add iPhone and iPad apps, and Safari, on a Mac.** **Add app...** turned them away before.
+
 ## 1.43.0 - 2026-12-27
 
 - **Add apps from the Microsoft Store.** On Windows, **Add app...** now also lists apps such as ChatGPT, Claude, Spotify and WhatsApp. They keep their place in the Launcher and your icon when they update. In Start and on the taskbar, Windows keeps the app's own icon.
