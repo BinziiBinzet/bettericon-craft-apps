@@ -2,6 +2,24 @@
 
 Each section tells of the version it names. What has been replaced since is in the newest one.
 
+## 1.44.0: icons in ArtCraft Launcher - 2026-12-27
+
+**ArtCraft Launcher** (`Test-LauncherIcons.cs`, group `devbuilds`). From version 0.21 on it shows a picture of the user's choice for an app, from `%APPDATA%\ai.storyteller.artcraft-launcher\data\app-icon-overrides`, and reads that folder as it starts. BetterIcon fills it a moment after icons change. With **Update app shortcuts** on, the Launcher also puts a copy of its picture on the user's own shortcuts. The suite plays its part, by the source of version 0.21.3.
+
+**Beside the real Launcher**, a portable copy of version 0.21.3 with a profile of its own, on a test PC with Windows 11:
+
+| The Launcher starts | What happens |
+| --- | --- |
+| With BetterIcon's pictures | It puts its copy on the test shortcut after about a second. BetterIcon puts its own shortcut back, byte for byte |
+| Once more | The same |
+| After the original icons were restored | The shortcut is as it was before BetterIcon, none of BetterIcon's pictures is left, and the Launcher changes nothing |
+
+**Its cards** then show the pack's icons, sharp and in their own colors, and in gray for the apps that aren't installed. That was looked at with a pack of 24 icons and eight apps it took for installed.
+
+**The numbers** before the version number was set: `Test-TrayUI.ps1`, all 16 groups, 1,654 and `Test-Tray.ps1` 38, `Test-Windows.ps1` 239, `Test-TaskbarPins.ps1` 20, `Test-TaskbarWindows.ps1` 36, `Test-ProjectFileIcons.ps1` 94, `Test-PackEditions.ps1` 116 and with `-Refresh` 18, `Test-PackCatalog.ps1` 80, `Test-AppInstaller.ps1` 488 and `Test-InstallerLifecycle.ps1` 14, none failed. Those of the release's own run are in its pull request.
+
+**Not checked:** Windows 10, and other builds of Windows 11.
+
 ## 1.43.0: Microsoft Store apps, names of your own, colors - 2026-12-27
 
 **Microsoft Store apps** (group `beyond`, with `loading` and `Test-TrayUI.cs`). Every update moves such an app to another folder, so BetterIcon goes by the ID that Windows knows it by, such as `Microsoft.WindowsCalculator_8wekyb3d8bbwe!App`. Where the shortcut may be was tried on the real taskbar of a test PC with Windows 11 build 26300, with Calculator:
