@@ -1013,48 +1013,43 @@ static class TrayTests
                 preferences.AppearanceMode = mode; appearance.Invoke(form, null); form.Size = window;
                 typeof(Form).GetMethod("OnResizeEnd", instance).Invoke(form, new object[] { EventArgs.Empty });
                 scroll.AutoScrollPosition = Point.Empty; form.PerformLayout(); content.PerformLayout(); Application.DoEvents();
-                NativeRect channel, thumb;
-                SendMessageRect(slider.Handle, 0x041A, IntPtr.Zero, out channel);
+                // The channel is drawn around the thumb's middle (AppearanceTests.ChannelProblems).
+                NativeRect thumb;
                 SendMessageRect(slider.Handle, 0x0419, IntPtr.Zero, out thumb);
                 double origin = slider.PointToScreen(Point.Empty).Y;
-                double channelCenter = origin + (channel.Top + channel.Bottom) / 2.0;
                 double thumbCenter = origin + (thumb.Top + thumb.Bottom) / 2.0;
                 Control[] peers = { label, editor, unit, reset };
-                double channelOffset = peers.Max(control => Math.Abs(center(control) - channelCenter));
                 double thumbOffset = peers.Max(control => Math.Abs(center(control) - thumbCenter));
                 string layoutProblem = SettingsLayoutProblem(content);
-                Check(channel.Right > channel.Left && thumb.Bottom > thumb.Top && channelOffset <= 1.5 && thumbOffset <= 2.5
-                    && layoutProblem == null,
-                    "The native slider channel and thumb align with the label, editable number, px unit, and Reset in " + mode + " at " + window.Width + "x" + window.Height
-                    + " (channel " + channelOffset + " px, thumb " + thumbOffset + " px)" + (layoutProblem == null ? "" : ": " + layoutProblem));
+                Check(thumb.Bottom > thumb.Top && thumbOffset <= 1.5 && layoutProblem == null,
+                    "The slider aligns with the label, editable number, px unit, and Reset in " + mode + " at " + window.Width + "x" + window.Height
+                    + " (" + thumbOffset + " px)" + (layoutProblem == null ? "" : ": " + layoutProblem));
             }
             // At the usual size there is no Reset: the unit's last letter ends the row, in line with the lists and buttons above and below it.
             int here0 = slider.Value; slider.Value = Preferences.DefaultIconSize; form.PerformLayout(); content.PerformLayout(); Application.DoEvents(); Control edge = (Control)typeof(LauncherForm).GetField("fileMore", instance).GetValue(form); int wide, words;
             using (Graphics canvas = unit.CreateGraphics()) words = TextRenderer.MeasureText(canvas, unit.Text, unit.Font, Size.Empty, TextFormatFlags.NoPadding).Width;
             wide = unit.Width; int off = edge.PointToScreen(new Point(edge.Width, 0)).X - unit.PointToScreen(new Point(unit.Width, 0)).X; bool without = !reset.Visible; slider.Value = here0;
             Check(without && Math.Abs(off) <= 1 && Math.Abs(wide - words) <= 1, "The unit after the number ends at the right edge that the lists and buttons share (" + without + ", " + off + " px from it, " + wide + " px wide for " + words + " px of text)");
-            // The slider is placed from its own native channel and thumb, whatever this PC's DPI. Larger text in the row
+            // The slider is placed from its own native thumb, whatever this PC's DPI. Larger text in the row
             // stands in for a larger scale: the slider follows it too.
             float dpi;
             using (Graphics g = form.CreateGraphics()) dpi = g.DpiY;
             Control[] rowPeers = { label, editor, unit, reset };
             Func<double[]> placement = () => {
                 scroll.AutoScrollPosition = Point.Empty; form.PerformLayout(); content.PerformLayout(); Application.DoEvents();
-                NativeRect channelNow, thumbNow;
-                SendMessageRect(slider.Handle, 0x041A, IntPtr.Zero, out channelNow);
+                NativeRect thumbNow;
                 SendMessageRect(slider.Handle, 0x0419, IntPtr.Zero, out thumbNow);
-                double top = slider.PointToScreen(Point.Empty).Y;
-                double channelMiddle = top + (channelNow.Top + channelNow.Bottom) / 2.0, thumbMiddle = top + (thumbNow.Top + thumbNow.Bottom) / 2.0;
-                return new[] { Math.Abs((channelMiddle + thumbMiddle) / 2 - rowPeers.Average(center)), rowPeers.Max(control => Math.Abs(center(control) - channelMiddle)), rowPeers.Max(control => Math.Abs(center(control) - thumbMiddle)) };
+                double middle = slider.PointToScreen(Point.Empty).Y + (thumbNow.Top + thumbNow.Bottom) / 2.0;
+                return new[] { Math.Abs(middle - rowPeers.Average(center)), rowPeers.Max(control => Math.Abs(center(control) - middle)) };
             };
             double[] here = placement(), larger;
             Control sliderRow = slider.Parent;
             sliderRow.Font = new Font(sliderRow.Font.FontFamily, sliderRow.Font.Size * 1.2f);
             try { larger = placement(); }
             finally { sliderRow.ResetFont(); placement(); }
-            Check(here[0] <= 1.0 && here[1] <= 1.5 && here[2] <= 2.5 && larger[0] <= 1.0 && larger[1] <= 1.5 && larger[2] <= 2.5,
-                "The size slider stays on the middle of its row's text at this PC's DPI and when that text grows by a fifth (" + dpi + " DPI: middle " + here[0] + " px, channel " + here[1]
-                + " px, thumb " + here[2] + " px; larger text: middle " + larger[0] + " px, channel " + larger[1] + " px, thumb " + larger[2] + " px)");
+            Check(here[0] <= 1.0 && here[1] <= 1.5 && larger[0] <= 1.0 && larger[1] <= 1.5,
+                "The size slider stays on the middle of its row's text at this PC's DPI and when that text grows by a fifth (" + dpi + " DPI: " + here[0] + " px from the middle, " + here[1]
+                + " px at most; larger text: " + larger[0] + " and " + larger[1] + " px)");
         }
         finally {
             preferences.AppearanceMode = previousAppearance; appearance.Invoke(form, null);
@@ -2083,11 +2078,11 @@ static class TrayTests
             Group("reapplyfix", () => ReapplyFixTests.Run(root, args[1], json, Check));
             Group("webp", () => WebPTests.Run(root, args[1], json, Check));
             Group("updates", () => AppUpdateTests.Run(root, args[1], Check));
-            Group("eye", () => { LauncherEyeTests.Run(root, args[1], Check); LauncherEyeTests.Keyboard(root, args[1], Check); LauncherEyeTests.Typing(root, args[1], Check); LauncherEyeTests.Results(root, args[1], Check); LauncherEyeTests.Switching(root, args[1], Check); });
+            Group("eye", () => { LauncherEyeTests.Run(root, args[1], Check); LauncherEyeTests.Keyboard(root, args[1], Check); LauncherEyeTests.Typing(root, args[1], Check); LauncherEyeTests.Results(root, args[1], Check); LauncherEyeTests.Renaming(root, args[1], Check); LauncherEyeTests.Switching(root, args[1], Check); });
             Group("packlist", () => { DownloadTests.Run(root, args[1], Check); PackListTests.Run(root, args[1], Check); PackListTests.Words(Check); ManageIconsTests.Run(root, args[1], Check); });
             Group("saved", () => SavedDataTests.Run(root, args[1], Check));
             Group("speed", () => SpeedTests.Run(root, args[1], Check));
-            Group("beyond", () => { BeyondTests.Run(root, args[1], Check); BeyondTests.Twins(root, args[1], Check); BeyondTests.Earlier(root, args[1], Check); BeyondTests.Moved(root, args[1], Check); BeyondTests.Places(root, args[1], Check); BeyondTests.Later(root, args[1], Check); BeyondTests.Made(root, args[1], Check); BeyondTests.Lists(root, args[1], Check); BeyondTests.Permission(root, args[1], Check); BeyondTests.Foot(root, args[1], Check); });
+            Group("beyond", () => { BeyondTests.Run(root, args[1], Check); BeyondTests.Twins(root, args[1], Check); BeyondTests.Earlier(root, args[1], Check); BeyondTests.Moved(root, args[1], Check); BeyondTests.Places(root, args[1], Check); BeyondTests.Later(root, args[1], Check); BeyondTests.Made(root, args[1], Check); BeyondTests.Lists(root, args[1], Check); BeyondTests.Store(root, args[1], Check); BeyondTests.Permission(root, args[1], Check); BeyondTests.Foot(root, args[1], Check); });
         }
         catch (Exception error) { failure = error.ToString(); Console.Error.WriteLine(failure); }
         finally { File.WriteAllText(Path.Combine(root, "results.json"), new JavaScriptSerializer().Serialize(new { Passed = failure == null, Error = failure, Checks = checks, Groups = groups, Chosen = chosen, ArtifactDirectory = root })); }

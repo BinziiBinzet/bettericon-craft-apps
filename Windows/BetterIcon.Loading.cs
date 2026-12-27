@@ -46,10 +46,13 @@ namespace BetterIcon.Tray
         readonly long limit;
         long bytes;
         public ThumbnailCache(long limitBytes) { limit = limitBytes; }
-        // The file's full path, length and last write time, or null when it isn't there or can't be read.
+        // The file's full path, length and last write time, or null when it isn't there or can't be read. A Store app has the version
+        // of its package instead.
         public static string Stamp(string path)
         {
             if (String.IsNullOrEmpty(path)) return null;
+            string store = StoreApp.Of(path);
+            if (store != null) { string package = StoreApp.Package(store); return package == null ? null : path + "|" + package; }
             try {
                 FileInfo file = new FileInfo(path);
                 if (!file.Exists) return null;

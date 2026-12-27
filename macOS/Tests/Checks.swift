@@ -3657,6 +3657,34 @@ import WebKit
         try check(
             ready && opened && over && sized(.manage),
             "the menu's Settings item opens the Settings page in place of the tabs, at the size of Manage Icons: \(host.window.frame.size)")
+        // Every other group that is there stands on a band with round corners in the theme's color, whichever groups are there.
+        let bands = await texts(host, """
+            (() => {
+              const hex = (color) => '#' + color.match(/[\\d.]+/g).slice(0, 3).map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
+              const clear = (color) => color === 'transparent' || /, 0\\)$/.test(color), band = getComputedStyle(document.documentElement).getPropertyValue('--band').trim();
+              const look = () => [...document.querySelectorAll('#settings .options > section')].filter((one) => !one.hidden).map((one) => {
+                const style = getComputedStyle(one);
+                return clear(style.backgroundColor) ? 'page' : hex(style.backgroundColor) === band && parseFloat(style.borderTopLeftRadius) >= 20 ? 'band' : 'other';
+              }).join(' ');
+              const group = el('launcherSettingsGroup'), was = group.hidden, seen = [true, false].map((gone) => { group.hidden = gone; return look(); });
+              group.hidden = was;
+              const box = (one) => { const r = one.getBoundingClientRect(); return [r.left, r.top, r.height].map(Math.round).join(' '); };
+              return [...seen, String([...document.querySelectorAll('.option button')].every((one) => clear(getComputedStyle(one).backgroundColor))),
+                box(el('generalSettings')), box(was ? el('appsSettings') : group)];
+            })()
+            """)
+        let upper = (bands.dropFirst(3).first ?? "").split(separator: " ").compactMap { Double($0) }
+        let lower = (bands.last ?? "").split(separator: " ").compactMap { Double($0) }
+        let drawn = try await drawing(host)
+        var stands: [String] = []
+        if upper.count == 3, lower.count == 3 {
+            for (x, y) in [(upper[0] + 2, upper[1] + 2), (upper[0] + 10, upper[1] + upper[2] / 2), (lower[0] + 10, lower[1] + lower[2] / 2)] {
+                stands.append(await color(host, drawn(x, y), among: ["surface", "band"]))
+            }
+        }
+        try check(
+            Array(bands.prefix(3)) == ["band page", "band page band", "true"] && stands == ["surface", "band", "surface"],
+            "every other group of the Settings page that is there stands on a band in the theme's color, with round corners: \(bands) \(stands)")
         _ = await js(host, "el('settingsBack').click(); true")
         let backToLauncher = await jsUntil(host, """
             document.body.dataset.page === 'launcher' && el('settings').hidden && !el('launcher').hidden
@@ -4674,8 +4702,8 @@ import WebKit
         let theirs = await menuOf("FilmCraft")
         _ = await js(host, "el('menu').hidden = true; true")
         try check(
-            mine == ["Change icon now…", "Restore original icon…", "Hide from Launcher", "Remove from BetterIcon…"]
-                && theirs == ["Change icon now…", "Restore ArtCraft default…", "Hide from Launcher"],
+            mine == ["Change icon now…", "Restore original icon…", "Rename…", "Hide from Launcher", "Remove from BetterIcon…"]
+                && theirs == ["Change icon now…", "Restore ArtCraft default…", "Rename…", "Hide from Launcher"],
             "an added app's tile offers its original icon and Remove from BetterIcon; an ArtCraft app's does not: \(mine) \(theirs)")
 
         // An icon chosen on the tile goes onto that app at once, and onto no other.
@@ -6277,6 +6305,27 @@ import WebKit
             ordered && menuOrder == ["Discord (Shared)", "GridCraft", "Discord (Applications)", "FilmCraft"] && single && key == ["GridCraft", "Discord", "FilmCraft"]
                 && lone == ["Discord"] && returned,
             "each of the two keeps a place of its own in the user's order, also when the other one comes or goes: \(ordered) \(menuOrder) \(key) \(lone) \(await bench.tiles())")
+        // One of the two gets another name. A name saved while there was one app is that of both, until one of them is renamed.
+        func rename(_ app: URL, _ name: String, _ status: String) async -> Bool {
+            _ = await js(bench.host, "send('renameApp', {key: 'at:\(app.path)'}); true")
+            guard await jsUntil(bench.host, "el('rename').open", 10) else { return false }
+            let told = await bench.send("'nameApp', {key: 'at:\(app.path)', name: '\(name)'}", status)
+            return await jsUntil(bench.host, "!el('rename').open", 10) && told
+        }
+        func called() -> [String] { (storedPrefs(bench.install)?.launcherNames ?? [:]).map { bench.short($0.key) + "=" + $0.value }.sorted() }
+        let beta = await rename(other, "Beta", "Discord (Shared) is now called Beta in the Launcher."), betaKept = called(), betaMenu = launchList()
+        // The order names both as Discord. There they follow by the names they show.
+        let betaShown = await bench.shows(["FilmCraft:FilmCraft", "Beta:discordalso2", "Discord:discord:Applications", "GridCraft:GridCraft"])
+        bench.host.prefs.launcherNames = ["discord": "Chat"]
+        await refreshApps(bench.host)
+        let bothChat = await bench.shows(["FilmCraft:FilmCraft", "Chat:discord", "Chat:discordalso2", "GridCraft:GridCraft"])
+        let talk = await rename(mine, "", "Chat is called Discord (Applications) again."), talkKept = called()
+        try check(
+            beta && betaKept == ["at:Shared/Discord.app=Beta"] && betaShown && betaMenu == ["FilmCraft", "Beta (shared)", "Discord (Applications)", "GridCraft"]
+                && bothChat && talk && talkKept == ["at:Shared/Discord.app=Chat"],
+            "one of two tiles with one name can be renamed alone, and its new name needs no place beside it: \(beta) \(betaKept) \(betaMenu) \(bothChat) \(talk) \(talkKept)")
+        bench.host.prefs.launcherNames = nil
+        await refreshApps(bench.host)
 
         // A click opens the version whose tile it is.
         let next = try bench.app("Applications/FilmCraft 2", "film")
@@ -7599,7 +7648,7 @@ import WebKit
         let hidden = await tilesBecome(["FilmCraft", "GridCraft"])
         let hiddenStatus = await statusText(host)
         try check(
-            labels == ["Change icon now…", "Restore ArtCraft default…", "Hide from Launcher"] && hidden && storedPrefs(install)?.hiddenApps == ["PhotoCraft"]
+            labels == ["Change icon now…", "Restore ArtCraft default…", "Rename…", "Hide from Launcher"] && hidden && storedPrefs(install)?.hiddenApps == ["PhotoCraft"]
                 && launchList() == ["FilmCraft", "GridCraft"] && hiddenStatus == "PhotoCraft is hidden from the Launcher. The eye beside Settings still shows it.",
             "Hide from Launcher in an app's menu takes it off the Launcher and the menu's launch list, and is saved: \(labels), \(launchList()), \(hiddenStatus)")
         _ = await js(host, "el('manageTab').click(); true")
@@ -7608,7 +7657,7 @@ import WebKit
         _ = await js(host, "el('menu').hidden = true; el('launcherTab').click(); true")
         let backAtLauncher = await at("launcher")
         try check(atManage && preview == ["Edit icon in pack…", "Restore ArtCraft default…"] && backAtLauncher,
-            "the menu of an icon in a pack's preview edits the pack, and does not offer to hide the app: \(preview)")
+            "the menu of an icon in a pack's preview edits the pack, and does not offer to rename or hide the app: \(preview)")
 
         _ = await js(host, "el('launcherSettings').click(); true")
         let onPage = await at("settings")
@@ -7662,6 +7711,56 @@ import WebKit
             "Reset on the Settings page puts the apps back in their usual order, and is offered only while they are in the user's")
         _ = await js(host, "el('settingsBack').click(); true")
         _ = await at("launcher")
+
+        // A name of the user's own: Rename… asks for it, and the app itself keeps its name.
+        let long = String(repeating: "x", count: 59), typedNames = ["  Adjust \r\n\t photos\u{3000}", " \u{A0}\n", long + "👩‍💻 more", long + "  more"].map(Application.nameTyped)
+        try check(typedNames == ["Adjust photos", nil, long + "👩‍💻", long], "what is typed becomes a name of one line and at most 60 characters, and nothing becomes none: \(typedNames)")
+        let shownNames = "[...el('apps').children].map((tile) => tile.querySelector('span').textContent)"
+        func askName(_ index: Int) async -> [String] {
+            _ = await menuOf("apps", index)
+            _ = await js(host, "[...el('menu').querySelectorAll('button')].find((item) => item.textContent.trim() === 'Rename…').click(); true")
+            guard await jsUntil(host, "el('rename').open", 10) else { return [] }
+            return await js(host, """
+                (() => { const field = el('tileName');
+                  return [el('renameTitle').textContent, field.value, el('renameHint').textContent, document.activeElement.id,
+                    field.value.slice(field.selectionStart, field.selectionEnd)]; })()
+                """) as? [String] ?? []
+        }
+        func answerName(_ typed: String, _ button: String = "el('saveName')") async -> Bool {
+            _ = await js(host, "el('tileName').value = '\(typed)'; \(button).click(); true")
+            return await jsUntil(host, "!el('rename').open", 10)
+        }
+        let dialog = await askName(2)
+        let left = await answerName("Something else", "el('rename').querySelector('button[value=cancel]')")
+        let sameNames = await js(host, shownNames) as? [String] ?? []
+        try check(
+            dialog == ["Rename PhotoCraft", "PhotoCraft", "Only BetterIcon shows this name. Leave it empty to go back to PhotoCraft.", "tileName", "PhotoCraft"]
+                && left && sameNames == usual && (storedPrefs(install)?.launcherNames ?? [:]).isEmpty,
+            "Rename… in an app's menu opens a window with the name its tile has, ready to be typed over, and Cancel changes nothing: \(dialog), \(sameNames)")
+        _ = await askName(2)
+        let answered = await answerName("  Adjust   photos ")
+        let renamed = await jsUntil(host, shownNames + ".join() === 'Adjust photos,FilmCraft,GridCraft'", 10), renamedKeys = await tiles()
+        let renamedStatus = await statusText(host), told = "PhotoCraft is now called Adjust photos in the Launcher."
+        let around = await js(host, "[el('apps').children[0].title.split('\\n')[0], el('apps').children[0].getAttribute('aria-label'), el('filter').textContent].join('|')") as? String ?? ""
+        try check(
+            answered && renamed && renamedKeys == moved && launchList() == ["Adjust photos", "FilmCraft", "GridCraft"] && storedPrefs(install)?.launcherNames == ["PhotoCraft": "Adjust photos"],
+            "the tile and the menu's launch list have the new name, at its place among the others, and it is saved: \(renamedKeys), \(launchList())")
+        try check(renamedStatus == told && around == "Adjust photos (PhotoCraft)|Adjust photos|" + told,
+            "the Launcher's foot says so, and the tile's tooltip has the app's own name beside it: \(around)")
+        let found = await js(host, "['adj', 'photoc', 'craft'].map((typed) => { prefix = typed; const names = filtered().map((app) => app.name).join(); prefix = ''; return names; }).join('|')") as? String ?? ""
+        try check(found == "Adjust photos|Adjust photos|FilmCraft,GridCraft,Adjust photos", "typing finds the app by its new name, and by its own after all the others: \(found)")
+        _ = await js(host, "send('hideApp', {key: 'PhotoCraft'}); true")
+        let hidesByName = await statusUntil(host, "Adjust photos is hidden from the Launcher.", 10)
+        _ = await js(host, "send('showApp', {key: 'PhotoCraft'}); true")
+        let showsByName = await statusUntil(host, "Adjust photos is back in the Launcher.", 10)
+        let second = await askName(0)
+        let emptied = await answerName("  ")
+        let own = await jsUntil(host, shownNames + ".join() === 'FilmCraft,GridCraft,PhotoCraft'", 10), ownStatus = await statusText(host)
+        let keysBack = await js(host, "document.activeElement.id") as? String ?? ""
+        try check(
+            hidesByName && showsByName && second.prefix(2) == ["Rename PhotoCraft", "Adjust photos"] && emptied && own
+                && ownStatus == "Adjust photos is called PhotoCraft again." && (storedPrefs(install)?.launcherNames ?? [:]).isEmpty && keysBack == "apps",
+            "a renamed app is hidden and shown by the name it has, and an empty name brings its own back, with the keys in the Launcher again: \(second), \(ownStatus), \(keysBack)")
 
         // Both gears: one size, and equally far from the window's lower right corner.
         let corner = "((id) => { const box = el(id).getBoundingClientRect(); return [Math.round(box.width), Math.round(box.height), Math.round(innerWidth - box.right), Math.round(innerHeight - box.bottom)]; })"
@@ -7800,7 +7899,7 @@ import WebKit
         let byPointer = await menu()
         _ = await js(host, "closeMenu(); true")
         try check(
-            byKey == ["Change icon now…", "Restore ArtCraft default…", "Hide from Launcher"] && byPointer == byKey && back == "true|apps|ph",
+            byKey == ["Change icon now…", "Restore ArtCraft default…", "Rename…", "Hide from Launcher"] && byPointer == byKey && back == "true|apps|ph",
             "the keyboard's menu on an app offers what a right-click offers, and Escape gives the keys back to the Launcher: \(byKey), \(byPointer), \(back)")
         // What macOS does for Control-Return, from macOS 15.
         try? await Task.sleep(nanoseconds: 600_000_000)
@@ -8351,6 +8450,25 @@ import WebKit
             there == "apply" && rings == ["10"] && edge == "accent" && inside == "accent-ink",
             "with the keys on Apply icons its ring stands out in every color scheme: \(there) \(rings) \(edge) \(inside)")
 
+        // Each color scheme has words, highlights and bands in its own color, and its words read on all it is made of.
+        let own = await js(host, """
+            (() => {
+              const light = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+                .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+              const ratio = (a, b) => (Math.max(light(a), light(b)) + 0.05) / (Math.min(light(a), light(b)) + 0.05), wrong = [], all = \(schemes);
+              const need = [['ink', 7, ['surface', 'input', 'background', 'band']], ['ink', 4.5, ['selection', 'inactive', 'pressed']], ['muted', 4.5, ['surface', 'background', 'inactive', 'band']],
+                ['accentInk', 4.5, ['accent', 'accentHover', 'accentPressed']], ['warn', 4.5, ['surface', 'background', 'band']], ['band', 1.1, ['surface']], ['sliderTrack', 1.5, ['surface', 'accent']]];
+              for (const mode of ['dark', 'light']) {
+                for (const [name, modes] of Object.entries(all)) for (const [part, least, backs] of need) for (const back of backs)
+                  if (!(ratio(modes[mode][part], modes[mode][back]) >= least)) wrong.push([name, mode, part, 'on', back].join(' '));
+                for (const part of ['ink', 'muted', 'accent', 'selection', 'band'])
+                  if (new Set(Object.values(all).map((modes) => modes[mode][part])).size !== 10) wrong.push(mode + ' ' + part + ' is shared');
+              }
+              return wrong;
+            })()
+            """) as? [String]
+        try check(own == [], "each of the 20 color schemes has words, highlights and bands of its own, and its words read on every background: \((own ?? ["no answer"]).prefix(6))")
+
         // The menu of BetterIcon's icon opens on the one in use, which it marks. Tab leaves it and goes on from its button.
         _ = await js(host, "send('brand', {color: 'contrast', variant: 'light'}); true")
         _ = await jsUntil(host, "model.prefs.color === 'contrast' && !working", 10)
@@ -8637,7 +8755,7 @@ import WebKit
             _ = await js(host, "el('busy').hidden = true; true")
             // The size slider in the middle: its line is filled up to the thumb, which is as wide as it is high.
             _ = await js(host, "el('slider').value = (24 + model.maxSize) / 2; el('slider').style.setProperty('--fraction', '50%'); true")
-            try await look("el('slider')", "the slider in \(scheme)", from: 0, to: 1, on: "surface", track: "border", part: "accent")
+            try await look("el('slider')", "the slider in \(scheme)", from: 0, to: 1, on: "surface", track: "slider-track", part: "accent")
             let r = await js(host, "(() => { const r = el('slider').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()") as? [Double] ?? [0, 0]
             let points = try await drawing(host), names = ["surface", "accent"]
             var thumb = [await color(host, points(r[0], r[1]), among: names)]
@@ -10955,12 +11073,12 @@ import WebKit
             (() => { const t = [...el('apps').children].find(t => t.getAttribute('aria-label') === 'PhotoCraft Nightly');
               t.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true, clientX: 5, clientY: 5})); return true; })()
             """)
-        let hideOnly = await js(host, """
+        let nameAndHide = await js(host, """
             !el('menu').hidden && selected.apps === 'dev:photocraft'
-              && [...el('menu').querySelectorAll('button')].map((item) => item.textContent.trim()).join() === 'Hide from Launcher'
+              && [...el('menu').querySelectorAll('button')].map((item) => item.textContent.trim()).join() === 'Rename…,Hide from Launcher'
             """) as? Bool
         _ = await js(host, "el('menu').hidden = true; true")
-        try check(hideOnly == true, "a developer build's menu offers to hide it and nothing else: BetterIcon never gives a developer build an icon")
+        try check(nameAndHide == true, "a developer build's menu offers to rename and to hide it and nothing else: BetterIcon never gives a developer build an icon")
         // The menu bar menu's launch list, captured instead of shown. The two developer build choices are switches on the
         // Settings page: whether each is on, and whether the dev tag can be chosen.
         func launchItems() -> [NSMenuItem] {

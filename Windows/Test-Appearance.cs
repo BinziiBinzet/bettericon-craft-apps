@@ -52,6 +52,13 @@ static class AppearanceTests
         double t = (c[channel] - a[channel]) / (double)(b[channel] - a[channel]);
         return t >= 0 && t <= 1 && Enumerable.Range(0, 3).All(i => Math.Abs(c[i] - (a[i] + t * (b[i] - a[i]))) <= within);
     }
+    static Color Blend(Color from, Color to, double amount)
+    {
+        return Color.FromArgb((int)Math.Round(from.R + (to.R - from.R) * amount), (int)Math.Round(from.G + (to.G - from.G) * amount), (int)Math.Round(from.B + (to.B - from.B) * amount));
+    }
+    // How strong a color is (0 for a gray), and where it stands on the color wheel, in degrees.
+    static int Strength(Color c) { return Math.Max(c.R, Math.Max(c.G, c.B)) - Math.Min(c.R, Math.Min(c.G, c.B)); }
+    static double Turned(Color a, Color b) { double apart = Math.Abs(a.GetHue() - b.GetHue()); return Math.Min(apart, 360 - apart); }
     [StructLayout(LayoutKind.Sequential)] struct NativeRect { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll", EntryPoint = "SendMessageW")] static extern IntPtr SendRect(IntPtr window, int message, IntPtr wParam, ref NativeRect rect);
     [StructLayout(LayoutKind.Sequential)] struct BarInfo
@@ -105,6 +112,10 @@ static class AppearanceTests
         using (Bitmap image = PrintHandle(overlay, bar.Size)) {
             Color t = image.GetPixel(track.X, track.Y), m = image.GetPixel(thumb.X, thumb.Y);
             if (!Same(t, p.ScrollTrack)) return "track pixel " + track + " was " + t + ", expected " + p.ScrollTrack;
+            // The track has round ends, with the color of what scrolls around them.
+            DataGridView table = owner.Parent as DataGridView; Color behind = table == null ? owner.BackColor : table.BackgroundColor;
+            foreach (Point corner in new[] { new Point(0, 0), new Point(image.Width - 1, 0), new Point(0, image.Height - 1), new Point(image.Width - 1, image.Height - 1) })
+                if (!Same(image.GetPixel(corner.X, corner.Y), behind)) return "corner " + corner + " was " + image.GetPixel(corner.X, corner.Y) + ", expected " + behind;
             if (!Same(m, p.ScrollThumb) && !Same(m, p.ScrollThumbHot) && !Same(m, p.ScrollThumbPressed)) return "thumb pixel " + thumb + " was " + m + ", expected " + p.ScrollThumb;
         }
         return null;
@@ -143,25 +154,29 @@ static class AppearanceTests
         }
         return null;
     }
-    // Problems with the slider's channel against the palette, or null. It is half as high again as Windows' own, around the
-    // same middle, with round ends: its edges are looked at where they are straight, and its corners show the background.
+    // Problems with the slider's channel against the palette, or null. It is drawn as a progress bar is, twice as high as Windows'
+    // own and around the thumb's middle: the accent up to the thumb, a quiet color after it, and round ends, whose corners show
+    // the background.
     static string ChannelProblems(TrackBar slider, AppearancePalette p)
     {
         NativeRect channel = new NativeRect(), thumb = new NativeRect();
         SendRect(slider.Handle, 0x041A, IntPtr.Zero, ref channel); SendRect(slider.Handle, 0x0419, IntPtr.Zero, ref thumb); // TBM_GETCHANNELRECT, TBM_GETTHUMBRECT
-        int native = channel.Bottom - channel.Top, top = channel.Top - Math.Max(1, native / 4), bottom = channel.Bottom - 1 + Math.Max(1, native / 4), height = bottom - top + 1;
-        int middle = (channel.Top + channel.Bottom) / 2, early = channel.Left + height, late = channel.Right - 1 - height;
+        int native = channel.Bottom - channel.Top, height = 2 * native, over = thumb.Bottom - thumb.Top - height; if (over % 2 != 0) { height--; over++; }
+        int top = thumb.Top + over / 2, bottom = top + height - 1;
+        if (over < 4 || top - thumb.Top != thumb.Bottom - 1 - bottom) return "the channel (" + top + " to " + bottom + ") is not in the middle of the thumb (" + thumb.Top + " to " + (thumb.Bottom - 1) + ")";
+        int middle = (top + bottom) / 2, early = channel.Left + height, late = channel.Right - 1 - height;
         // The thumb can stand at either end; sample each side that it leaves free.
-        bool before = thumb.Left > early + 1, after = thumb.Right < late - 1;
+        bool before = thumb.Left > early + 1, after = thumb.Right < late - 1; Color full = slider.Enabled ? p.Accent : Blend(p.Accent, p.Surface, 0.55);
         if (native < 3 || !(before || after)) return "the channel (" + channel.Left + "," + channel.Top + "," + channel.Right + "," + channel.Bottom + ") leaves no room to sample beside the thumb";
         using (Bitmap image = Render(slider)) {
             // A round end only touches its first and last column, so those pixels hold some of the background.
             var expected = new[] {
-                new { Check = before, X = early, Y = middle, Color = p.ControlFace, Within = 0, Part = "face before the thumb" }, new { Check = after, X = late, Y = middle, Color = p.ControlFace, Within = 0, Part = "face after the thumb" },
-                new { Check = before, X = early, Y = top, Color = p.ChannelEdgeBefore, Within = 0, Part = "edge before the thumb" }, new { Check = before, X = early, Y = bottom, Color = p.ChannelEdgeBefore, Within = 0, Part = "edge before the thumb" },
-                new { Check = after, X = late, Y = top, Color = p.ChannelEdge, Within = 0, Part = "edge after the thumb" }, new { Check = after, X = late, Y = bottom, Color = p.ChannelEdge, Within = 0, Part = "edge after the thumb" },
+                new { Check = before, X = early, Y = middle, Color = full, Within = 0, Part = "middle before the thumb" }, new { Check = after, X = late, Y = middle, Color = p.SliderTrack, Within = 0, Part = "middle after the thumb" },
+                new { Check = before, X = early, Y = top, Color = full, Within = 0, Part = "edge before the thumb" }, new { Check = before, X = early, Y = bottom, Color = full, Within = 0, Part = "edge before the thumb" },
+                new { Check = after, X = late, Y = top, Color = p.SliderTrack, Within = 0, Part = "edge after the thumb" }, new { Check = after, X = late, Y = bottom, Color = p.SliderTrack, Within = 0, Part = "edge after the thumb" },
+                new { Check = before, X = thumb.Left - 1, Y = middle, Color = full, Within = 0, Part = "right before the thumb" }, new { Check = after, X = thumb.Right, Y = middle, Color = p.SliderTrack, Within = 0, Part = "right after the thumb" },
                 new { Check = before, X = early, Y = top - 1, Color = slider.BackColor, Within = 0, Part = "above the channel" }, new { Check = after, X = late, Y = bottom + 1, Color = slider.BackColor, Within = 0, Part = "below the channel" },
-                new { Check = before, X = channel.Left, Y = middle, Color = p.ChannelEdgeBefore, Within = 40, Part = "start" }, new { Check = after, X = channel.Right - 1, Y = middle, Color = p.ChannelEdge, Within = 40, Part = "end" },
+                new { Check = before, X = channel.Left, Y = middle, Color = full, Within = 40, Part = "start" }, new { Check = after, X = channel.Right - 1, Y = middle, Color = p.SliderTrack, Within = 40, Part = "end" },
                 new { Check = before, X = channel.Left, Y = top, Color = slider.BackColor, Within = 12, Part = "corner" }, new { Check = before, X = channel.Left, Y = bottom, Color = slider.BackColor, Within = 12, Part = "corner" },
                 new { Check = after, X = channel.Right - 1, Y = top, Color = slider.BackColor, Within = 12, Part = "corner" }, new { Check = after, X = channel.Right - 1, Y = bottom, Color = slider.BackColor, Within = 12, Part = "corner" } };
             foreach (var point in expected) if (point.Check && !Near(image.GetPixel(point.X, point.Y), point.Color, point.Within)) return point.Part + " pixel " + point.X + "," + point.Y + " was " + image.GetPixel(point.X, point.Y) + ", expected " + point.Color;
@@ -566,7 +581,7 @@ static class AppearanceTests
                         check(same, "High contrast leaves the slider's channel to Windows");
                     }
                 }
-                else { string problem = ChannelProblems(slider, p); check(problem == null, mode + " draws the slider's channel in the theme's colors, with its own edges before and after the thumb" + (problem == null ? "" : ": " + problem)); }
+                else { string problem = ChannelProblems(slider, p); check(problem == null, mode + " draws the slider as a progress bar with round ends, filled with the accent up to the thumb" + (problem == null ? "" : ": " + problem)); }
                 using (Bitmap image = Render(scrolling)) {
                     double light = Light(image.GetPixel(scrolling.Width - SystemInformation.VerticalScrollBarWidth / 2 - 1, scrolling.Height - SystemInformation.VerticalScrollBarArrowHeight - 8));
                     check(scrolling.VerticalScroll.Visible && (p.Dark && !p.HighContrast ? light < 0.06 : light > 0.4), mode + " gives a scrolling panel's scroll bar Windows' " + (p.Dark && !p.HighContrast ? "dark" : "light") + " style (track luminance " + light.ToString("0.000") + ")");
@@ -625,7 +640,11 @@ static class AppearanceTests
                         check(shape == null, mode + " draws the slider's thumb whole and with round ends, at either end and in the middle" + (shape == null ? "" : ": " + shape));
                         // Windows asks for the parts again at every change. Smooth edges laid over the last ones would grow heavier each time.
                         for (int i = 0; i < 20; i++) { slider.Value = i * 5; slider.Enabled = i % 2 == 0; slider.Refresh(); }
-                        slider.Enabled = true; slider.Value = 50; Application.DoEvents();
+                        // What Windows is told to draw again once the value jumps: the whole channel, or a part would keep its earlier color.
+                        slider.Enabled = true; slider.Value = 0; Application.DoEvents(); slider.Update(); slider.Value = 100;
+                        NativeRect stale; bool told = GetUpdateRect(slider.Handle, out stale, false);
+                        check(told && stale.Left <= 0 && stale.Right >= slider.ClientSize.Width, mode + " fills the slider's whole channel anew when its value jumps (" + stale.Left + " to " + stale.Right + " of " + slider.ClientSize.Width + ")");
+                        slider.Value = 50; Application.DoEvents();
                         using (Bitmap after = Render(slider))
                             check(Enumerable.Range(0, image.Width).All(x => Enumerable.Range(0, image.Height).All(y => Same(image.GetPixel(x, y), after.GetPixel(x, y)))), mode + " draws the slider the same after it was moved and switched off and on as before");
                     }
@@ -979,11 +998,28 @@ static class AppearanceTests
             string name = AppBranding.Title(style) + " " + mode;
             check(p.Dark == (mode == "Dark") && !p.HighContrast && p.Surface.ToArgb() == own.ToArgb() && Contrast(tones[0], tones[1]) >= 3,
                 name + " uses its icon's own " + mode.ToLowerInvariant() + " tone as the app background");
-            double weakest = new[] { Contrast(p.Text, p.Input), Contrast(p.Text, p.Background), Contrast(p.Text, p.InactiveTab), Contrast(p.Text, p.Pressed),
-                Contrast(p.Muted, p.Surface), Contrast(p.Muted, p.Background), Contrast(p.Muted, p.InactiveTab), Contrast(p.SelectionText, p.Selection),
-                Contrast(p.AccentText, p.Accent), Contrast(p.AccentText, p.AccentHover), Contrast(p.AccentText, p.AccentPressed), Contrast(p.Error, p.Surface), Contrast(p.Error, p.Background) }.Min();
-            check(Contrast(p.Text, p.Surface) >= 7 && weakest >= 4.5 && Contrast(p.Border, p.Surface) >= 1.5,
-                name + " text, inputs, selected items, primary actions and errors meet normal-text contrast (text " + Contrast(p.Text, p.Surface).ToString("0.0") + ", weakest " + weakest.ToString("0.0") + ")");
+            double weakest = new[] { Contrast(p.Text, p.InactiveTab), Contrast(p.Text, p.Pressed),
+                Contrast(p.Muted, p.Surface), Contrast(p.Muted, p.Background), Contrast(p.Muted, p.InactiveTab), Contrast(p.Muted, p.Band), Contrast(p.SelectionText, p.Selection),
+                Contrast(p.AccentText, p.Accent), Contrast(p.AccentText, p.AccentHover), Contrast(p.AccentText, p.AccentPressed), Contrast(p.Error, p.Surface), Contrast(p.Error, p.Background), Contrast(p.Error, p.Band) }.Min();
+            double words = new[] { p.Surface, p.Input, p.Background, p.Band }.Min(back => Contrast(p.Text, back));
+            check(words >= 7 && weakest >= 4.5 && Contrast(p.Border, p.Surface) >= 1.5 && Contrast(p.Border, p.Band) >= 1.5,
+                name + " text, inputs, selected items, primary actions and errors meet normal-text contrast (text " + words.ToString("0.0") + ", weakest " + weakest.ToString("0.0") + ")");
+            // The words and what stands out carry the icon's own color, stronger than the icon has it. Where the icon is gray, so are they.
+            Color tone = tones[mode == "Dark" ? 1 : 0]; Color[] marks = { p.Text, p.Muted, p.Accent, p.AccentHover, p.AccentPressed, p.Selection, p.Pressed, p.InactiveTab, p.Border, p.Band };
+            bool gray = style == "contrast" || style == "grayscale";
+            check(gray ? marks.All(mark => Strength(mark) == 0) : p.Accent != tone && Strength(p.Accent) >= Strength(tone) * 1.4 && Strength(p.Muted) > Strength(tone) && Turned(p.Accent, tone) <= 4 && Turned(p.Muted, tone) <= 4 && Turned(p.Text, tone) <= 6 && Strength(p.Text) >= 14,
+                name + (gray ? " stays without color in its words and highlights" : " gives its words and its highlights more of its icon's own color") + " (icon " + Strength(tone) + ", highlight " + Strength(p.Accent) + ", quiet words " + Strength(p.Muted) + ", words " + Strength(p.Text) + ")");
+            check(Contrast(p.Accent, p.SliderTrack) >= 1.5 && Contrast(p.SliderTrack, p.Surface) >= 1.5,
+                name + " shows how far a slider is filled, and all of it (" + Contrast(p.Accent, p.SliderTrack).ToString("0.0") + " between the parts, " + Contrast(p.SliderTrack, p.Surface).ToString("0.0") + " to the background)");
+            // The band under every other group of the Settings page is a shade darker, and has the theme's color.
+            check(Light(p.Band) < Light(p.Surface) != (style == "contrast" && mode == "Dark") && Contrast(p.Band, p.Surface) >= 1.1 && Contrast(p.Band, p.Surface) <= 1.3 && (gray || (Strength(p.Band) >= Strength(p.Surface) - 2 && Turned(p.Band, p.Surface) <= 25)),
+                name + " has a band for the Settings page that is a shade of its background (" + Contrast(p.Band, p.Surface).ToString("0.00") + ", " + p.Band + " on " + p.Surface + ")");
+        }
+        // Each theme's words and highlights are its own.
+        foreach (string mode in new[] { "Dark", "Light" }) {
+            AppearancePalette[] all = AppBranding.Styles.Select(style => AppAppearance.Resolve(mode, null, false, style)).ToArray();
+            check(new Func<AppearancePalette, Color>[] { p => p.Text, p => p.Muted, p => p.Accent, p => p.Selection, p => p.Band }.All(part => all.Select(p => part(p).ToArgb()).Distinct().Count() == all.Length),
+                mode + ": no two themes share the color of their words, their highlights or their bands");
         }
         check(AppAppearance.Resolve("Dark", null, false).Surface == AppAppearance.Resolve("Dark", null, false, "sage").Surface && AppAppearance.Resolve("Light", null, false, "unknown").Surface == AppAppearance.Resolve("Light", null, false, "sage").Surface
             && AppAppearance.Resolve("Dark", null, false, "slate").Surface != AppAppearance.Resolve("Dark", null, false, "clay").Surface,
@@ -991,18 +1027,18 @@ static class AppearanceTests
         AppearancePalette high = AppAppearance.Resolve("Dark", false, true, "slate");
         check(high.HighContrast && high.Text == SystemColors.WindowText && high.Selection == SystemColors.Highlight && high.SelectionText == SystemColors.HighlightText && high.AccentText == SystemColors.HighlightText, "Windows high contrast colors take precedence over every icon scheme");
         check(high.ControlFace == SystemColors.Control && high.ControlLight == SystemColors.Window && high.ControlOutline == SystemColors.WindowText && high.ControlGlyph == SystemColors.ControlText
-            && high.ChannelEdgeBefore == SystemColors.ControlDark && high.ChannelEdge == SystemColors.ControlDark, "High contrast gives the dropdown button and slider channel the system's colors");
-        // Windows draws a list's dropdown button and the slider's channel light gray in every theme. Each scheme gives them
-        // its background lightened (Dark) or darkened (Light), in that order, keeping the background's tint.
+            && high.Band == SystemColors.Window, "High contrast gives the dropdown button and the groups of the Settings page the system's colors");
+        // Windows draws a list's dropdown button light gray in every theme. Each scheme gives it its background lightened (Dark)
+        // or darkened (Light), in that order, keeping the background's tint.
         foreach (string style in AppBranding.Styles) foreach (string mode in new[] { "Dark", "Light" }) {
             AppearancePalette p = AppAppearance.Resolve(mode, null, false, style);
             bool dark = mode == "Dark", strong = style == "contrast";
-            Color[] parts = strong ? new[] { p.ControlFace } : dark ? new[] { p.ControlOutline, p.ControlFace, p.ControlLight, p.ChannelEdgeBefore, p.ChannelEdge } : new[] { p.ControlFace, p.ChannelEdgeBefore, p.ChannelEdge };
+            Color[] parts = strong || !dark ? new[] { p.ControlFace } : new[] { p.ControlOutline, p.ControlFace, p.ControlLight };
             bool ordered = new[] { p.Surface }.Concat(parts).Zip(parts, (before, after) => dark ? Light(after) > Light(before) : Light(after) < Light(before)).All(step => step);
             bool tinted = parts.All(part => Along(p.Surface, dark ? Color.White : Color.Black, part));
-            bool framed = strong ? new[] { p.ControlOutline, p.ControlLight, p.ChannelEdgeBefore, p.ChannelEdge }.All(part => part == p.Border) : dark || (p.ControlOutline == p.Border && p.ControlLight == p.Input);
+            bool framed = strong ? p.ControlOutline == p.Border && p.ControlLight == p.Border : dark || (p.ControlOutline == p.Border && p.ControlLight == p.Input);
             check(ordered && tinted && framed && Contrast(p.ControlGlyph, p.ControlFace) >= 3,
-                AppBranding.Title(style) + " " + mode + " gives the dropdown button and the slider channel its background's tint, with a readable arrow (" + Contrast(p.ControlGlyph, p.ControlFace).ToString("0.0") + ")");
+                AppBranding.Title(style) + " " + mode + " gives the dropdown button its background's tint, with a readable arrow (" + Contrast(p.ControlGlyph, p.ControlFace).ToString("0.0") + ")");
         }
         // Scroll bars: the input color as the track and the background's tint in the thumb, stronger under the pointer and
         // while dragged. The black and white scheme draws its thumb in its border color.
@@ -1022,8 +1058,8 @@ static class AppearanceTests
         AppearancePalette stone = AppAppearance.Resolve("Dark", null, false, "stone");
         Func<Color, int, bool> mockup = (color, rgb) => Near(color, Color.FromArgb((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255), 3);
         check(Same(stone.Surface, Color.FromArgb(0x36, 0x35, 0x31)) && mockup(stone.ControlFace, 0x72706D) && mockup(stone.ControlFace, 0x6F6F6B) && mockup(stone.ControlLight, 0x797874)
-            && mockup(stone.ControlOutline, 0x65635D) && mockup(stone.ChannelEdgeBefore, 0x91908E) && mockup(stone.ChannelEdge, 0x9D9D9B) && Same(stone.ControlGlyph, Color.Black),
-            "Stone Dark's dropdown button and slider channel match the user's color mock-up within three levels, with a black arrow");
+            && mockup(stone.ControlOutline, 0x65635D) && Same(stone.ControlGlyph, Color.Black),
+            "Stone Dark's dropdown button matches the user's color mock-up within three levels, with a black arrow");
         string[] resources = typeof(AppBranding).Assembly.GetManifestResourceNames();
         check(AppBranding.Styles.Length == 10 && resources.Count(name => name.StartsWith("BetterIcon.AppIcons.", StringComparison.Ordinal)) == 20 && AppBranding.Styles.All(style => new[] { "dark", "light" }.All(variant => resources.Contains(AppBranding.ResourceName(style, variant)))), "The built executable embeds all ten Dark and Light icon pairs, including Grayscale and High contrast");
         Func<string, string, bool> neutral = (style, variant) => AppBranding.Tones(style, variant).All(tone => Math.Abs(tone.R - tone.G) <= 1 && Math.Abs(tone.G - tone.B) <= 1);

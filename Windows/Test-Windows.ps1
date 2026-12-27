@@ -329,7 +329,9 @@ $m = Import-Module $Module -Force -PassThru
     [IO.File]::WriteAllBytes($batchPath, [byte[]]::new($batchLength)); [IO.File]::SetLastWriteTimeUtc($batchPath, $batchTime); $second = $batch.Of($batchPath)
     # Another program holds a picture while the icons are made ahead.
     $drawing.Clear([Drawing.Color]::Crimson); $bitmap.Save($batchPath, [Drawing.Imaging.ImageFormat]::Png); $drawing.Dispose(); $bitmap.Dispose()
-    $held = [IO.File]::Open($batchPath, 'Open', 'Read', 'None'); $refused = $false
+    # A virus scanner can still be at a file that was written just now.
+    $held = $null; $refused = $false; $tries = 0
+    while (-not $held) { try { $held = [IO.File]::Open($batchPath, 'Open', 'Read', 'None') } catch { if (++$tries -gt 100) { throw }; Start-Sleep -Milliseconds 100 } }
     try { $batch = [BetterIcon.Windows.IconBatch]::new([string[]]@($batchPath)); try { $null = $batch.Of($batchPath) } catch { $refused = $true } } finally { $held.Dispose() }
     $third = $batch.Of($batchPath)
     Assert ([Linq.Enumerable]::SequenceEqual([byte[]]$first, [byte[]]$wide) -and [Linq.Enumerable]::SequenceEqual([byte[]]$second, [byte[]]$wide) -and $refused -and $third.Length -eq $wide.Length) 'An icon of a change is made once, and one that could not be made is made when it is asked for again'

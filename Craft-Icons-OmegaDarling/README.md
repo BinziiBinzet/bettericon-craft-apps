@@ -18,7 +18,7 @@ Each theme contains 24 app icons. NoteCraft uses its koala mascot in the nine an
 | [Skewd on Circles](Skewd%20on%20Circles/) | [Preview](Skewd%20on%20Circles.png) | [Download](Skewd%20on%20Circles/Skewd%20on%20Circles.zip?raw=1) |
 | [Skewd on Squares](Skewd%20on%20Squares/) | [Preview](Skewd%20on%20Squares.png) | [Download](Skewd%20on%20Squares/Skewd%20on%20Squares.zip?raw=1) |
 
-BetterIcon 1.42.2 includes NoteCraft and LoopCraft in its app list. Use **Settings → Look now** to check for new apps and pack updates. The ZIPs also include full-resolution PNGs for manual use.
+BetterIcon 1.43.0 includes NoteCraft and LoopCraft in its app list. Use **Settings → Look now** to check for new apps and pack updates. The ZIPs also include full-resolution PNGs for manual use.
 
 Edgework and Foldmark include editable SVG sources and full-resolution PNGs. Editable glasswing artwork is also available for Ink, Negative Space, and Pop. CADCraft uses the ant mascot in all nine animal themes.
 

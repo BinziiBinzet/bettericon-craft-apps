@@ -932,6 +932,139 @@ static class BeyondTests
         });
     }
 
+    // ---- Store apps ---------------------------------------------------------------------------------------------------------
+    // Every Windows has Settings, which comes as a package. Here it goes by the names that the checks give it.
+    const string SettingsApp = "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
+    static void Known(LauncherForm form, params string[][] apps) { AppUpdateTests.Set(form, "storeApps", new Func<string, KeyValuePair<string, string>[]>(only => apps.Where(app => only == null || app[0].Equals(only, StringComparison.OrdinalIgnoreCase)).Select(app => new KeyValuePair<string, string>(app[0], app[1])).ToArray())); }
+    static string[] OwnLinks(FixtureConfig fixture) { string folder = ShortcutPlaces.StoreApps(fixture.StateDirectory); return Directory.Exists(folder) ? Directory.GetFiles(folder, "*", SearchOption.AllDirectories) : new string[0]; }
+    static string Rows(LauncherForm form) { return String.Join("|", ((List<KeyValuePair<string, string>>)Call(form, "AppCandidates")).Select(row => row.Key)); }
+    static int Swap(string shortcut, string from, string to)
+    {
+        byte[] bytes = File.ReadAllBytes(shortcut), old = System.Text.Encoding.Unicode.GetBytes(from), next = System.Text.Encoding.Unicode.GetBytes(to); int swapped = 0;
+        for (int at = 0; at + old.Length <= bytes.Length; at++) if (old.Select((value, i) => bytes[at + i] == value).All(same => same)) { Buffer.BlockCopy(next, 0, bytes, at, next.Length); swapped++; }
+        File.WriteAllBytes(shortcut, bytes);
+        return swapped;
+    }
+    public static void Store(string root, string source, Action<bool, string> check)
+    {
+        const string claude = "Claude_pzs8sxrjxfjjc!Claude"; string target = StoreApp.Target(SettingsApp), gone = StoreApp.Target("BetterIcon.NoSuchApp_8wekyb3d8bbwe!App");
+        string[] others = { null, "", @"C:\Program Files\WindowsApps\Claude_20.1.0.0_x64__pzs8sxrjxfjjc\app\Claude.exe", @"shell:AppsFolder\{6D809377-6AF0-444B-8957-A3773F02200E}\Tool\tool.exe", @"shell:AppsFolder\Chrome", @"shell:AppsFolder\c8g?3`g_g@6xT%'L3!}$>M,MwdR0i~8-^]*!2-5@R", claude };
+        string same = ProgramIdentity.Of(@"SHELL:appsfolder\CLAUDE_pzs8sxrjxfjjc!claude", ""), explorer = Environment.ExpandEnvironmentVariables(@"%windir%\explorer.exe");
+        check(StoreApp.Of(StoreApp.Target(claude)) == claude && others.All(text => StoreApp.Of(text) == null) && ProgramIdentity.Of(StoreApp.Target(claude), "") == same && ProgramIdentity.Of(explorer, StoreApp.Target(claude)) == same &&
+            ProgramIdentity.Of(explorer, @"C:\Temp") != same && StoreApp.IsThere(target) && !StoreApp.IsThere(gone) && StoreApp.Package(SettingsApp).StartsWith("windows.immersivecontrolpanel_", StringComparison.OrdinalIgnoreCase) && StoreApp.IsThere(explorer),
+            "A Store app is told by its ID, which an update leaves as it is, in any case and also where File Explorer is to open it, and Windows says whether it is installed (" + same + "; " + StoreApp.Package(SettingsApp) + ")");
+
+        FixtureConfig fixture = Settings(root, "store", new Dictionary<string, object>());
+        string links = fixture.ShortcutDirectory[0], red = Picture(root, "store-red.png", Color.Firebrick), green = Picture(root, "store-green.png", Color.SeaGreen), own = null;
+        AppUpdateTests.Session(source, fixture, true, async form => {
+            Preferences live = (Preferences)Field(form, "preferences"); Label status = (Label)Field(form, "status");
+            string none = Rows(form);
+            Known(form, new[] { SettingsApp, "Claude" }, new[] { "BetterIcon.NoSuchApp_8wekyb3d8bbwe!App", "Chat: Classic" }, new[] { SettingsApp, "Setup and Help" }, new[] { SettingsApp, "PhotoCraft" }, new[] { SettingsApp, new string('x', 41) });
+            string plain = Rows(form), classic = Shortcut(fixture, "Claude", Program(root, "Claude Classic", "claude.exe")); string[] rows = null;
+            await Talk(form, () => (Task)Call(form, "AddAppFromDialog"), asked => {
+                ListBox list = asked is AddAppDialog ? Part<ListBox>(asked, "AddAppList") : null; if (list == null || list.Items.Count == 0) return;
+                rows = list.Items.Cast<object>().Select(row => row.ToString()).ToArray(); list.SelectedIndex = Array.IndexOf(rows, "Claude, " + BeyondTexts.StorePlace); Part<Button>(asked, "AddAppAccept").PerformClick();
+            });
+            string[] expected = { "Chat Classic", "Claude, " + Path.Combine(root, "beyond programs", "Claude Classic", "claude.exe"), "Claude, " + BeyondTexts.StorePlace, new string('x', 41) + ", " + BeyondTexts.RowName };
+            check(none == "" && plain == "Chat Classic|Claude" && rows != null && rows.SequenceEqual(expected), "Add app lists the Store apps by their names beside the shortcuts, with their place where another has the same name (" + none + "; " + plain + "; " + String.Join(" | ", rows ?? new string[0]) + ")");
+
+            // The list has the window's colors to its edge, also where it scrolls.
+            string dress = "not shown";
+            Known(form, Enumerable.Range(1, 60).Select(number => new[] { SettingsApp, "Tool " + (char)('A' + number / 26) + (char)('A' + number % 26) }).ToArray());
+            await Talk(form, () => (Task)Call(form, "AddAppFromDialog"), asked => {
+                ListBox list = asked is AddAppDialog ? Part<ListBox>(asked, "AddAppList") : null; if (list == null || list.Items.Count < 60) return;
+                Application.DoEvents(); AppearancePalette palette = (AppearancePalette)Field(form, "appearancePalette"); MethodInfo look = typeof(AppearanceTests).GetMethod("SkinProblems", BindingFlags.Static | BindingFlags.NonPublic);
+                dress = (string)look.Invoke(null, new object[] { list, list.Handle, -5, 0, palette });
+                using (Bitmap image = new Bitmap(list.Width, list.Height)) { list.DrawToBitmap(image, new Rectangle(Point.Empty, list.Size)); if (dress == null && image.GetPixel(0, 0).ToArgb() != palette.Border.ToArgb()) dress = "the edge was " + image.GetPixel(0, 0); }
+                asked.DialogResult = DialogResult.Cancel;
+            });
+            check(dress == null, "The list of Add app has the theme's scroll bar and border (" + dress + ")");
+            Known(form, new[] { SettingsApp, "Claude" }, new[] { "BetterIcon.NoSuchApp_8wekyb3d8bbwe!App", "Chat: Classic" });
+
+            string[] made = OwnLinks(fixture); own = made.FirstOrDefault(); LinkInfo info = own == null ? new LinkInfo() : ShellLink.Read(own); LauncherTile tile = Tile(form, "Claude"); AddedApp record = Record(form, "claude");
+            check(made.Length == 1 && Path.GetFileName(own) == "Claude.lnk" && info.StoreApp == SettingsApp && info.Target == "" && Directory.GetFiles(links).SequenceEqual(new[] { classic }) && status.Text == String.Format(BeyondTexts.AddedStore, "Claude") && tile != null && tile.Entry.Application == "claude" &&
+                tile.Entry.Shortcut == own && tile.Entry.Target == target && record != null && record.Programs.Length == 1 && record.Programs[0].Target == target && record.Others.Length == 1 && Tiles(form) == "Claude claude" && Rows(form) == "Chat Classic|Claude",
+                "A Store app that was chosen there has a tile, by a shortcut in BetterIcon's own folder. Nothing is put on the Desktop or in the Start menu, and the other program of its name is left alone (" + String.Join(", ", made) + "; " + info.StoreApp + "; " + status.Text + "; " + Tiles(form) + "; " + Rows(form) + ")");
+            // Its own picture until it has another.
+            Func<Bitmap> shown = () => ((List<Bitmap>)Field(form, "appArtwork"))[Tile(form, "Claude").ImageIndex];
+            Func<Bitmap, Bitmap, double> apart = (one, two) => Enumerable.Range(0, 256).Average(i => { int x = i % 16, y = i / 16; Color a = one.GetPixel((2 * x + 1) * one.Width / 32, (2 * y + 1) * one.Height / 32), b = two.GetPixel((2 * x + 1) * two.Width / 32, (2 * y + 1) * two.Height / 32); return Math.Abs(a.A - b.A) + Math.Abs(a.R - b.R) * a.A / 255.0 + Math.Abs(a.G - b.G) * a.A / 255.0; });
+            double first; using (Bitmap picture = StoreApps.Picture(SettingsApp, 128)) first = apart(picture, shown());
+            string before = Digest(own); await Choose(form, tile, red); LinkInfo dressed = ShellLink.Read(own); Color center = shown().GetPixel(shown().Width / 2, shown().Height / 2);
+            check(first < 12 && Dressed(fixture, own) && dressed.StoreApp == SettingsApp && dressed.LaunchFingerprint == info.LaunchFingerprint && center.ToArgb() == Color.Firebrick.ToArgb() && await Planned(form) == "Claude claude Ready",
+                "The tile shows the app's own picture, then the icon that is chosen for it, and its shortcut opens the same app as before (" + first.ToString("0.0") + "; " + IconOf(own) + "; " + center + ")");
+            string twice = await Add(form, target), missing = await Add(form, gone), unknown = await Add(form, StoreApp.Target(claude));
+            check(twice == String.Format(BeyondTexts.AlreadyAdded, "Claude") && missing == BeyondTexts.StoreGone && unknown == BeyondTexts.StoreGone && live.AddedApps.Length == 1, "A Store app is added once, and one that isn't installed is refused with the reason (" + twice + " | " + missing + " | " + unknown + ")");
+
+            // The window that is open of it is known by the same ID, whatever file runs it.
+            List<OpenWindow> open = new List<OpenWindow> { new OpenWindow { Handle = new IntPtr(1), Id = "Other_8wekyb3d8bbwe!App", Program = @"C:\Windows\System32\ApplicationFrameHost.exe", Options = "" }, new OpenWindow { Handle = new IntPtr(2), Id = SettingsApp.ToUpperInvariant(), Program = @"C:\Any\version\app.exe", Options = "--of-its-own" } };
+            AppUpdateTests.Set(form, "openWindows", new Func<IList<OpenWindow>>(() => open.ToArray()));
+            OpenWindow window = await (Task<OpenWindow>)Call(form, "FindWindow", Tile(form, "Claude").Entry); open.RemoveAt(1); OpenWindow closed = await (Task<OpenWindow>)Call(form, "FindWindow", Tile(form, "Claude").Entry);
+            check(window != null && window.Handle == new IntPtr(2) && closed == null, "A click on its tile finds the app's open window by the app's ID, and no other app's (" + (window == null ? "none" : window.Id) + ", " + (closed == null ? "none" : closed.Id) + ")");
+            check(((Dictionary<string, string>)Call(form, "AddedPrograms")).Count == 0 && before != Digest(own), "A Store app names no program whose file types BetterIcon could change");
+            return false;
+        });
+
+        // An update of the app, as its shortcut sees it: the version it was made for is no longer there. Then a restart.
+        string version = StoreApp.Package(SettingsApp).Split('_')[1], older = version.Substring(0, version.Length - 1) + (version.EndsWith("1", StringComparison.Ordinal) ? "2" : "1"); int swapped = Swap(own, version, older);
+        AppUpdateTests.Session(source, fixture, true, async form => {
+            Preferences live = (Preferences)Field(form, "preferences"); Label status = (Label)Field(form, "status"); List<string> asked = new List<string>();
+            Known(form, new[] { SettingsApp, "Claude" });
+            bool stays = Tiles(form) == "Claude claude" && ShellLink.Read(own).StoreApp == SettingsApp && Dressed(fixture, own);
+            await Step(form, () => (Task)Call(form, "RemoveAddedApp", "claude", true), BeyondTexts.RemoveTitle, true, asked);
+            check(stays && asked.Any(words => words == String.Format(BeyondTexts.RemoveQuestion, "Claude")) && !asked.Contains(BeyondTexts.RemoveKeep) && status.Text == String.Format(BeyondTexts.Removed, "Claude") && OwnLinks(fixture).Length == 0 && live.AddedApps.Length == 0 && Tiles(form) == "",
+                "After an update of the app and a restart it is still there with its icon. Remove says nothing of BetterIcon's own shortcut and takes it along (" + swapped + " places; " + stays + "; " + String.Join(" / ", asked.Distinct()) + "; " + status.Text + "; " + OwnLinks(fixture).Length + ")");
+
+            // The user has a shortcut to it on the Desktop, as Windows makes one, and another by File Explorer.
+            string desktop = Path.Combine(links, "Claude.lnk"), mine = Path.Combine(links, "My Assistant.lnk"); File.Delete(desktop); ShellLink.Create(desktop, target, null); Link(mine, explorer, target); string untouched = Digest(desktop);
+            string rows = Rows(form), byShortcut = await Add(form, desktop), one = Tiles(form); int two = Record(form, "claude") == null ? 0 : ((Catalog)Field(form, "catalog")).Apps.Count(app => app.Application == "claude"); await Choose(form, Tile(form, "Claude"), green);
+            bool both = Dressed(fixture, desktop) && OwnLinks(fixture).Length == 1 && Dressed(fixture, OwnLinks(fixture)[0]) && !Dressed(fixture, mine);
+            File.Delete(desktop); await Refresh(form); string without = Tiles(form);
+            check(rows == "Claude|My Assistant" && byShortcut == null && one == "Claude claude" && two == 2 && both && without == "Claude claude", "A shortcut the user has to the app belongs to it, with one row and one tile for both. Deleted, it doesn't take the tile along (" + rows + "; " + byShortcut + "; " + one + "; " + two + "; " + both + "; " + without + ")");
+            string another = await Add(form, mine); check(another == null && Tiles(form) == "Claude claude|My Assistant myassistant" && OwnLinks(fixture).Length == 1 && Rows(form) == "", "One under another name is an app of its own, as with any program (" + another + "; " + Tiles(form) + "; " + Rows(form) + ")");
+            await Step(form, () => (Task)Call(form, "RemoveAddedApp", "myassistant", false)); File.Delete(mine);
+
+            // Another program's name says nothing: a Store app is no app of ArtCraft's.
+            ShellLink.Create(Path.Combine(links, "PhotoCraft.lnk"), target, null); await Refresh(form); string craft = Tiles(form); File.Delete(Path.Combine(links, "PhotoCraft.lnk"));
+            // It is uninstalled. The app stays in the list, to be removed or to come back.
+            string link = OwnLinks(fixture).Single(); Swap(link, "windows.immersivecontrolpanel", "windows.immersivecontrolpanex"); live.AddedApps = live.AddedApps.Select(app => { AddedApp away = app.Copy(); away.Programs = new[] { new AddedProgram { Target = target.Replace("panel_", "panex_"), Arguments = "" } }; return away; }).ToArray();
+            await Refresh(form); string left = Tiles(form); int kept = live.AddedApps.Length; await Step(form, () => (Task)Call(form, "RemoveAddedApp", "claude", false));
+            check(craft == "Claude claude" && left == "" && kept == 1 && OwnLinks(fixture).Length == 0 && live.AddedApps.Length == 0, "A shortcut to a Store app is never ArtCraft's. An uninstalled one has no tile, and can still be removed (" + craft + "; " + left + "; " + kept + "; " + OwnLinks(fixture).Length + ")");
+
+            // The program file of a package. The folder has the version in its name, and an update moves it.
+            string package = Path.Combine(root, "WindowsApps", "windows.immersivecontrolpanel_1.0.0.0_x64__cw5n1h2txyewy"), program = Path.Combine(package, "app", "Claude.exe"), helper = Path.Combine(package, "app", "helper.exe");
+            Directory.CreateDirectory(Path.GetDirectoryName(program)); foreach (string file in new[] { program, helper }) File.Copy(Path.Combine(root, "LaunchProbe.exe"), file);
+            Action<string> manifest = more => File.WriteAllText(Path.Combine(package, "AppxManifest.xml"), "<?xml version=\"1.0\"?><Package xmlns=\"urn:x\"><Applications><Application Id=\"microsoft.windows.immersivecontrolpanel\" Executable=\"app/claude.exe\"/>" + more + "</Applications></Package>");
+            manifest(""); string byFile = await Add(form, program), found = Tiles(form) + " " + Directory.GetFiles(links).Length; await Step(form, () => (Task)Call(form, "RemoveAddedApp", "claude", false));
+            string soonDead = Shortcut(fixture, "Claude", program), byLink = await Add(form, soonDead); found += " " + OwnLinks(fixture).Length + " " + Record(form, "claude").Programs.Single().Target.Equals(target); await Step(form, () => (Task)Call(form, "RemoveAddedApp", "claude", false)); File.Delete(soonDead);
+            string byHelper = await Add(form, helper); int alone = live.AddedApps.Length; await Step(form, () => (Task)Call(form, "RemoveAddedApp", "claude", false));
+            manifest("<Application Id=\"Second\" Executable=\"app/second.exe\"/>"); string unclear = await Add(form, helper); File.Delete(Path.Combine(package, "AppxManifest.xml")); string silent = await Add(form, program), says = String.Format(BeyondTexts.StoreFile, "helper.exe");
+            check(byFile == null && byLink == null && found == "Claude claude 0 1 True" && byHelper == null && alone == 1 && unclear == says && silent == says.Replace("helper", "Claude") && live.AddedApps.Length == 0,
+                "Browse takes the program file of a Store app, or a shortcut to that, for the app itself, and where it can't tell which one that is, it says to choose it in the list (" + byFile + "; " + found + "; " + byHelper + "; " + unclear + "; " + silent + ")");
+
+            // 1.42 added such a file as any program, with a shortcut in the Start menu. The next update made it a dead one.
+            string start = Path.Combine(links, "Claude.lnk"); MadeShortcut old = (MadeShortcut)Shared("MakeShortcut", start, program, "Claude"); Directory.Delete(Path.Combine(root, "WindowsApps"), true);
+            Call(form, "KeepAddedApp", null, new AddedApp { Name = "Claude", Programs = new[] { new AddedProgram { Target = program, Arguments = "" } }, Made = old }); await Refresh(form); string dead = Tiles(form);
+            string anew = await Add(form, target); AddedApp now = Record(form, "claude");
+            check(dead == "" && anew == null && Tiles(form) == "Claude claude" && !File.Exists(start) && live.AddedApps.Length == 1 && live.CustomApps.SequenceEqual(new[] { "Claude" }) && now.Programs.Single().Target == target && OwnLinks(fixture).Contains(now.Made.Path),
+                "A Store app that was added by its file, and lost at the next update, can be added again as the same app. BetterIcon's dead shortcut goes (" + dead + "; " + anew + "; " + Tiles(form) + "; " + File.Exists(start) + "; " + live.AddedApps.Length + ")");
+            await Step(form, () => (Task)Call(form, "RemoveAddedApp", "claude", false));
+
+            // A pack with an icon for it offers it like any other app on this PC.
+            string folder = Path.Combine(root, "store pack"); Directory.CreateDirectory(Path.Combine(folder, "Beyond")); File.Copy(red, Path.Combine(folder, "PhotoCraft.png"), true); foreach (string name in new[] { "Claude", "Not Here" }) File.Copy(red, Path.Combine(folder, "Beyond", name + ".png"), true);
+            ThemeEntry pack = ((PackLibrary)Field(form, "library")).Import(folder); Call(form, "ReloadPacks", pack.Id, null); await AppUpdateTests.Until(() => !(bool)Field(form, "busy"), 60); List<string> offer = new List<string>(); string changes = "none";
+            await Talk(form, () => (Task)Call(form, "ApplyTheme"), window => {
+                if (window is IconChangeDialog) { changes = String.Join("|", Words(window).Where(words => words.Contains("Claude")).Take(1)) + "shown"; window.DialogResult = DialogResult.OK; return; }
+                if (window.Text == BeyondTexts.OfferTitle) { offer.AddRange(Words(window)); window.DialogResult = DialogResult.OK; }
+            });
+            check(offer.Contains(String.Format(BeyondTexts.OfferOne, pack.PackTitle, "Claude")) && Tiles(form) == "Claude claude" && OwnLinks(fixture).Length == 1 && Dressed(fixture, OwnLinks(fixture)[0]),
+                "A pack that has an icon for a Store app on this PC offers to add it, and then gives it its icon (" + String.Join(" / ", offer) + "; " + changes + "; " + Tiles(form) + "; " + status.Text + ")");
+            // Off, the setting gives it its own icon back, and keeps it for later.
+            await Step(form, () => (Task)Call(form, "ToggleBeyond"), BeyondTexts.OffTitle, true); bool off = Tiles(form) == "" && OwnLinks(fixture).Length == 1 && !Dressed(fixture, OwnLinks(fixture)[0]);
+            await Step(form, () => (Task)Call(form, "ToggleBeyond")); check(off && Tiles(form) == "Claude claude", "The setting for icons beyond ArtCraft turns it off and on again like any added app (" + off + "; " + Tiles(form) + ")");
+            return false;
+        });
+    }
+
     // What Add app... lists, and the offer of a pack's apps.
     public static void Lists(string root, string source, Action<bool, string> check)
     {

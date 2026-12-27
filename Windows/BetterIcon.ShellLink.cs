@@ -66,6 +66,8 @@ namespace BetterIcon.Windows
         public bool Advertised;
         // MsiGetComponentPathW's install state for an advertised link that resolves; 3 means installed locally.
         public int ComponentState = -100;
+        // The ID of the Store app that the shortcut names in place of a file, or null.
+        public string StoreApp;
     }
 
     public static class ShellLink
@@ -148,6 +150,7 @@ namespace BetterIcon.Windows
                         // For an advertised MSI link, the shell path/PIDL is its
                         // icon resource; the Darwin descriptor identifies launch.
                         identity.Add(advertised ? "" : Convert.ToBase64String(bytes));
+                        if (!advertised && info.Target.Length == 0) info.StoreApp = StoreApp.In(idList);
                     }
                     finally { Marshal.FreeCoTaskMem(idList); }
                 }
@@ -192,8 +195,8 @@ namespace BetterIcon.Windows
             finally { Marshal.FinalReleaseComObject(instance); }
         }
 
-        // A new shortcut that starts a program, with no arguments, in the program's own folder. Its icon is the program's.
-        // The tray makes one only for a program the user added that no shortcut starts yet.
+        // A new shortcut that starts a program, with no arguments, in the program's own folder, or a Store app. Its icon is the
+        // program's. The tray makes one only for a program the user added that no shortcut starts yet, and for each Store app.
         public static void Create(string path, string program, string description)
         {
             CheckShellPath(path);
@@ -202,8 +205,17 @@ namespace BetterIcon.Windows
             try
             {
                 IShellLinkW link = (IShellLinkW)instance;
-                link.SetPath(program);
-                link.SetWorkingDirectory(Path.GetDirectoryName(program) ?? "");
+                if (StoreApp.Of(program) != null)
+                {
+                    IntPtr idList = StoreApp.IdList(program);
+                    try { link.SetIDList(idList); }
+                    finally { Marshal.FreeCoTaskMem(idList); }
+                }
+                else
+                {
+                    link.SetPath(program);
+                    link.SetWorkingDirectory(Path.GetDirectoryName(program) ?? "");
+                }
                 if (!String.IsNullOrEmpty(description)) link.SetDescription(description);
                 ((IPersistFile)instance).Save(path, true);
             }
@@ -544,6 +556,78 @@ namespace BetterIcon.Windows
         }
     }
 
+    // An app from the Microsoft Store, or another that comes as a package, as Claude does. Its program is in a folder with the version
+    // in its name, so every update moves it, and a shortcut to that file is soon dead. What stays is the app's ID, which Windows
+    // starts it by: the name of the package's family and that of the app in it, as in Claude_pzs8sxrjxfjjc!Claude. Where any other
+    // app has the path of its program, such an app has "shell:AppsFolder\" and this ID, which Windows can open as well.
+    public static class StoreApp
+    {
+        const string Folder = @"shell:AppsFolder\";
+        // A family's name ends with 13 letters and digits that stand for the publisher. Windows has IDs of other forms for other programs.
+        static readonly Regex Form = new Regex(@"\A[a-z0-9.\-]{1,64}_[a-z0-9]{13}![a-z0-9._\-]{1,64}\z", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHParseDisplayName(string name, IntPtr context, out IntPtr idList, uint wanted, out uint attributes);
+        [DllImport("shell32.dll")] static extern int SHGetNameFromIDList(IntPtr idList, uint kind, out IntPtr name);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern int GetPackagesByPackageFamily(string family, ref uint count, [Out] IntPtr[] names, ref uint length, IntPtr text);
+
+        public static bool IsId(string text) { return text != null && Form.IsMatch(text); }
+        public static string Target(string id) { return Folder + id; }
+        // The ID in such a target, or null for anything else, as the path of a file.
+        public static string Of(string target)
+        {
+            string text = (target ?? "").Trim().Trim('"');
+            if (!text.StartsWith(Folder, StringComparison.OrdinalIgnoreCase)) return null;
+            text = text.Substring(Folder.Length);
+            return IsId(text) ? text : null;
+        }
+        // The same for a shortcut: a person can also have File Explorer open the app by its ID.
+        public static string Of(string target, string arguments)
+        {
+            string file = (target ?? "").Trim().Trim('"');
+            return Of(target) ?? (file.Substring(file.LastIndexOf('\\') + 1).Equals("explorer.exe", StringComparison.OrdinalIgnoreCase) ? Of(arguments) : null);
+        }
+        // Whether what a shortcut or a record names is there: such an app, installed for this account, or a file.
+        public static bool IsThere(string target)
+        {
+            string id = Of(target);
+            return id == null ? File.Exists(target) : Package(id) != null;
+        }
+        static string Family(string id) { return id.Substring(0, id.IndexOf('!')); }
+        // The app's package as it is installed for this account, with its version in its name, or null.
+        public static string Package(string id)
+        {
+            uint count = 0, length = 0;
+            // ERROR_INSUFFICIENT_BUFFER, as long as an update doesn't bring a longer name in between.
+            while (GetPackagesByPackageFamily(Family(id), ref count, null, ref length, IntPtr.Zero) == 122 && count > 0)
+            {
+                IntPtr[] names = new IntPtr[count];
+                IntPtr text = Marshal.AllocHGlobal(checked((int)length * 2));
+                try
+                {
+                    int answer = GetPackagesByPackageFamily(Family(id), ref count, names, ref length, text);
+                    if (answer == 0) return count == 0 ? null : Marshal.PtrToStringUni(names[0]);
+                    if (answer != 122) return null;
+                }
+                finally { Marshal.FreeHGlobal(text); }
+                count = length = 0;
+            }
+            return null;
+        }
+        // The app a shortcut's ID list names, or null.
+        internal static string In(IntPtr idList)
+        {
+            IntPtr name;
+            if (SHGetNameFromIDList(idList, 0x80018001, out name) < 0) return null; // SIGDN_PARENTRELATIVEPARSING
+            try { string id = Marshal.PtrToStringUni(name); return IsId(id) ? id : null; }
+            finally { Marshal.FreeCoTaskMem(name); }
+        }
+        internal static IntPtr IdList(string target)
+        {
+            IntPtr idList; uint attributes;
+            Marshal.ThrowExceptionForHR(SHParseDisplayName(target, IntPtr.Zero, out idList, 0, out attributes));
+            return idList;
+        }
+    }
+
     // Which program a shortcut starts, as text to compare: the program's file, however the shortcut spells it. The options a
     // shortcut passes on don't count, since one that starts an app at sign-in often has some of its own. They do where they
     // say what runs: with a host such as Python, and with a browser's web apps. The tray and the module both ask, to tell
@@ -565,14 +649,16 @@ namespace BetterIcon.Windows
         // The program file as the shortcut spells it. A Windows Installer link has the state of its component in front.
         public static string Target(LinkInfo link)
         {
+            if (link.StoreApp != null) return StoreApp.Target(link.StoreApp);
             string target = link.LaunchTarget ?? "";
             return !String.IsNullOrEmpty(link.InstallerIdentity) && target.StartsWith("3:", StringComparison.Ordinal) ? target.Substring(2) : target;
         }
         public static string Of(LinkInfo link) { return Of(Target(link), link.Arguments); }
-        // Null for what is no path of a file.
+        // Null for what is neither the path of a file nor a Store app.
         public static string Of(string target, string arguments)
         {
-            string full;
+            string full, store = StoreApp.Of(target, arguments);
+            if (store != null) return StoreApp.Target(store).ToUpperInvariant() + "\0";
             try
             {
                 full = Environment.ExpandEnvironmentVariables((target ?? "").Trim().Trim('"'));
@@ -594,7 +680,7 @@ namespace BetterIcon.Windows
             string named = started.Groups[1].Success ? started.Groups[1].Value : started.Groups[2].Value, name = Path.GetFileName(file);
             return name.Equals("Update.exe", StringComparison.OrdinalIgnoreCase) || name.Equals(named, StringComparison.OrdinalIgnoreCase) ? Path.Combine(Path.GetDirectoryName(file) ?? "", named) : null;
         }
-        // The program's file, in capitals.
+        // The program's file, in capitals, or the Store app as a target names it.
         public static string FileOf(string identity) { return identity.Substring(0, identity.IndexOf('\0')); }
     }
 

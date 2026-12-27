@@ -255,14 +255,14 @@ namespace BetterIcon.Tray
             public const string ApplyDefaults = "Put every app's original icon back. BetterIcon says what changes and asks first.";
             public const string ApplyFiles = "Give your files the chosen file type pack's icons. BetterIcon says what changes and asks first.";
             public const string RestoreOriginalFiles = "Put your files' original icons back. BetterIcon says what changes and asks first.";
-            public const string AppTile = "Click to open. Right-click to change its icon, restore its own or hide it. Drag it to another place.";
+            public const string AppTile = "Click to open. Right-click to change its icon, restore its own, rename it or hide it. Drag it to another place.";
             public const string PreviewTile = "Right-click to edit this app's icon in the pack or restore its own.";
             // An icon the user picks for one app. From a Launcher tile it goes onto the app at once, from the pack preview it waits
             // for Apply icons. Each says so, and in which pack it is kept.
             public const string ChangeIcon = "Change icon now...", EditIcon = "Edit icon in pack...";
             public const string ChangeIconTitle = "Change {0} icon now (saved in {1})", EditIconTitle = "Edit {0} icon in {1}";
             public const string ChangeIconTip = "Pick an image of your own for this app. Its icon changes at once.", EditIconTip = "Change this app's icon in the pack you are looking at. Your app keeps its icon until you apply the pack.";
-            public const string DevTile = "Click to open. A developer build shows the applied pack's icon for its app. Right-click to hide it, or drag it to another place.";
+            public const string DevTile = "Click to open. A developer build shows the applied pack's icon for its app. Right-click to rename or hide it, or drag it to another place.";
             public const string RemovePack = "Take the pack off the list. Icons you applied stay.";
             public static readonly Dictionary<string, string> Menu = new Dictionary<string, string>(StringComparer.Ordinal) {
                 { "Open BetterIcon", "Open the BetterIcon window." },
@@ -342,9 +342,9 @@ namespace BetterIcon.Tray
         bool sliderAlignmentQueued;
         [StructLayout(LayoutKind.Sequential)] struct TrackbarRect { public int Left, Top, Right, Bottom; }
         [DllImport("user32.dll", EntryPoint = "SendMessageW")] static extern IntPtr SendTrackbarRect(IntPtr window, int message, IntPtr wParam, ref TrackbarRect rect);
-        // The native channel sits above the middle of the trackbar and its pointed thumb hangs below it, at sizes that
-        // follow the DPI. Once the row is laid out, the slider is placed from its own channel and thumb, so that their
-        // shared middle is on the middle of the row's text at any DPI, not only at the one a fixed margin suits.
+        // The thumb isn't in the middle of the trackbar, and its size follows the DPI. Once the row is laid out, the slider is
+        // placed from its own thumb, around whose middle the channel is drawn, so that both are on the middle of the row's text
+        // at any DPI, not only at the one a fixed margin suits.
         void QueueSliderAlignment()
         {
             if (sliderAlignmentQueued || !IsHandleCreated || IsDisposed || Disposing) return;
@@ -355,14 +355,13 @@ namespace BetterIcon.Tray
         {
             Control row = iconSizeSlider.Parent;
             if (row == null || !iconSizeSlider.IsHandleCreated || IsDisposed || Disposing) return;
-            TrackbarRect channel = new TrackbarRect(), thumb = new TrackbarRect();
-            SendTrackbarRect(iconSizeSlider.Handle, 0x041A, IntPtr.Zero, ref channel); // TBM_GETCHANNELRECT
-            SendTrackbarRect(iconSizeSlider.Handle, 0x0419, IntPtr.Zero, ref thumb);   // TBM_GETTHUMBRECT
-            if (channel.Bottom <= channel.Top || thumb.Bottom <= thumb.Top) return;
+            TrackbarRect thumb = new TrackbarRect();
+            SendTrackbarRect(iconSizeSlider.Handle, 0x0419, IntPtr.Zero, ref thumb); // TBM_GETTHUMBRECT
+            if (thumb.Bottom <= thumb.Top) return;
             // The middles of the label, the number and its unit, and Reset, as the row lays them out.
             double[] middles = row.Controls.Cast<Control>().Where(peer => peer != iconSizeSlider && peer.Visible).Select(peer => peer.Top + peer.Height / 2.0).ToArray();
             if (middles.Length == 0) return;
-            double inside = (channel.Top + channel.Bottom + thumb.Top + thumb.Bottom) / 4.0;
+            double inside = (thumb.Top + thumb.Bottom) / 2.0;
             int top = Math.Max(0, (int)Math.Round(middles.Average() - inside, MidpointRounding.AwayFromZero));
             if (iconSizeSlider.Margin.Top != top || iconSizeSlider.Margin.Bottom != 0) iconSizeSlider.Margin = new Padding(iconSizeSlider.Margin.Left, top, iconSizeSlider.Margin.Right, 0);
         }
@@ -626,9 +625,11 @@ namespace BetterIcon.Tray
             ChangeIconSizeFromWheel(delta);
             return true;
         }
-        static TableLayoutPanel SettingsTable(int columns)
+        static TableLayoutPanel SettingsTable(int columns) { return SettingsTable(new TableLayoutPanel(), columns); }
+        static T SettingsTable<T>(T table, int columns) where T : TableLayoutPanel
         {
-            return new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = columns, Margin = Padding.Empty };
+            table.Dock = DockStyle.Top; table.AutoSize = true; table.AutoSizeMode = AutoSizeMode.GrowAndShrink; table.ColumnCount = columns; table.Margin = Padding.Empty;
+            return table;
         }
         static void SettingsRow(TableLayoutPanel table, Control control)
         {
@@ -754,7 +755,7 @@ namespace BetterIcon.Tray
             iconSizeSlider.Minimum = Preferences.MinimumIconSize; iconSizeSlider.Maximum = Preferences.MaximumIconSize;
             iconSizeSlider.Value = preferences.IconSize; iconSizeSlider.SmallChange = 8; iconSizeSlider.LargeChange = 16; iconSizeSlider.TickStyle = TickStyle.None;
             // Native trackbars keep their channel near the top when stretched. A compact native control is placed
-            // from its own channel and pointed thumb after each layout (AlignIconSizeSlider).
+            // from its own thumb after each layout (AlignIconSizeSlider).
             iconSizeSlider.AutoSize = false; iconSizeSlider.Height = 28; iconSizeSlider.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top;
             iconSizeSlider.Margin = new Padding(0, 7, 0, 0);
             iconSizeSlider.HandleCreated += delegate { QueueSliderAlignment(); };

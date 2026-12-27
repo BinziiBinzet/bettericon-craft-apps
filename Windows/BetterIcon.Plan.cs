@@ -174,16 +174,17 @@ namespace BetterIcon.Windows
         public bool MayBe(string name) { return Named(name, false) != null || Alike(name).Any(); }
         // The app a shortcut of this name is, or null. info: what the shortcut says. An app the user added is told by the program it
         // starts as well, because Notepad and Notepad++ have the same letters. While its programs are not known, or the shortcut
-        // can't be read (null), the exact name decides. Any other shortcut is ArtCraft's by its name, or nobody's. Added apps known by
-        // their names alone go by the letters.
+        // can't be read (null), the exact name decides. Any other shortcut is ArtCraft's by its name, or nobody's. One to a Store app
+        // is never ArtCraft's. Added apps known by their names alone go by the letters.
         public string Of(string name, LinkInfo info)
         {
-            if (!Told) return Named(name, false);
+            bool store = info != null && info.StoreApp != null;
+            if (!Told) { string named = Named(name, false); return store && named != null && IsOwn(named) ? null : named; }
             App[] alike = Alike(name).ToArray();
             string program = alike.Length == 0 || info == null ? null : ProgramIdentity.Of(info);
             App app = (program == null ? null : alike.FirstOrDefault(one => one.Programs != null && one.Programs.Contains(program))) ??
                 alike.FirstOrDefault(one => (one.Programs == null || info == null) && one.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-            return app == null ? Named(name, true) : app.Key;
+            return app != null ? app.Key : store ? null : Named(name, true);
         }
         // The app a record is about. A shortcut of an app the user added is that app's, whatever its record said before the app was
         // added: "PhotoCraft with Roodini" was PhotoCraft's until then. read: gives what the shortcut says, and is asked only for one
@@ -211,7 +212,7 @@ namespace BetterIcon.Windows
         public bool IsStray(string app, LinkFacts link)
         {
             App one = Told && link != null ? Find(added, app) : null;
-            if (one == null || one.Programs == null || (link.Advertised && !link.Resolved) || (link.Exe.Length > 0 && !File.Exists(link.Exe) && !Directory.Exists(link.Exe))) return false;
+            if (one == null || one.Programs == null || (link.Advertised && !link.Resolved) || (link.Exe.Length > 0 && !StoreApp.IsThere(link.Exe) && !Directory.Exists(link.Exe))) return false;
             return !Starts(app, link.Exe, link.Arguments);
         }
         // The app whose art for all of its files the stem of an image in a FileTypes folder names, or null: the app's whole name, one
@@ -259,7 +260,7 @@ namespace BetterIcon.Windows
         }
     }
 
-    // What a shortcut starts and shows, with the variables in its paths filled in.
+    // What a shortcut starts and shows, with the variables in its paths filled in. Exe is a Store app's target where it starts one.
     public sealed class LinkFacts
     {
         public string Exe = "", Arguments = "", IconPath = "", Identity = "", Product = "";
@@ -273,8 +274,8 @@ namespace BetterIcon.Windows
             Identity = info.InstallerIdentity ?? ""; Product = Identity.Split('|')[0]; Advertised = info.Advertised; ComponentState = info.ComponentState;
         }
         // Whether the program is there. A shortcut left over from an app that is gone is none of the user's apps.
-        public bool Starts { get { return Exe.Length > 0 && File.Exists(Exe); } }
-        public bool Resolved { get { return Starts && Path.IsPathRooted(Exe) && (!Advertised || (Identity.Length > 0 && ComponentState == 3)); } }
+        public bool Starts { get { return Exe.Length > 0 && StoreApp.IsThere(Exe); } }
+        public bool Resolved { get { return Starts && (StoreApp.Of(Exe) != null || Path.IsPathRooted(Exe)) && (!Advertised || (Identity.Length > 0 && ComponentState == 3)); } }
         // An app rewrites its shortcut with no icon of its own, or with one in Windows Installer's hidden cache of a product's icons.
         public bool ShowsInstallerIcon
         {
@@ -306,7 +307,7 @@ namespace BetterIcon.Windows
             bool all = scope.Equals("AllUsers", StringComparison.OrdinalIgnoreCase);
             Scope = all ? "AllUsers" : "CurrentUser"; Pins = pins; Shared = shared.Select(FileFacts.Full).ToArray();
             State = FileFacts.Full(String.IsNullOrEmpty(records) ? all ? sharedRecords : ownRecords : records);
-            Roots = (links ?? (all ? shared : own)).Select(FileFacts.Full).ToArray();
+            Roots = (links ?? (all ? shared : own)).Concat(all || !Directory.Exists(StoreApps(State)) ? new string[0] : new[] { StoreApps(State) }).Select(FileFacts.Full).ToArray();
             if (links == null && !all) PinRoots = Roots.Concat(Shared).ToArray();
             IconRoots = new[] { ownRecords, sharedRecords, State }.Select(folder => Path.Combine(folder, "icons")).ToArray();
         }
@@ -318,6 +319,10 @@ namespace BetterIcon.Windows
         static string At(Environment.SpecialFolder folder, string name) { return Path.Combine(Environment.GetFolderPath(folder), name); }
         public static string Taskbar { get { return At(Environment.SpecialFolder.ApplicationData, @"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"); } }
         public static string Records(string scope) { return At(scope == "AllUsers" ? Environment.SpecialFolder.CommonApplicationData : Environment.SpecialFolder.LocalApplicationData, "BetterIcon-Craft Apps"); }
+        // BetterIcon's own folder, beside the user's records, with a shortcut to each Store app the user added. They must not be in the
+        // Start menu, which lists these apps anyway. While a shortcut to one is there, however it is made, Windows shows an empty square
+        // for the open app on the taskbar, and takes the shortcut for the app where a program asks for that by its ID.
+        public static string StoreApps(string records) { return Path.Combine(records, "store-apps"); }
         // The Desktop and the Start menu.
         public static string[] Folders(string scope)
         {

@@ -246,11 +246,11 @@ static class DevBuildTests
                         foreach (ListViewItem selected in grid.SelectedItems.Cast<ListViewItem>().ToArray()) selected.Selected = false;
                         dev.Selected = true;
                         Call(form, "ShowIconMenu", grid, null);
-                        // Its menu hides it: it has no shortcut to give an icon to or to restore.
+                        // Its menu renames and hides it: it has no shortcut to give an icon to or to restore.
                         string offers = String.Join("|", ((ContextMenuStrip)Field(form, "iconMenu")).Items.OfType<ToolStripMenuItem>().Where(item => item.Available && item.Enabled).Select(item => item.Text));
                         bool target = ReferenceEquals(Field(form, "iconMenuTarget"), dev.Tag);
                         ((ContextMenuStrip)Field(form, "iconMenu")).Close();
-                        check(target && offers == "Hide from Launcher", "A developer build's menu offers to hide it, and nothing else: it has no shortcut to change (" + offers + ")");
+                        check(target && offers == "Rename...|Hide from Launcher", "A developer build's menu offers to rename and to hide it, and nothing else: it has no shortcut to change (" + offers + ")");
                         Call(form, "LaunchSelected");
                     }
                     else if (phase == 1 && receipts().Length == 1) {

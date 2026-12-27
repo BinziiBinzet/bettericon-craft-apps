@@ -10,7 +10,7 @@ Open your ArtCraft apps from the tray on Windows and Linux or from the menu bar 
 
 ## What it does
 
-- **Launcher.** Press a shortcut or click the tray or menu bar icon, then click an app or type part of its name. An app that is already open comes to the front. Arrange the apps as you like, and hide those you don't need.
+- **Launcher.** Press a shortcut or click the tray or menu bar icon, then click an app or type part of its name. An app that is already open comes to the front. Arrange and rename the apps as you like, and hide those you don't need.
 - **Icon packs.** Choose from 135 packs by 27 creators, one pack for your apps and another for your files. Rest the pointer on a pack to see its icons, then apply it.
 - **Files.** 104 file types can each have an icon of their own, from ArtCraft projects to common formats. Your files open in the same apps as before.
 - **Your own packs.** Make one from your images, start from a published pack, import one, or share yours as a ZIP.
@@ -96,7 +96,7 @@ OmegaDarling's 13 styles also come as expanded packs. Each has the style's 24 Ar
 
 In **Manage Icons**, open the **•••** menu beside either pack list and choose **New pack…**. To try a matching app and project icon, [download the Daybreak starter pack](docs/community/daybreak-starter-pack.zip?raw=true) and choose **Import…** then **From ZIP…**. [Help](docs/HELP.md#make-and-share-packs) walks you through the editor.
 
-The [Community Guide (PDF)](docs/community/making-icons-for-artcraft.pdf) shows how to draw icons for small sizes, name the 24 built-in apps, add other apps in `Beyond/` and package your artwork for Windows, macOS and Linux. Its index covers all 104 file extensions built into BetterIcon 1.42.2. Check the current [app names](Windows/ArtCraftApps.json) and [file types](Windows/ProjectFileTypes.json) for later additions.
+The [Community Guide (PDF)](docs/community/making-icons-for-artcraft.pdf) shows how to draw icons for small sizes, name the 24 built-in apps, add other apps in `Beyond/` and package your artwork for Windows, macOS and Linux. Its index covers all 104 file extensions built into BetterIcon 1.43.0. Check the current [app names](Windows/ArtCraftApps.json) and [file types](Windows/ProjectFileTypes.json) for later additions.
 
 ### Artwork for files
 

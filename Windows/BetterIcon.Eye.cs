@@ -24,6 +24,11 @@ namespace BetterIcon.Tray
         public string[] Keys { get; private set; }
         // Where its program is, when another tile has its name.
         public string Place;
+        // The name the user gave it in the Launcher, or null, and the one it shows.
+        public string Given;
+        public string Title { get { return Given ?? Shortcuts[0].Name; } }
+        // Where it is, as far as its name doesn't say it: one the user gave tells it from the others by itself.
+        public string Where { get { return Given == null ? Place : null; } }
         public TileSource(AppEntry[] shortcuts) { Shortcuts = shortcuts; Names = shortcuts.Select(LauncherForm.EntryKey).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(); TellApart(false); }
         // No file name has the character between the two.
         static string Exact(AppEntry entry) { return LauncherForm.EntryKey(entry) + "|" + (entry.Shortcut ?? entry.Target); }
@@ -47,7 +52,7 @@ namespace BetterIcon.Tray
         public string Key { get { return Source.Key; } }
         // Hidden from the Launcher: in the grid only while the eye is open, and drawn faintly there.
         public bool Hidden;
-        public LauncherTile(AppEntry entry, int artwork, TileSource source) : base(entry.Name, artwork) { Entry = entry; Tag = entry; Source = source; }
+        public LauncherTile(AppEntry entry, int artwork, TileSource source) : base(source.Title, artwork) { Entry = entry; Tag = entry; Source = source; }
     }
 
     // The button: a closed lid at rest, and an open eye on a tile in the theme's accent color while hidden apps are shown. To the
@@ -208,6 +213,8 @@ namespace BetterIcon.Tray
                 string[] places = LaunchEntries.Places(same.Select(tile => tile.Shortcuts[0].Target).ToArray(), same.Select(tile => tile.Shortcuts[0].Shortcut ?? tile.Shortcuts[0].Target).ToArray());
                 for (int i = 0; i < same.Length; i++) same[i].Place = places[i];
             }
+            Dictionary<string, string> given = GivenNames();
+            foreach (TileSource tile in all) { string key = tile.Keys.FirstOrDefault(given.ContainsKey); if (key != null) tile.Given = given[key]; }
         }
         TileSource TileOf(AppEntry entry)
         {
@@ -228,7 +235,7 @@ namespace BetterIcon.Tray
             foreach (LauncherTile tile in appTiles) {
                 AppEntry entry = tile.Entry;
                 tile.Hidden = tile.Source.HiddenBy(hidden);
-                tile.ToolTipText = entry.Name + Environment.NewLine + (entry.DeveloperBuild ? "Developer build " + entry.Version : entry.Shortcut) + Environment.NewLine +
+                tile.ToolTipText = tile.Text + (tile.Source.Given == null ? "" : " (" + entry.Name + ")") + Environment.NewLine + (entry.DeveloperBuild ? "Developer build " + entry.Version : entry.Shortcut) + Environment.NewLine +
                     (tile.Hidden ? LauncherTexts.HiddenTile : entry.DeveloperBuild ? Tips.DevTile : Tips.AppTile).Replace("Click to open.", open);
             }
         }
@@ -246,7 +253,7 @@ namespace BetterIcon.Tray
             if ((preferences.AppOrder ?? new string[0]).Length > 0) preferences.AppOrder = PlaceShown(OrderOfTiles().Concat(appTiles.Select(tile => tile.Key)), new string[0]);
             // By its name, that is by all the names its shortcuts have, or by its own key.
             preferences.HiddenApps = (preferences.HiddenApps ?? new string[0]).Concat(source.Key == source.Names[0] ? source.Names : new[] { source.Key }).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            HiddenAppsChanged(String.Format(LauncherTexts.Hidden, EntryTitle(source.Key)));
+            HiddenAppsChanged(String.Format(LauncherTexts.Hidden, TitleOf(source)));
         }
         // For good, from the app's right-click menu: the eye never comes here.
         void ShowHiddenApps(string key)
@@ -260,7 +267,7 @@ namespace BetterIcon.Tray
             // Another app of that name was hidden by it as well, and stays hidden, by its own key.
             string[] others = shown.Length == 0 ? new string[0] : appTiles.Except(shown).Where(tile => tile.Hidden && tile.Source.Keys.Any(name => gone.Contains(name, StringComparer.OrdinalIgnoreCase))).Select(tile => tile.Key).ToArray();
             preferences.HiddenApps = hidden.Where(name => !goes(name)).Concat(others).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            HiddenAppsChanged(String.Format(LauncherTexts.Shown, EntryTitle(key)));
+            HiddenAppsChanged(String.Format(LauncherTexts.Shown, shown.Length == 0 ? EntryTitle(key) : TitleOf(shown[0].Source)));
         }
         // The icon menu's last item, for the app it was opened on.
         void DescribeHiding(AppEntry target, bool offered)

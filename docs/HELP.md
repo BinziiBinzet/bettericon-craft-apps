@@ -82,6 +82,12 @@ Drag a tile until the bar appears where you want it, then let go. **Esc** during
 
 To return to the usual order, click **Settings → App order → Reset**.
 
+### Rename apps
+
+Right-click a tile, choose **Rename…** and type the name you want to see. Only BetterIcon shows it, in the Launcher and under **Open an app**. The app and its shortcut or menu entry keep theirs, and typing the app's own name still finds it.
+
+To go back to the app's own name, choose **Rename…** again and leave the field empty.
+
 ### Hide apps
 
 Right-click a tile and choose **Hide from Launcher**. The app stays installed and keeps its icon.
@@ -182,11 +188,15 @@ BetterIcon changes only ArtCraft's apps until you add others, and never touches 
 
 | | What **Add app…** offers |
 | --- | --- |
-| **Windows** | Desktop and Start menu shortcuts. **Browse…** also accepts a program file (`.exe`, `.com`, `.bat`, `.cmd` or `.msc`). If it needs a shortcut, BetterIcon creates one in Start. |
-| **Mac** | Any app, in any folder. |
+| **Windows** | Desktop and Start menu shortcuts, and Microsoft Store apps such as ChatGPT. **Browse…** also accepts a program file (`.exe`, `.com`, `.bat`, `.cmd` or `.msc`). If it needs a shortcut, BetterIcon creates one in Start. |
+| **Mac** | Any Mac app, in any folder. iPhone and iPad apps can't be added. |
 | **Linux** | The apps in your applications menu and on your Desktop. **Choose program…** takes any program file, AppImages included. A program without a menu entry gets one. |
 
 An added app is the one program you chose. Another program with the same name is left alone, and you can add it as well. BetterIcon keeps up to 64 added apps.
+
+**A Microsoft Store app** shows your icon in the Launcher. In Start and on the taskbar, Windows keeps the app's own icon.
+
+**On a Mac, some apps keep their own icon.** Apps from the App Store, Apple's own and some that came with an installer belong to the system, so BetterIcon can't change them. You can still add them to the Launcher and rename them there.
 
 | To | Do this |
 | --- | --- |
@@ -272,7 +282,7 @@ Mixed/
 
 ### How file icons are matched
 
-BetterIcon 1.42.2 includes 104 [file extensions](../Windows/ProjectFileTypes.json). For a file such as `scene.fbx`, BetterIcon looks for these images in order.
+BetterIcon 1.43.0 includes 104 [file extensions](../Windows/ProjectFileTypes.json). For a file such as `scene.fbx`, BetterIcon looks for these images in order.
 
 | First available image | What it covers |
 | --- | --- |
