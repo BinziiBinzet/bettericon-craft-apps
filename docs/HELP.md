@@ -194,7 +194,7 @@ BetterIcon changes only ArtCraft's apps until you add others, and never touches 
 | **Mac** | Any app, in any folder. That includes iPhone and iPad apps and those that come with macOS. |
 | **Linux** | The apps in your applications menu and on your Desktop. **Choose program…** takes any program file, AppImages included. A program without a menu entry gets one. |
 
-An added app is the one program you chose. Another program with the same name is left alone, and you can add it as well. BetterIcon keeps up to 64 added apps.
+An added app is the one program you chose. Another program with the same name is left alone, and you can add it as well. You can add up to 500 apps.
 
 **A Microsoft Store app** shows your icon in the Launcher. In Start and on the taskbar, Windows keeps the app's own icon.
 
@@ -211,7 +211,7 @@ Removing an app restores its icon and its files' icons. The program stays instal
 
 **Packs can have icons for other apps.** When you apply one, BetterIcon offers to add those it finds on your computer. Check the ones you want, or choose **Not now** to go on without them. An app you add there stays added if you cancel the icon changes.
 
-**Expanded packs** appear under **App icon pack** while the switch is on. [OmegaDarling's 13 expanded styles](../Expanded-Icons-OmegaDarling/README.md) each include 24 ArtCraft icons and 90 others, including Blender, Discord, Firefox and Notion. A pack can include more than the 64 apps you can add. Each downloads separately and takes 3 to 21 MB, or up to 134 MB on a computer that can't read WebP.
+**Expanded packs** appear under **App icon pack** while the switch is on. [OmegaDarling's 13 expanded styles](../Expanded-Icons-OmegaDarling/README.md) each include 24 ArtCraft icons and 90 others, including Blender, Discord, Firefox and Notion. Each downloads separately and takes 3 to 21 MB, or up to 134 MB on a computer that can't read WebP.
 
 ## Restore original icons
 
@@ -284,7 +284,7 @@ Mixed/
 
 ### How file icons are matched
 
-BetterIcon 1.44.0 includes 104 [file extensions](../Windows/ProjectFileTypes.json). For a file such as `scene.fbx`, BetterIcon looks for these images in order.
+BetterIcon 1.45.0 includes 104 [file extensions](../Windows/ProjectFileTypes.json). For a file such as `scene.fbx`, BetterIcon looks for these images in order.
 
 | First available image | What it covers |
 | --- | --- |

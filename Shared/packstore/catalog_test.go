@@ -1353,6 +1353,15 @@ func TestBeyondApps(t *testing.T) {
 	if got := unlistedFileIconApps(assets, false); !slices.Equal(got, []string{"PhotoCraft"}) {
 		t.Fatalf("with no app added: %v", got)
 	}
+	// As many as the hosts keep, which is more than the further apps of ArtCraft's.
+	var names []string
+	for i := 0; i < moreCustom+10; i++ {
+		names = append(names, "Tool "+strconv.Itoa(i))
+	}
+	useCustom(strings.Join(names, "\n"))
+	if _, ok := customApps["tool499"]; len(customApps) != 500 || !ok {
+		t.Fatalf("%d added apps", len(customApps))
+	}
 }
 
 // The key of an app's name: the table every platform's own rule is checked with. A name without ASCII letters and digits

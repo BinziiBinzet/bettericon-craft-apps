@@ -1600,6 +1600,8 @@ static class TrayTests
     static int Main(string[] args)
     {
         if (args[0] == "--disable") return CurlStandIn.Answer(args);
+        // The desktop the checks run on never hears that a mouse button was let go which somebody held as they began.
+        SetKeyboardState(new byte[256]);
         // No check asks GitHub, unless one names what there is.
         BetterIcon.Windows.GitHub.Curl = CurlStandIn.Program;
         string failure = null, root = args[0];

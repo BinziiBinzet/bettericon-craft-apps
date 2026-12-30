@@ -252,8 +252,9 @@ namespace BetterIcon.Tray
         sealed class App
         {
             public string Key, Name;
-            // An app the user added, beyond ArtCraft's: any program, told by its whole name.
+            // An app the user added, beyond ArtCraft's: any program, told by its whole name, and the letters of that (CustomKey).
             public bool Custom;
+            public string Letters;
             // For one of several added apps with one name: the name and the place of its program.
             public string Title;
         }
@@ -273,7 +274,7 @@ namespace BetterIcon.Tray
         // is that app and never PhotoCraft, and "Blender 4" is not Blender.
         // The key never says whose a shortcut is: Notepad and Notepad++ have the same letters. A shortcut is the app's when it
         // has the letters of its name and starts one of its programs (AddedApp.Programs, ProgramIdentity).
-        public const int MoreCustom = 64;
+        public const int MoreCustom = KnownApps.MostCustom;
         public const string CustomVariable = "BETTERICON_CUSTOM_APPS";
         // The key an added app of this name gets, or null for a name that can be no app's.
         public static string CustomKey(string name) { return KnownApps.Key(name); }
@@ -287,14 +288,14 @@ namespace BetterIcon.Tray
         public static bool IsNamed(string name, string key)
         {
             App app = Current().FirstOrDefault(a => a.Custom && a.Key == key);
-            return app != null && CustomKey(name) == CustomKey(app.Name);
+            return app != null && CustomKey(name) == app.Letters;
         }
         // The key of the first added app that a shortcut of this name can be, or null. Its program says whether it is that app.
         public static string MatchAdded(string name)
         {
             App[] added = Current().Where(app => app.Custom).ToArray();
             string letters = added.Length == 0 ? null : CustomKey(name);
-            App found = letters == null ? null : added.FirstOrDefault(app => CustomKey(app.Name) == letters);
+            App found = letters == null ? null : added.FirstOrDefault(app => app.Letters == letters);
             return found == null ? null : found.Key;
         }
         // The key of an app that is added now: the letters of its name, and for a second app with the same ones those and "also2",
@@ -311,7 +312,7 @@ namespace BetterIcon.Tray
         // Sets the apps the user added by their names alone, for which a shortcut of exactly the name is the app's.
         public static bool UseCustom(IEnumerable<string> names) { return UseAdded((names ?? new string[0]).Select(name => new AddedApp { Name = name })); }
         // Sets the apps the user added. One whose name can be no app's, one whose key an ArtCraft app or an earlier one has, and
-        // any past the 64th is left out. Returns whether they changed. The workers are told as of the further apps.
+        // any past the 500th is left out. Returns whether they changed. The workers are told as of the further apps.
         public static bool UseAdded(IEnumerable<AddedApp> added)
         {
             AddedApp[] chosen = (added ?? new AddedApp[0]).Where(app => app != null && app.Name != null).Select(app => new AddedApp { Key = app.Key, Name = app.Name,
@@ -337,10 +338,9 @@ namespace BetterIcon.Tray
             List<App> added = new List<App>();
             List<AddedApp> records = new List<AddedApp>();
             foreach (AddedApp app in custom) {
-                string key = CustomKey(app.Name);
-                if (key != null && KnownApps.IsKey(app.Key)) key = app.Key;
+                string letters = CustomKey(app.Name), key = letters != null && KnownApps.IsKey(app.Key) ? app.Key : letters;
                 if (added.Count >= MoreCustom || key == null || !seen.Add(key)) continue;
-                added.Add(new App { Key = key, Name = app.Name, Custom = true });
+                added.Add(new App { Key = key, Name = app.Name, Custom = true, Letters = letters });
                 names.AddCustom(key, app.Name, true, app.Programs == null ? null : app.Programs.Select(program => ProgramIdentity.Of(program.Target, program.Arguments)));
                 records.Add(new AddedApp { Key = key, Name = app.Name, Programs = app.Programs });
             }

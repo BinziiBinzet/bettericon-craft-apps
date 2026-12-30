@@ -168,8 +168,12 @@ class BT:
     ADDED = "Added {0}. Right-click its tile in the Launcher to choose an icon for it."
     NO_NAME = "BetterIcon can't add “{0}”. It needs a name with at least one letter or digit, and at most 40 of them."
     ALREADY_ADDED = "{0} is already one of your apps."
+    ALREADY_HIDDEN = ALREADY_ADDED + " It is hidden from the Launcher. The eye beside Settings shows it."
+    ROW_ADDED = "Already one of your apps"
+    ROW_HIDDEN = ROW_ADDED + ", hidden from the Launcher"
+    NO_MATCH = "No app matches “{0}”. Choose program… adds one by its program file."
     ALREADY_ARTCRAFT = "{0} is one of ArtCraft's apps, which BetterIcon already changes."
-    TOO_MANY = "BetterIcon keeps up to 64 added apps. Remove one first."
+    TOO_MANY = "BetterIcon keeps up to 500 added apps. Remove one first."
     REMOVE_TITLE, REMOVE_YES = "Remove {0} from BetterIcon?", "Remove"
     REMOVE_TIP = "Give {0} its own icon back and take it off BetterIcon's lists."
     REMOVE_QUESTION = ("This does not uninstall {0}. BetterIcon only stops changing its icons: the app and the files it opens "
@@ -209,7 +213,7 @@ class BT:
     OFFER_FILES_MANY = ("{0} also has artwork for the files of these apps on this computer.{1}\n\nAdd them to BetterIcon, so "
                         "that their files get their icons too? They stay added if you cancel the icon changes. You can remove any "
                         "of them again in Settings, under Beyond ArtCraft.")
-    OFFER_ROOM = " BetterIcon keeps up to 64 added apps, so there is room for {0} of these {1}."
+    OFFER_ROOM = " BetterIcon keeps up to 500 added apps, so there is room for {0} of these {1}."
     OFFER_YES_ONE, OFFER_YES_MANY, OFFER_NO = "Add it", "Add {0}", "Not now"
     OFFER_TIP, OFFER_NO_TIP = "Add the checked apps to BetterIcon.", "Go on without adding any. BetterIcon asks again after its next start."
     OFFERED = "Added {0}."
@@ -398,9 +402,10 @@ def previews_note(suffixes):
     return f" Files shows previews instead of these icons for {some(suffixes, 5)}." if suffixes else ""
 
 
-def program_line(program, tip=""):
+def program_line(program, tip="", reason=""):
     """A line of a list of programs (catalog.Program): its picture and its name, and where it is when another in the list has
-    the same name. That can be cut short: when the pointer rests on it tip shows, or else the whole of it."""
+    the same name. That can be cut short: when the pointer rests on it tip shows, or else the whole of it. reason: why it
+    can't be chosen, which stands there whole instead."""
     line = Gtk.Box(spacing=10, border_width=6)
     icon = program.info.get_icon() if program.info is not None else None
     picture = (Gtk.Image.new_from_gicon(icon, Gtk.IconSize.LARGE_TOOLBAR) if icon is not None else
@@ -409,7 +414,9 @@ def program_line(program, tip=""):
     line.pack_start(picture, False, False, 0)
     words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
     words.pack_start(Gtk.Label(label=program.name, xalign=0, ellipsize=Pango.EllipsizeMode.END, max_width_chars=50), False, False, 0)
-    if program.where:
+    if reason:
+        words.pack_start(Gtk.Label(label=reason, xalign=0, wrap=True, max_width_chars=50), False, False, 0)
+    elif program.where:
         where = Gtk.Label(label=program.where, xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE, max_width_chars=50,
                           tooltip_text=tip or program.where)
         where.get_style_context().add_class("dim-label")
@@ -470,10 +477,11 @@ def left_text(groups):
 class AddAppDialog(Gtk.Dialog):
     """The programs that can be added as apps, to choose one from: every one a menu shows that BetterIcon does not change yet,
     by name, under a field that narrows the list as a name is typed. Choose program… at the left adds an app that is not
-    listed by its program file: the dialog then answers PROGRAM."""
+    listed by its program file: the dialog then answers PROGRAM. apps: catalog.other_apps, with those that are added: a
+    search shows them too, in gray, and says so. hidden: the keys of those that are hidden from the Launcher."""
     PROGRAM = 1
 
-    def __init__(self, parent, apps):
+    def __init__(self, parent, apps, hidden):
         super().__init__(title=BT.ADD_TITLE, transient_for=parent, modal=True)
         # A row's place among all the rows gives its program.
         self.apps = apps
@@ -489,17 +497,23 @@ class AddAppDialog(Gtk.Dialog):
         area = self.get_content_area()
         area.set_spacing(8)
         area.set_border_width(12)
-        intro = Gtk.Label(label=BT.PICK if apps else BT.PICK_NONE, xalign=0, wrap=True, max_width_chars=50)
+        some = any(program.added is None for program in apps)
+        intro = Gtk.Label(label=BT.PICK if some else BT.PICK_NONE, xalign=0, wrap=True, max_width_chars=50)
         self.search = Gtk.SearchEntry(placeholder_text=BT.SEARCH, activates_default=True)
         self.search.set_tooltip_text(BT.SEARCH_TIP)
         self.rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE, activate_on_single_click=False)
         for program in apps:
-            row = Gtk.ListBoxRow()
-            row.add(program_line(program))
+            free = program.added is None
+            row = Gtk.ListBoxRow(selectable=free, activatable=free, sensitive=free)
+            row.add(program_line(program, reason="" if free else BT.ROW_HIDDEN if program.added in hidden else BT.ROW_ADDED))
             self.rows.add(row)
         self.rows.set_filter_func(self.fits)
+        # Shown in the place of a list with no rows.
+        self.nothing = Gtk.Label(wrap=True, max_width_chars=44, margin=12, visible=True)
+        self.rows.set_placeholder(self.nothing)
         self.rows.connect("row-selected", lambda *_: self.ready())
         self.rows.connect("row-activated", lambda *_: self.response(Gtk.ResponseType.OK))
+        self.rows.connect_after("move-cursor", self.stay)
         self.search.connect("changed", self.narrowed)
         self.search.connect("key-press-event", self.arrow)
         # GTK's search field keeps Escape for itself.
@@ -514,8 +528,9 @@ class AddAppDialog(Gtk.Dialog):
         self.search.grab_focus()
 
     def fits(self, row):
-        """Whether a row's app has what is typed in its name."""
-        return self.search.get_text().strip().casefold() in self.apps[row.get_index()].name.casefold()
+        """Whether a row's app has what is typed in its name. One that is added shows only in a search."""
+        typed, program = self.search.get_text().strip().casefold(), self.apps[row.get_index()]
+        return typed in program.name.casefold() and (program.added is None or typed != "")
 
     def listed(self):
         """The names the list shows now."""
@@ -531,11 +546,13 @@ class AddAppDialog(Gtk.Dialog):
         return self.choice().name if self.choice() is not None else None
 
     def narrowed(self, *_):
-        """What was typed narrows the list. The first app that is left is the one Return adds, as on Windows."""
+        """What was typed narrows the list. The first app that is left to add is the one Return adds, as on Windows."""
         self.rows.invalidate_filter()
-        shown = [row for row in self.rows.get_children() if self.fits(row)]
-        if self.search.get_text().strip() and shown:
-            self.rows.select_row(shown[0])
+        shown, typed = [row for row in self.rows.get_children() if self.fits(row)], self.search.get_text().strip()
+        first = next((row for row in shown if row.get_selectable()), None)
+        self.nothing.set_text(BT.NO_MATCH.format(typed) if typed and not shown else "")
+        if typed and first is not None:
+            self.rows.select_row(first)
         elif self.rows.get_selected_row() is not None and self.chosen() is None:
             self.rows.unselect_all()
         self.ready()
@@ -544,11 +561,16 @@ class AddAppDialog(Gtk.Dialog):
         """Add works once an app is selected."""
         self.set_response_sensitive(Gtk.ResponseType.OK, self.chosen() is not None)
 
+    def stay(self, *_):
+        """The arrow keys go no further than the last app that can be chosen. GTK would step through the gray rows unseen."""
+        if self.rows.get_selected_row() is not None:
+            self.rows.get_selected_row().grab_focus()
+
     def arrow(self, _, event):
         """Down in the search field goes on in the list."""
         if event.keyval != Gdk.KEY_Down:
             return False
-        row = self.rows.get_selected_row() or next((row for row in self.rows.get_children() if self.fits(row)), None)
+        row = self.rows.get_selected_row() or next((row for row in self.rows.get_children() if self.fits(row) and row.get_selectable()), None)
         if row is not None:
             self.rows.select_row(row)
             row.grab_focus()
@@ -1420,6 +1442,19 @@ class BetterIcon(Gtk.Application):
                 found.append(key)
         return list(dict.fromkeys(found))
 
+    def added_tiles(self):
+        """{key: its tiles in the Launcher} of the added apps."""
+        crafts, found = {"id:" + writable(entry.id): entry.craft for entry in self.catalog.entries.values()}, {}
+        for tile in self.tiles:
+            if crafts.get(tile.own) in CUSTOM:
+                found.setdefault(crafts[tile.own], []).append(tile)
+        return found
+
+    def hidden_added(self):
+        """The keys of the added apps that are hidden from the Launcher."""
+        off = self.saved_names("hiddenApps")
+        return {key for key, tiles in self.added_tiles().items() if all(self.names_tile(off, tile) for tile in tiles)}
+
     def hide_app(self, key):
         if not key:
             return
@@ -1641,7 +1676,8 @@ class BetterIcon(Gtk.Application):
         return False
 
     def tell(self, title, details):
-        """A message for what goes wrong once the window is closed, as when a developer build stops at once."""
+        """A message for what the status line is not enough for: what goes wrong once the window is closed, as when a developer
+        build stops at once, and why an app could not be added."""
         dlg = Gtk.MessageDialog(transient_for=self.popup.win, modal=True, message_type=Gtk.MessageType.WARNING,
                                 buttons=Gtk.ButtonsType.OK, text=title)
         dlg.format_secondary_text(details)
@@ -3454,7 +3490,7 @@ class BetterIcon(Gtk.Application):
         if own is not None:
             return BT.ALREADY_ARTCRAFT.format(app_name(own))
         if program is not None and program.added in CUSTOM:
-            return BT.ALREADY_ADDED.format(app_name(program.added))
+            return (BT.ALREADY_HIDDEN if program.added in self.hidden_added() else BT.ALREADY_ADDED).format(app_name(program.added))
         return BT.TOO_MANY if len(self.added_names()) >= MORE_CUSTOM else None
 
     def new_key(self, name, further=()):
@@ -3505,13 +3541,27 @@ class BetterIcon(Gtk.Application):
             self.use_added()
         self.status = problem or BT.ADDED.format(app_name(key))
         self.render()
+        if problem is None:
+            self.show_added([key])
         return problem
+
+    def show_added(self, keys):
+        """Whoever adds an app wants to see it, also when one of its name was hidden before. The status line keeps what it
+        says."""
+        told, hidden, tiles = self.status, self.hidden_added(), self.added_tiles()
+        for key in hidden.intersection(keys):
+            for tile in tiles[key]:
+                self.show_app(tile.key)
+        if self.status != told:
+            self.status = told
+            self.render()
 
     def add_from_list(self):
         """Add app… on the Settings page: the app chosen among those that can be added becomes one of BetterIcon's."""
         if not self.beyond_on():
             return
-        dialog = AddAppDialog(self.popup.win, other_apps(self.catalog.apps_dir, self.catalog.prefs["folders"]))
+        dialog = AddAppDialog(self.popup.win, other_apps(self.catalog.apps_dir, self.catalog.prefs["folders"], added=True),
+                              self.hidden_added())
         self.popup.native = True
         try:
             self.popup.hold(dialog)
@@ -3521,12 +3571,16 @@ class BetterIcon(Gtk.Application):
             dialog.destroy()
             self.popup.native = False
             self.popup.win.present()
+        problem = None
         if answer == AddAppDialog.PROGRAM:
             program = self.choose_file(BT.PROGRAM_TITLE, Gtk.FileChooserAction.OPEN)
             if program:
-                self.add_program(program)
+                problem = self.add_program(program)
         elif choice:
-            self.add_app(choice)
+            problem = self.add_app(choice)
+        if problem is not None:
+            # The line at the window's foot is easily missed, and then it looks as if nothing had happened.
+            self.tell(BT.ADD_TITLE, problem)
 
     def add_program(self, program):
         """Choose program… in the list of apps to add: an app added by its program file, such as an AppImage. When a menu
@@ -3620,7 +3674,7 @@ class BetterIcon(Gtk.Application):
         since stays as it is."""
         def items():
             self.catalog.discover()
-            return [item for key in keys for item in self.icons.review(self.catalog.entries, {}, True, key)]
+            return self.icons.review(self.catalog.entries, {}, True, set(keys))
         self.reviewing = True
         try:
             self.icons.apply(items(), items, True)
@@ -3715,8 +3769,10 @@ class BetterIcon(Gtk.Application):
         self.declined.update(custom_key(group[0].name) for place, group in enumerate(found) if place not in taken)
         if not taken:
             return ""
-        self.save_added([found[place] for place in taken])
+        new = self.save_added([found[place] for place in taken])
         self.use_added()
+        self.render()
+        self.show_added(new)
         return found[taken[0]][0].name if len(taken) == 1 else plural(len(taken), "app")
 
     def cancelled(self, added):

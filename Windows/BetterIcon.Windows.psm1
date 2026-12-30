@@ -1,6 +1,6 @@
 # BetterIcon-Craft Apps Windows support.
 Set-StrictMode -Version Latest
-$script:Version = '1.44.0'
+$script:Version = '1.45.0'
 $script:SvgArtworkType = $null
 # The WebP types (Get-WebpArtworkType), and the program they and the others come from (Get-BuiltProgram).
 $script:WebpArtworkType = $null
@@ -63,7 +63,7 @@ function Use-BetterIconApplications([string]$Further, [string]$Custom, [object[]
     foreach ($name in $names) { $script:ApplicationNames[$name.Replace(' ', '')] = $name; $script:Known.AddOwn($name) }
     # The apps the user added in Settings, beyond ArtCraft's: any program, one name per line as its shortcut has it
     # (BETTERICON_CUSTOM_APPS, which the tray sets while that setting is on). A name that can be no app's, one whose key
-    # an ArtCraft app or an earlier name has, and any past the 64th is left out. A shortcut, a pin's program or a pack's
+    # an ArtCraft app or an earlier name has, and any past the 500th is left out. A shortcut, a pin's program or a pack's
     # image is such an app's when its letters and digits are the key, in any case, so "PhotoCraft with Roodini" is that app
     # and never PhotoCraft.
     # The tray also knows what each of them is (WorkerRequest.AddedApps): its key, which for a second app with the same
@@ -75,7 +75,7 @@ function Use-BetterIconApplications([string]$Further, [string]$Custom, [object[]
         $name = if ($known) { [string]$app['Name'] } else { $app }
         $letters = Get-CustomApplicationKey $name
         $key = if ($known -and [BetterIcon.Windows.KnownApps]::IsKey($app['Key'])) { $app['Key'] } else { $letters }
-        if ($script:CustomApplications.Count -ge 64 -or !$letters -or !$seen.Add($key)) { continue }
+        if ($script:CustomApplications.Count -ge [BetterIcon.Windows.KnownApps]::MostCustom -or !$letters -or !$seen.Add($key)) { continue }
         $script:CustomApplications[$key] = $key; $script:ApplicationNames[$key] = $name
         # Null while its programs are not known.
         $programs = if ($known -and $null -ne $app['Programs']) { , [string[]]@(foreach ($program in $app['Programs']) { if ($null -ne $program) { [BetterIcon.Windows.ProgramIdentity]::Of($program['Target'], $program['Arguments']) } }) }

@@ -27,7 +27,7 @@ from gi.repository import GdkPixbuf, Gio, GLib  # noqa: E402
 # Matched longest first, so foo-symbolic.symbolic.png names foo-symbolic, as in GTK.
 SUFFIXES = (".symbolic.png", ".png", ".svg", ".xpm")
 PNG = b"\x89PNG\r\n\x1a\n"
-# An icon-theme.cache larger than this is not read. Real ones hold well under a megabyte (the largest of 20 on Sparky,
+# An icon-theme.cache larger than this is not read. Real ones hold well under a megabyte (the largest of 20 on one computer,
 # Humanity's, is 327 KB); one GTK trusts that is larger counts as listing every name, which only makes BetterIcon place
 # more copies. Reading one this size takes well under half a second, whatever its contents.
 CACHE_LIMIT = 4 << 20

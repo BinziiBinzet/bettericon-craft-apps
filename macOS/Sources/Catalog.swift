@@ -247,8 +247,8 @@ enum Craft {
     private static let lock = NSLock()
     private static var apps = make(builtin)
     private static var further: [String] = []
-    /// The most apps beyond ArtCraft's that BetterIcon takes.
-    static let moreCustom = 64
+    /// The most apps beyond ArtCraft's that BetterIcon takes. The pack helper takes as many (moreCustom in Shared/packstore/catalog.go).
+    static let moreCustom = 500
     /// The names the user added apps under and what identifies those apps, as last told (`useCustom`), and the apps among
     /// them, in the names' order. They are apart from ArtCraft's apps: `names` has none of them.
     private static var wanted: [String] = []
@@ -269,7 +269,7 @@ enum Craft {
     private static var customizing = false
     /// The apps among these names, each with what is known of it. A name that an earlier version saved has no more than that:
     /// it gets its key here. Left out are a name that can be no app's, one that names an ArtCraft app or repeats an earlier
-    /// one, an app whose key an ArtCraft app has got since, and any past the 64th.
+    /// one, an app whose key an ArtCraft app has got since, and any past the 500th.
     private static func pick(_ names: [String], _ known: [AddedApp], beside apps: [App]) -> [AddedApp] {
         // Two apps can have one name. Which is which goes by the order.
         var left = known

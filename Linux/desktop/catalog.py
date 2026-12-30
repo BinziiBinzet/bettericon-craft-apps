@@ -73,7 +73,8 @@ EXTRA_APPS = []
 # APP_NAMES, so packs, records and the pack editor know them as they know the others. The catalog helper is told their
 # names (BETTERICON_CUSTOM_APPS).
 CUSTOM = {}
-MORE_CUSTOM = 64
+# The most of them. The catalog helper takes as many (moreCustom in Shared/packstore/catalog.go).
+MORE_CUSTOM = 500
 
 
 @dataclass(frozen=True)
@@ -535,7 +536,7 @@ def added_records(saved):
 def _assigned(names, records):
     """[(name, its app)] for the names of the added apps as the settings hold them, in their order. An app has the key its
     record has, and a new one the first that is free. None stands for a name that is no app's: one that has no key, one whose
-    letters are an ArtCraft app's, one that repeats the name of an open app, and any past the 64th."""
+    letters are an ArtCraft app's, one that repeats the name of an open app, and any past the 500th."""
     own, left, pairs = {name.replace(" ", "").lower() for name in _OWN}, list(records), []
     for name in names:
         record = next((one for one in left if one.name == name), None)
@@ -1061,18 +1062,23 @@ def _shown(apps_dir, folders):
 
 def _offered(apps_dir, folders):
     """The programs a menu shows (programs). BetterIcon itself, uninstallers, Setup and Help are left out, as among
-    ArtCraft's own."""
+    ArtCraft's own, but not one that the user has added by its program file."""
     return programs([row for row in _shown(apps_dir, folders)
-                     if row[1] and not EXCLUDED.search(row[1]) and row[4].name != OWN_ENTRY])
+                     if row[1] and (row[6] is not None or not EXCLUDED.search(row[1])) and row[4].name != OWN_ENTRY])
 
 
-def other_apps(apps_dir, folders=()):
+def other_apps(apps_dir, folders=(), added=False):
     """The programs that can be added as apps, by name: those a menu shows under a name that could be an added app's and that
     are none of BetterIcon's yet. An entry named for an ArtCraft app with more words, such as "PhotoCraft with Roodini", is
-    among them: added, it is an app of its own."""
-    own = {name.replace(" ", "").lower() for name in _OWN}
-    return [one for one in _offered(apps_dir, folders)
-            if one.added is None and custom_key(one.name) is not None and custom_key(one.name) not in own]
+    among them: added, it is an app of its own. added: after them also the apps that are, each once, by the name it has as
+    an app, but none whose program is gone."""
+    own, mine = {name.replace(" ", "").lower() for name in _OWN}, {}
+    here = _offered(apps_dir, folders)
+    for one in here if added else ():
+        if one.added is not None:
+            mine.setdefault(one.added, replace(one, name=_APPS[one.added].name))
+    return [one for one in here if one.added is None and custom_key(one.name) is not None and custom_key(one.name) not in own] + [
+        *mine.values()]
 
 
 def _latest(now, before):
@@ -1763,6 +1769,9 @@ class DesktopIcons:
         return None, True
 
     def review(self, entries, icons, restore=False, only=None):
+        """only: the key of one app, or a set of them. None is every app."""
+        if isinstance(only, str):
+            only = {only} if only else None
         records = self._records()
         items = []
         targets = {str(e.target): e for e in entries.values()}
@@ -1774,7 +1783,7 @@ class DesktopIcons:
             # An entry that is here goes by the app it is now. One whose app the user added since it was changed is no
             # longer the ArtCraft app its record names, and it is that app again once the added one is removed.
             craft = entry.craft if entry is not None else record.get("craft")
-            if only and only != craft:
+            if only is not None and craft not in only:
                 continue
             path = Path(dest)
             if path.is_symlink():
