@@ -1062,18 +1062,23 @@ def _shown(apps_dir, folders):
 
 def _offered(apps_dir, folders):
     """The programs a menu shows (programs). BetterIcon itself, uninstallers, Setup and Help are left out, as among
-    ArtCraft's own."""
+    ArtCraft's own, but not one that the user has added by its program file."""
     return programs([row for row in _shown(apps_dir, folders)
-                     if row[1] and not EXCLUDED.search(row[1]) and row[4].name != OWN_ENTRY])
+                     if row[1] and (row[6] is not None or not EXCLUDED.search(row[1])) and row[4].name != OWN_ENTRY])
 
 
-def other_apps(apps_dir, folders=()):
+def other_apps(apps_dir, folders=(), added=False):
     """The programs that can be added as apps, by name: those a menu shows under a name that could be an added app's and that
     are none of BetterIcon's yet. An entry named for an ArtCraft app with more words, such as "PhotoCraft with Roodini", is
-    among them: added, it is an app of its own."""
-    own = {name.replace(" ", "").lower() for name in _OWN}
-    return [one for one in _offered(apps_dir, folders)
-            if one.added is None and custom_key(one.name) is not None and custom_key(one.name) not in own]
+    among them: added, it is an app of its own. added: after them also the apps that are, each once, by the name it has as
+    an app, but none whose program is gone."""
+    own, mine = {name.replace(" ", "").lower() for name in _OWN}, {}
+    here = _offered(apps_dir, folders)
+    for one in here if added else ():
+        if one.added is not None:
+            mine.setdefault(one.added, replace(one, name=_APPS[one.added].name))
+    return [one for one in here if one.added is None and custom_key(one.name) is not None and custom_key(one.name) not in own] + [
+        *mine.values()]
 
 
 def _latest(now, before):

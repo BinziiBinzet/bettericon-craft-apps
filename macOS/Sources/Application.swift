@@ -3405,7 +3405,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         }
         unfound = []
         if let told { status = told }
-        guard Craft.useKnown(state: install.state, catalog: install.artcraftCatalog) else {
+        // An app that was chosen again where it was before may only just be back there.
+        guard Craft.useKnown(state: install.state, catalog: install.artcraftCatalog) || adding else {
             render()
             then?()
             return
@@ -3706,11 +3707,12 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         alert("Add an app", problem, buttons: ["OK"])
         if goesOn { render() }
     }
-    /// Whoever adds an app wants to see it, also when one of its name was hidden before.
+    /// Whoever adds an app wants to see it, also when one of its name was hidden before. The status line keeps what it says, unless
+    /// that can't be saved.
     private func showAdded(_ key: String) {
-        let hidden = hiddenTiles(of: key), told = status
-        guard !hidden.isEmpty else { return }
-        for tile in hidden { showApp(tile.key) }
+        let told = status
+        for tile in hiddenTiles(of: key) { showApp(tile.key) }
+        guard status.hasSuffix(" is back in the Launcher.") else { return }
         status = told
         render()
     }
@@ -3728,6 +3730,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         let elsewhere = !install.catalog.holds(bundle, extraFolders: prefs.folders)
         let places = elsewhere ? beyondPlaces + [bundle.path] : nil, told = "Added \(name). Right-click its tile in the Launcher to choose an icon for it."
             + (AppCatalog.entry(of: bundle).map(AppIcons.isClosed) == true ? " In Finder and the Dock, macOS keeps the app’s own icon." : "")
+        // Only one that can be hidden is waited for: by its name, or by a place, which can be its own.
+        let waits = hiddenKeys().contains { $0 == name.lowercased() || $0.hasPrefix("at:") }
         if var known = known(bundle) {
             let lost = unfound.contains(known.key)
             known.copies = known.copies.filter { $0.path != copy.path } + [copy]
@@ -3735,13 +3739,13 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             if let at = all.firstIndex(where: { $0.key == known.key }) { all[at] = known } else { all.append(known) }
             useBeyond(
                 on: true, names: beyondNames, apps: all, places: places, told: lost ? "BetterIcon knows again where \(known.title) is." : told,
-                adding: true, then: (prefs.hiddenApps ?? []).isEmpty ? nil : { self.showAdded(known.key) })
+                adding: true, then: waits || hiddenKeys().contains(known.name.lowercased()) ? { self.showAdded(known.key) } : nil)
             return
         }
         guard let key = Craft.newKey(name) else { return }
         useBeyond(
             on: true, names: beyondNames + [name], apps: beyondApps + [AddedApp(key: key, name: name, copies: [copy])], places: places, told: told,
-            adding: true, then: (prefs.hiddenApps ?? []).isEmpty ? nil : { self.showAdded(key) })
+            adding: true, then: waits ? { self.showAdded(key) } : nil)
     }
     /// An app on this Mac that a pack has art for and that is not added: a name and a program, however many copies there are.
     private struct Offered {
@@ -3876,6 +3880,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             if let key = Craft.newKey(app.name, beside: new) { new.append(AddedApp(key: key, name: app.name, copies: app.copies)) }
         }
         useBeyond(on: true, names: beyondNames + new.map(\.name), apps: beyondApps + new, told: nil) {
+            for app in new { self.showAdded(app.key) }
             then("Added \(new.count == 1 ? new[0].name : "\(new.count) apps"). ")
         }
     }

@@ -142,9 +142,12 @@ static partial class PackEditionTests
             }
         } finally { label.TextChanged -= changed; }
     }
+    [DllImport("user32.dll")] static extern bool SetKeyboardState(byte[] keys);
     [STAThread]
     static int Main(string[] args)
     {
+        // The desktop the checks run on never hears that a mouse button was let go which somebody held as they began. BetterIcon waits for that.
+        SetKeyboardState(new byte[256]);
         Application.EnableVisualStyles();
         Control.CheckForIllegalCrossThreadCalls = true;
         int result = 0;

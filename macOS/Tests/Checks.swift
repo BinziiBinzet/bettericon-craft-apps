@@ -4950,6 +4950,8 @@ import WebKit
         let bare = try pack(host.library.importPack(folder(root.appendingPathComponent("Only beyond"), ["Beyond/Krita.png": redPNG])))
         _ = await js(host, "send('select', {id: '\(secondID)', group: 'apps'}); true")
         let aloneSelected = await jsUntil(host, "model.pack.id === '\(secondID)' && !working")
+        _ = await js(host, "send('hideApp', {key: 'Inkpad'}); true")
+        let inkpadHidden = await waitUntil(10) { storedPrefs(install)?.hiddenApps == ["Inkpad"] }
         ModalStub.answer = { title, buttons in title == "Icons for more of your apps" ? "Add it" : buttons.first }
         let accepted = await applyPack(2)
         let appliedLine = await statusUntil(host, "2 apps have Second pack’s icons.", 30)
@@ -4961,8 +4963,8 @@ import WebKit
                 && accepted.map { $0.title } == ["Icons for more of your apps", "Apply Second pack?"] && accepted.first?.buttons == ["Add it", "Not now"]
                 && accepted.first?.info == "Second pack also has an icon for Inkpad, which is on this Mac.\n\nAdd Inkpad to BetterIcon, so that it gets its icon too? It stays added if you cancel the icon changes. You can remove it again in Settings, under Beyond ArtCraft."
                 && appliedLine && inkpadAdded && !clean(inkpad) && clean(krita) && choices()?.customApps == ["Blender", "Inkpad"]
-                && storedPrefs(install)?.appliedPack == secondID,
-            "a yes adds the app, and the Apply that follows gives it the pack's icon; an app the user said Not now to is not offered again: \(accepted.map { $0.title }) \(accepted.first?.info ?? "")")
+                && storedPrefs(install)?.appliedPack == secondID && inkpadHidden && storedPrefs(install)?.hiddenApps == [],
+            "a yes adds the app, which shows also when its name was hidden before, and the Apply that follows gives it the pack's icon; an app the user said Not now to is not offered again: \(accepted.map { $0.title }) \(accepted.first?.info ?? "") \(inkpadHidden) \(storedPrefs(install)?.hiddenApps ?? [])")
 
         // An app from a folder BetterIcon does not look in: Add app… takes it, and BetterIcon remembers where it is. A
         // restart finds it there, and Remove forgets the place.
@@ -6139,6 +6141,30 @@ import WebKit
             lost && lostRow == "Krita (not found)" && again && back && backRow == "Krita" && dressed && bench.art(krita) == redArt
                 && bench.choices?.customApps == ["Krita"] && bench.known == ["krita: Applications/Krita.app"],
             "an app whose bundle ID changed is that app again once it is chosen in its place: \(lostRow) \(again) \(await bench.tiles()) \(dressed) \(bench.known)")
+        // As on an external disk that was away: nothing about the app has changed once it is back. An app that is hidden is no reason to wait for a
+        // folder that does not answer, unless it can be the one that is added.
+        let heron = try bench.app("Away/Heron", "heron")
+        _ = await bench.add(heron)
+        let parked = try bench.move(heron, "Far/Heron")
+        await refreshApps(bench.host)
+        let heronLost = await row()
+        _ = try bench.move(parked, "Away/Heron")
+        ModalStub.urls = [heron]
+        let heronAgain = await bench.send("'addApp'", "BetterIcon knows again where Heron is.")
+        let heronBack = await bench.shows(["FilmCraft:FilmCraft", "Heron:heron", "Krita:krita"], 10), heronTiles = await bench.tiles()
+        _ = await bench.send("'hideApp', {key: 'FilmCraft'}", "FilmCraft is hidden from the Launcher.")
+        let owl = try bench.app("Applications/Owl", "owl"), held = PlaceGate(bench.host.search, "Shared")
+        ModalStub.urls = [owl]
+        _ = await js(bench.host, "el('status').textContent = ''; send('addApp'); true")
+        let owlTold = await statusUntil(bench.host, "Added Owl.", 10)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        let owlFree = await js(bench.host, "!working") as? Bool == true, inside = held.threads.inside
+        held.open()
+        _ = await bench.send("'showApp', {key: 'FilmCraft'}", "FilmCraft is back in the Launcher.")
+        for key in ["owl", "heron"] { _ = await bench.send("'removeApp', {key: '\(key)'}", "Removed ") }
+        try check(
+            heronLost == "Krita,Heron (not found)" && heronAgain && heronBack && owlTold && owlFree && inside == 1,
+            "an app that is back in its place shows as soon as it is chosen there again, and adding an app does not hold the window up because another one is hidden: \(heronLost) \(heronAgain) \(heronTiles) \(owlTold) \(owlFree) \(inside)")
         // Last seen while it ran, from a folder that no search looks into.
         let otter = try bench.app("Away/Otter", "otter")
         try Choices.update(bench.install.state) {

@@ -1823,7 +1823,7 @@ def file_icons(project, packs, pack, cat, sample):
         project.restore()
     shutil.rmtree(hicolor)
     # The same upgrade, stopped before it refreshed any theme root. The user's hicolor folder already had scalable and
-    # 128x128 folders, as on Sparky, so its icon cache stays trusted while it lists only the PNG the upgrade removed.
+    # 128x128 folders, as on a test computer, so its icon cache stays trusted while it lists only the PNG the upgrade removed.
     for folder, data in (("scalable/apps", svg_square(16)), ("128x128/apps", small)):
         (hicolor / folder).mkdir(parents=True)
         (hicolor / folder / ("bettericon-test-app" + (".svg" if folder.startswith("scalable") else ".png"))).write_bytes(data)
@@ -1847,7 +1847,7 @@ def file_icons(project, packs, pack, cat, sample):
             "them, so GTK draws the new icon file and not the PNG that was removed", rows)
     project.restore()
     shutil.rmtree(hicolor)
-    # An app that registers its own type for a suffix BetterIcon already gave a type to, as VectorCraft did on Sparky.
+    # An app that registers its own type for a suffix BetterIcon already gave a type to, as VectorCraft did on a test computer.
     vector = home / "example.bitestvector"
     vector.write_text("vector drawing")
     fake = ProjectIcons(cat.data, {".bitestvector": dict(Key=".bitestvector", Application="VectorCraft", Native=True,
@@ -10981,16 +10981,17 @@ SAME_NAME_TITLES = (
     "Choose program… for an added app whose program file was moved gives that app its program back, with its icon",
     "Remove on an app, and Choose program… for a further one, leave the menu entry that BetterIcon made for another program of "
     "that name as it is",
-    "Apply icons offers the programs of one name as one app and asks later which are meant, and offers none where programs "
-    "of different names have the letters a pack names its art by",
+    "Apply icons offers the programs of one name as one app, which shows also when it was hidden before, and asks later which are "
+    "meant, and offers none where programs of different names have the letters a pack names its art by",
     "a program of an added app's name that is installed beside it, while BetterIcon runs, gets no icon and is in the list to add from, "
     "also after the app was uninstalled",
     "added then, it takes that app's place, with its row in Settings, and has the icon that packs have for it a moment later. Once the "
     "app's first program is back BetterIcon asks which are meant. An app that an update has just given another entry keeps its place",
     "of two tiles of one name the one that is renamed has the new name alone, without its place, and a name saved while there was one "
     "is that of both until one of them is renamed",
-    "a search in the list to add from says of an app that is added already that it is, and whether it is hidden from the Launcher, and "
-    "of any other that finds nothing what to do. An app that was hidden shows when it is added anew")
+    "a search in the list to add from also shows the apps that are added already, whatever their names, in gray, and says so and which "
+    "are hidden from the Launcher. The arrow keys pass over them. Of one whose program is gone, and of any other it does not find, it "
+    "says what to do. An app that was hidden shows when it is added anew")
 
 
 @group(*SAME_NAME_TITLES)
@@ -11059,7 +11060,7 @@ def same_names_in_app(app, js, settle):
             if not found:
                 seen["done"] = seen["rows"] is not None
             elif seen["rows"] is None:
-                rows = found[0].rows.get_children()
+                rows = [row for row in found[0].rows.get_children() if found[0].fits(row)]
                 texts_of = [words(row) for row in rows]
                 seen["rows"] = [row for row in texts_of if row[0].startswith("Bitest")]
                 if list(wanted) in texts_of:
@@ -11072,7 +11073,8 @@ def same_names_in_app(app, js, settle):
         return seen["rows"]
 
     def look_for(*searches):
-        """Add app…, then each of these searches, then Cancel. Returns what the list has for each, and what stands in its place."""
+        """Add app…, then each of these searches, then Cancel. Returns what the list has for each: the texts of its rows, a gray
+        one's as one, and then the row that is selected; and what stands in the list's place."""
         said, state = [], dict(done=False, until=time.monotonic() + 15)
 
         def step():
@@ -11084,12 +11086,40 @@ def same_names_in_app(app, js, settle):
             elif found and found[0].search.get_text() != searches[len(said)]:
                 found[0].search.set_text(searches[len(said)])
             elif found:
-                said.append([found[0].listed(), found[0].nothing.get_text() if found[0].nothing.get_mapped() else None])
+                rows = [row for row in found[0].rows.get_children() if found[0].fits(row)]
+                said.append([[words(row) if row.is_sensitive() else ", ".join(words(row)) for row in rows], found[0].chosen(),
+                             found[0].nothing.get_text() if found[0].nothing.get_mapped() else None])
             return not state["done"]
         GLib.timeout_add(80, step)
         js("el('addApp').click(); true")
         wait(lambda: state["done"] and not pop.native and not app.catalog_busy, 20)
         return said
+
+    def walk(typed):
+        """Add app…, then this search, Down until long after the last row, Up once, then Cancel. Returns how many rows can be
+        chosen, how many are gray, and which one was selected after each of the two, from the end."""
+        seen, until = [], time.monotonic() + 15
+
+        def step():
+            found = shown_dialogs(desktop.AddAppDialog)
+            if found and found[0].search.get_text() != typed:
+                found[0].search.set_text(typed)
+            elif found:
+                dialog, shown = found[0], [row for row in found[0].rows.get_children() if found[0].fits(row)]
+                free = [row for row in shown if row.get_selectable()]
+                seen.extend([len(free), len(shown) - len(free)])
+                if free:
+                    dialog.rows.get_selected_row().grab_focus()
+                    for steps in (len(shown) + 3, -1):
+                        for _ in range(abs(steps)):
+                            dialog.rows.emit("move-cursor", Gtk.MovementStep.DISPLAY_LINES, 1 if steps > 0 else -1)
+                        seen.append(free.index(dialog.rows.get_selected_row()) - len(free))
+                dialog.response(Gtk.ResponseType.CANCEL)
+            return not seen and time.monotonic() < until
+        GLib.timeout_add(80, step)
+        js("el('addApp').click(); true")
+        wait(lambda: seen and not pop.native and not app.catalog_busy, 20)
+        return seen
 
     def press_menu(name, item):
         """Right-click a tile of the Launcher and choose an item of its menu."""
@@ -11279,16 +11309,27 @@ def same_names_in_app(app, js, settle):
         there = look_for("note++", "note", "nothing like this")
         app.hide_app("Bitest Note++")
         there += look_for("note++")
+        files["plus"].unlink()
+        there += look_for("note++")
+        files["plus"].write_bytes(plain["plus"])
+        app.refresh()
+        # Many of the computer's own apps have a t in their names.
+        walked, odd = walk("t"), folder / "Bitest Setup"
+        shutil.copy("/usr/bin/true", odd)
+        twice = [app.add_program(odd), look_for("bitest setup"), app.add_program(odd), removed("bitestsetup")]
         itself = next(one for one in module._offered(user, ()) if one.name == "Bitest Note++")
         problem, _ = app.add_problem("Bitest Note++", itself), removed("bitestnote")
         off = [app.catalog.prefs["hiddenApps"], tiles("Bitest Note++")]
         pick_row("Bitest Note++")
         note = "Bitest Note++"
-        ok = (there == [[[], texts.ALREADY_ADDED.format(note)], [["Bitest Note"], None], [[], texts.NO_MATCH.format("nothing like this")],
-                        [[], texts.ALREADY_HIDDEN.format(note)]] and problem == texts.ALREADY_HIDDEN.format(note) and
+        gray, no_match = f"{note}, {texts.ROW_ADDED}", texts.NO_MATCH.format("note++")
+        ok = (there == [[[gray], None, None], [[["Bitest Note"], gray], "Bitest Note", None], [[], None, texts.NO_MATCH.format("nothing like this")],
+                        [[f"{note}, {texts.ROW_HIDDEN}"], None, None], [[], None, no_match]] and problem == texts.ALREADY_HIDDEN.format(note) and
+              walked[:2] >= [2, 1] and walked[1:2] >= [1] and walked[2:] == [-1, -2] and
+              twice[:3] == [None, [[[f"Bitest Setup, {texts.ROW_ADDED}"], None, None]], texts.ALREADY_ADDED.format("Bitest Setup")] and
               off == [[note], []] and app.catalog.prefs["hiddenApps"] == [] and [one[:4] for one in tiles(note)] == [[note, note, "", False]] and
               app.status == texts.ADDED.format(note))
-        check(ok, SAME_NAME_TITLES[14] + ("" if ok else f"; {there}, {problem!r}, {off}, {app.catalog.prefs['hiddenApps']}, {tiles(note)}, {app.status!r}"))
+        check(ok, SAME_NAME_TITLES[14] + ("" if ok else f"; {there}, {walked}, {twice}, {problem!r}, {off}, {app.catalog.prefs['hiddenApps']}, {tiles(note)}, {app.status!r}"))
         pick_row("Bitest Note")
         keys = [key for key, name in module.CUSTOM.items() if name.startswith("Bitest Note")]
         js("el('settingsBack').click(); true")
@@ -11408,7 +11449,7 @@ def same_names_in_app(app, js, settle):
               app.catalog.prefs["customApps"] == ["Bitest Tool"])
         check(ok, SAME_NAME_TITLES[9] + ("" if ok else f"; {two_tools}, {asked}, {after}, {taken!r}, {app.catalog.prefs['customApps']}"))
 
-        app.catalog.update(customApps=[], addedApps=[])
+        app.catalog.update(customApps=[], addedApps=[], hiddenApps=["Bitest Twin", "Gone app"])
         app.use_added()
         app.declined.clear()
         offers = app.packs.save("Bitest offers", "Fixture", {"bitesttwin": arts["first"], "bitestnote": arts["second"]})
@@ -11418,8 +11459,11 @@ def same_names_in_app(app, js, settle):
             nothing = app.offer_added(app.packs.all[offers])
         ok = (added and not nothing and [args[1] for args in questions] == [texts.OFFER_ONE.format("Bitest offers", "Bitest Twin")] and
               app.catalog.prefs["customApps"] == ["Bitest Twin"] and records()["bitesttwin"].get("ask") is True and
-              sorted(records()["bitesttwin"]["ids"]) == sorted([files["deb"].name, files["flat"].name]))
-        check(ok, SAME_NAME_TITLES[10] + ("" if ok else f"; {added}, {nothing}, {questions}, {app.catalog.prefs['customApps']}, {records()}"))
+              sorted(records()["bitesttwin"]["ids"]) == sorted([files["deb"].name, files["flat"].name]) and
+              app.catalog.prefs["hiddenApps"] == ["Gone app"] and [one[3] for one in tiles()] == [False, False])
+        check(ok, SAME_NAME_TITLES[10] + ("" if ok else f"; {added}, {nothing}, {questions}, {app.catalog.prefs['customApps']}, {records()}, "
+                                                          f"{app.catalog.prefs['hiddenApps']}, {tiles()}"))
+        app.catalog.update(hiddenApps=[])
 
         def offered():
             return [one for one in module.other_apps(user, []) if one.name == "Bitest Late"]
