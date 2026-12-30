@@ -2,6 +2,20 @@
 
 Each section tells of the version it names. What has been replaced since is in the newest one.
 
+## 1.45.0: room for 500 added apps - 2026-12-30
+
+**Every app of one PC**, by a probe of its own on a private desktop, with copies of the PC's 590 shortcuts and none of its settings. **Add app...** listed 454 apps, 58 of them from the Microsoft Store. The first 64 were added, then one more in the window as a user does it, then all the others. Every app got its tile and none was refused. 82 more rows are gray, each with its reason. Most are documents and folders. That PC has 64 added apps of its own. A search for the name of each shows it as added, 12 of them beside another row with the same words in its name.
+
+**500 apps** (groups `beyond` and `saved`). The names of the added apps reach the worker in one environment variable, which holds 32,767 characters. 500 names of 64 characters, the longest allowed, are 32,499. With 520 made-up apps on a test PC a look at the apps takes 1.8 s with 500 of them added, and 1.2 s with 64.
+
+**Windows Installer's shortcuts** (group `beyond`). `MsiGetShortcutTargetW` answers only on a thread with a COM apartment of its own (STA). BetterIcon also reads shortcuts on other threads, where the picture on such a shortcut then passed for its program. It now asks on a thread that gets an answer. 627 shortcuts of one PC, 13 of them Windows Installer's, read the same on both kinds of thread. Apps that were remembered by such a picture are mended at the next look.
+
+**A mouse button that somebody holds as the checks begin.** The checks run on a desktop of their own, which never hears that the button was let go, and BetterIcon waits for that before it changes its tiles. `Test-PackEditions.ps1` once stood still at its first window for that reason. The suites now begin with no button held. On the desktop a user sees, a program hears it at once, as one written for this question showed.
+
+**The numbers** of the release's own run are in its pull request.
+
+**Not checked:** Windows 10, and other builds of Windows 11.
+
 ## 1.44.0: icons in ArtCraft Launcher - 2026-12-27
 
 **ArtCraft Launcher** (`Test-LauncherIcons.cs`, group `devbuilds`). From version 0.21 on it shows a picture of the user's choice for an app, from `%APPDATA%\ai.storyteller.artcraft-launcher\data\app-icon-overrides`, and reads that folder as it starts. BetterIcon fills it a moment after icons change. With **Update app shortcuts** on, the Launcher also puts a copy of its picture on the user's own shortcuts. The suite plays its part, by the source of version 0.21.3.

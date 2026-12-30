@@ -1,6 +1,6 @@
 # Windows installer changelog
 
-## Unreleased
+## 1.45.0 - 2026-12-30
 
 - **Room for 500 apps of your own.** BetterIcon stopped at 64 added apps and said so only in a small line at the foot of its window, so **Add app...** seemed to do nothing. The new limit applies on Windows, Mac and Linux.
 - **When an app can't be added, a window says why.** If you already added the app, BetterIcon says so, and whether you hid it from the Launcher. On Windows and Linux, a search in **Add app...** shows that too. An app you remove and add again shows in the Launcher, even if it was hidden before.
