@@ -108,6 +108,17 @@ namespace BetterIcon.Windows
             }
         }
 
+        // What a Windows Installer shortcut names in place of its program. Windows Installer answers only on a thread with a COM apartment
+        // of its own (STA). Elsewhere, as on the threads of Task.Run, it fails, and the picture such a shortcut shows would pass for its target.
+        static bool InstallerTarget(string path, StringBuilder product, StringBuilder feature, StringBuilder component)
+        {
+            if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA) return MsiGetShortcutTargetW(path, product, feature, component) == 0;
+            bool found = false;
+            Thread own = new Thread(() => found = MsiGetShortcutTargetW(path, product, feature, component) == 0) { IsBackground = true };
+            own.SetApartmentState(ApartmentState.STA); own.Start(); own.Join();
+            return found;
+        }
+
         public static LinkInfo Read(string path)
         {
             CheckShellPath(path);
@@ -118,8 +129,12 @@ namespace BetterIcon.Windows
                 IShellLinkW link = (IShellLinkW)instance;
                 StringBuilder value = new StringBuilder(32768);
                 LinkInfo info = new LinkInfo();
+                IShellLinkDataList data = (IShellLinkDataList)instance;
+                uint flags; data.GetFlags(out flags);
+                // SLDF_HAS_DARWINID: a Windows Installer descriptor, kept even when its product is gone.
+                info.Advertised = (flags & 0x1000u) != 0;
                 StringBuilder product = new StringBuilder(39), feature = new StringBuilder(256), component = new StringBuilder(39);
-                bool advertised = MsiGetShortcutTargetW(path, product, feature, component) == 0;
+                bool advertised = info.Advertised && InstallerTarget(path, product, feature, component);
                 info.InstallerIdentity = advertised ? product + "|" + feature + "|" + component : "";
                 link.GetPath(value, value.Capacity, IntPtr.Zero, 4);
                 info.Target = value.ToString();
@@ -158,10 +173,6 @@ namespace BetterIcon.Windows
 
                 // Preserve installer/Darwin data, application IDs/property stores,
                 // environment targets and other launch-related extra data blocks.
-                IShellLinkDataList data = (IShellLinkDataList)instance;
-                uint flags; data.GetFlags(out flags);
-                // SLDF_HAS_DARWINID: a Windows Installer descriptor, kept even when its product is gone.
-                info.Advertised = (flags & 0x1000u) != 0;
                 // IPersistFile also drops a relative-path hint when a copied
                 // shortcut is on a different drive. Target/PIDL (or MSI launch
                 // identity) are checked independently, so this is not a launch change.

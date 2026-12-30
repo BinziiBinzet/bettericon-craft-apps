@@ -1065,6 +1065,19 @@ static class BeyondTests
         });
     }
 
+    // A shortcut as Windows Installer makes one: it opens a picture and names its product beside that, which is not installed here.
+    static string InstallerShortcut(FixtureConfig fixture, string name, string picture, Guid product, Guid component)
+    {
+        const string digits = "!$%&'()*+,-.0123456789=?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_`abcdefghijklmnopqrstuvwxyz{}~";
+        Func<Guid, string> packed = id => String.Concat(Enumerable.Range(0, 20).Select(at => { uint part = BitConverter.ToUInt32(id.ToByteArray(), at / 5 * 4); for (int n = at % 5; n > 0; n--) part /= 85; return digits[(int)(part % 85)]; }));
+        string path = Shortcut(fixture, name, picture), text = packed(product) + "Main>" + packed(component);
+        // Behind the header's flags the file has blocks of data, each with its size and its kind, and a size of 0 at the end.
+        List<byte> bytes = File.ReadAllBytes(path).ToList(); bytes[0x15] |= 0x10; bytes.RemoveRange(bytes.Count - 4, 4);
+        bytes.AddRange(BitConverter.GetBytes(0x314)); bytes.AddRange(BitConverter.GetBytes(0xA0000006));
+        bytes.AddRange(System.Text.Encoding.ASCII.GetBytes(text.PadRight(260, '\0'))); bytes.AddRange(System.Text.Encoding.Unicode.GetBytes(text.PadRight(260, '\0'))); bytes.AddRange(new byte[4]);
+        File.WriteAllBytes(path, bytes.ToArray());
+        return path;
+    }
     // What Add app... lists, and the offer of a pack's apps.
     public static void Lists(string root, string source, Action<bool, string> check)
     {
@@ -1076,8 +1089,12 @@ static class BeyondTests
         Shortcut(fixture, "Broken Tool", missing); Shortcut(fixture, "Reading List", text); Shortcut(fixture, "Projects", root); Shortcut(fixture, "Batch Job", batch); Shortcut(fixture, new string('x', 41), Program(root, "Long", "long.exe"));
         string east = Program(root, "East", "compass.exe"), west = Program(root, "West", "compass.exe"), eastLink = Shortcut(fixture, "East\\Compass", east), westLink = Shortcut(fixture, "West\\Compass", west);
         Shortcut(fixture, "West\\Compass Copy", west, "--new-window");
+        Guid product = new Guid("0B7D3E1A-52C4-4F86-9A1D-6E0F2C8B7A35"), component = new Guid("D4C1A9F2-7B36-4E58-8C0A-13F5E7B2946D"); string installed = InstallerShortcut(fixture, "Installer Tool", red, product, component);
         AppUpdateTests.Session(source, fixture, true, async form => {
             Preferences live = (Preferences)Field(form, "preferences"); Label status = (Label)Field(form, "status");
+            // The window reads a shortcut on its own thread, the list of Add app... and most others beside it, where Windows Installer once gave no answer.
+            LinkInfo near = ShellLink.Read(installed), beside = await Task.Run(() => ShellLink.Read(installed)); string names = product.ToString("B").ToUpperInvariant() + "|Main|" + component.ToString("B").ToUpperInvariant();
+            check(near.Advertised && near.InstallerIdentity == names && beside.InstallerIdentity == names && beside.LaunchFingerprint == near.LaunchFingerprint, "A shortcut of Windows Installer's is read alike on every thread: it names its product, and the picture it opens is not its program (" + near.InstallerIdentity + "; " + beside.InstallerIdentity + "; " + beside.LaunchTarget + ")");
             string[] rows = null; string reading = null, none = null, gray = null, one = null; int step = 0;
             await Talk(form, () => (Task)Call(form, "AddAppFromDialog"), asked => {
                 if (!(asked is AddAppDialog)) { asked.DialogResult = DialogResult.Cancel; return; }
@@ -1086,20 +1103,34 @@ static class BeyondTests
                 else if (step == 1) { search.Text = "nothing like this"; none = (list.Visible ? "list " : "") + empty.Text + " " + add.Enabled; search.Text = "broken"; gray = list.Items.Count + " " + add.Enabled; search.Text = "compass"; one = list.Items.Count + " " + add.Enabled + " " + list.SelectedIndex; step++; }
                 else if (step == 2) { list.SelectedIndex = 1; step++; add.PerformClick(); }
             });
-            string[] expected = { "Batch Job", "Compass, " + east, "Compass, " + west, "Compass Copy", "Good Tool", "Broken Tool, " + String.Format(BeyondTexts.RowGone, missing), "Projects, " + String.Format(BeyondTexts.RowFolder, root), "Reading List, " + String.Format(BeyondTexts.RowDocument, text), new string('x', 41) + ", " + BeyondTexts.RowName };
+            string[] expected = { "Batch Job", "Compass, " + east, "Compass, " + west, "Compass Copy", "Good Tool", "Broken Tool, " + String.Format(BeyondTexts.RowGone, missing), "Installer Tool, " + BeyondTexts.RowNotInstalled, "Projects, " + String.Format(BeyondTexts.RowFolder, root), "Reading List, " + String.Format(BeyondTexts.RowDocument, text), new string('x', 41) + ", " + BeyondTexts.RowName };
             string added = Tiles(form), programs = ProgramsOf(Record(form, "compass"));
             check(rows != null && rows.SequenceEqual(expected) && (reading == null || reading == BeyondTexts.Reading) && none == String.Format(BeyondTexts.NoMatch, "nothing like this") + " False" && gray == "1 False" && one == "3 True 0" && added == "Compass compass" && programs == "West\\compass.exe",
                 "Add app lists one row for each name and program, with the place where two share a name, then in gray what can't be added and why; a search with no result says so, and the row that is picked is the program that is added (" + String.Join(" | ", rows ?? new string[0]) + "; " + reading + "; " + none + "; " + gray + "; " + one + "; " + added + " " + programs + ")");
             string broken = await Add(form, Path.Combine(links, "Broken Tool.lnk")), document = await Add(form, Path.Combine(links, "Reading List.lnk")), byFile = await Add(form, west), byOther = await Add(form, east);
             check(broken == BeyondTexts.ProgramGone && document == BeyondTexts.NoProgram && byFile == String.Format(BeyondTexts.AlreadyAdded, "Compass") && byOther == null && Tiles(form) == "Compass compass|Compass compassalso2" && !Directory.GetFiles(links, "*.lnk").Any(path => path.Contains("compass")),
                 "A shortcut whose program is gone and one to a document are refused, each with its reason; a program file is the app of the shortcut that starts it (" + broken + " | " + document + " | " + byFile + " | " + byOther + " | " + Tiles(form) + ")");
-            string soonExe = Program(root, "Soon Gone", "soon.exe"), soon = Shortcut(fixture, "Soon Gone", soonExe); int others = 0;
+            // The list leaves Good Tool out, and says why when it is looked for. Hidden, removed and added again it shows, and a Compass that is hidden stays so.
+            string known = ""; await Add(form, good);
+            Func<Task> searches = () => Talk(form, () => (Task)Call(form, "AddAppFromDialog"), asked => {
+                if (!(asked is AddAppDialog)) { asked.DialogResult = DialogResult.Cancel; return; }
+                ListBox list = Part<ListBox>(asked, "AddAppList"); if (list.Items.Count == 0) return;
+                foreach (string typed in new[] { "compass", "good" }) { Part<TextBox>(asked, "AddAppSearch").Text = typed; Label empty = Part<Label>(asked, "AddAppEmpty"); known += String.Join(" | ", list.Items.Cast<object>()) + (empty.Visible ? empty.Text : "") + " " + Part<Button>(asked, "AddAppAccept").Enabled + "; "; }
+                asked.DialogResult = DialogResult.Cancel;
+            });
+            await searches(); Call(form, "HideApp", Tile(form, "Good Tool").Entry); Call(form, "HideApp", Tile(form, "Compass").Entry); await searches(); string twice = await Add(form, good);
+            await Step(form, () => (Task)Call(form, "RemoveAddedApp", "goodtool", false)); string still = String.Join("|", live.HiddenApps); string back = await Add(form, good); LauncherTile seen = Tile(form, "Good Tool");
+            check(twice == String.Format(BeyondTexts.AlreadyHidden, "Good Tool") && known == "Compass Copy True; " + String.Format(BeyondTexts.AlreadyAdded, "Good Tool") + " False; Compass Copy True; " + String.Format(BeyondTexts.AlreadyHidden, "Good Tool") + " False; " && still.Contains("Good Tool") && back == null && seen != null && !seen.Hidden &&
+                live.HiddenApps.Length == 1 && live.HiddenApps[0].StartsWith("Compass|", StringComparison.Ordinal) && status.Text == String.Format(BeyondTexts.Added, "Good Tool") && AppUpdateTests.Saved(fixture).HiddenApps.SequenceEqual(live.HiddenApps),
+                "A search in Add app for an app that is added says so, and whether it is hidden from the Launcher; one that was hidden shows when it is added anew, and the others stay hidden (" + twice + "; " + known + still + "; " + back + "; " + (seen == null ? "no tile" : seen.Hidden + "") + "; " + String.Join(",", live.HiddenApps) + "; " + status.Text + ")");
+            Call(form, "ShowHiddenApps", live.HiddenApps[0]); await Step(form, () => (Task)Call(form, "RemoveAddedApp", "goodtool", false));
+            string soonExe = Program(root, "Soon Gone", "soon.exe"), soon = Shortcut(fixture, "Soon Gone", soonExe); string told = "";
             await Talk(form, () => (Task)Call(form, "AddAppFromDialog"), asked => {
-                if (!(asked is AddAppDialog)) { others++; asked.DialogResult = DialogResult.Cancel; return; }
+                if (!(asked is AddAppDialog)) { told += String.Join("|", Words(asked).Where(line => line.Length > 0)) + (asked.AcceptButton == asked.CancelButton ? "" : ", two answers") + ";"; asked.DialogResult = DialogResult.Cancel; return; }
                 ListBox list = Part<ListBox>(asked, "AddAppList"); int row = list.Items.Cast<object>().ToList().FindIndex(entry => entry.ToString() == "Soon Gone"); if (row < 0) return;
                 list.SelectedIndex = row; File.Delete(soonExe); Part<Button>(asked, "AddAppAccept").PerformClick();
             });
-            check(others == 0 && status.Text == BeyondTexts.ProgramGone && Record(form, "soongone") == null, "When an app that was chosen in the window can't be added, the line alone says why (" + others + ", " + status.Text + ")"); File.Delete(soon);
+            check(told == BeyondTexts.AddTitle + "|" + BeyondTexts.ProgramGone + "|" + BeyondTexts.Close + ";" && status.Text == BeyondTexts.ProgramGone && Record(form, "soongone") == null, "When an app that was chosen in the window can't be added, a window says why, once and with nothing to answer, and so does the line (" + told + " " + status.Text + ")"); File.Delete(soon);
             live.AddedApps = new AddedApp[0]; live.CustomApps = new string[0]; await Refresh(form);
 
             // A pack with art for many: a box for each app here, all checked. A key that several programs have is left out.
@@ -1124,10 +1155,25 @@ static class BeyondTests
             check(buttons == "Alpha App+,Beta App+,Gamma App+ Add 3 apps Add 2 apps Add 1 app" && scope && offered == "Alpha App alphaapp|Gamma App gammaapp" && said == "Added 2 apps. No icons changed." && words.Any(line => line.Contains("They stay added if you cancel the icon changes.")) && asks == "nothing" && !offer.Result,
                 "A pack with icons for several apps on this PC offers each with a check box. The button follows them, the apps stay when the icon changes are cancelled, and one that was left out is not offered again (" + buttons + "; " + offered + "; " + said + "; " + asks + ")");
 
-            // With two places left of the 64 all three are listed and two are checked. The third waits until one of those is not.
+            // 1.39 to 1.44 could remember an app by the picture its Windows Installer shortcut shows: one of the program's own, for everyone or for this
+            // user, or the icon it had from BetterIcon. The shortcut of its name says which program it is, also where that one passed for another's.
+            const string shown = @"\Installer\{0B7D3E1A-52C4-4F86-9A1D-6E0F2C8B7A35}\ARPPRODUCTICON.exe";
+            Func<string, string, AddedApp> pictured = (name, picture) => new AddedApp { Name = name, Programs = new[] { new AddedProgram { Target = picture, Arguments = "" } } };
+            string everyone = Environment.GetFolderPath(Environment.SpecialFolder.Windows) + shown; AddedApp gamma = pictured("Gamma App", Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData) + @"\Microsoft" + shown);
+            gamma.Others = new[] { new AddedProgram { Target = Program(root, "Gamma App", "app.exe"), Arguments = "", Shortcuts = new[] { Path.Combine(root, "gone", "Gamma App.lnk") } } };
+            live.AddedApps = new[] { pictured("Alpha App", everyone), pictured("Beta App", Path.Combine(fixture.StateDirectory, "icons", "tool", "betaapp-1.ico")), gamma, pictured("Good-Tool", everyone) };
+            live.CustomApps = live.AddedApps.Select(app => app.Name).ToArray(); await Refresh(form); string found = String.Join(" ", live.AddedApps.Select(ProgramsOf));
+            check(found == "Alpha App\\app.exe Beta App\\app.exe Gamma App\\app.exe " + ProgramsOf(pictured("Good-Tool", everyone)) && Tiles(form) == "Alpha App alphaapp|Beta App betaapp|Gamma App gammaapp", "An app that was remembered by the picture of its Windows Installer shortcut is the program its shortcut starts, whichever picture that was, and one without a shortcut of its name stays as it is (" + found + "; " + Tiles(form) + ")");
+
+            // BetterIcon once had room for 64. The next one is an app like the others, for the worker too, which changes its icon.
+            live.AddedApps = new AddedApp[0]; live.CustomApps = Enumerable.Range(1, 64).Select(number => "Filler " + number).ToArray(); await Refresh(form);
+            string next = await Add(form, good); LauncherTile last = Tile(form, "Good Tool"); if (last != null) await Choose(form, last, red);
+            check(next == null && live.AddedApps.Length == 65 && last != null && Dressed(fixture, good), "An app that is added after 64 others has a tile, and gets the icon that is chosen for it (" + next + "; " + live.AddedApps.Length + "; " + Tiles(form) + "; " + status.Text + ")");
+
+            // With two places left of the 500 all three are listed and two are checked. The third waits until one of those is not.
             ((HashSet<string>)Field(form, "declinedBeyond")).Clear();
-            live.AddedApps = new AddedApp[0]; live.CustomApps = Enumerable.Range(1, 62).Select(number => "Filler " + number).ToArray(); await Refresh(form);
-            words.Clear(); string room = "", left = "BetterIcon keeps up to 64 added apps, so there is room for 2 of these 3.";
+            live.AddedApps = new AddedApp[0]; live.CustomApps = Enumerable.Range(1, ArtCraftApps.MoreCustom - 2).Select(number => "Filler " + number).ToArray(); await Refresh(form);
+            words.Clear(); string room = "", left = "BetterIcon keeps up to 500 added apps, so there is room for 2 of these 3.";
             await Talk(form, () => offer = (Task<bool>)Call(form, "OfferBeyondApps", pack), asked => {
                 CheckBox[] boxes = Part<Panel>(asked, "AppChoiceList").Controls[0].Controls.OfType<CheckBox>().ToArray(); Button yes = Part<Button>(asked, "AppChoiceAccept"); words.AddRange(Words(asked));
                 Func<string> look = () => String.Join(",", boxes.Select(box => box.Text.Replace(" App", "") + (box.Checked ? "+" : box.Enabled ? "-" : " waits"))) + " " + yes.Text;
@@ -1136,10 +1182,10 @@ static class BeyondTests
             // Art for the files of the same apps, and no icons for them.
             ((HashSet<string>)Field(form, "declinedBeyond")).Clear(); pack.BeyondFileIcons = pack.BeyondIcons; pack.BeyondIcons = null; string about = null;
             await Talk(form, () => (Task)Call(form, "OfferBeyondApps", pack), asked => { about = Words(asked).FirstOrDefault(line => line.Contains(" also has ")); asked.DialogResult = DialogResult.Cancel; });
-            string full = null; live.CustomApps = live.CustomApps.Concat(new[] { "Filler 63", "Filler 64" }).ToArray(); await Refresh(form); full = await Add(form, good);
-            check(room == "Alpha+,Beta+,Gamma waits Add 2 apps / Alpha-,Beta+,Gamma- Add 1 app / Alpha waits,Beta+,Gamma+ Add 2 apps" && words.Any(line => line.EndsWith("\r\n\r\n" + left, StringComparison.Ordinal)) && !offer.Result && full == BeyondTexts.TooMany && live.AddedApps.Length == 64 &&
+            string full = null; live.CustomApps = live.CustomApps.Concat(new[] { "Filler 499", "Filler 500" }).ToArray(); await Refresh(form); full = await Add(form, good);
+            check(room == "Alpha+,Beta+,Gamma waits Add 2 apps / Alpha-,Beta+,Gamma- Add 1 app / Alpha waits,Beta+,Gamma+ Add 2 apps" && words.Any(line => line.EndsWith("\r\n\r\n" + left, StringComparison.Ordinal)) && !offer.Result && full == BeyondTexts.TooMany && live.AddedApps.Length == 500 &&
                 about != null && about.StartsWith("offer pack also has artwork for the files of these apps on this PC.\r\n\r\nAdd them to BetterIcon, so that their files get their icons too?", StringComparison.Ordinal) && about.EndsWith("\r\n\r\n" + left, StringComparison.Ordinal),
-                "With little room left of the 64, the offer lists every app and says how many of them have room, and for file art that it is about their files (" + room + "; " + full + "; " + about + ")");
+                "With little room left of the 500, the offer lists every app and says how many of them have room, and for file art that it is about their files (" + room + "; " + full + "; " + about + ")");
             return false;
         });
         Added(root, source, check);

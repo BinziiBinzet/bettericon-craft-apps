@@ -144,6 +144,9 @@ var appName = regexp.MustCompile("^[A-Za-z][A-Za-z0-9]*(?: [A-Za-z0-9]+){0,3}$")
 // moreApps is the most further apps the helper takes.
 const moreApps = 64
 
+// moreCustom is the most apps beyond ArtCraft's it takes, as many as the hosts keep (moreCustom, MORE_CUSTOM).
+const moreCustom = 500
+
 // craftApp is an app BetterIcon gives icons to. Its Key is its name without spaces, as packs, records and preferences
 // name it. An artist may split a name of several words, as in ArtCraft_Launcher, so art matches the words with any
 // spaces, underscores or hyphens between them.
@@ -257,13 +260,13 @@ func artcraftKey(key string) bool {
 }
 
 // useCustom sets the apps the user added, one name per line. A name that can be no app's, one whose key an ArtCraft app
-// or an earlier name has, and any past the 64th is left out.
+// or an earlier name has, and any past the 500th is left out.
 func useCustom(names string) {
 	customNames = names
 	customApps = map[string]string{}
 	for _, name := range strings.Split(strings.ReplaceAll(names, "\r", ""), "\n") {
 		key := customKey(name)
-		if _, taken := customApps[key]; key == "" || taken || len(customApps) >= moreApps || artcraftKey(key) {
+		if _, taken := customApps[key]; key == "" || taken || len(customApps) >= moreCustom || artcraftKey(key) {
 			continue
 		}
 		customApps[key] = name

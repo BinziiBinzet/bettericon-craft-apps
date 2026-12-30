@@ -893,6 +893,13 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         return orderedLaunchTiles().filter { !$0.isNamed(in: gone) }
     }
     private func hiddenKeys() -> Set<String> { Set((prefs.hiddenApps ?? []).map { $0.lowercased() }) }
+    /// The tiles of an added app when it is hidden from the Launcher, or none.
+    private func hiddenTiles(of key: String) -> [Tile] {
+        let gone = hiddenKeys()
+        guard !gone.isEmpty else { return [] }
+        let mine = tiles(allLaunchTiles()).filter { if case .app(let app) = $0.what { return app.craft == key } else { return false } }
+        return mine.allSatisfy { $0.isNamed(in: gone) } ? mine : []
+    }
     /// Every tile in the user's order, the hidden ones too. An app the order does not name, such as one installed since,
     /// follows those it names, in its usual place among such.
     private func orderedLaunchTiles() -> [Tile] {
@@ -3384,12 +3391,15 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     /// Save the setting and the added apps, and take them into use: the apps and the packs' art for them come and go with
     /// them. What identifies the apps is `apps`, and the places of those outside the folders BetterIcon looks in are `places`,
     /// or what was kept so far. The installed apps are then found again, and `then` runs once they are, also when a place does
-    /// not answer.
+    /// not answer. `adding`: the user has just chosen an app to add, and hears in a window when the choice can't be saved.
     private func useBeyond(
-        on: Bool, names: [String], apps: [AddedApp]? = nil, places: [String]? = nil, told: String?, then: (() -> Void)? = nil
+        on: Bool, names: [String], apps: [AddedApp]? = nil, places: [String]? = nil, told: String?, adding: Bool = false,
+        then: (() -> Void)? = nil
     ) {
         do { try saveBeyond(on: on, names: names, apps: apps ?? beyondApps, places: places ?? beyondPlaces) } catch {
-            report("Could not save this choice: " + error.localizedDescription)
+            let problem = "Could not save this choice: " + error.localizedDescription
+            if adding { return notAdded(problem) }
+            report(problem)
             render()
             return
         }
@@ -3658,6 +3668,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             known.copies.contains(where: { $0.path == bundle.path }) || install.catalog.holds(bundle, extraFolders: prefs.folders)
         {
             return "\(known.title) is already one of your apps."
+                + (hiddenTiles(of: known.key).isEmpty ? "" : " It is hidden from the Launcher. The eye beside Settings shows it.")
         }
         if known == nil, let own = AppCatalog.identify(bundle)?.craft, own.lowercased() == letters {
             return "\(Craft.displayName(own)) is one of ArtCraft’s apps, which BetterIcon already changes."
@@ -3688,13 +3699,28 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         defer { nativePanel = false }
         return panel.runModal() == .OK ? panel.url : nil
     }
+    /// Why an app was not added, on the status line and in a window: the line alone is easily missed, and then it looks as if
+    /// nothing had happened.
+    private func notAdded(_ problem: String) {
+        status = problem
+        alert("Add an app", problem, buttons: ["OK"])
+        if goesOn { render() }
+    }
+    /// Whoever adds an app wants to see it, also when one of its name was hidden before.
+    private func showAdded(_ key: String) {
+        let hidden = hiddenTiles(of: key), told = status
+        guard !hidden.isEmpty else { return }
+        for tile in hidden { showApp(tile.key) }
+        status = told
+        render()
+    }
     private func addApp() {
         guard beyondOn,
             let chosen = chooseApp(
                 "Add an app", "Choose the app to add, from any folder. BetterIcon gives it a tile in the Launcher and can change its icon.",
                 prompt: "Add").map(AppCatalog.behind)
         else { return }
-        if let problem = addProblem(chosen) { return report(problem) }
+        if let problem = addProblem(chosen) { return notAdded(problem) }
         let bundle = chosen.standardizedFileURL, name = bundle.deletingPathExtension().lastPathComponent
         guard let id = AppCatalog.appID(bundle) else { return }
         let copy = AddedApp.Copy(bundleID: id, path: bundle.path, file: fileID(bundle.path))
@@ -3707,12 +3733,15 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             known.copies = known.copies.filter { $0.path != copy.path } + [copy]
             var all = beyondApps
             if let at = all.firstIndex(where: { $0.key == known.key }) { all[at] = known } else { all.append(known) }
-            useBeyond(on: true, names: beyondNames, apps: all, places: places, told: lost ? "BetterIcon knows again where \(known.title) is." : told)
+            useBeyond(
+                on: true, names: beyondNames, apps: all, places: places, told: lost ? "BetterIcon knows again where \(known.title) is." : told,
+                adding: true, then: (prefs.hiddenApps ?? []).isEmpty ? nil : { self.showAdded(known.key) })
             return
         }
         guard let key = Craft.newKey(name) else { return }
         useBeyond(
-            on: true, names: beyondNames + [name], apps: beyondApps + [AddedApp(key: key, name: name, copies: [copy])], places: places, told: told)
+            on: true, names: beyondNames + [name], apps: beyondApps + [AddedApp(key: key, name: name, copies: [copy])], places: places, told: told,
+            adding: true, then: (prefs.hiddenApps ?? []).isEmpty ? nil : { self.showAdded(key) })
     }
     /// An app on this Mac that a pack has art for and that is not added: a name and a program, however many copies there are.
     private struct Offered {

@@ -1,5 +1,11 @@
 # Windows installer changelog
 
+## Unreleased
+
+- **Add as many apps as you like.** BetterIcon stopped at 64 added apps and said so only in a small line at the foot of its window, so **Add app...** seemed to do nothing. There is room for 500 now, on all three systems.
+- **When an app can't be added, a window says why.** A search for an app you have already says so, and whether you hid it from the Launcher. One you remove and add again shows there, even if it was hidden before.
+- **Add apps that Windows Installer set up.** On Windows, BetterIcon took the picture on some of their shortcuts for the program and turned the app away, or added it without a tile. Agisoft Delighter is one of them.
+
 ## 1.44.0 - 2026-12-27
 
 - **Your icons in ArtCraft Launcher.** ArtCraft Launcher 0.21 and later shows the icons your ArtCraft apps have in BetterIcon, from the next time it starts, on all three systems. An icon you picked in its own settings stays.

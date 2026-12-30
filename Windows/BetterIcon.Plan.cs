@@ -85,7 +85,11 @@ namespace BetterIcon.Windows
         // Only an ASCII letter or digit is part of a word next to these.
         public static readonly Regex Excluded = new Regex(@"(^|[^0-9a-z])(uninstall|uninstaller|remove|setup|help|documentation)([^0-9a-z]|\z)", RegexOptions.CultureInvariant);
         static readonly Regex KeyForm = new Regex(@"^[a-z][a-z0-9]{0,39}\z", RegexOptions.CultureInvariant), OfFiles = new Regex(@"^.+[ _.-]files\z", RegexOptions.CultureInvariant);
-        sealed class App { public string Key, Name; public Regex Art, Files; public HashSet<string> Programs; }
+        // The most apps a user can add, for the program and its worker alike. Their names, of 64 characters at most, still fit into
+        // what Windows takes for one environment variable (ArtCraftApps.CustomVariable).
+        public const int MostCustom = 500;
+        // Letters: what the name of an added app comes to (Key).
+        sealed class App { public string Key, Name, Letters; public Regex Art, Files; public HashSet<string> Programs; }
         readonly List<App> own = new List<App>(), added = new List<App>();
         // The answers for names asked before: a pack list names a few hundred of them some thousands of times.
         readonly ConcurrentDictionary<string, string> names = new ConcurrentDictionary<string, string>(StringComparer.Ordinal), ownNames = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
@@ -103,7 +107,7 @@ namespace BetterIcon.Windows
         // known. A second app whose name has the same letters has a key of its own.
         public void AddCustom(string key, string name, bool known, IEnumerable<string> programs)
         {
-            added.Add(new App { Key = key, Name = name, Programs = programs == null ? null : new HashSet<string>(programs.Where(id => !String.IsNullOrEmpty(id)), StringComparer.Ordinal) });
+            added.Add(new App { Key = key, Name = name, Letters = Key(name), Programs = programs == null ? null : new HashSet<string>(programs.Where(id => !String.IsNullOrEmpty(id)), StringComparer.Ordinal) });
             Told |= known;
         }
         static App Find(List<App> apps, string key) { return apps.Find(app => app.Key.Equals(key, StringComparison.OrdinalIgnoreCase)); }
@@ -169,7 +173,7 @@ namespace BetterIcon.Windows
         // Whether a name would be an ArtCraft app's without a word such as help in it.
         public bool IsExcluded(string name) { string folded = Fold(name); return Excluded.IsMatch(folded) && Own(folded) != null; }
         // What is known of the added apps whose names have the letters of this one.
-        IEnumerable<App> Alike(string name) { string key = Told ? Key(name) : null; return key == null ? Enumerable.Empty<App>() : added.Where(app => Key(app.Name) == key); }
+        IEnumerable<App> Alike(string name) { string key = Told ? Key(name) : null; return key == null ? Enumerable.Empty<App>() : added.Where(app => app.Letters == key); }
         // Whether a shortcut or a program of this name can be an app's.
         public bool MayBe(string name) { return Named(name, false) != null || Alike(name).Any(); }
         // The app a shortcut of this name is, or null. info: what the shortcut says. An app the user added is told by the program it
@@ -198,7 +202,7 @@ namespace BetterIcon.Windows
         public bool IsNamed(string name, string app)
         {
             App one = Told ? Find(added, app) : null;
-            return one != null ? Key(one.Name) == Key(name) : app != null && app.Equals(Named(name, false), StringComparison.OrdinalIgnoreCase);
+            return one != null ? one.Letters == Key(name) : app != null && app.Equals(Named(name, false), StringComparison.OrdinalIgnoreCase);
         }
         // Whether a program is an app's: one the user added it by, or one with the app's name.
         public bool Starts(string app, string program, string arguments)

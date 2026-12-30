@@ -4494,14 +4494,14 @@ import WebKit
         }
         let apart = !Craft.names.contains("blender") && Craft.displayName("blender4") == "Blender 4" && Craft.canonical("Blender") == nil
             && Craft.isCustom("blender") && !Craft.isCustom("PhotoCraft") && Craft.beyondKey("Krita") == "krita" && Craft.beyondKey("Photo Craft") == nil
-        Craft.useCustom((1...70).map { "Tool \($0)" })
+        Craft.useCustom((1...510).map { "Tool \($0)" })
         let most = Craft.custom.count
         Craft.useCustom([])
         try check(
             changed && !again && took == ["blender=Blender", "photocraftalso2=Photo Craft", "u5faeu4fe1=微信", "blender4=Blender 4"]
                 && matches == ["blender", "blender", "not added", "blender4", "not added", "none"]
-                && apart && most == Craft.moreCustom && most == 64 && Craft.custom.isEmpty,
-            "the added apps are apart from ArtCraft's: one per name, none with an ArtCraft app's key, at most 64, each with artwork by its whole name: \(took) \(matches) \(most)")
+                && apart && most == Craft.moreCustom && most == 500 && Craft.custom.isEmpty,
+            "the added apps are apart from ArtCraft's: one per name, none with an ArtCraft app's key, at most 500, each with artwork by its whole name: \(took) \(matches) \(most)")
         let filesNamed = ["Blender-files", "blender_FILES", "PhotoCraft with Roodini files", "7-Zip.files", "Blender-PSD", "Blenderfiles", "PhotoCraft-files", "-files"]
             .map { Craft.beyondFilesApp($0) ?? "none" }
         try check(
@@ -4685,7 +4685,20 @@ import WebKit
         _ = await js(host, "el('settingsStatus').textContent = el('status').textContent = ''; el('addApp').click(); true")
         let refused = await statusUntil(host, problems[1], 10), toldHere = await text(host, "el('settingsStatus').textContent")
         _ = await settled(host)
-        let afterRefusal = await tiles()
+        let afterRefusal = await tiles(), saidWhy = ModalStub.alerts.dropFirst(alertsBefore)
+        // One that could be added, while the settings can't be written.
+        ModalStub.urls = [krita]
+        chmod(install.state.path, 0o555)
+        _ = await js(host, "el('status').textContent = ''; el('addApp').click(); true")
+        _ = await waitUntil(10) { ModalStub.alerts.count > alertsBefore + 1 }
+        chmod(install.state.path, 0o755)
+        _ = await settled(host)
+        let unsavedApp = ModalStub.alerts.dropFirst(alertsBefore + 1).map { $0.title + ": " + $0.info + " " + $0.buttons.joined() }, afterUnsaved = await tiles()
+        try check(
+            unsavedApp.count == 1 && unsavedApp[0].hasPrefix("Add an app: Could not save this choice: ") && unsavedApp[0].hasSuffix(" OK")
+                && afterUnsaved == withRoodini && choices()?.customApps == [roodiniName] && host.beyondNames == [roodiniName],
+            "an app that can't be added since the settings can't be saved is told in that window, too: \(unsavedApp) \(afterUnsaved)")
+        let alertsAfter = ModalStub.alerts.count
         try check(
             problems == [
                 "\(roodiniName) is already one of your apps.", "PhotoCraft is one of ArtCraft’s apps, which BetterIcon already changes.",
@@ -4693,8 +4706,9 @@ import WebKit
                 "This is a link to an app. Choose the app itself, then add it.",
                 "This isn’t an app macOS can start, so BetterIcon can’t give it an icon.",
                 "none", "none",
-            ] && refused && toldHere == problems[1] && ModalStub.alerts.count == alertsBefore && afterRefusal == withRoodini && choices()?.customApps == [roodiniName],
-            "an app that is added already, an ArtCraft app, one with neither letter nor digit in its name, a link to an app and one that can't start are refused, each with its reason, on the line of the Settings page alone; one in any other folder is not, nor one with a Chinese name: \(problems) \(toldHere)")
+            ] && refused && toldHere == problems[1] && saidWhy.count == 1 && saidWhy.first?.title == "Add an app" && saidWhy.first?.info == problems[1]
+                && saidWhy.first?.buttons == ["OK"] && afterRefusal == withRoodini && choices()?.customApps == [roodiniName],
+            "an app that is added already, an ArtCraft app, one with neither letter nor digit in its name, a link to an app and one that can't start are refused, each with its reason, in a window and on the line of the Settings page; one in any other folder is not, nor one with a Chinese name: \(problems) \(toldHere) \(saidWhy)")
 
         // Its tile's menu.
         let mine = await menuOf(roodiniName)
@@ -4719,7 +4733,7 @@ import WebKit
             atOnce && !clean(roodini) && clean(photo) && clean(film) && own?.personal == true && own?.name == "My icon pack"
                 && own.map { Array($0.icons.keys) } == [roodiniKey] && storedPrefs(install)?.appliedArt?[roodiniKey] == ownArt?.path
                 && record(store, roodini.path)?["art"] as? String == contents(ownArt).map(digest) && selectedOwn == own?.id
-                && ModalStub.alerts.count == alertsBefore,
+                && ModalStub.alerts.count == alertsAfter,
             "an icon chosen on a Launcher tile is on that app at once, with no review, in a pack of the user's own that the Launcher then shows, and no other app changes: \(own?.title ?? "no pack")")
         // The next one joins it in the same pack.
         ModalStub.urls = [teal]
@@ -4778,11 +4792,31 @@ import WebKit
                 && (after?.restoredApps ?? []).isEmpty,
             "Remove from BetterIcon asks first, uninstalls nothing, and gives the app the icon it came with; it is not kept as a restored app, and the others keep theirs: \(question?.info ?? "")")
 
-        // Turning it off gives every added app its own icon back, and remembers the apps.
+        // An app that is hidden from the Launcher is refused with that word. Removed and added again it shows, and the others stay hidden.
+        let withBlender = ["Blender:blender:true"] + plain
         ModalStub.urls = [blender]
         _ = await js(host, "el('addApp').click(); true")
-        let withBlender = ["Blender:blender:true"] + plain
+        let firstTime = await tilesBecome(withBlender)
+        _ = await settled(host)
+        _ = await js(host, "send('hideApp', {key: 'Blender'}); send('hideApp', {key: 'FilmCraft'}); true")
+        let bothHidden = await waitUntil(10) { storedPrefs(install)?.hiddenApps == ["Blender", "FilmCraft"] }
+        let hiddenProblem = host.addProblem(blender)
+        _ = await js(host, "el('status').textContent = ''; send('removeApp', {key: 'blender'}); true")
+        let goneAgain = await tilesBecome(plain)
+        _ = await settled(host)
+
+        // Turning it off gives every added app its own icon back, and remembers the apps.
+        _ = await js(host, "el('status').textContent = ''; el('addApp').click(); true")
         let blenderAdded = await tilesBecome(withBlender)
+        let shows = await waitUntil(10) { storedPrefs(install)?.hiddenApps == ["FilmCraft"] }
+        let onTiles = await jsUntil(host, "model.apps.filter((one) => one.hidden).map((one) => one.name).join() === 'FilmCraft'", 10)
+        let addedAnew = await statusUntil(host, "Added Blender. Right-click its tile in the Launcher to choose an icon for it.", 10)
+        try check(
+            firstTime && bothHidden && hiddenProblem == "Blender is already one of your apps. It is hidden from the Launcher. The eye beside Settings shows it."
+                && goneAgain && shows && onTiles && addedAnew,
+            "an app that is added and hidden from the Launcher is refused with that word, and shows when it is added anew, while the others stay hidden: \(firstTime) \(bothHidden) \(hiddenProblem ?? "none") \(goneAgain) \(shows) \(onTiles) \(addedAnew)")
+        _ = await js(host, "send('showApp', {key: 'FilmCraft'}); true")
+        _ = await waitUntil(10) { storedPrefs(install)?.hiddenApps == [] }
         ModalStub.urls = [red]
         _ = await js(host, "el('status').textContent = ''; send('chooseIcon', {craft: 'blender', now: true}); true")
         let dressed = await statusUntil(host, "Blender now has the icon you chose.", 30)
@@ -6435,7 +6469,7 @@ import WebKit
             "the checked apps are added, also when the icon changes are cancelled, and the others are not offered again: \(await mac.tiles()) \(mac.known) \(again.map { $0.title }) \(given) \(spared)")
 
         // Room for two more.
-        let full = try await bench("full", ["Krita", "Inkpad", "Otter", "Whale"].map { ("Applications/" + $0, $0.lowercased()) }, added: (1...62).map { "Tool \($0)" })
+        let full = try await bench("full", ["Krita", "Inkpad", "Otter", "Whale"].map { ("Applications/" + $0, $0.lowercased()) }, added: (1...498).map { "Tool \($0)" })
         states = []
         ModalStub.press = { alert, boxes in
             func note() { states.append(boxes.map { ($0.state == .on ? "on" : "off") + ($0.isEnabled ? "" : " (waits)") }.joined(separator: ", ")) }
@@ -6448,10 +6482,10 @@ import WebKit
         }
         let limited = await apply(full, 2)
         try check(
-            limited.first?.info.hasSuffix("\n\nBetterIcon keeps up to 64 added apps, so there is room for 2 of these 4.") == true && limited.first?.buttons == ["Add 2 apps", "Not now"]
+            limited.first?.info.hasSuffix("\n\nBetterIcon keeps up to 500 added apps, so there is room for 2 of these 4.") == true && limited.first?.buttons == ["Add 2 apps", "Not now"]
                 && ModalStub.boxes.map(\.on) == [true, true, false, false] && ModalStub.boxes.map(\.enabled) == [true, true, false, false]
                 && states == ["on, on, off (waits), off (waits)", "off, on, off, off", "off (waits), on, off (waits), on"]
-                && full.choices?.customApps?.suffix(2) == ["Krita", "Whale"] && full.choices?.customApps?.count == 64,
+                && full.choices?.customApps?.suffix(2) == ["Krita", "Whale"] && full.choices?.customApps?.count == 500,
             "no more apps can be checked than there is room for, and the offer says how many that is: \(states) \(limited.first?.buttons ?? []) \(full.choices?.customApps?.suffix(3) ?? []) \(limited.first?.info ?? "")")
     }
     /// Manage Icons on a bench: importing and choosing packs, and pressing its buttons.
@@ -6671,7 +6705,7 @@ import WebKit
             "in the smallest window that sentence is there whole and leaves the row below it free: \(small) \(strip)")
         // No room for another app.
         _ = await packs.choose("Far")
-        try Choices.update(bench.install.state) { $0.customApps = (1...64).map { "Tool \($0)" } }
+        try Choices.update(bench.install.state) { $0.customApps = (1...500).map { "Tool \($0)" } }
         try await bench.start()
         let full = await packs.shown()
         try Choices.update(bench.install.state) {
@@ -6679,8 +6713,8 @@ import WebKit
             $0.addedApps = nil
         }
         try check(
-            full == ["", "off", "It has an icon for Gimp. BetterIcon keeps up to 64 added apps. Remove one in Settings to make room."],
-            "with 64 apps added the pack says that there is no room: \(full)")
+            full == ["", "off", "It has an icon for Gimp. BetterIcon keeps up to 500 added apps. Remove one in Settings to make room."],
+            "with 500 apps added the pack says that there is no room: \(full)")
 
         // The count line: for how many of the user's apps the pack has an icon. What it has in all is in its tooltip. File art counts
         // among the files.
@@ -8888,12 +8922,12 @@ import WebKit
             unread.foot.hasPrefix("PhotoCraft is hidden from the Launcher.") && waits == unread.foot && seenThen && stillThere == unread.foot && leaves,
             "a result stays while the window is not in front, and goes once it has been back for as long: \(unread) \(waits) \(seenThen) \(stillThere) \(leaves)")
 
-        // What goes wrong is told there too, and in no window beside it.
+        // What goes wrong is told there too, and in no window beside it but for an app that isn't added.
         let told = ModalStub.alerts.count
         ModalStub.urls = [bench.folder.appendingPathComponent("Applications/FilmCraft.app")]
         _ = await js(host, "askLauncher('addApp'); true")
         _ = await jsUntil(host, "!!launcherResult", 10)
-        let refused = await text(host, foot)
+        let refused = await text(host, foot), beside = ModalStub.alerts.dropFirst(told).map { [$0.title, $0.info] + $0.buttons }
         chmod(bench.install.state.path, 0o555)
         let unsaved = await choose("Hide from Launcher", of: "GridCraft")
         chmod(bench.install.state.path, 0o755)
@@ -8905,8 +8939,9 @@ import WebKit
         let unopened = await text(host, foot), window = host.window.isVisible
         try check(
             refused == result("FilmCraft is one of ArtCraft’s apps, which BetterIcon already changes.") && unsaved.status.hasPrefix("Could not save preferences: ")
-                && unsaved.foot == result(unsaved.status) && unopened == result(cannot) && window && ModalStub.alerts.count == told,
-            "what goes wrong with something begun on the Launcher is told there, too, and in no other window: \(refused) \(unsaved) \(unopened) \(ModalStub.alerts.count - told)")
+                && beside == [["Add an app", "FilmCraft is one of ArtCraft’s apps, which BetterIcon already changes.", "OK"]]
+                && unsaved.foot == result(unsaved.status) && unopened == result(cannot) && window && ModalStub.alerts.count == told + 1,
+            "what goes wrong with something begun on the Launcher is told there, too, and in no other window but for an app that isn't added: \(refused) \(beside) \(unsaved) \(unopened) \(ModalStub.alerts.count - told)")
         // Begun in the menu bar it is told on the status line while Manage Icons is there to read it on, and otherwise in a window.
         func fromMenu() {
             host.statusMenu { menu, _ in

@@ -73,7 +73,8 @@ EXTRA_APPS = []
 # APP_NAMES, so packs, records and the pack editor know them as they know the others. The catalog helper is told their
 # names (BETTERICON_CUSTOM_APPS).
 CUSTOM = {}
-MORE_CUSTOM = 64
+# The most of them. The catalog helper takes as many (moreCustom in Shared/packstore/catalog.go).
+MORE_CUSTOM = 500
 
 
 @dataclass(frozen=True)
@@ -535,7 +536,7 @@ def added_records(saved):
 def _assigned(names, records):
     """[(name, its app)] for the names of the added apps as the settings hold them, in their order. An app has the key its
     record has, and a new one the first that is free. None stands for a name that is no app's: one that has no key, one whose
-    letters are an ArtCraft app's, one that repeats the name of an open app, and any past the 64th."""
+    letters are an ArtCraft app's, one that repeats the name of an open app, and any past the 500th."""
     own, left, pairs = {name.replace(" ", "").lower() for name in _OWN}, list(records), []
     for name in names:
         record = next((one for one in left if one.name == name), None)
@@ -1763,6 +1764,9 @@ class DesktopIcons:
         return None, True
 
     def review(self, entries, icons, restore=False, only=None):
+        """only: the key of one app, or a set of them. None is every app."""
+        if isinstance(only, str):
+            only = {only} if only else None
         records = self._records()
         items = []
         targets = {str(e.target): e for e in entries.values()}
@@ -1774,7 +1778,7 @@ class DesktopIcons:
             # An entry that is here goes by the app it is now. One whose app the user added since it was changed is no
             # longer the ArtCraft app its record names, and it is that app again once the added one is removed.
             craft = entry.craft if entry is not None else record.get("craft")
-            if only and only != craft:
+            if only is not None and craft not in only:
                 continue
             path = Path(dest)
             if path.is_symlink():

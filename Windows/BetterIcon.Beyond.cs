@@ -73,9 +73,9 @@ namespace BetterIcon.Tray
         public const string RemovedChanged = "Removed {0} from BetterIcon. The shortcut BetterIcon made for it has changed since, so it stays: {1}";
         public const string RemovedRefused = "Removed {0} from BetterIcon. Windows didn't let BetterIcon delete the shortcut it made: {1}";
         public const string NoName = "BetterIcon can't add \u201C{0}\u201D. An app's name needs between 1 and 40 letters or digits.";
-        public const string AlreadyAdded = "{0} is already one of your apps.";
+        public const string AlreadyAdded = "{0} is already one of your apps.", AlreadyHidden = AlreadyAdded + " It is hidden from the Launcher. The eye beside Settings shows it.";
         public const string AlreadyArtCraft = "{0} is one of ArtCraft's apps, which BetterIcon already changes.";
-        public const string TooMany = "BetterIcon keeps up to 64 added apps. Remove one first.";
+        public const string TooMany = "BetterIcon keeps up to 500 added apps. Remove one first.";
         public const string Elsewhere = "BetterIcon changes shortcuts on the Desktop and in the Start menu. Put a shortcut to this app in one of them, then add it.";
         public const string NoProgram = "This shortcut doesn't start a program file, so BetterIcon can't give it an icon.";
         public const string ProgramGone = "The program this shortcut starts is no longer there, so BetterIcon can't add it.";
@@ -88,11 +88,11 @@ namespace BetterIcon.Tray
         public const string OfferMany = "{0} also has icons for these apps on this PC.\r\n\r\nAdd them to BetterIcon, so that they get their icons too? They stay added if you cancel the icon changes. You can remove any of them again in Settings, under Beyond ArtCraft.";
         public const string OfferFilesOne = "{0} also has artwork for the files of {1}, which is on this PC.\r\n\r\nAdd {1} to BetterIcon, so that its files get their icons too? It stays added if you cancel the icon changes. You can remove it again in Settings, under Beyond ArtCraft.";
         public const string OfferFilesMany = "{0} also has artwork for the files of these apps on this PC.\r\n\r\nAdd them to BetterIcon, so that their files get their icons too? They stay added if you cancel the icon changes. You can remove any of them again in Settings, under Beyond ArtCraft.";
-        // With few places left of the 64.
-        public const string OfferRoom = "\r\n\r\nBetterIcon keeps up to 64 added apps, so there is room for {0} of these {1}.";
+        // With few places left of the 500.
+        public const string OfferRoom = "\r\n\r\nBetterIcon keeps up to 500 added apps, so there is room for {0} of these {1}.";
         public const string OfferYesOne = "Add it", OfferAddOne = "Add 1 app", OfferAddMany = "Add {0} apps", OfferNo = "Not now";
         public const string OfferAdded = "Added {0}.", OfferAddedMany = "Added {0} apps.";
-        public const string RemoveYes = "Remove", RemoveKeep = "Remove, keep shortcut", OffYes = "Turn off", Cancel = "Cancel";
+        public const string RemoveYes = "Remove", RemoveKeep = "Remove, keep shortcut", OffYes = "Turn off", Cancel = "Cancel", Close = "OK";
         // Shortcuts of other programs that had an added app's icon, because their names have the same letters, or are the same
         // as that of a folder or a document.
         public const string StrayBack = "{0} has its own icon back. BetterIcon had taken it for {1}.", StraysBack = "{0} have their own icons back. BetterIcon had taken them for {1}.";
@@ -228,20 +228,21 @@ namespace BetterIcon.Tray
         // to a drive that isn't there now still starts its program.
         public static Settled Settle(AddedApp[] records, string[] roots, string[] signIn)
         {
-            HashSet<string> letters = new HashSet<string>(records.Select(app => ArtCraftApps.CustomKey(app.Name)).Where(key => key != null));
+            string[] keys = records.Select(app => ArtCraftApps.CustomKey(app.Name)).ToArray();
+            HashSet<string> letters = new HashSet<string>(keys.Where(key => key != null));
             if (letters.Count == 0) return null;
             ILookup<string, ProgramShortcut> found = ProgramShortcut.Find(roots, signIn, name => letters.Contains(ArtCraftApps.CustomKey(name) ?? "")).Where(link => link.Works || link.Away).ToLookup(link => link.Letters);
             AddedApp[] next = records.ToArray();
             List<string> moved = new List<string>();
             for (int i = 0; i < next.Length; i++) {
                 AddedApp app = next[i];
-                string key = ArtCraftApps.CustomKey(app.Name);
+                string key = keys[i];
                 if (key == null) continue;
                 ProgramShortcut[] links = found[key].ToArray();
                 // One that starts its app at sign-in says nothing beside another.
                 if (links.Any(link => !link.AtSignIn)) links = links.Where(link => !link.AtSignIn).ToArray();
                 // Another app of these letters is what its own record says.
-                string[] taken = next.Where(other => other != app && ArtCraftApps.CustomKey(other.Name) == key).SelectMany(other => Identities(other.Programs)).ToArray();
+                string[] taken = next.Where((other, at) => at != i && keys[at] == key).SelectMany(other => Identities(other.Programs)).ToArray();
                 links = links.Where(link => !taken.Contains(link.Program)).ToArray();
                 if (links.Length > 0) next[i] = (app.Programs == null ? Learn(app, links) : Follow(app, links, moved)) ?? app;
             }
@@ -271,10 +272,13 @@ namespace BetterIcon.Tray
             bool changed = false;
             foreach (string gone in Identities(app.Programs).Where(program => !links.Any(link => link.Program == program))) {
                 string file = ProgramIdentity.FileOf(gone);
+                // Up to 1.44 the picture on a shortcut of Windows Installer's passed for its program (ShellLink.InstallerTarget): one in the
+                // folders where Windows Installer keeps them, or the icon it had from BetterIcon. The program itself passed for another's then.
+                bool picture = StoreApp.Of(file) == null && (!ProgramShortcut.IsProgram(file) || new LinkFacts { IconPath = file }.ShowsInstallerIcon);
                 // Where the options say what runs, the file is the same for many apps. The name has to be too.
-                bool named = ProgramIdentity.IsHost(file) || gone.Length > file.Length + 1;
-                ProgramShortcut[] now = links.Where(link => link.Works && !known.Contains(link.Program) && !others.Contains(link.Program) && !left.Contains(link.Link, StringComparer.OrdinalIgnoreCase) &&
-                    Path.GetFileName(ProgramIdentity.FileOf(link.Program)) == Path.GetFileName(file) && (!named || String.Equals(link.Name, app.Name, StringComparison.OrdinalIgnoreCase))).ToArray();
+                bool named = picture || ProgramIdentity.IsHost(file) || gone.Length > file.Length + 1;
+                ProgramShortcut[] now = links.Where(link => link.Works && !known.Contains(link.Program) && (picture || !others.Contains(link.Program)) && !left.Contains(link.Link, StringComparer.OrdinalIgnoreCase) &&
+                    (picture || Path.GetFileName(ProgramIdentity.FileOf(link.Program)) == Path.GetFileName(file)) && (!named || String.Equals(link.Name, app.Name, StringComparison.OrdinalIgnoreCase))).ToArray();
                 if (now.Select(link => link.Program).Distinct().Count() != 1) continue;
                 programs.RemoveAll(program => ProgramIdentity.Of(program.Target, program.Arguments) == gone);
                 programs.AddRange(Programs(now)); known = known.Concat(new[] { now[0].Program }).ToArray();
@@ -304,9 +308,12 @@ namespace BetterIcon.Tray
         readonly ListBox list = new ListBox();
         readonly Label empty = new Label();
         readonly Button add = new Button();
+        // What to say of an app that is added when nothing in the list has what is typed in its name, or null.
+        readonly Func<string, string> already;
         AddAppRow[] all;
-        public AddAppDialog(Task<AddAppRow[]> reading)
+        public AddAppDialog(Task<AddAppRow[]> reading, Func<string, string> already)
         {
+            this.already = already;
             Text = BeyondTexts.AddTitle; Name = "AddAppDialog"; Font = new Font("Segoe UI", 10F);
             StartPosition = FormStartPosition.CenterParent; FormBorderStyle = FormBorderStyle.FixedDialog;
             MinimizeBox = MaximizeBox = false; ShowInTaskbar = false; ClientSize = new Size(520, 540);
@@ -378,7 +385,7 @@ namespace BetterIcon.Tray
             list.BeginUpdate();
             list.Items.Clear(); list.Items.AddRange(rows);
             list.EndUpdate();
-            empty.Text = all == null ? BeyondTexts.Reading : wanted.Length > 0 ? String.Format(BeyondTexts.NoMatch, wanted) : BeyondTexts.NothingToAdd;
+            empty.Text = all == null ? BeyondTexts.Reading : wanted.Length > 0 ? already(wanted) ?? String.Format(BeyondTexts.NoMatch, wanted) : BeyondTexts.NothingToAdd;
             list.Visible = rows.Length > 0; empty.Visible = rows.Length == 0;
             if (rows.Length > 0 && wanted.Length > 0) list.SelectedIndex = 0;
             add.Enabled = Chosen != null;
@@ -582,7 +589,8 @@ namespace BetterIcon.Tray
 
         // A question with its two answers in words: the first is the one Enter takes.
         bool AskBeyond(string title, string message, string yes, string no) { return AnswerBeyond(title, message, yes, null, no) == DialogResult.OK; }
-        // The same with a third answer between them, or none (other null), which is Ignore.
+        // The same with a third answer between them, or none (other null), which is Ignore. yes null: there is nothing to answer,
+        // only something to read.
         DialogResult AnswerBeyond(string title, string message, string yes, string other, string no)
         {
             using (Form dialog = new Form { Text = title, Name = "BeyondQuestion", Font = Font, StartPosition = FormStartPosition.CenterParent, ClientSize = new Size(520, 210), MinimizeBox = false, MaximizeBox = false,
@@ -592,11 +600,12 @@ namespace BetterIcon.Tray
                 layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 Label note = new Label { Text = message, Dock = DockStyle.Fill, UseMnemonic = false };
                 FlowLayoutPanel buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Margin = Padding.Empty };
-                Button accept = new Button { Text = yes, Name = "BeyondYes", DialogResult = DialogResult.OK, AutoSize = true, MinimumSize = new Size(110, 32), Tag = "PrimaryAction", UseMnemonic = false };
                 Button decline = new Button { Text = no, Name = "BeyondNo", DialogResult = DialogResult.Cancel, AutoSize = true, MinimumSize = new Size(110, 32), UseMnemonic = false };
+                Button accept = yes == null ? decline : new Button { Text = yes, Name = "BeyondYes", DialogResult = DialogResult.OK, AutoSize = true, MinimumSize = new Size(110, 32), UseMnemonic = false };
+                accept.Tag = "PrimaryAction";
                 buttons.Controls.Add(decline);
                 if (other != null) buttons.Controls.Add(new Button { Text = other, Name = "BeyondOther", DialogResult = DialogResult.Ignore, AutoSize = true, MinimumSize = new Size(110, 32), UseMnemonic = false });
-                buttons.Controls.Add(accept);
+                if (yes != null) buttons.Controls.Add(accept);
                 layout.Controls.Add(note, 0, 0); layout.Controls.Add(buttons, 0, 1); dialog.Controls.Add(layout);
                 dialog.AcceptButton = accept; dialog.CancelButton = decline;
                 // A longer text gets the height its lines take.
@@ -736,13 +745,16 @@ namespace BetterIcon.Tray
             // Where a shortcut is made (MadeShortcutFolder).
             public string Folder;
             public AddedApp[] Added;
+            // The keys of those that are hidden from the Launcher.
+            public HashSet<string> Hidden;
             // Reads the Store apps, which takes a moment, or the one with this ID.
             public Func<string, ProgramShortcut[]> Store;
         }
         AddScope CurrentApps()
         {
             if (preferences.AddedApps == null) preferences.AddedApps = new AddedApp[0];
-            return new AddScope { Roots = AddedAppRoots(), SignIn = StartupRoots(), Folder = MadeShortcutFolder(), Added = preferences.AddedApps, Store = StoreAppsHere };
+            return new AddScope { Roots = AddedAppRoots(), SignIn = StartupRoots(), Folder = MadeShortcutFolder(), Added = preferences.AddedApps, Store = StoreAppsHere,
+                Hidden = new HashSet<string>(appTiles.GroupBy(tile => tile.Entry.Application ?? "").Where(tiles => tiles.All(tile => tile.Hidden)).Select(tiles => tiles.Key), StringComparer.OrdinalIgnoreCase) };
         }
         // The shortcuts and Store apps that can be added, by name: one for each name and program that is no app of BetterIcon's yet.
         // Uninstallers, Setup and Help are left out, as among ArtCraft's own. It reads every shortcut, which takes a second or
@@ -797,8 +809,15 @@ namespace BetterIcon.Tray
             if (known != null) return String.Format(BeyondTexts.AlreadyArtCraft, AppNames.Display(known));
             again = here.Added.FirstOrDefault(app => String.Equals(app.Name, name, StringComparison.OrdinalIgnoreCase) && !links.Any(link => (link.Works || link.Away) && AddedRecords.Owns(app, link.Name, link.Program)));
             AddedApp mine = here.Added.FirstOrDefault(app => AddedRecords.Owns(app, name, program));
-            if (mine != null && mine != again) return String.Format(BeyondTexts.AlreadyAdded, mine.Name);
+            if (mine != null && mine != again) return Already(here, mine);
             return again == null && here.Added.Length >= ArtCraftApps.MoreCustom ? BeyondTexts.TooMany : null;
+        }
+        static string Already(AddScope here, AddedApp mine) { return String.Format(here.Hidden.Contains(mine.Key ?? "") ? BeyondTexts.AlreadyHidden : BeyondTexts.AlreadyAdded, mine.Name); }
+        // The same of an app with what is typed in its name, which the list leaves out, or null.
+        static string AlreadyLike(AddScope here, string typed)
+        {
+            AddedApp mine = here.Added.FirstOrDefault(app => app.Name.IndexOf(typed, StringComparison.CurrentCultureIgnoreCase) >= 0);
+            return mine == null ? null : Already(here, mine);
         }
         // Where BetterIcon makes a shortcut for a program the user added by its file: the user's own Start menu.
         string MadeShortcutFolder()
@@ -878,7 +897,7 @@ namespace BetterIcon.Tray
                 // An uninstaller often is the program itself with an option.
                 ProgramShortcut[] starting = BestFirst(all.Where(link => link.Works && link.Program == program && (ProgramIdentity.Options(link.Arguments).Length == 0 || !NotAnApp.IsMatch(KnownApps.Fold(link.Name))))).ToArray();
                 AddedApp mine = here.Added.FirstOrDefault(app => starting.Any(link => AddedRecords.Owns(app, link.Name, program)));
-                if (mine != null) { plan.Problem = String.Format(BeyondTexts.AlreadyAdded, mine.Name); return plan; }
+                if (mine != null) { plan.Problem = Already(here, mine); return plan; }
                 // The first of them that can be, else why the best one can't.
                 foreach (ProgramShortcut link in starting) {
                     AddedApp again;
@@ -926,13 +945,16 @@ namespace BetterIcon.Tray
             if (busy || !preferences.BeyondArtCraft) return;
             string shortcut;
             AddScope here = CurrentApps();
-            using (AddAppDialog dialog = new AddAppDialog(Task.Run(() => RowsToAdd(here)))) {
+            using (AddAppDialog dialog = new AddAppDialog(Task.Run(() => RowsToAdd(here)), typed => AlreadyLike(here, typed))) {
                 ApplyDialogAppearance(dialog);
                 if (dialog.ShowDialog(this) != DialogResult.OK) return;
                 shortcut = dialog.SelectedShortcut;
             }
             string problem = await AddApp(shortcut);
-            if (problem != null) status.Text = problem;
+            if (problem == null || IsDisposed) return;
+            // The line at the window's foot is easily missed, and then it looks as if nothing had happened.
+            status.Text = problem;
+            AnswerBeyond(BeyondTexts.AddTitle, problem, null, null, BeyondTexts.Close);
         }
         // Adds the app a shortcut names, or the program a program file is. Returns why it could not, or null when it is added or
         // the user knows already.
@@ -979,6 +1001,8 @@ namespace BetterIcon.Tray
                 status.Text = error.Message; return error.Message;
             }
             await RefreshInstalledApps();
+            // Whoever adds an app wants to see it, also when one of its name was hidden before.
+            foreach (LauncherTile tile in appTiles.Where(tile => tile.Hidden && String.Equals(tile.Entry.Application, app.Key, StringComparison.OrdinalIgnoreCase)).ToArray()) ShowHiddenApps(tile.Key);
             status.Text = String.Format(plan.Program == null ? BeyondTexts.Added : StoreApp.Of(plan.Program) != null ? BeyondTexts.AddedStore : BeyondTexts.AddedMade, app.Name);
             return null;
         }
