@@ -1220,10 +1220,10 @@ namespace BetterIcon.Tray
             if (now == null || IsDisposed || Disposing || preferences.AddedApps != known || (busy && !whileBusy)) return;
             preferences.AddedApps = now.Apps;
             UseAddedApps();
-            // A shortcut of a program nobody knew was left alone from then on. Now it is known.
+            // A shortcut of a program nobody knew was left alone from then on. Now it is known. One that somebody gave the app's own icon stays so.
             foreach (string path in now.Moved) foreach (string scope in new[] { "CurrentUser", "AllUsers" }) {
                 ReapplyItem item = reapplyStore == null ? null : reapplyStore.Item(scope, path, false);
-                if (item != null) item.HandsOff = false;
+                if (item != null && !IsDefaultShortcut(path)) item.HandsOff = false;
             }
             if (reapplyStore != null) reapplyStore.Save();
             try { WritePreferences(); }

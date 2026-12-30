@@ -28,7 +28,11 @@ function Update-StartMenuShortcut([string]$Executable, [switch]$Create) {
             if (-not $Create -and $link.Arguments -cne $arguments) { return }
         }
         $icon = $Executable + ',0'
-        if (-not $exists -or $link.TargetPath -ine $Executable -or $link.Arguments -cne $arguments -or $link.WorkingDirectory -ine $PSScriptRoot -or $link.IconLocation -ine $icon -or $link.WindowStyle -ne 1) {
+        # An icon that somebody chose for it stays, one of BetterIcon's packs included. Where the rest has to be written anew, BetterIcon takes that
+        # for an update and puts its icon back.
+        $shown = if ($exists) { $link.IconLocation -replace ',-?\d+$' }
+        $chosen = $shown -and [IO.Path]::GetFileName($shown) -ine 'BetterIcon-Tray.exe'
+        if (-not $exists -or $link.TargetPath -ine $Executable -or $link.Arguments -cne $arguments -or $link.WorkingDirectory -ine $PSScriptRoot -or (-not $chosen -and $link.IconLocation -ine $icon) -or $link.WindowStyle -ne 1) {
             $null = [IO.Directory]::CreateDirectory($programs)
             $link.TargetPath = $Executable
             $link.Arguments = $arguments

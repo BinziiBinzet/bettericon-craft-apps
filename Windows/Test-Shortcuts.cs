@@ -896,10 +896,13 @@ static class ReapplyTests
             round("again"); File.Move(program, program + ".aside"); round("a program goes"); round("again"); File.Move(program + ".aside", program); round("it is back"); round("again");
             FakeMsiUpdate(q.Photo); WaitFor(() => Themed(q, q.Photo) && !Running(form), 60); did.Add("updated " + Themed(q, q.Photo)); age(); WaitQuiet(form); Pump(3); WaitFor(() => !Running(form), 60); round("again");
             ReapplyStateData data = (ReapplyStateData)Field(form, "reapplyStore").GetType().GetField("Data").GetValue(Field(form, "reapplyStore")); data.Quiet = DateTime.UtcNow.AddHours(-25); round("a day later");
+            // One that BetterIcon leaves alone, and that an update wrote since.
+            int seen = ExactEvents(q.State, Finished); data.Items["CurrentUser|" + q.Photo.ToLowerInvariant()] = new ReapplyItem { HandsOff = true }; FakeMsiUpdate(q.Photo); WaitFor(() => ExactEvents(q.State, Finished) > seen && !Running(form), 60);
+            did.Add("left alone " + !Themed(q, q.Photo)); age(); WaitQuiet(form); Pump(3); WaitFor(() => !Running(form), 60); round("again");
         });
         // The next start goes by what this one found.
         int before = Events(q.State, Started), ended = ExactEvents(q.State, Finished); WithForm(source, q.Fixture, form => { WaitFor(() => ExactEvents(q.State, Finished) > ended && !Running(form), 90); did.Add("a start " + (Events(q.State, Started) - before)); });
-        check(did.SequenceEqual(new[] { "again 0 2", "a program goes 1 1", "again 0 1", "it is back 1 2", "again 0 2", "updated True", "again 0 2", "a day later 1 2", "a start 0" }),
+        check(did.SequenceEqual(new[] { "again 0 2", "a program goes 1 1", "again 0 1", "it is back 1 2", "again 0 2", "updated True", "again 0 2", "a day later 1 2", "left alone True", "again 0 2", "a start 0" }),
             "A check after app updates starts a worker only when a shortcut, a program or the records have changed since one found nothing to do, and once a day (" + String.Join(", ", did) + ")");
     }
     public static string IconOf(string path)
@@ -1509,6 +1512,14 @@ static class ReapplyFixTests
                 status.Text = "Marker";
                 Reply(form, Row("", "Unreadable", "CurrentUser", "", "Cannot read the backup manifest. Nothing was changed. Invalid file digest."));
                 return status.Text == "BetterIcon couldn't read its record of changed shortcuts (manifest.json). Nothing was changed.";
+            });
+            Try(check, "Open windows get no icon from a shared shortcut that somebody set back by hand and an update wrote since, but still that of a pin", () => {
+                string shared = Path.Combine(a.Links, "Shared", "FilmCraft.lnk"); object catalog = Field(form, "catalog"); var apps = catalog.GetType().GetProperty("Apps"); object all = apps.GetValue(catalog, null);
+                Reply(form, Row(shared, "Reverted", "AllUsers", "abcd", "Shows the app's own icon again. BetterIcon releases its record at the next administrator pass."));
+                Func<string, string, string, AppEntry> entry = (shortcut, change, scope) => new AppEntry { Shortcut = shortcut, Change = change, AppliedIconScope = scope, Name = change + " " + scope };
+                apps.SetValue(catalog, new[] { entry(shared, "Updated", "AllUsers"), entry(shared, "Updated", "CurrentUser"), entry(a.Photo, "Updated", "AllUsers"), entry(shared, "", "AllUsers") }, null);
+                try { return String.Join(", ", ((IEnumerable<AppEntry>)typeof(LauncherForm).GetMethod("AppsWithWindowIcons", Instance).Invoke(form, null)).Select(app => app.Name)) == "Updated CurrentUser, Updated AllUsers,  AllUsers"; }
+                finally { apps.SetValue(catalog, all, null); }
             });
             Try(check, "A shared shortcut set back by hand is written down once, not at every check", () => {
                 string preferences = Path.Combine(a.State, "tray-preferences.json");

@@ -335,7 +335,7 @@ static class SpeedTests
     {
         IconGridView apps = Grid(form, "apps"); form.ShowAtCursor(Middle); bool shown = !Ticks(form, "letGoTimer"); form.Hide(); await Task.Delay(1500);
         // The first look after app updates is over, what was told at the Launcher's foot is gone, and the apps and packs are kept.
-        await AppUpdateTests.Until(() => Field(form, "reapplyTimer") != null && Field(form, "reconcileDue") == null && !Ticks(form, "launcherResultTimer") && !Ticks(form, "catalogSaveTimer"), 120); await Task.Delay(300);
+        await AppUpdateTests.Until(() => Field(form, "reapplyTimer") != null && Field(form, "reconcileDue") == null && !(bool)Field(form, "reconciling") && !Ticks(form, "launcherResultTimer") && !Ticks(form, "catalogSaveTimer"), 120); await Task.Delay(300);
         FieldInfo[] clocks = typeof(LauncherForm).GetFields(Any).Where(field => field.FieldType == typeof(System.Windows.Forms.Timer)).ToArray();
         string[] quick = clocks.Where(field => { var clock = (System.Windows.Forms.Timer)field.GetValue(form); return clock != null && clock.Enabled && clock.Interval < 30000; }).Select(field => field.Name).ToArray();
         ((EventWaitHandle)Field(form, "showEvent")).Set(); bool heard = await AppUpdateTests.Until(() => form.Visible, 20); form.Hide();
