@@ -1191,7 +1191,7 @@ extension Pack {
 
 /// One color scheme per BetterIcon app icon, exported from the Windows app.
 struct Themes {
-    static let styles = ["clay", "copper", "mauve", "ochre", "sage", "slate", "stone", "teal", "grayscale", "contrast"]
+    static let styles = ["clay", "copper", "mauve", "ochre", "sage", "slate", "stone", "teal", "cobalt", "crimson", "emerald", "fuchsia", "tangerine", "violet", "grayscale", "contrast"]
     private let schemes: [String: [String: [String: String]]]
     init(resources: URL) throws {
         schemes = try JSONDecoder().decode(

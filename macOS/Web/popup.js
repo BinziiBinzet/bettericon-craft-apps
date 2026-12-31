@@ -4,7 +4,8 @@ const send = (action, data = {}) => window.webkit.messageHandlers.betterIcon.pos
 // Each BetterIcon app icon, in menu order. The app takes its colors from the chosen one.
 const styles = [
   ["clay", "Clay"], ["copper", "Copper"], ["mauve", "Mauve"], ["ochre", "Ochre"], ["sage", "Sage"],
-  ["slate", "Slate"], ["stone", "Stone"], ["teal", "Teal"], ["grayscale", "Grayscale"], ["contrast", "High contrast"],
+  ["slate", "Slate"], ["stone", "Stone"], ["teal", "Teal"], ["cobalt", "Cobalt"], ["crimson", "Crimson"], ["emerald", "Emerald"],
+  ["fuchsia", "Fuchsia"], ["tangerine", "Tangerine"], ["violet", "Violet"], ["grayscale", "Grayscale"], ["contrast", "High contrast"],
 ];
 const appearanceOrder = ["Dark", "Light", "System"];
 const selected = { apps: "", preview: "" };

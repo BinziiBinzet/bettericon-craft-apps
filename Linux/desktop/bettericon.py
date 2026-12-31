@@ -75,7 +75,8 @@ from shortcuts import KEYS, backend, label
 from window import STEPS, Popup
 
 RES = Path(__file__).resolve().parent.parent
-COLORS = ("clay", "copper", "mauve", "ochre", "sage", "slate", "stone", "teal", "grayscale", "contrast")
+COLORS = ("clay", "copper", "mauve", "ochre", "sage", "slate", "stone", "teal", "cobalt", "crimson", "emerald", "fuchsia", "tangerine",
+          "violet", "grayscale", "contrast")
 # One color scheme per BetterIcon app icon, exported from the Windows app.
 THEMES = json.loads((RES / "Catalog/themes.json").read_text(encoding="utf-8"))
 # From here on the app itself tells what goes wrong.

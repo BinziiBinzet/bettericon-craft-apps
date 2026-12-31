@@ -1153,12 +1153,12 @@ import WebKit
             "WebKit sends only the project URL to the external opener and keeps the launcher page loaded")
         _ = try await js("el('brand').click();true")
         let allVariants = try await js("""
-            el('menu').children.length===21 && !el('menu').hidden &&
+            el('menu').children.length===33 && !el('menu').hidden &&
                 [...el('menu').children].slice(-4).map(b => b.textContent).join('|') ===
                     'Grayscale Dark|Grayscale Light|High contrast Dark|High contrast Light' &&
-                [...el('menu').querySelectorAll('img')].length === 21
+                [...el('menu').querySelectorAll('img')].length === 33
             """)
-        try check(allVariants as? Bool == true, "all 20 icon variants plus match, including Grayscale and High contrast")
+        try check(allVariants as? Bool == true, "all 32 icon variants plus match, including Grayscale and High contrast")
         // The app takes its colors from the chosen app icon, and each scheme stays readable.
         let scheme = """
             (() => {
@@ -8480,7 +8480,7 @@ import WebKit
             key && opened == "none apps" && moved != "apps" && tabbed == "solid apps",
             "the Launcher's apps have the keys from the start and show a ring only once Tab is used: \(key) \(opened) \(moved) \(tabbed)")
 
-        // Apply icons is filled with the accent. Its ring has the color of its words, in each of the 20 color schemes.
+        // Apply icons is filled with the accent. Its ring has the color of its words, in each of the 32 color schemes.
         host.show(tab: .manage)
         _ = await jsUntil(host, "document.body.dataset.page === 'manage' && !working && !el('apply').disabled", 10)
         _ = await js(host, "el('exact').focus(); true")
@@ -8507,7 +8507,7 @@ import WebKit
         let points = try await drawing(host), edge = await color(host, points(box[0] + 1, box[1]), among: ["accent", "accent-ink"])
         let inside = await color(host, points(box[0] + 3, box[1]), among: ["accent", "accent-ink"])
         try check(
-            there == "apply" && rings == ["10"] && edge == "accent" && inside == "accent-ink",
+            there == "apply" && rings == ["16"] && edge == "accent" && inside == "accent-ink",
             "with the keys on Apply icons its ring stands out in every color scheme: \(there) \(rings) \(edge) \(inside)")
 
         // Each color scheme has words, highlights and bands in its own color, and its words read on all it is made of.
@@ -8522,12 +8522,12 @@ import WebKit
                 for (const [name, modes] of Object.entries(all)) for (const [part, least, backs] of need) for (const back of backs)
                   if (!(ratio(modes[mode][part], modes[mode][back]) >= least)) wrong.push([name, mode, part, 'on', back].join(' '));
                 for (const part of ['ink', 'muted', 'accent', 'selection', 'band'])
-                  if (new Set(Object.values(all).map((modes) => modes[mode][part])).size !== 10) wrong.push(mode + ' ' + part + ' is shared');
+                  if (new Set(Object.values(all).map((modes) => modes[mode][part])).size !== 16) wrong.push(mode + ' ' + part + ' is shared');
               }
               return wrong;
             })()
             """) as? [String]
-        try check(own == [], "each of the 20 color schemes has words, highlights and bands of its own, and its words read on every background: \((own ?? ["no answer"]).prefix(6))")
+        try check(own == [], "each of the 32 color schemes has words, highlights and bands of its own, and its words read on every background: \((own ?? ["no answer"]).prefix(6))")
 
         // The menu of BetterIcon's icon opens on the one in use, which it marks. Tab leaves it and goes on from its button.
         _ = await js(host, "send('brand', {color: 'contrast', variant: 'light'}); true")

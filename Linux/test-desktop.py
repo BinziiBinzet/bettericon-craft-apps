@@ -7734,7 +7734,7 @@ PAGE_TITLES = (
     "a WebP picture whose file comes in two parts, as from a slow disk, is painted once it is whole",
     "the loading bars, the part of them that moves or is filled and the size slider have round ends as they are drawn, in a light and "
     "a dark color scheme",
-    "Apply icons and Save pack have a ring in the color of their words while they have the keys, in all 20 color schemes",
+    "Apply icons and Save pack have a ring in the color of their words while they have the keys, in all 32 color schemes",
     "Tab from the menu's button into a pack's preview puts a ring around it while no app there is chosen, and around the app once one is",
     "what an action on the Launcher came to stands in its foot until something is typed, and otherwise for nine seconds with the window "
     "in front",
@@ -8877,7 +8877,7 @@ def page_session():
             saves = wait(lambda: js("document.activeElement.id") == "savePack" and ring("savePack") == [2, 2], 4)
             key("Escape")
             wait(lambda: js("!el('editor').open") and not pop.modal)
-            told(not wrong and len(schemes) == 20 and without and saves, wrong, without, saves)
+            told(not wrong and len(schemes) == 32 and without and saves, wrong, without, saves)
             js("selected.preview = ''; grids(); el('fileMenu').focus(); true")
             outlines = """[el('preview'), el('preview').firstChild].map((one) => getComputedStyle(one)).map((look) =>
                 look.outlineStyle === 'solid' && parseFloat(look.outlineWidth) >= 1.5)"""
@@ -9784,7 +9784,7 @@ SETTINGS_TITLES = (
     "its switch deletes that entry and puts it back as the installer keeps it, and the status line says so, or why it can't",
     "with the shortcut turned off the Launcher's foot and Settings say Off",
     "every other group of the Settings page that is there stands on a band in the theme's color, with round corners",
-    "each of the 20 color schemes has words, highlights and bands of its own, and its words read on every background",
+    "each of the 32 color schemes has words, highlights and bands of its own, and its words read on every background",
 )
 
 
@@ -13493,7 +13493,7 @@ def unlisted_review(app, settle, js, answer_review, reviewed, texts, lists):
 
 
 SCROLL_TITLES = (
-    "in all 20 color schemes a scroll bar's thumb stays at least 1.5:1 from its track and from the backgrounds a bar "
+    "in all 32 color schemes a scroll bar's thumb stays at least 1.5:1 from its track and from the backgrounds a bar "
     "lies on, at rest, under the pointer and while dragged, and stands out more with each, where WebKitGTK's own "
     "shading of the thumb would not",
     "on Linux the page draws its own scroll bars and leaves scrollbar-color alone: a pack list's bar takes 12 px "
@@ -13548,7 +13548,7 @@ def scroll_bars(pop, js, choose_icon):
     faint = faint_thumbs(themes)
     # The same test turns WebKitGTK's own shading down in each colored scheme: its color for the pointer, or the one
     # for dragging, lands on the track.
-    ok = (len(themes) == 10 and len(colored) == 18 and len(themes["contrast"]) == 2 and not faint and
+    ok = (len(themes) == 16 and len(colored) == 30 and len(themes["contrast"]) == 2 and not faint and
           all(a < b < c for a, b, c in ([contrast(colors[state], colors["scrollTrack"]) for state in THUMB_STATES]
                                          for colors in colored.values())) and
           {entry[0] for entry in faint_thumbs(themes, webkit_shades) if entry[2] == "scrollTrack"} == set(colored))
@@ -16222,10 +16222,10 @@ def gui():
         js("el('brand').click();true")
         js("[...el('menu').children].find(b => b.textContent === '" + title + "').click();true")
     js("el('brand').click();true")
-    check(js("""el('menu').children.length === 21 && el('menu').querySelectorAll('img').length === 21 &&
+    check(js("""el('menu').children.length === 33 && el('menu').querySelectorAll('img').length === 33 &&
         [...el('menu').children].slice(-4).map(b => b.textContent).join('|') ===
             'Grayscale Dark|Grayscale Light|High contrast Dark|High contrast Light'"""),
-          "the app icon menu lists all 20 variants plus match, including Grayscale and High contrast")
+          "the app icon menu lists all 32 variants plus match, including Grayscale and High contrast")
     js("closeMenu();true")
     choose_icon("High contrast Dark")
     check(wait(lambda: js("model.prefs.color==='contrast' && model.prefs.variant==='dark' && model.prefs.theme==='Dark' && model.dark===true")) and
