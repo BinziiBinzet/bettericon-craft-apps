@@ -68,6 +68,10 @@ namespace BetterIcon.Windows
         public int ComponentState = -100;
         // The ID of the Store app that the shortcut names in place of a file, or null.
         public string StoreApp;
+        // What another icon leaves as it is, and what is another once the shortcut is written anew: the program's file and its folders as Windows
+        // wrote them down in it, with their times and the file's size of that moment, or the product for one of Windows Installer's while
+        // that is installed. LaunchFingerprint can't tell the two apart: Windows adds records of its folders to some shortcuts as they get another icon.
+        public string Stamp = "";
     }
 
     public static class ShellLink
@@ -164,7 +168,8 @@ namespace BetterIcon.Windows
                         Marshal.Copy(idList, bytes, 0, bytes.Length);
                         // For an advertised MSI link, the shell path/PIDL is its
                         // icon resource; the Darwin descriptor identifies launch.
-                        identity.Add(advertised ? "" : Convert.ToBase64String(bytes));
+                        info.Stamp = advertised ? product.ToString() : Convert.ToBase64String(bytes);
+                        identity.Add(advertised ? "" : info.Stamp);
                         if (!advertised && info.Target.Length == 0) info.StoreApp = StoreApp.In(idList);
                     }
                     finally { Marshal.FreeCoTaskMem(idList); }
@@ -499,6 +504,17 @@ namespace BetterIcon.Windows
     public static class FileFacts
     {
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern int GetFileAttributesW(string path);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+        [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int infoClass, [Out] long[] basic, uint size);
+        // When a file was put where it is, or last changed there: the later one of two times. An installer gives a program the time it was built, but
+        // not these. The first of all times where Windows doesn't say.
+        public static DateTime PutThere(string path)
+        {
+            long[] basic = new long[5]; // FILE_BASIC_INFO: created, read, written, changed, attributes
+            using (SafeFileHandle file = CreateFileW(path, 0x80, 7, IntPtr.Zero, 3, 0, IntPtr.Zero)) // FILE_READ_ATTRIBUTES, OPEN_EXISTING
+                return !file.IsInvalid && GetFileInformationByHandleEx(file, 0, basic, 40) ? DateTime.FromFileTimeUtc(Math.Max(0, Math.Max(basic[0], basic[3]))) : DateTime.MinValue;
+        }
 
         // A full path without a backslash at its end, but for that of a drive.
         public static string Full(string path)

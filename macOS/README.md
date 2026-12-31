@@ -48,7 +48,7 @@ BetterIcon sets the icon of the app itself, as you can in Finder's **Get Info** 
 
 macOS takes a file's icon from the app that opens it, so BetterIcon gives each file an icon of its own. That is why **Apply file icons…** asks for files or folders.
 
-- **Listed formats** can get their icons regardless of the app that opens them. BetterIcon 1.45.0 includes 104 extensions. **Settings → Look now** checks for additions to the [file list](../Windows/ProjectFileTypes.json).
+- **Listed formats** can get their icons regardless of the app that opens them. BetterIcon 1.45.1 includes 104 extensions. **Settings → Look now** checks for additions to the [file list](../Windows/ProjectFileTypes.json).
 - **A folder you choose is kept up to date** while BetterIcon runs, and when it starts. You can rename or move it. A folder inside it that you gave another pack keeps that pack.
 - **Some things never change:** hidden files and folders, apps, and packages that Finder shows as one file, such as a Photos library.
 - **A file with an icon of its own** is left alone. If you put an icon over BetterIcon's, yours stays.

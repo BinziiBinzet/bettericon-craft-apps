@@ -2,6 +2,26 @@
 
 Each section tells of the version it names. What has been replaced since is in the newest one.
 
+## 1.45.1: app updates keep your icons - 2026-12-30
+
+**Who changed the shortcut.** Installers such as Inno Setup's and Squirrel's name the app's own icon when they write its shortcut again. BetterIcon 1.45.0 took that for somebody who had put that icon back by hand, forgot its own and left the app alone from then on. On one PC, 29 of 64 shortcuts, not counting taskbar pins, would have gone that way with the next update of their apps. The rest of the shortcut now tells:
+
+| The app's own icon is back, and | BetterIcon |
+| --- | --- |
+| the shortcut was written anew: what it says about the program and its folders, with sizes and times, has changed | puts your icon back |
+| the shortcut is otherwise as it was, but the program was replaced after the shortcut got your icon, within an hour of when the shortcut was saved | puts your icon back |
+| neither, as after **Change Icon...** in Windows' own window | leaves it, and the app counts as restored |
+
+**Checks** (`Test-Windows.ps1`): each way an update writes a shortcut, and each way a person changes one. Beside them, probes of their own read copies of 490 shortcuts of one PC, went through Windows' own **Change Icon...** window in six situations, and compared the shortcuts before and after two real updates, BetterIcon 1.44.0 to 1.45.0 and Fireflies 2.1.2 to 2.1.3. Each got the answer it should.
+
+**Shortcuts all users share** wait for permission. If you gave one the app's own icon, that now also lasts through the app's next update, in each Windows account whose BetterIcon has seen it.
+
+**What can still go wrong.** An installer can open the old shortcut, save it again and copy a program that was built more than an hour before: the icon goes, and **Apply icons...** with its pack brings it back. An app can write the same shortcut a second time later on. And if you pick an app's own icon within an hour of an update that ran unseen, or while BetterIcon isn't running and the app is updated before it runs again, BetterIcon undoes that once. An update can also give its shortcut an icon file that is neither the program nor the one from before. BetterIcon takes that for your own choice, and so does **Apply icons...**. Choose the program's icon in Windows' **Change Icon...** window first, then click **Apply icons...**.
+
+**The numbers** of the release's own run are in its pull request.
+
+**Not checked:** Windows 10, and other builds of Windows 11.
+
 ## 1.45.0: room for 500 added apps - 2026-12-30
 
 **Every app of one PC**, by a probe of its own on a private desktop, with copies of the PC's 590 shortcuts and none of its settings. **Add app...** listed 454 apps, 58 of them from the Microsoft Store. The first 64 were added, then one more in the window as a user does it, then all the others. Every app got its tile and none was refused. 82 more rows are gray, each with its reason. Most are documents and folders. That PC has 64 added apps of its own. A search for the name of each shows it as added, 12 of them beside another row with the same words in its name.

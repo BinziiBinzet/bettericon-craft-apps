@@ -1015,8 +1015,8 @@ namespace BetterIcon.Tray
                 if (reply != null) {
                     string returned = StraysText(TakeStrays(asked, reply));
                     if (returned != null) notices.Add(Note(0, returned));
-                    // Shortcuts that somebody changed are told of once and stay as they are.
-                    bool quiet = stamp != null && (reply.Results ?? new ResultItem[0]).All(row => row.Status == "Changed" || row.Status == "Stale" || row.Status == "Moved");
+                    // Shortcuts that somebody changed are told of once and stay as they are, as do those on the skip list.
+                    bool quiet = stamp != null && (reply.Results ?? new ResultItem[0]).All(row => new[] { "Changed", "Reverted", "Skipped", "Stale", "Moved" }.Contains(row.Status));
                     if (reapplyStore != null) { reapplyStore.Data.QuietStamp = quiet ? stamp : null; if (quiet) reapplyStore.Data.Quiet = DateTime.UtcNow; }
                     notices.AddRange(HandleReapplyReply(reply));
                 }
@@ -1304,10 +1304,7 @@ namespace BetterIcon.Tray
             if (fresh == null || catalog == null) return;
             string before = AppsSignature(catalog.Apps);
             catalog.Apps = fresh; catalogEpoch++; KeepCatalogSoon();
-            if (fixtureLog == null && !IsDisposed) {
-                if (runningTaskbarIcons == null) runningTaskbarIcons = new RunningTaskbarIcons();
-                runningTaskbarIcons.Update(catalog.Apps);
-            }
+            ShowTaskbarIcons();
             if (AppsSignature(catalog.Apps) != before) RenderApps();
             BuildTrayMenu();
         }

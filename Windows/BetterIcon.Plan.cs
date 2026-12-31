@@ -267,7 +267,7 @@ namespace BetterIcon.Windows
     // What a shortcut starts and shows, with the variables in its paths filled in. Exe is a Store app's target where it starts one.
     public sealed class LinkFacts
     {
-        public string Exe = "", Arguments = "", IconPath = "", Identity = "", Product = "";
+        public string Exe = "", Arguments = "", IconPath = "", Identity = "", Stamp = "";
         public int IconIndex, ComponentState;
         public bool Advertised;
         public LinkFacts() { }
@@ -275,10 +275,12 @@ namespace BetterIcon.Windows
         {
             Exe = Environment.ExpandEnvironmentVariables(ProgramIdentity.Target(info)); Arguments = info.Arguments ?? "";
             IconPath = String.IsNullOrWhiteSpace(info.IconPath) ? "" : Environment.ExpandEnvironmentVariables(info.IconPath).Trim().Trim('"'); IconIndex = info.IconIndex;
-            Identity = info.InstallerIdentity ?? ""; Product = Identity.Split('|')[0]; Advertised = info.Advertised; ComponentState = info.ComponentState;
+            Identity = info.InstallerIdentity ?? ""; Advertised = info.Advertised; ComponentState = info.ComponentState; Stamp = info.Stamp;
         }
         // Whether the program is there. A shortcut left over from an app that is gone is none of the user's apps.
         public bool Starts { get { return Exe.Length > 0 && StoreApp.IsThere(Exe); } }
+        // The icon's place in the folder of its program, or null where it is somewhere else: an update can take both to a new folder.
+        public string IconBeside { get { int end = Exe.LastIndexOf('\\'); return end > 0 && IconPath.StartsWith(Exe.Substring(0, end + 1), StringComparison.OrdinalIgnoreCase) ? IconPath.Substring(end) : null; } }
         public bool Resolved { get { return Starts && (StoreApp.Of(Exe) != null || Path.IsPathRooted(Exe)) && (!Advertised || (Identity.Length > 0 && ComponentState == 3)); } }
         // An app rewrites its shortcut with no icon of its own, or with one in Windows Installer's hidden cache of a product's icons.
         public bool ShowsInstallerIcon
@@ -398,9 +400,11 @@ namespace BetterIcon.Windows
     {
         public string Path, Application, OriginalHash, Hash = "";
         public DateTime Written;
-        // Owned: its contents are ones BetterIcon knows. Linked: its path runs through a link now. Damaged: the file opens but holds no
-        // shortcut. Busy: Windows Installer is at work.
-        public bool Exists, Readable, Owned, Pending, Linked, Damaged, Busy;
+        // Owned: its contents are ones BetterIcon knows. Returned: they are the original ones again, and somebody else wrote them: BetterIcon's own
+        // Restore removes the record. Together: since BetterIcon gave it its icon, the program or the icon's file was replaced, within
+        // an hour of when the shortcut was written. Linked: its path runs through a link now. Damaged: the file opens but holds no shortcut.
+        // Busy: Windows Installer is at work.
+        public bool Exists, Readable, Owned, Returned, Together, Pending, Linked, Damaged, Busy;
         // Backup: the shortcut as it was before BetterIcon changed it, or null where its copy is not the one that was made then.
         public LinkFacts Link, Backup;
         public string[] IconRoots;
@@ -410,23 +414,26 @@ namespace BetterIcon.Windows
         {
             // A record whose path now runs through a link is left exactly as it is.
             if (Linked) return "Owned";
-            if (background && Busy && !(Owned && !Pending)) return "InFlux";
+            bool ours = Owned && !Pending && !Returned;
+            if (background && Busy && !ours) return "InFlux";
             if (!Exists) return "Missing";
             // A background check waits for a file that is still being written. A person's Apply or Restore sees an empty or unparsable
             // file as changed while Windows Installer is idle, instead of "being updated" forever.
             if (!Readable || Link == null) return !background && Damaged && !Busy ? "Damaged" : "InFlux";
-            if (Owned && !Pending) return "Owned";
+            if (ours) return "Owned";
             // Written in the last few seconds: let it settle.
             if (background && Fresh(Written)) return "InFlux";
-            if (Owned) return Hash == OriginalHash ? "Updated" : "Owned";
+            if (Owned && !Returned) return Hash == OriginalHash ? "Updated" : "Owned";
             if (!Link.Resolved) return "Stale";
             if (!apps.Starts(Application, Link.Exe, Link.Arguments) && !(Backup != null && Backup.Exe.Equals(Link.Exe, StringComparison.OrdinalIgnoreCase) && Backup.Arguments == Link.Arguments)) return "Replaced";
             if (FileFacts.Under(Link.IconPath, IconRoots)) return "Edited";
             if (Link.IconPath.Length == 0 || Link.ShowsInstallerIcon) return "Updated";
-            bool native = Link.IconPath.Equals(Link.Exe, StringComparison.OrdinalIgnoreCase), before = Backup != null && Link.IconPath.Equals(Backup.IconPath, StringComparison.OrdinalIgnoreCase) && Link.IconIndex == Backup.IconIndex;
+            // Whoever picks the app's own icon by hand leaves the rest of the shortcut. An update writes it anew, or opens it and sets the same once more.
+            bool anew = Backup != null && (Together || Link.Stamp != Backup.Stamp);
+            bool native = Link.IconPath.Equals(Link.Exe, StringComparison.OrdinalIgnoreCase);
+            bool before = Backup != null && Link.IconIndex == Backup.IconIndex && (Link.IconPath.Equals(Backup.IconPath, StringComparison.OrdinalIgnoreCase) || (Link.IconBeside != null && Link.IconBeside.Equals(Backup.IconBeside, StringComparison.OrdinalIgnoreCase)));
             if (!native && !before) return "Custom";
-            bool product = Backup != null && ((Link.Product.Length > 0 && Backup.Product.Length > 0 && !Link.Product.Equals(Backup.Product, StringComparison.OrdinalIgnoreCase)) || (Backup.Advertised && Backup.Identity.Length == 0));
-            return product ? "Updated" : "Reverted";
+            return anew ? "Updated" : "Reverted";
         }
         // Written in the last five seconds, so an installer may still be at it. A time ahead of the clock, after that was set back,
         // never settles, so it counts as settled.
@@ -494,16 +501,22 @@ namespace BetterIcon.Windows
             Found now = Read(record.Path);
             facts.Written = file.LastWriteTimeUtc; facts.Hash = now.Digest ?? ""; facts.Owned = record.Owns(facts.Hash);
             facts.Readable = now.Info != null && file.Length > 0; facts.Link = now.Facts; facts.Damaged = now.Digest != null && !facts.Readable;
+            // Contents that are copied back, as a Restore does it whose records can't be saved, come with their old time.
+            facts.Returned = facts.Readable && facts.Hash == record.OriginalHash && facts.Hash != record.AppliedHash && String.IsNullOrEmpty(record.PendingHash) && Math.Abs((facts.Written - File.GetLastWriteTimeUtc(Kept(record, places))).TotalSeconds) > 3;
             // An installer writing the file right now explains it. Otherwise a person's Apply or Restore sees a damaged file.
             if (facts.Damaged && !background) facts.Busy = busy();
-            if (!facts.Owned) { LinkInfo original = Original(record, places); if (original != null) facts.Backup = new LinkFacts(original); }
+            if (facts.Returned) facts.Backup = facts.Link;
+            else if (!facts.Owned) { LinkInfo original = Original(record, places); if (original != null) facts.Backup = new LinkFacts(original); }
+            // The kept copy was made, or its time renewed, as the shortcut got its icon.
+            facts.Together = facts.Readable && facts.Backup != null && new[] { facts.Link.Exe, facts.Link.IconPath }.Select(FileFacts.PutThere).Any(put => put > File.GetCreationTimeUtc(Kept(record, places)) && Math.Abs((facts.Written - put).TotalHours) <= 1);
             return facts;
         }
         string Change(ShortcutRecord record, ShortcutPlaces places) { return Facts(record, places, false).Change(apps, false); }
+        static string Kept(ShortcutRecord record, ShortcutPlaces places) { return Path.Combine(places.State, "backups", record.BackupFile); }
         // The shortcut as it was before BetterIcon changed it, or null when its copy is not the one that was made then.
         LinkInfo Original(ShortcutRecord record, ShortcutPlaces places)
         {
-            string kept = Path.Combine(places.State, "backups", record.BackupFile);
+            string kept = Kept(record, places);
             if (FileFacts.IsLinked(kept) || !File.Exists(kept)) return null;
             Found copy = Read(kept);
             return copy.Digest == record.OriginalHash ? copy.Info : null;

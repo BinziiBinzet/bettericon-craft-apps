@@ -1,6 +1,6 @@
 # BetterIcon-Craft Apps Windows support.
 Set-StrictMode -Version Latest
-$script:Version = '1.45.0'
+$script:Version = '1.45.1'
 $script:SvgArtworkType = $null
 # The WebP types (Get-WebpArtworkType), and the program they and the others come from (Get-BuiltProgram).
 $script:WebpArtworkType = $null
@@ -588,7 +588,9 @@ function Get-LegacyManifestTime([string]$Directory) {
 # ---- Icons after app updates ------------------------------------------------------------------
 # An app update, repair or reinstall replaces its shortcut. The icon location tells who wrote it:
 # an empty one, or one inside a Windows Installer icon cache, comes from a program, never from a
-# person, because Explorer's Change Icon always writes an explicit icon file.
+# person, because Explorer's Change Icon always writes an explicit icon file. Many installers write one
+# too. The rest of the shortcut, and when its program was put there, tell theirs from a person's
+# (ShortcutFacts.Change).
 
 $script:ReapplyText = @{
     Reapplied = 'Icon put back after an update.'
@@ -846,9 +848,11 @@ function Set-ExpectedReplacement($State, $Entry, $Next, [string]$Application, [s
     $Entry
 }
 
-function Complete-Replacement($Entry, $Next, [string]$CurrentHash) {
+function Complete-Replacement($Entry, $Next, [string]$CurrentHash, [string]$Directory) {
     # Once the records on the disk name both, the shortcut is replaced.
     $Next.Place($CurrentHash)
+    # A program that is newer than this was replaced since (ShortcutFacts.Together).
+    try { [IO.File]::SetCreationTimeUtc((Join-Path $Directory "backups\$($Entry.BackupFile)"), [DateTime]::UtcNow) } catch { Write-Verbose "Kept shortcut: $($_.Exception.Message)" }
     $Entry.AppliedHash = $Entry.PendingHash; $Entry.PendingHash = ''
     if ($Entry.PSObject.Properties['ReapplyPending']) { $Entry.PSObject.Properties.Remove('ReapplyPending') }
 }
@@ -859,7 +863,7 @@ function Set-ShortcutIcon($State, $Entry, [string]$Shortcut, [string]$Applicatio
     if ($next.Same) { return $Entry }
     $Entry = Set-ExpectedReplacement $State $Entry $next $Application $Directory $Icon.IconFile $Theme $CurrentHash
     Write-State $State $Directory
-    Complete-Replacement $Entry $next $CurrentHash
+    Complete-Replacement $Entry $next $CurrentHash $Directory
     Write-State $State $Directory
     [BetterIcon.Windows.ShellLink]::Notify($Shortcut)
     $Entry
@@ -944,7 +948,7 @@ function Install-BetterIconTheme {
         if ($journal) { Write-State $state $directory 'No icons changed. Choose Apply icons again.' }
         foreach ($one in $replace) {
             try {
-                Complete-Replacement $one.Entry $one.Next $one.Hash
+                Complete-Replacement $one.Entry $one.Next $one.Hash $directory
                 $accepted.Add([string]$one.Row.Application); $results[$one.Row.Shortcut] = New-Result $one.Row.Shortcut 'Applied' $one.Row.Theme
             }
             catch { & $fail $one.Row $_ }

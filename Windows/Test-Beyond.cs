@@ -694,8 +694,9 @@ static class BeyondTests
             Preferences live = (Preferences)Field(form, "preferences");
             string added = await Add(form, link); await Choose(form, Tile(form, "Mover"), red);
             File.SetLastWriteTimeUtc(Path.Combine(fixture.StateDirectory, "manifest.json"), DateTime.UtcNow.AddMinutes(-10));
-            // The update uses a new folder, and writes the shortcut anew. Another copy of the program was there when the user chose.
-            File.Delete(before); File.Delete(link); ShellLink.Create(link, after, null); File.SetLastWriteTimeUtc(link, DateTime.UtcNow.AddMinutes(-1));
+            // The update uses a new folder, and writes the shortcut anew with the path of its icon, as BetterIcon's own Setup does. Another copy of the
+            // program was there when the user chose.
+            File.Delete(before); File.Delete(link); ShellLink.Create(link, after, null); ShellLink.SetIcon(link, after); File.SetLastWriteTimeUtc(link, DateTime.UtcNow.AddMinutes(-1));
             bool again = await Until(() => Dressed(fixture, link), 120); await AppUpdateTests.Until(() => !(bool)Field(form, "reconciling"), 60);
             string state = Path.Combine(fixture.StateDirectory, "reapply-state.json"), told = (string)Field(form, "noticeText"), followed = ProgramsOf(Record(form, "mover")), tiles = Tiles(form);
             check(added == null && again && String.Equals(ShellLink.Read(link).Target, after, StringComparison.OrdinalIgnoreCase) && followed == "Mover 2.0\\mover.exe" && (!File.Exists(state) || !File.ReadAllText(state).Contains("\"HandsOff\":true")) &&
@@ -801,20 +802,22 @@ static class BeyondTests
     // Two steps that an update or another program puts between BetterIcon and a shortcut.
     public static void Later(string root, string source, Action<bool, string> check)
     {
-        // The first step of an update made BetterIcon leave a shortcut alone. The second came while it was closed.
+        // The first step of an update made BetterIcon leave a shortcut alone. The second came while it was closed. A third shortcut has the app's own
+        // icon by its user's choice.
         FixtureConfig fixture = Settings(root, "later", new Dictionary<string, object>());
-        string before = Program(root, "Stepper 1.0", "stepper.exe"), after = Program(root, "Stepper 2.0", "stepper.exe"), menu = Shortcut(fixture, "Stepper", before), desk = Shortcut(fixture, "Desk\\Stepper", before), red = Picture(root, "later-red.png", Color.Firebrick);
+        string before = Program(root, "Stepper 1.0", "stepper.exe"), after = Program(root, "Stepper 2.0", "stepper.exe"), menu = Shortcut(fixture, "Stepper", before), desk = Shortcut(fixture, "Desk\\Stepper", before), chosen = Shortcut(fixture, "Chosen\\Stepper", before), red = Picture(root, "later-red.png", Color.Firebrick);
         bool dressed = false;
-        AppUpdateTests.Session(source, fixture, true, async form => { dressed = await Add(form, menu) == null; await Choose(form, Tile(form, "Stepper"), red); dressed &= Dressed(fixture, menu) && Dressed(fixture, desk); return false; });
+        AppUpdateTests.Session(source, fixture, true, async form => { dressed = await Add(form, menu) == null; await Choose(form, Tile(form, "Stepper"), red); dressed &= Dressed(fixture, menu) && Dressed(fixture, desk) && Dressed(fixture, chosen); ((Preferences)Field(form, "preferences")).DefaultShortcuts = new[] { chosen }; Call(form, "WritePreferences"); return false; });
         string state = Path.Combine(fixture.StateDirectory, "reapply-state.json"); File.Delete(before);
-        foreach (string link in new[] { menu, desk }) { File.Delete(link); ShellLink.Create(link, after, null); File.SetLastWriteTimeUtc(link, DateTime.UtcNow.AddMinutes(-1)); }
-        File.WriteAllText(state, AppUpdateTests.Json.Serialize(new ReapplyStateData { Schema = 1, Items = new Dictionary<string, ReapplyItem> { { "CurrentUser|" + menu.ToLowerInvariant(), new ReapplyItem { HandsOff = true } } } }));
+        foreach (string link in new[] { menu, desk, chosen }) { File.Delete(link); ShellLink.Create(link, after, null); File.SetLastWriteTimeUtc(link, DateTime.UtcNow.AddMinutes(-1)); }
+        File.WriteAllText(state, AppUpdateTests.Json.Serialize(new ReapplyStateData { Schema = 1, Items = new[] { menu, chosen }.ToDictionary(link => "CurrentUser|" + link.ToLowerInvariant(), link => new ReapplyItem { HandsOff = true }) }));
         File.SetLastWriteTimeUtc(Path.Combine(fixture.StateDirectory, "manifest.json"), DateTime.UtcNow.AddMinutes(-10));
         fixture.AutomaticReconcile = true; fixture.BackgroundTimeScale = 0.4;
         AppUpdateTests.Session(source, fixture, true, async form => {
             bool both = await Until(() => Dressed(fixture, menu) && Dressed(fixture, desk), 90); await AppUpdateTests.Until(() => !(bool)Field(form, "reconciling"), 60);
-            check(dressed && both && ProgramsOf(Record(form, "stepper")) == "Stepper 2.0\\stepper.exe" && !File.ReadAllText(state).Contains("\"HandsOff\":true"),
-                "An added app that is found in its new folder at a start gets its icon back on a shortcut too that was left alone before (" + dressed + "; " + both + "; " + ProgramsOf(Record(form, "stepper")) + ")");
+            string left = String.Join(", ", AppUpdateTests.Json.Deserialize<ReapplyStateData>(File.ReadAllText(state)).Items.Where(item => item.Value.HandsOff).Select(item => Path.GetFileName(Path.GetDirectoryName(item.Key.Split('|')[1]))));
+            check(dressed && both && ProgramsOf(Record(form, "stepper")) == "Stepper 2.0\\stepper.exe" && left == "chosen" && !Dressed(fixture, chosen),
+                "An added app that is found in its new folder at a start gets its icon back on a shortcut too that was left alone before, but not on one with its own icon by the user's choice (" + dressed + "; " + both + "; " + ProgramsOf(Record(form, "stepper")) + "; " + left + ")");
             return false;
         });
 

@@ -1875,8 +1875,10 @@ namespace BetterIcon.Tray
         {
             if (fixtureLog != null || catalog == null || IsDisposed) return;
             if (runningTaskbarIcons == null) runningTaskbarIcons = new RunningTaskbarIcons();
-            runningTaskbarIcons.Update(catalog.Apps);
+            runningTaskbarIcons.Update(AppsWithWindowIcons());
         }
+        // Not an app whose shared shortcut somebody gave its own icon. Its record waits for an administrator, also after the app's next update.
+        IEnumerable<AppEntry> AppsWithWindowIcons() { return catalog.Apps.Where(app => app.Change != "Updated" || app.AppliedIconScope != "AllUsers" || !IsDefaultShortcut(app.Shortcut)); }
         [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
         static extern int SHDefExtractIconW(string file, int index, uint flags, out IntPtr large, IntPtr small, uint size);
         [DllImport("user32.dll")]
@@ -2689,10 +2691,7 @@ namespace BetterIcon.Tray
             KeyValuePair<string, int> told = status.Said;
             if (apps != null && catalog != null && !IsDisposed && !Disposing) {
                 catalog.Apps = apps; catalogEpoch++; KeepCatalogSoon();
-                if (fixtureLog == null) {
-                    if (runningTaskbarIcons == null) runningTaskbarIcons = new RunningTaskbarIcons();
-                    runningTaskbarIcons.Update(catalog.Apps);
-                }
+                ShowTaskbarIcons();
                 // The pack now applied. A grid whose icons are the same stays as it is.
                 RenderSelection(); BuildTrayMenu();
                 return;
