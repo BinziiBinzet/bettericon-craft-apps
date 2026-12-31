@@ -540,10 +540,12 @@ namespace BetterIcon.Tray
         }
 
         // ---- What is new, and updating ----
-        void OpenUpdate()
+        async void OpenUpdate()
         {
             if (busy || !UpdateReady || updateDialog != null) return;
             if (DialogOpen) { ActivateDialog(); return; }
+            // While this dialog is open the lists take nothing in (NothingHeld), and the update would wait for that (QuietForUpdate).
+            if (!await IconsDone() || !UpdateReady || updateDialog != null) return;
             bool replaces = InstalledBySetup(), skip, trayEnabled = trayMenu.Enabled;
             trayMenu.Enabled = false;
             using (UpdateDialog dialog = new UpdateDialog(ReleaseVersion.Text(ReleaseVersion.Running), replaces, Font)) {
@@ -646,7 +648,7 @@ namespace BetterIcon.Tray
         {
             if (setupDownloading && setupCancel != null) setupCancel.Cancel();
             Stopwatch waited = Stopwatch.StartNew();
-            while (busy || reconciling || sharedRunning || webpInstalling || setupDownloading || (checkingPackUpdates && !listsWait) || (reapplyTask != null && !reapplyTask.IsCompleted)) {
+            while (busy || IconsUnderWay || reconciling || sharedRunning || webpInstalling || setupDownloading || ((checkingPackUpdates || looks.Count > 0) && !listsWait) || (reapplyTask != null && !reapplyTask.IsCompleted)) {
                 if (waited.Elapsed > TimeSpan.FromMinutes(2)) throw new TimeoutException(UpdateTexts.StillBusy);
                 await Task.Delay(100, token);
             }
@@ -742,7 +744,7 @@ namespace BetterIcon.Tray
         // one is open: there is nothing to lose in it. Closing the window closes what lies over it too.
         bool CloseForUpdate()
         {
-            if (!setupMayClose && (updateDialog == null || updateDialog.Working || busy)) return false;
+            if (!setupMayClose && (updateDialog == null || updateDialog.Working || busy || IconsUnderWay)) return false;
             closingForUpdate = true; busy = false; exiting = true;
             TraceFixture("Closing for Setup");
             Close();

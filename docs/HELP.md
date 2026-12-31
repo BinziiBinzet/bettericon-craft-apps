@@ -149,6 +149,8 @@ Afterwards a line says how it went, such as **24 apps have Skewd's icons.** It a
 
 Right-click the app's tile in the Launcher, choose **Change icon now…** and pick an image. The app gets it at once.
 
+On Windows you don't have to wait for one change before you make the next. Each icon is on its tile at once, and BetterIcon changes the apps in the background, in the order you chose. A thin bar at the bottom runs until all of them are done. If you exit BetterIcon before that, it finishes them first.
+
 BetterIcon saves the image in the pack that is in use. A pack of your own is changed. A published pack becomes a copy of your own. With the original icons in use, a new pack begins.
 
 To change an icon in a pack without applying it yet, right-click the app in the preview in **Manage Icons** and choose **Edit icon in pack…**. On Linux, finish with **Save pack**.
@@ -203,7 +205,7 @@ An added app is the one program you chose. Another program with the same name is
 | To | Do this |
 | --- | --- |
 | Give the app's files an icon | In your pack, choose an image on the row with the app's name and **files**. Select the pack under **File type icon pack** and click **Apply file icons…**. This covers eligible types outside the [file list](../Windows/ProjectFileTypes.json) that the added app opens by default. Scripts and installers are excluded. |
-| Put its own icon back | Right-click its tile and choose **Restore original icon…**. |
+| Put its own icon back | Right-click its tile and choose **Restore original icon**. |
 | Remove it from BetterIcon | Right-click its tile and choose **Remove from BetterIcon…**. All your added apps are in **Settings → Apps you added → Show**. |
 | Restore all added apps and their files | Turn off **Customize icons beyond ArtCraft?**. BetterIcon remembers the apps. When you turn it on again, reapply your pack to give them its icons. |
 
@@ -217,7 +219,7 @@ Removing an app restores its icon and its files' icons. The program stays instal
 
 | To put back | Do this |
 | --- | --- |
-| One app's icon | Right-click the app in the Launcher or the preview and choose **Restore ArtCraft default…**. For an app you added, it is **Restore original icon…**. |
+| One app's icon | Right-click the app in the Launcher or the preview and choose **Restore ArtCraft default**. For an app you added, it is **Restore original icon**. In the Launcher on Windows this happens at once, without a question. |
 | All app icons | Choose **Restore app defaults…** in the **•••** menu of the app packs. |
 | File icons | Choose **Restore file icons…** in the **•••** menu of the file type packs. On a Mac, pick the files or folders. |
 
@@ -356,7 +358,7 @@ Click the **gear** at the lower right. **Back** or **Esc** returns you to where 
 | **Switch to apps that are already open** | A click brings an open app to the front instead of opening it again. |
 | **Show developer builds in the Launcher**, **Show dev tag on developer builds** | Show or hide the [nightly builds](#developer-builds) and their tag. |
 | **App order** | **Reset** returns the apps to their usual order. |
-| **Look for new apps and packs** | **Look now** checks for installed apps, new packs, pack updates and additions to the app and file lists. |
+| **Look for new apps and packs** | **Look now** checks for installed apps, new packs, pack updates and additions to the app and file lists. On Windows you can go on using BetterIcon while it looks. |
 | **Another apps folder**, on a Mac and Linux | **Add…** lets BetterIcon look for apps in one more folder. On Linux, choose the folder with their `.desktop` files. |
 | **Removed packs** | **Show again** brings back the published packs you removed. |
 | **Customize icons beyond ArtCraft?** | Lets you [add other apps](#add-other-apps) and lists the expanded packs. |

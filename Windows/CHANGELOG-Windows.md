@@ -1,5 +1,11 @@
 # Windows installer changelog
 
+## Unreleased
+
+- **Change icons without waiting.** An icon you choose in the Launcher is on its tile at once, and BetterIcon changes the app in the background. Go on with the next one right away: your changes queue up and are done in that order. A thin bar at the bottom shows that BetterIcon is still at it. Windows asks for permission once at the end, not once for each app.
+- **Put an app's own icon back with one click.** In the Launcher, **Restore ArtCraft default** and **Restore original icon** no longer ask first.
+- **Look now doesn't stop you any more.** Keep using BetterIcon while it looks for apps and icon packs. After you add or remove an app, it reads your apps in the background too.
+
 ## 1.45.1 - 2026-12-30
 
 - **App updates no longer take your icons away.** On Windows, the installers of many apps put the app's own icon back into its shortcut, BetterIcon's own Setup among them. BetterIcon took that for your choice and left the app alone from then on. Now it puts your icon back. If you pick an app's own icon yourself, it stays.

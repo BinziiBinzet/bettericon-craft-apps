@@ -565,7 +565,7 @@ namespace BetterIcon.Tray
         }
         async Task ToggleBeyond()
         {
-            if (busy) { UpdateAppSettings(); return; }
+            if (!await IconsDone() || busy) { UpdateAppSettings(); return; }
             bool on = !preferences.BeyondArtCraft;
             string[] keys = PackLibrary.Applications.Where(ArtCraftApps.IsCustom).ToArray();
             if (!on && keys.Length > 0) {
@@ -580,7 +580,8 @@ namespace BetterIcon.Tray
             catch (UnauthorizedAccessException) { result += " This could not be saved."; }
             // The apps, the packs' art for them and the expanded packs come and go with the setting.
             if (some) await RefreshInstalledApps(); else { UseAddedApps(); ReloadPacks(null, null); }
-            status.Text = result;
+            // It may have been turned over again while the apps were read.
+            if (preferences.BeyondArtCraft == on) status.Text = result;
             // A list that is on its way is read once more with the setting as it is (TakeNewLists).
             catalogEpoch++;
         }
@@ -665,7 +666,8 @@ namespace BetterIcon.Tray
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
             offerAdded = yes.Length == 1 ? String.Format(BeyondTexts.OfferAdded, yes[0][0].Name) : String.Format(BeyondTexts.OfferAddedMany, yes.Length);
-            await RefreshInstalledApps();
+            // The icon changes go on with them right away.
+            await ReadCatalog(); LookAtShortcuts();
             ShowAdded(added.ToArray());
             return true;
         }
@@ -940,7 +942,7 @@ namespace BetterIcon.Tray
         }
         async Task AddAppFromDialog()
         {
-            if (busy || !preferences.BeyondArtCraft) return;
+            if (!preferences.BeyondArtCraft || !await IconsDone() || busy) return;
             string shortcut;
             AddScope here = CurrentApps();
             using (AddAppDialog dialog = new AddAppDialog(Task.Run(() => RowsToAdd(here)))) {
@@ -958,7 +960,7 @@ namespace BetterIcon.Tray
         // the user knows already.
         internal async Task<string> AddApp(string chosen)
         {
-            if (busy) return "BetterIcon is busy. Try again in a moment.";
+            if (!await IconsDone() || busy) return "BetterIcon is busy. Try again in a moment.";
             if (!preferences.BeyondArtCraft) return BeyondTexts.SettingOff;
             AddScope here;
             Addition plan;
@@ -1167,7 +1169,7 @@ namespace BetterIcon.Tray
         }
         internal async Task RemoveAddedApp(string key, bool ask)
         {
-            if (busy || !ArtCraftApps.IsCustom(key)) return;
+            if (!ArtCraftApps.IsCustom(key) || !await IconsDone() || busy) return;
             AddedApp app = (preferences.AddedApps ?? new AddedApp[0]).FirstOrDefault(one => one.Key == key);
             if (app == null) return;
             string name = NameOfAdded(app);
@@ -1217,7 +1219,7 @@ namespace BetterIcon.Tray
             AddedRecords.Settled now;
             try { now = await Task.Run(() => AddedRecords.Settle(known, roots, signIn)); }
             catch (Exception error) { Trace.WriteLine("BetterIcon added apps: " + error.Message); return; }
-            if (now == null || IsDisposed || Disposing || preferences.AddedApps != known || (busy && !whileBusy)) return;
+            if (now == null || IsDisposed || Disposing || preferences.AddedApps != known || ((busy || changingIcons) && !whileBusy)) return;
             preferences.AddedApps = now.Apps;
             UseAddedApps();
             // A shortcut of a program nobody knew was left alone from then on. Now it is known. One that somebody gave the app's own icon stays so.
@@ -1270,8 +1272,11 @@ namespace BetterIcon.Tray
         // the end of the status line, or null when the user cancelled: nothing changed then, and the question comes again.
         async Task<string> ChooseItsPrograms(string key)
         {
-            AddedApp app = busy ? null : (preferences.AddedApps ?? new AddedApp[0]).FirstOrDefault(one => one.Key == key);
+            AddedApp app = (preferences.AddedApps ?? new AddedApp[0]).FirstOrDefault(one => one.Key == key);
             if (app == null || !app.Ask) return "";
+            // What held the window as the image was chosen ends first, and so do the icon changes that wait.
+            while (busy && !IsDisposed && !Disposing) await Task.Delay(50);
+            if (!await IconsDone()) return null;
             // By their paths: the names say nothing. One that is gone from this PC is no longer to be chosen.
             string[] programs = await Task.Run(() => AddedRecords.Identities(app.Programs).Where(program => StoreApp.IsThere(ProgramIdentity.FileOf(program)) || ProgramShortcut.IsAway(ProgramIdentity.FileOf(program))).OrderBy(program => program, StringComparer.Ordinal).ToArray());
             string[] places = programs.Select(program => app.Programs.First(one => one != null && ProgramIdentity.Of(one.Target, one.Arguments) == program)).Select((one, at) => PlaceOf(Environment.ExpandEnvironmentVariables(one.Target), programs[at], one.Arguments)).ToArray();
@@ -1300,70 +1305,25 @@ namespace BetterIcon.Tray
             bool shared = catalog.Apps.Any(entry => shares(entry) && left(new AddedProgram { Target = entry.Target, Arguments = entry.Arguments }));
             // The tiles of the others go, and their icons come back.
             returnedStrays = new ResultItem[0];
-            await ReadCatalog(false);
+            await ReadCatalog();
             return (returnedStrays.Length == 0 ? "" : chosen.Count(one => !one) == 1 ? BeyondTexts.WhichBack : BeyondTexts.WhichBackMany) + (shared ? String.Format(BeyondTexts.WhichShared, app.Name) : "");
         }
         // The shortcuts the last reading of the apps gave their own icon back.
         ResultItem[] returnedStrays = new ResultItem[0];
 
-        // ---- An icon chosen on a Launcher tile ------------------------------------------------------------------
-        // The pack the icon was saved in goes onto all of that one app's shortcuts, with no question: choosing the icon was the
-        // decision. The other apps' shortcuts, and the pack later shortcuts get, stay as they are.
-        internal async Task ApplyToApp(ThemeEntry selected, string application)
-        {
-            if (busy || selected == null) return;
-            string name = AppNames.Display(application);
-            bool refresh = false;
-            AppEntry[] fresh = null;
-            SetBusy(true, String.Format(BeyondTexts.Applying, name));
-            try {
-                await WaitForReconcile();
-                string folder = PackFolder(selected);
-                WorkerReply preview = await worker.Run(new WorkerRequest { Action = "Preview", Theme = selected.Id, Scope = "Both", Application = application, PackFolder = folder }, false);
-                Func<PlanItem, bool> ready = item => item.Status == "Ready" && !ChangedOutside(item.Change);
-                PlanItem[] own = preview.Plan.Where(item => item.Scope != "AllUsers").ToArray(), shared = preview.Plan.Where(item => item.Scope == "AllUsers").ToArray();
-                ShortcutChange[] changes = ChangesOf(preview.Plan);
-                string trouble = null;
-                Action<string, ResultItem[]> written = (half, rows) => {
-                    ForgetReapplyItems(half, rows, "Applied", "Unchanged"); RememberOwnWrites(rows, false); RememberRestoredShortcuts(rows, false);
-                    NoteResults(changes, rows); refresh = true;
-                };
-                if (own.Any(ready)) {
-                    WorkerRequest mine = new WorkerRequest { Action = "Apply", Theme = selected.Id, Scope = "CurrentUser", Application = application, PackFolder = folder, ExpectedPlan = own };
-                    written("CurrentUser", (await (iconWorker == null ? worker.Run(mine, false) : iconWorker.Go(mine))).Results);
-                }
-                if (shared.Any(ready)) {
-                    try {
-                        WorkerReply result = await RunShared(new WorkerRequest { Action = "Apply", Theme = selected.Id, Scope = "AllUsers", Application = application, PackFolder = folder, ExpectedPlan = shared }, () => PlannedResults(shared));
-                        written("AllUsers", result.Results); SharedScopeChanged();
-                    }
-                    catch (Exception error) {
-                        // Windows' question answered with a no, or the shared half failed once the other one was through.
-                        if (!refresh && !Declined(error)) throw;
-                        trouble = NoteShared(changes, error);
-                    }
-                }
-                int done = changes.Count(one => one.Stays == null);
-                if (done > 0) RememberAppliedIcons(selected, application);
-                string rest = trouble ?? UnreadText(changes) ?? (done == 0 ? null : LeftShortcuts(changes.Count(one => one.Left)));
-                TellChange((done == 0 ? String.Format(BeyondTexts.NoShortcuts, name, selected.Name) : done == 1 ? String.Format(BeyondTexts.AppliedOne, name) : String.Format(BeyondTexts.AppliedMany, name, done)) + (rest == null ? "" : " " + rest), changes);
-                fresh = await worker.Apps();
-            }
-            catch (Exception error) { Report(error); }
-            finally { SetBusy(false, null); }
-            if (refresh) await RefreshAfterChange(fresh);
-        }
+        // ---- An icon chosen on a Launcher tile (ChangeTile) -----------------------------------------------------
         // The Launcher shows this pack from now on: it is the applied one with the chosen icon in it. What the tiles
         // of apps it has no art for showed until now, they keep showing.
-        // Only the one app's shortcuts changed. The pack becomes the one the Launcher shows, and every other app of it keeps
+        // Only the shortcuts of these apps changed. The pack becomes the one the Launcher shows, and every other app of it keeps
         // the artwork its tile showed: what is recorded for it, else the art of the pack that was applied until now, else
         // its shortcut's own icon (an empty record). So art in the pack that was never applied is not shown as if it were.
-        void RememberAppliedIcons(ThemeEntry selected, string application)
+        void RememberAppliedIcons(ThemeEntry selected, string[] applications)
         {
+            if (applications.Length == 0) return;
             Dictionary<string, string> art = new Dictionary<string, string>(preferences.AppliedArtwork ?? new Dictionary<string, string>());
             ThemeEntry before = AppliedTheme();
             foreach (ThemeIcon icon in selected.Icons) {
-                if (icon.Application == application) { art[icon.Application] = PreviewPath(icon); continue; }
+                if (applications.Contains(icon.Application)) { art[icon.Application] = PreviewPath(icon); continue; }
                 if (art.ContainsKey(icon.Application)) continue;
                 ThemeIcon shown = before == null || before.IsDefault ? null : before.Icons.FirstOrDefault(old => old.Application == icon.Application);
                 art[icon.Application] = shown == null ? "" : PreviewPath(shown);
@@ -1376,6 +1336,7 @@ namespace BetterIcon.Tray
         // and no new pack is started.
         ThemeEntry AppliedPack()
         {
+            if (savedPack != null) return savedPack;
             ThemeEntry applied = AppliedTheme();
             string id = preferences.AppliedTheme;
             if (applied != null || catalog == null || String.IsNullOrEmpty(id) || !id.StartsWith("User/", StringComparison.Ordinal)) return applied;

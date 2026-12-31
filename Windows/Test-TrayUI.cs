@@ -77,7 +77,7 @@ static class TrayTests
     static readonly string[] chosen = (Environment.GetEnvironmentVariable("BETTERICON_TRAYUI_GROUPS") ?? "").Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Select(name => name.Trim()).ToArray();
     static readonly List<object> groups = new List<object>();
     static string group = "";
-    static readonly string[] GroupNames = { "launcher", "context", "devbuilds", "startup", "scopes", "filetypes", "reapply", "login", "reapplyfix", "webp", "updates", "eye", "packlist", "saved", "beyond", "speed" };
+    static readonly string[] GroupNames = { "launcher", "context", "devbuilds", "startup", "scopes", "filetypes", "reapply", "login", "reapplyfix", "webp", "updates", "eye", "packlist", "saved", "beyond", "speed", "queue" };
     static bool Selected(string name)
     {
         if (chosen.Length > 0 && !chosen.Contains(name)) return false;
@@ -1264,7 +1264,7 @@ static class TrayTests
             int windows = ShortcutScopeTests.Answer(form, () => {
                 restore.PerformClick(); ((ContextMenuStrip)field("iconMenu")).Close();
                 DateTime restoreDeadline = DateTime.UtcNow.AddSeconds(30);
-                while ((bool)field("busy") && DateTime.UtcNow < restoreDeadline) { Application.DoEvents(); System.Threading.Thread.Sleep(10); }
+                while (((bool)field("busy") || QueueTests.Waits(form)) && DateTime.UtcNow < restoreDeadline) { Application.DoEvents(); System.Threading.Thread.Sleep(10); }
                 return null;
             }, dialog => dialog.DialogResult = DialogResult.Cancel);
             Check(windows == 0 && artwork[0].GetPixel(64, 64).ToArgb() == Color.Red.ToArgb() && preferences.DefaultShortcuts.Contains(shortcut) && File.ReadAllBytes(shortcut).SequenceEqual(bytes) && ((Label)field("status")).Text == "ArtCraft Launcher has its own icon already.", "Restoring an already-default launcher resets its preview and says that it has its own icon already, without rewriting the shortcut (" + ((Label)field("status")).Text + ")");
@@ -1557,26 +1557,34 @@ static class TrayTests
         using (System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 50 }) {
             BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
             Func<string, object> field = name => typeof(LauncherForm).GetField(name, instance).GetValue(form);
-            Exception failure = null; int ticks = 0, phase = 0;
+            Exception failure = null; int ticks = 0, phase = 0; bool held = false;
             timer.Tick += delegate {
                 try {
                     if (++ticks > 600) throw new Exception("Context restore did not finish within 30 seconds.");
                     if (phase == 0 && !(bool)field("busy") && field("catalog") != null) {
-                        phase = 1; form.ShowManager();
-                        ListView launcher = (ListView)field("apps");
-                        RequestIconMenu(launcher, launcher.Items.Cast<ListViewItem>().First(item => ((AppEntry)item.Tag).Application == "PhotoCraft"));
+                        phase = 1; form.ShowManager(); ((TabControl)field("pages")).SelectedIndex = 1;
+                        ListView preview = (ListView)field("packPreview");
+                        RequestIconMenu(preview, preview.Items.Cast<ListViewItem>().First(item => Equals(item.Tag, "FilmCraft")));
                         ((ToolStripMenuItem)field("restoreIconDefault")).PerformClick();
                     }
                     else if (phase == 1) {
                         IconChangeDialog asked = Application.OpenForms.OfType<IconChangeDialog>().FirstOrDefault();
                         if (asked == null) return;
                         string words = ShortcutScopeTests.Words(asked), paths = ((ToolTip)typeof(IconChangeDialog).GetField("tips", instance).GetValue(asked)).GetToolTip(asked.Controls.Find("ChangeSentence", true).Single());
-                        Check(words == "Restore PhotoCraft's icon? | PhotoCraft gets its own icon back." && paths == photo,
-                            "Clicking Restore ArtCraft default asks in one window about only the clicked app, despite different Settings locations (" + words + "; " + paths + ")");
-                        phase = 2; asked.DialogResult = DialogResult.OK;
+                        Check(words == "Restore FilmCraft's icon? | FilmCraft gets its own icon back." && paths == film,
+                            "Clicking Restore ArtCraft default in Manage Icons asks in one window about only the clicked app, despite different Settings locations (" + words + "; " + paths + ")");
+                        phase = 2; asked.DialogResult = DialogResult.Cancel;
                     }
                     else if (phase == 2 && !(bool)field("busy")) {
-                        Check(((Label)field("status")).Text == "PhotoCraft has its own icon back." && !Application.OpenForms.OfType<IconChangeDialog>().Any() && !((LinkLabel)field("showLeft")).Visible, "The icon context action completes the restore and says so in the status line, with no further window (" + ((Label)field("status")).Text + ")");
+                        phase = 4; ((TabControl)field("pages")).SelectedIndex = 0; ListView launcher = (ListView)field("apps");
+                        RequestIconMenu(launcher, launcher.Items.Cast<ListViewItem>().First(item => ((AppEntry)item.Tag).Application == "PhotoCraft"));
+                        ((ToolStripMenuItem)field("restoreIconDefault")).PerformClick();
+                    }
+                    else if (phase == 4) {
+                        held |= Application.OpenForms.OfType<IconChangeDialog>().Any() || (bool)field("busy");
+                        if (QueueTests.Waits(form)) return;
+                        Check(!held, "On the Launcher the same item asks nothing, and nothing holds the window");
+                        Check(((Label)field("status")).Text == "PhotoCraft has its own icon back." && !((LinkLabel)field("showLeft")).Visible, "The icon context action completes the restore and says so in the status line, with no further window (" + ((Label)field("status")).Text + ")");
                         phase = 3;
                     }
                     else if (phase == 3) {
@@ -2085,6 +2093,7 @@ static class TrayTests
             Group("packlist", () => { DownloadTests.Run(root, args[1], Check); PackListTests.Run(root, args[1], Check); PackListTests.Words(Check); ManageIconsTests.Run(root, args[1], Check); });
             Group("saved", () => SavedDataTests.Run(root, args[1], Check));
             Group("speed", () => SpeedTests.Run(root, args[1], Check));
+            Group("queue", () => QueueTests.Run(root, args[1], Check));
             Group("beyond", () => { BeyondTests.Run(root, args[1], Check); BeyondTests.Twins(root, args[1], Check); BeyondTests.Earlier(root, args[1], Check); BeyondTests.Moved(root, args[1], Check); BeyondTests.Places(root, args[1], Check); BeyondTests.Later(root, args[1], Check); BeyondTests.Made(root, args[1], Check); BeyondTests.Lists(root, args[1], Check); BeyondTests.Store(root, args[1], Check); BeyondTests.Permission(root, args[1], Check); BeyondTests.Foot(root, args[1], Check); });
         }
         catch (Exception error) { failure = error.ToString(); Console.Error.WriteLine(failure); }

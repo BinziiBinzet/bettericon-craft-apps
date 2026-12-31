@@ -37,6 +37,13 @@ static class DevBuildTests
         File.Copy(probe, program, true);
         return program;
     }
+    // ArtCraft Launcher's folder with a developer build of PhotoCraft in it, for other checks.
+    internal static string WithPhoto(string root, string name)
+    {
+        string builds = Path.Combine(root, name, "v1"), program = Install(builds, "photocraft", Path.Combine(root, "ArgumentProbe.exe"));
+        WriteList(builds, Record("photocraft", Photo, "PortableZip", program));
+        return builds;
+    }
     static string[] Names(ListView grid) { return grid.Items.Cast<ListViewItem>().Select(item => item.Text).ToArray(); }
     static string Source(LauncherForm form, ListViewItem tile)
     {

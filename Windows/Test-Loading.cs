@@ -367,8 +367,8 @@ static class StartupTests
         ReapplyTests.WriteShortcut(vector, probe, "", null, null);
         Start(source, fixture, form => {
             Task asked = (Task)ReapplyTests.Call(form, "RefreshCatalog");
-            bool busy = Flag(form, "busy") && Tiles(form).SequenceEqual(one);
-            check(busy && ReapplyTests.WaitFor(() => asked.IsCompleted, 180) && !Flag(form, "catalogUnconfirmed") && Tiles(form).SequenceEqual(two)
+            bool free = !Flag(form, "busy") && !asked.IsCompleted && Tiles(form).SequenceEqual(one);
+            check(free && ReapplyTests.WaitFor(() => asked.IsCompleted, 180) && !Flag(form, "catalogUnconfirmed") && Tiles(form).SequenceEqual(two)
                 && ReapplyTests.WaitFor(() => !Confirming(form), 180) && events(Replaced) == 2 && events(Confirmed) == 1 && Tiles(form).SequenceEqual(two),
                 "A reading the user asks for meanwhile confirms the apps and packs, and the one in the background shows nothing more");
         });
@@ -715,7 +715,7 @@ static class SettingsTests
             try {
                 Environment.SetEnvironmentVariable("HTTPS_PROXY", "http://127.0.0.1:9"); Environment.SetEnvironmentVariable("ALL_PROXY", "http://127.0.0.1:9"); Environment.SetEnvironmentVariable("NO_PROXY", null);
                 status.TextChanged += note; SettingsPage.Any(form, "LookAgainSetting").PerformClick();
-                bool reading = (bool)Field(form, "busy") && !SettingsPage.Any(form, "LookAgainSetting").Enabled;
+                bool reading = !(bool)Field(form, "busy") && !SettingsPage.Any(form, "LookAgainSetting").Enabled && SettingsPage.Any(form, "LauncherShortcutSetting").Enabled;
                 bool read = ReapplyTests.WaitFor(() => !(bool)Field(form, "busy") && status.Text.Contains("Couldn't look for icon packs"), 180);
                 int apps = steps.FindIndex(text => text == "Looking for your apps..."), packs = steps.FindIndex(text => text == "Looking for icon packs..."); string why = steps.LastOrDefault() ?? "";
                 check(reading && read && packs >= 0 && apps > packs && why.EndsWith("Couldn't look for icon packs: BetterIcon couldn't reach GitHub. Check your internet connection, then choose Look now again.", StringComparison.Ordinal) && !ReferenceEquals(Field(form, "catalog"), earlier) && SettingsPage.IsOpen(form) && view.Visible && SettingsPage.Any(form, "LookAgainSetting").Enabled,
@@ -1241,7 +1241,7 @@ static class ManageIconsTests
         return false;
     }
     // A worker in front of BetterIcon's own stands in for GitHub: what is published is the list beside it.
-    static readonly string[] StandIn = {
+    internal static readonly string[] StandIn = {
         "param([string]$RequestPath, [string]$ResponsePath)",
         "$request = [IO.File]::ReadAllText($RequestPath) | ConvertFrom-Json; $action = [string]$request.Action",
         "$list = Join-Path $request.StateDirectory 'pack-catalog\\latest.tsv'; $published = Join-Path $PSScriptRoot 'main\\published.tsv'",
@@ -1327,7 +1327,7 @@ static class ManageIconsTests
             CurlStandIn.Use(null); string alone = await look(); by.Add(workers()); CurlStandIn.Use(curl);
             File.WriteAllText(Path.Combine(stand, "offline"), ""); publish(File.ReadAllLines(published)); string failed = await look(); by.Add(workers());
             check(found == "Found 1 new app and 1 new pack." && news && nothing == "No new apps or packs.No new apps or packs." && failed == "Couldn't look for icon packs: offline." && alone == "Couldn't look for icon packs: BetterIcon couldn't reach GitHub. Check your internet connection, then choose Look now again." && ((ThemeEntry)list.SelectedItem).Id == worn, "Look now looks for apps and packs and says in one sentence what it found, or why it couldn't look (" + String.Join(" | ", found, nothing, alone, failed) + ")");
-            check(by.SequenceEqual(new[] { "RefreshPackCatalog", "RefreshPackCatalog", "", "", "RefreshPackCatalog" }), "Look now asks one worker for the packs and the apps, and none once the packs are known to be as they were read, or while GitHub is out of reach (" + String.Join(", ", by) + ")");
+            check(by.SequenceEqual(new[] { "RefreshPackCatalog", "Catalog", "", "", "RefreshPackCatalog" }), "Look now asks one worker for the packs and the apps, and none once the packs are known to be as they were read, or while GitHub is out of reach (" + String.Join(", ", by) + ")");
             // A second app with the name of one that is here changes what the first one's tile goes by, and is still one new app.
             File.Delete(Path.Combine(stand, "offline")); string[] places = new[] { "One", "Two" }.Select(folder => Path.Combine(fixture.ShortcutDirectory[0], folder, "FilmCraft.lnk")).ToArray(); List<string> looks = new List<string>();
             foreach (string place in places) { string program = Path.Combine(root, "manage-news-apps", Path.GetFileName(Path.GetDirectoryName(place)), "filmcraft.exe"); foreach (string made in new[] { program, place }) Directory.CreateDirectory(Path.GetDirectoryName(made)); File.Copy(Path.Combine(root, "LaunchProbe.exe"), program); BetterIcon.Windows.ShellLink.Create(place, program, null); looks.Add(await look()); }

@@ -484,8 +484,8 @@ static partial class PackEditionTests
                 Check(command().Enabled && command().Text == "Look now" && !tray.Items.OfType<ToolStripMenuItem>().Any(i => i.Text == refreshLabel),
                     "The Settings page offers to look for new apps and packs, and the tray menu no longer does");
                 Click(command());
-                Check(Field<bool>(form, "busy") && !combo.Enabled && !command().Enabled, "Look now and the pack list are disabled while the status bar is checking");
-                Wait(() => !Field<bool>(form, "busy"));
+                Check(!Field<bool>(form, "busy") && combo.Enabled && !command().Enabled && command().Text == "Looking...", "Only Look now is disabled while the packs are looked for");
+                Wait(() => !Field<bool>(form, "busy") && !Field<bool>(form, "lookingAgain"));
                 int after = combo.Items.OfType<ThemeEntry>().Count(t => !t.IsDefault);
                 Check(command().Enabled && combo.Enabled && File.Exists(snapshot) && after >= 27 && after >= before && Find(combo, id) != null,
                     "The button reads the public catalog, refreshes the app dropdown (" + before + " to " + after + ") and is ready to use again. " + Field<Label>(form, "status").Text);

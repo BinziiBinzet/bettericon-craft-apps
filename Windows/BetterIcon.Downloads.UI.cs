@@ -352,14 +352,14 @@ namespace BetterIcon.Tray
                 if (waiting != null) status.Text = waiting;
                 return;
             }
-            if (await ReadCatalog(false) && done != null && !IsDisposed && !Disposing) status.Text = done;
+            if (await ReadCatalog() && done != null && !IsDisposed && !Disposing) status.Text = done;
         }
         async Task ReloadWhenIdle()
         {
             if (!reloadPending || busy || IsDisposed || Disposing) return;
             string done = reloadDoneText;
             reloadPending = false; reloadDoneText = null;
-            if (await ReadCatalog(false) && done != null && !IsDisposed && !Disposing) status.Text = done;
+            if (await ReadCatalog() && done != null && !IsDisposed && !Disposing) status.Text = done;
             TraceFixture("Packs read again after WebP support arrived");
         }
 
@@ -444,7 +444,7 @@ namespace BetterIcon.Tray
                 if (request.WebP) {
                     if (!WebPSupportHelps() || LibWebP.NeededArchitectures.All(architecture => LibWebP.Installed(architecture))) request.WebP = false;
                     else {
-                        if (!busy) status.Text = DownloadTexts.SetupWebP;
+                        if (!busy && !changingIcons) status.Text = DownloadTexts.SetupWebP;
                         try {
                             await InstallNeededWebPSupport(setupCancel.Token);
                             if (!LibWebP.Available) throw new IOException(LibWebP.LastProblem ?? LibWebP.NotInstalled);
@@ -461,7 +461,7 @@ namespace BetterIcon.Tray
                     setupCancel.Token.ThrowIfCancellationRequested();
                     string id = ids[at], trouble = null; ThemeEntry pack = CurrentPack(id);
                     if (pack == null || !pack.NeedsDownload) { done++; continue; }
-                    if (!busy) status.Text = String.Format(DownloadTexts.SetupPacks, done + failed + 1, total, pack.DisplayName);
+                    if (!busy && !changingIcons) status.Text = String.Format(DownloadTexts.SetupPacks, done + failed + 1, total, pack.DisplayName);
                     try {
                         ThemeEntry fresh = await worker.Download(id, null);
                         if (IsDisposed || Disposing) return;

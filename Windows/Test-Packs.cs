@@ -1241,7 +1241,7 @@ static class SavedDataTests
     static Form Dialog(LauncherForm form) { return form.OwnedForms.FirstOrDefault(window => window.Visible && window.Modal); }
     static string Words(Control parent) { return String.Join(" ", parent.Controls.Cast<Control>().SelectMany(child => new[] { child is Label ? child.Text : null, Words(child) }).Where(text => !String.IsNullOrEmpty(text))); }
     // The message BetterIcon shows within that time, as title and text, or null. It is closed then, once its text was seen whole.
-    static async Task<string> Told(LauncherForm form, double seconds)
+    internal static async Task<string> Told(LauncherForm form, double seconds)
     {
         if (!await AppUpdateTests.Until(() => Dialog(form) != null, seconds)) return null;
         Form dialog = Dialog(form); await Task.Delay(50);

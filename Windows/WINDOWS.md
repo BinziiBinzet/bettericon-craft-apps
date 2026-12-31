@@ -55,7 +55,7 @@ BetterIcon changes the icons of shortcuts: those on the Desktop and in the Start
 
 - **An app needs a shortcut** in one of those places to appear in BetterIcon.
 - **A shortcut belongs to an app by its name.** `PhotoCraft` and `PhotoCraft with custom launcher` are PhotoCraft's, and keep their options. Shortcuts for setup, help and uninstalling are left out.
-- **Shared shortcuts** need permission. Windows asks once for all of them, after your own have changed. If you answer no, your own stay changed.
+- **Shared shortcuts** need permission. Windows asks once for all of them, after your own have changed. If you answer no, your own stay changed. The same goes for icons you choose one after the other in the Launcher: Windows asks once, after the last of them.
 - **Taskbar pins** change when you apply or restore. Starting with 1.42.2, BetterIcon repairs blank pins left by older versions when it starts. If a pin has disappeared, pin the app again from Start.
 - **Open windows** of the app show your icon on the taskbar too while BetterIcon runs. Programs that run as an administrator, and some that set their own taskbar icon, can show another.
 - **Your apps are found by themselves.** If a new one takes too long, click **Settings → Look now**.
@@ -277,6 +277,8 @@ The tests use folders of their own, never your shortcuts, and print where they l
 The first build from the source gets SVG.NET's packages from NuGet, checks their hashes and keeps them in `%LOCALAPPDATA%\BetterIcon-Craft Apps\build-dependencies`. [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) has the licenses. Check the [signature of Inno Setup](https://jrsoftware.org/inno-setup/downloads/verify) before you install it. To sign Setup you need a certificate of your own.
 
 The window reads the shortcuts itself and has `BetterIcon.TrayWorker.ps1` change them, through JSON files with a fixed set of actions. `BetterIcon.Windows.psm1` writes the shortcuts and keeps the backups. It looks again before it applies what was agreed to, and stops if something changed since.
+
+Icons chosen in the Launcher wait in a queue (`BetterIcon.Work.cs`) while the window goes on. A copy of each chosen image is in the state folder's `chosen-icons` until the pack has it. One that is left over is removed at the next start. What waits together is saved in the pack as one new revision and written by one worker, whose request names the apps (`Applications`). `RestoreApplications` names apps that get their own icons back in the same run, so that Windows asks once for the shared shortcuts of both. If a step fails, each of its apps is tried once more by itself. Whatever else changes icons or packs waits for the queue (`IconsDone`), and so do the checks after app updates. **Exit BetterIcon** waits for it too, for ten seconds at most, and Setup's request to close is refused meanwhile.
 
 To try the window by itself, start `BetterIcon-Tray.exe` with `--config` and a JSON file that names `ShortcutDirectory` (a list of folders) and `StateDirectory`. It then uses only these folders and writes `tray-events.jsonl` there. `KeepOpenForAutomation: true` keeps the window open when it loses the focus. `--source-folder` says where the scripts are, for a program built somewhere else.
 

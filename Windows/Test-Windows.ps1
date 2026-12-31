@@ -826,6 +826,31 @@ else {
     $editedIndividualHash = Digest $individualSolid; $remainingHash = Digest $individualManifestPath
     $individualConflict = @(Restore-BetterIcon -Application SolidCraft -StateDirectory $individualState -Confirm:$false)
     Assert ($individualConflict.Count -eq 1 -and $individualConflict[0].Status -eq 'Failed' -and (Digest $individualSolid) -ceq $editedIndividualHash -and (Digest $individualManifestPath) -ceq $remainingHash) 'Individual restoration retains later user edits and their original backup record'
+    # Several apps in one Apply, as when icons that were chosen for them on the Launcher wait together. A list with an unknown name, or
+    # with none, is refused as a whole.
+    $severalLinks = Join-Path $testRoot 'several apps links'; $severalState = Join-Path $testRoot 'several apps state'
+    $null = [IO.Directory]::CreateDirectory($severalLinks)
+    $several = @{}; $severalOriginals = @{}
+    foreach ($name in 'PhotoCraft','FilmCraft','SolidCraft') { $several[$name] = New-TestLink $severalLinks $name; $severalOriginals[$name] = Digest $several[$name] }
+    foreach ($invalidApplication in @(@('PhotoCraft','NotAnApp'),@('PhotoCraft',''),@())) {
+        $refused = 0
+        foreach ($action in { Get-BetterIconPlan -Theme Cardboard -ShortcutDirectory $severalLinks -StateDirectory $severalState -Application $invalidApplication }, { Install-BetterIconTheme -Theme Cardboard -ShortcutDirectory $severalLinks -StateDirectory $severalState -Application $invalidApplication -Confirm:$false }) {
+            try { $null = & $action } catch { $refused++ }
+        }
+        Assert ($refused -eq 2 -and -not (Test-Path -LiteralPath $severalState) -and @($several.Keys | Where-Object { (Digest $several[$_]) -cne $severalOriginals[$_] }).Count -eq 0) "A plan and an Apply with an unknown app, or with none, are refused and never widened ($($invalidApplication -join ','))"
+    }
+    $severalPlan = @(Get-BetterIconPlan -Theme Cardboard -ShortcutDirectory $severalLinks -StateDirectory $severalState -Application PhotoCraft,filmcraft)
+    $severalApplied = @(Install-BetterIconTheme -Theme Cardboard -ShortcutDirectory $severalLinks -StateDirectory $severalState -Application PhotoCraft,filmcraft -ExpectedPlan $severalPlan -Confirm:$false)
+    $severalManifest = Get-Content -LiteralPath (Join-Path $severalState 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert ((@($severalPlan.Application | Sort-Object) -join ',') -ceq 'FilmCraft,PhotoCraft' -and $severalApplied.Count -eq 2 -and @($severalApplied | Where-Object Status -ne 'Applied').Count -eq 0 -and (Digest $several.SolidCraft) -ceq $severalOriginals.SolidCraft -and
+        (Digest $several.PhotoCraft) -cne $severalOriginals.PhotoCraft -and (Digest $several.FilmCraft) -cne $severalOriginals.FilmCraft -and @($severalManifest.Entries).Count -eq 2 -and !$severalManifest.PSObject.Properties['LastApply']) 'An Apply of two apps changes these two alone, and the pack that later shortcuts get stays as it was'
+    # Of several apps that are restored together, each keeps its own icon on later shortcuts only if it got it back.
+    $shell = New-Object -ComObject WScript.Shell
+    $edited = $shell.CreateShortcut($several.FilmCraft); $edited.Description = 'Edited by hand'; $edited.Save()
+    [Runtime.InteropServices.Marshal]::FinalReleaseComObject($edited) | Out-Null; [Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) | Out-Null
+    $severalBack = @(Restore-BetterIcon -Application PhotoCraft,FilmCraft,SolidCraft -StateDirectory $severalState -Confirm:$false)
+    $severalManifest = Get-Content -LiteralPath (Join-Path $severalState 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert ((@($severalBack | ForEach-Object { (Split-Path -Leaf $_.Shortcut) + ' ' + $_.Status } | Sort-Object) -join ',') -ceq 'FilmCraft.lnk Failed,PhotoCraft.lnk Restored' -and (@($severalManifest.KeepOriginal) -join ',') -ceq 'PhotoCraft') "Of several apps restored together only those that got their own icon back keep it on later shortcuts ($(@($severalManifest.KeepOriginal) -join ','))"
     $targetLinks = Join-Path $testRoot 'executable default links'; $targetState = Join-Path $testRoot 'executable default state'
     $null = [IO.Directory]::CreateDirectory($targetLinks)
     $targetLink = Join-Path $targetLinks 'FilmCraft.lnk'

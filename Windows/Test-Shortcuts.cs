@@ -708,10 +708,14 @@ static class ShortcutScopeTests
             AppEntry entry = ((Catalog)ReapplyTests.Field(form, "catalog")).Apps.Single(); FieldInfo worker = typeof(LauncherForm).GetField("iconWorker", Instance); did.Clear();
             using (ReadyWorker ready = (ReadyWorker)ReapplyTests.Call(form, "ReadyFor", "PhotoCraft")) {
                 worker.SetValue(form, ready); ReapplyTests.WaitFor(() => File.Exists(notes), 20); did.Add(File.ReadAllText(notes).Trim());
-                Task change = (Task)ReapplyTests.Call(form, "ChangeAppIconAndApply", entry, picture, true); ReapplyTests.WaitFor(() => change.IsCompleted, 60); worker.SetValue(form, null);
+                Task change = (Task)ReapplyTests.Call(form, "ChangeAppIconAndApply", entry, picture, true); ReapplyTests.WaitFor(() => change.IsCompleted && !QueueTests.Waits(form), 60);
             }
             did.Add(started()); did.Add(status.Text); string icon = BetterIcon.Windows.ShellLink.Read(photo).IconPath; int green; using (Icon file = new Icon(icon, 32, 32)) using (Bitmap image = file.ToBitmap()) green = image.GetPixel(16, 16).ToArgb();
             check(did.SequenceEqual(new[] { "Apply ahead", "Apply ahead", "PhotoCraft now has the icon you chose." }) && green == Color.Lime.ToArgb(), "An icon chosen for one app is put on by the worker that got ready meanwhile, with the chosen picture (" + String.Join("; ", did) + ", " + green.ToString("x") + ")");
+            // While an image is chosen for one app another one's change can take the worker, also its own icon that comes back.
+            did.Clear(); worker.SetValue(form, ReapplyTests.Call(form, "ReadyFor", "PhotoCraft")); ReapplyTests.WaitFor(() => File.Exists(notes), 20);
+            Task back = (Task)ReapplyTests.Call(form, "ChangeTile", entry, null); ReapplyTests.WaitFor(() => back.IsCompleted && !QueueTests.Waits(form), 60); did.Add(started()); did.Add(status.Text);
+            check(did.SequenceEqual(new[] { "Apply ahead", "PhotoCraft has its own icon back." }) && worker.GetValue(form) == null && File.ReadAllBytes(photo).SequenceEqual(original), "The worker that got ready for an icon puts an app's own one back as well (" + String.Join("; ", did) + ")");
         });
     }
     // Another program that has files for itself: until somebody has tried to read one of them, or as long as this is there (stays).
@@ -816,7 +820,7 @@ static class ShortcutScopeTests
 static class ReapplyTests
 {
     const BindingFlags Instance = BindingFlags.Instance | BindingFlags.NonPublic;
-    const string Pack = "Craft-Icons-Zach/Cardboard", Started = "Reapply started", Finished = "Reapply finished";
+    internal const string Pack = "Craft-Icons-Zach/Cardboard", Started = "Reapply started", Finished = "Reapply finished";
     public sealed class Bench { public string Links, State, Photo, Busy, Sessions; public FixtureConfig Fixture; }
     public static object Field(LauncherForm form, string name) { return typeof(LauncherForm).GetField(name, Instance).GetValue(form); }
     public static object Call(LauncherForm form, string name, params object[] arguments) { return typeof(LauncherForm).GetMethod(name, Instance).Invoke(form, arguments); }

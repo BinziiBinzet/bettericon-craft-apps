@@ -28,7 +28,7 @@ namespace BetterIcon.Tray
             if (!plan && request.Action != "RestorePreview") return null;
             // One app, several of them, or all (null). A name of nobody's is the worker's to refuse, and never widened to all.
             string[] only = request.Applications ?? (request.Application == null ? null : new[] { request.Application });
-            if (only != null && (only.Length == 0 || (plan && only.Length > 1) || only.Any(app => !apps.IsOwn(app) && !apps.IsCustom(app)))) return null;
+            if (only != null && (only.Length == 0 || only.Any(app => !apps.IsOwn(app) && !apps.IsCustom(app)))) return null;
             string[] links = Some(request.ShortcutDirectory), sharedLinks = Some(request.SharedShortcutDirectory);
             var places = new List<ShortcutPlaces> { ShortcutPlaces.Of(both ? "CurrentUser" : request.Scope ?? "CurrentUser", links, request.StateDirectory) };
             // A fixture's request names its folders, also those that stand for the shared ones: it never reaches this PC's.
@@ -41,7 +41,7 @@ namespace BetterIcon.Tray
                 if (plan) {
                     // The worker's name of a personal pack.
                     string theme = request.Theme.StartsWith("User/", StringComparison.Ordinal) ? request.Theme.Substring(5) : request.Theme;
-                    foreach (PlanItem row in reader.Plan(theme, request.PackFolder, place, only == null ? null : only[0])) { row.Scope = scope; rows.Add(row); }
+                    foreach (PlanItem row in reader.Plan(theme, request.PackFolder, place, only)) { row.Scope = scope; rows.Add(row); }
                     continue;
                 }
                 records.Add(place.RecordsHash);

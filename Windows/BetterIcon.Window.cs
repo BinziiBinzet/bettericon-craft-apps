@@ -30,7 +30,7 @@ namespace BetterIcon.Tray
             public const string DevTagHint = "A small dev tag at the corner of their icons in the Launcher.", DevTagTip = "Mark developer builds in the Launcher with a small dev tag on their icons.";
             public const string AppOrder = "App order", OrderHint = "You arranged the apps yourself.", OrderButton = "Reset", OrderTip = "Put the Launcher's apps back in their usual order.";
             public const string Look = "Look for new apps and packs", LookButton = "Look now", LookTip = "Looks at once for installed apps, for new icon packs and for updates to the packs you have.";
-            public const string LookHint = "{0} and {1}. BetterIcon also looks by itself.", Looking = "Looking for your apps and packs...", OneApp = "1 app", ManyApps = "{0} apps", OnePack = "1 pack", ManyPacks = "{0} packs";
+            public const string LookHint = "{0} and {1}. BetterIcon also looks by itself.", Looking = "Looking for your apps and packs...", LookingNow = "Looking...", OneApp = "1 app", ManyApps = "{0} apps", OnePack = "1 pack", ManyPacks = "{0} packs";
             public const string Removed = "Removed packs", RemovedOne = "1 pack you took off the lists.", RemovedMany = "{0} packs you took off the lists.";
             public const string RemovedButton = "Show again", RemovedTip = "Bring back the published packs you took off the lists.", BackOne = "1 pack is back on the lists.", BackMany = "{0} packs are back on the lists.";
             public const string AutomaticHint = "After app updates, without asking each time.", AutomaticTip = "Give shared shortcuts your icons again after an app update, without asking each time. On this PC Windows gives permission without asking.";
@@ -160,8 +160,8 @@ namespace BetterIcon.Tray
             AddSetting(packs, "LookAgainSetting", SettingsTexts.Look, SettingsTexts.Looking, SettingsTexts.LookTip, SettingButton(lookAgainSetting, "LookAgainButton", SettingsTexts.LookButton, SettingsTexts.Look));
             AddSetting(packs, "RemovedPacksSetting", SettingsTexts.Removed, SettingsTexts.RemovedOne, SettingsTexts.RemovedTip, SettingButton(removedPacksSetting, "RemovedPacksButton", SettingsTexts.RemovedButton, SettingsTexts.RemovedName));
             lookAgainSetting.Click += async delegate { await LookAgain(); };
-            removedPacksSetting.Click += delegate {
-                if (busy || removedPacks == 0) return;
+            removedPacksSetting.Click += async delegate {
+                if (!await IconsDone() || busy || removedPacks == 0) return;
                 // The lists are on Manage Icons, under this page: the status line says what came back.
                 try { int back = removedPacks; library.RestoreBundled(); ReloadLibrary(null); status.Text = back == 1 ? SettingsTexts.BackOne : String.Format(SettingsTexts.BackMany, back); }
                 catch (Exception error) { Report(error); }
@@ -202,7 +202,7 @@ namespace BetterIcon.Tray
             footer.Controls.Add(appSettingsStatus, 0, 0); footer.Controls.Add(appSettingsVersion, 1, 0); footer.Controls.Add(settingsUpdateNote, 2, 0);
             // Help at the right, where the tabs have their gear.
             settingsHelp.Anchor = AnchorStyles.Right; settingsHelp.Margin = new Padding(12, 0, 0, 0); footer.Controls.Add(settingsHelp, 3, 0);
-            appSettingsView.Controls.Add(footer, 0, 2);
+            appSettingsView.Controls.Add(footer, 0, 2); WorkAlong(footer);
 
             // Each table is laid out once, the inner ones first.
             for (int index = appSettingsPending.Count - 1; index >= 0; index--) appSettingsPending[index].ResumeLayout(true);
@@ -355,7 +355,8 @@ namespace BetterIcon.Tray
                     found == 1 ? SettingsTexts.OneApp : String.Format(SettingsTexts.ManyApps, found), listed == 1 ? SettingsTexts.OnePack : String.Format(SettingsTexts.ManyPacks, listed)));
                 OfferSetting("RemovedPacksSetting", removedPacks > 0);
                 DescribeSetting("RemovedPacksSetting", null, removedPacks == 1 ? SettingsTexts.RemovedOne : String.Format(SettingsTexts.RemovedMany, removedPacks));
-                lookAgainSetting.Enabled = removedPacksSetting.Enabled = idle;
+                removedPacksSetting.Enabled = idle; lookAgainSetting.Enabled = idle && !lookingAgain;
+                lookAgainSetting.Text = lookingAgain ? SettingsTexts.LookingNow : SettingsTexts.LookButton;
 
                 // The automatic choice exists only where Windows elevates without asking, and nothing waits while it is on.
                 bool automatic = AutomaticSharedReapply(false);
@@ -475,21 +476,21 @@ namespace BetterIcon.Tray
         // As much of a result as fits: all of it, as many of its sentences as there is room for, or the beginning of the first
         // one. A second line is used where it does not make the foot higher, which would move the apps, or where not even one
         // sentence fits on one. The whole of it is in the tooltip.
-        string ResultText(int room)
+        string ResultText(string result, bool left, int room)
         {
             Font font = launcherShortcut.Font;
-            string after = launcherLeft == null ? "" : " \u00b7 " + ChangeTexts.Left;
+            string after = left ? " \u00b7 " + ChangeTexts.Left : "";
             Func<string, int, bool> fits = (text, most) => { List<string> lines = WrappedLines(text + after, font, room); return lines.Count <= most && lines.All(line => LineWidth(line, font) <= room); };
-            List<string> forms = new List<string> { launcherResult };
-            for (int end = launcherResult.LastIndexOf(". ", StringComparison.Ordinal); end > 0; end = launcherResult.LastIndexOf(". ", end - 1, StringComparison.Ordinal))
-                if (launcherResult.IndexOf(' ') < end) forms.Add(launcherResult.Substring(0, end + 1));
+            List<string> forms = new List<string> { result };
+            for (int end = result.LastIndexOf(". ", StringComparison.Ordinal); end > 0; end = result.LastIndexOf(". ", end - 1, StringComparison.Ordinal))
+                if (result.IndexOf(' ') < end) forms.Add(result.Substring(0, end + 1));
             string found = forms.FirstOrDefault(text => fits(text, 2 * font.Height + 6 <= launcherSettings.Height ? 2 : 1)) ?? forms.FirstOrDefault(text => fits(text, 2));
             string[] words = forms.Last().Split(' ');
-            for (int count = words.Length - 1; found == null && count > 0; count--) { string cut = String.Join(" ", words.Take(count)) + "\u2026"; if (count == 1 || fits(cut, 2)) found = cut; }
+            for (int count = words.Length - 1; found == null && count > 0; count--) { string cut = String.Join(" ", words.Take(count)).TrimEnd(',') + "\u2026"; if (count == 1 || fits(cut, 2)) found = cut; }
             return (found ?? forms.Last()) + after;
         }
-        // The shortcut link on the left, or the result of what was begun here, or the filter that was typed, and on the right the
-        // eye that shows the hidden apps, Help and the Settings gear, which stands as in Manage Icons. The text takes the lines
+        // The shortcut link on the left, or the result of what was begun here, or the filter that was typed, or what goes on beside the
+        // window (WorkText), and on the right the eye that shows the hidden apps, Help and the Settings gear, which stands as in Manage Icons. The text takes the lines
         // it needs in the width they leave.
         void PlaceLauncherFooter()
         {
@@ -507,19 +508,20 @@ namespace BetterIcon.Tray
                 if (launcherHelp.Visible != help) launcherHelp.Visible = help;
                 int room = Math.Max(1, width - inset - link.Width - FooterGap - launcherEye.Width - gap - (help ? launcherHelp.Width + FooterGap : 0));
                 bool told = launcherResult != null && (filterText.Length == 0 || !launcherResultAside), filtered = !told && filterText.Length > 0, left = told && launcherLeft != null;
-                string[] forms = filtered ? FilterTexts(filterText) : told ? new[] { launcherResult } : shortcutForms;
-                string words = told ? ResultText(room) : forms.Length == 0 ? launcherShortcut.Text : FooterText(forms, room);
+                string said = told ? launcherResult : filtered ? null : WorkText;
+                string[] forms = filtered ? FilterTexts(filterText) : said != null ? new[] { said } : shortcutForms;
+                string words = said != null ? ResultText(said, left, room) : forms.Length == 0 ? launcherShortcut.Text : FooterText(forms, room);
                 if (launcherShortcut.Text != words) launcherShortcut.Text = words;
                 // The filter and a result are words to read, the shortcut a link to change it, and Show one to what was left. A
                 // link's place is counted in whole characters, of which an app's name can have some that take two.
                 LinkArea area = left ? new LinkArea(new System.Globalization.StringInfo(words).LengthInTextElements - ChangeTexts.Left.Length, ChangeTexts.Left.Length)
-                    : filtered || told ? new LinkArea(0, 0) : new LinkArea(0, words.Length);
+                    : filtered || said != null ? new LinkArea(0, 0) : new LinkArea(0, words.Length);
                 if (!launcherShortcut.LinkArea.Equals(area)) launcherShortcut.LinkArea = area;
                 launcherShortcut.LinkBehavior = left ? LinkBehavior.AlwaysUnderline : LinkBehavior.HoverUnderline;
                 // A result reads as the text it is; the shortcut and the filter stand back.
                 string role = told ? null : "SecondaryText";
                 if (!Object.Equals(launcherShortcut.Tag, role)) { launcherShortcut.Tag = role; if (appearancePalette != null) AppAppearance.Apply(launcherShortcut, appearancePalette); }
-                string about = left ? ChangeTexts.LeftTip : filtered || told ? "" : LauncherTexts.ShortcutTip, tip = told ? launcherResult + (left ? Environment.NewLine + about : "") : about;
+                string about = left ? ChangeTexts.LeftTip : filtered || said != null ? "" : LauncherTexts.ShortcutTip, tip = said != null ? said + (left ? Environment.NewLine + about : "") : about;
                 if (forms.Length > 0) launcherShortcut.AccessibleName = forms[0];
                 if (launcherShortcut.AccessibleDescription != about) launcherShortcut.AccessibleDescription = about;
                 if (appearanceTips.GetToolTip(launcherShortcut) != tip) appearanceTips.SetToolTip(launcherShortcut, tip);

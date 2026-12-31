@@ -907,14 +907,22 @@ namespace BetterIcon.Tray
         void ReloadPacks(string selectId, string selectFileId)
         {
             if (catalog == null) return;
+            FillPackLists(selectId, selectFileId, ListedPacks());
+            RenderSelection(); SavePreferences(); BuildTrayMenu();
+            UpdateWebPOffer();
+        }
+        // listed: the packs there are, the published ones and the personal ones.
+        void FillPackLists(string selectId, string selectFileId, ThemeEntry[] listed)
+        {
             string chosen = catalog.CurrentPackId(selectId ?? wantedThemeId ?? (SelectedTheme == null ? preferences.Theme : SelectedTheme.Id));
             preferences.FileTheme = catalog.CurrentPackId(selectFileId ?? preferences.FileTheme);
             ThemeEntry defaults = new ThemeEntry { Id = ThemeEntry.DefaultThemeId, Name = "ArtCraft default", IsDefault = true, Icons = new ThemeIcon[0], IconCount = catalog.Apps.Select(a => a.Application).Distinct().Count() };
-            ThemeEntry[] visible = ListedPacks().Where(t => !t.IsDefault)
+            ThemeEntry[] visible = listed.Where(t => !t.IsDefault)
                 .OrderBy(t => t.ListAuthor, StringComparer.CurrentCultureIgnoreCase).ThenBy(t => t.Name, StringComparer.CurrentCultureIgnoreCase)
                 .ThenBy(t => t.Id, StringComparer.Ordinal).ToArray();
             // A pack whose app icons are all left out stays listed, so its reason and the WebP offer can be seen.
             catalog.Themes = new[] { defaults }.Concat(visible.Where(t => t.OffersAppIcons)).ToArray();
+            chosen = Revised(visible, chosen); preferences.FileTheme = Revised(visible, preferences.FileTheme);
             // A build that carried every pack kept them beside the app. A pack chosen there is no longer on the
             // computer after an upgrade. It stays the saved choice until it has been downloaded again.
             ThemeEntry wanted = catalog.Themes.FirstOrDefault(t => t.Id == chosen && t.NeedsDownload);
@@ -925,18 +933,29 @@ namespace BetterIcon.Tray
             if (!preferences.BeyondArtCraft && bundledThemes.Any(t => t.Id == chosen && t.Expanded)) wantedThemeId = chosen;
             DescribeLists();
             fillingThemes = true;
-            try { themes.Items.Clear(); themes.Items.AddRange(catalog.Themes); themes.SelectedItem = catalog.Themes.FirstOrDefault(t => t.Id == chosen && !t.NeedsDownload) ?? catalog.Themes.FirstOrDefault(t => t.Name == "Cardboard" && !t.NeedsDownload) ?? defaults; }
+            try { Exchange(themes, catalog.Themes); themes.SelectedItem = catalog.Themes.FirstOrDefault(t => t.Id == chosen && !t.NeedsDownload) ?? catalog.Themes.FirstOrDefault(t => t.Name == "Cardboard" && !t.NeedsDownload) ?? defaults; }
             finally { fillingThemes = false; }
             fillingFileThemes = true;
             try {
-                fileThemes.Items.Clear(); fileThemes.Items.Add(OriginalFileIcons);
-                fileThemes.Items.AddRange(visible.Where(t => t.OffersFileIcons).ToArray());
+                Exchange(fileThemes, new object[] { OriginalFileIcons }.Concat(visible.Where(t => t.OffersFileIcons)).ToArray());
                 ThemeEntry file = fileThemes.Items.OfType<ThemeEntry>().FirstOrDefault(t => t.Id == preferences.FileTheme && !t.NeedsDownload);
                 fileThemes.SelectedIndex = file == null ? 0 : fileThemes.Items.IndexOf(file);
             }
             finally { fillingFileThemes = false; }
-            RenderSelection(); SavePreferences(); BuildTrayMenu();
-            UpdateWebPOffer();
+        }
+        // A list gets these packs. Where most of them are in it already, as after an icon was saved in a personal pack, only the others are
+        // exchanged: Windows asks for the words of each row that is added.
+        static void Exchange(ComboBox list, object[] packs)
+        {
+            object[] here = list.Items.Cast<object>().ToArray(), stay = here.Where(packs.Contains).ToArray();
+            if (2 * stay.Length <= here.Length || !stay.SequenceEqual(packs.Where(here.Contains))) { list.Items.Clear(); list.Items.AddRange(packs); return; }
+            for (int at = here.Length - 1; at >= 0; at--) if (!stay.Contains(here[at])) list.Items.RemoveAt(at);
+            for (int at = 0; at < packs.Length; at++) if (!stay.Contains(packs[at])) list.Items.Insert(at, packs[at]);
+        }
+        // A personal pack that was changed since it was chosen has another revision now, and stays the chosen one.
+        static string Revised(ThemeEntry[] packs, string id)
+        {
+            return id == null || packs.Any(pack => pack.Id == id) ? id : packs.Where(pack => pack.Managed && id.StartsWith("User/" + pack.LibraryId + "/", StringComparison.Ordinal)).Select(pack => pack.Id).FirstOrDefault() ?? id;
         }
         // The list of personal packs is there and can't be read just now.
         bool personalPacksUnread;
@@ -945,11 +964,12 @@ namespace BetterIcon.Tray
         ThemeEntry[] ListableThemes() { return preferences.BeyondArtCraft ? bundledThemes : bundledThemes.Where(theme => !theme.Expanded).ToArray(); }
         // The published packs that are not hidden, and the personal ones. Whatever is wrong with the list of those, the
         // published packs are there to use.
-        ThemeEntry[] ListedPacks()
+        // read: they were read already, away from the window.
+        ThemeEntry[] ListedPacks(ThemeEntry[] read = null)
         {
             ThemeEntry[] packs;
             personalPacksUnread = false;
-            try { packs = library.VisibleThemes(ListableThemes()); }
+            try { packs = read ?? library.VisibleThemes(ListableThemes()); }
             catch (Exception error) { Trace.WriteLine("BetterIcon personal packs: " + error.Message); personalPacksUnread = true; packs = ListableThemes(); }
             string news = library.TakeNews();
             if (news != null) TellWhenUp("BetterIcon's list of your icon packs", news);
@@ -1238,7 +1258,10 @@ namespace BetterIcon.Tray
         void DescribeLists()
         {
             foreach (PackPicker list in new[] { themes, fileThemes }) {
-                list.Describe(AppliedEntry(list == fileThemes), preferences.FreshPacks);
+                // The next revision of a personal pack changes no row (PackPicker.InUse).
+                string inUse = AppliedEntry(list == fileThemes);
+                if (inUse != null && inUse.StartsWith("User/", StringComparison.Ordinal)) inUse = inUse.Substring(0, inUse.LastIndexOf('/') + 1);
+                list.Describe(inUse, preferences.FreshPacks);
                 string shown = list.ShownText, tip = (shown.Length == 0 ? "" : shown + "\r\n") + (list == fileThemes ? Tips.FilePack : Tips.AppPack);
                 if (appearanceTips.GetToolTip(list) != tip) appearanceTips.SetToolTip(list, tip);
                 list.AccessibleDescription = Tips.ListHint + (list.Marked ? " " + Tips.Fresh : "");
@@ -1318,44 +1341,29 @@ namespace BetterIcon.Tray
         // of Manage Icons it is saved in the pack that is looked at, and Apply icons puts it to use.
         async Task ChooseAppIcon(AppEntry target, bool applyNow = false)
         {
-            if (busy || !PackLibrary.Applications.Contains(target.Application)) return;
+            if (busy || !PackLibrary.Applications.Contains(target.Application) || (!applyNow && !await IconsDone())) return;
             using (OpenFileDialog picker = new OpenFileDialog { Title = IconPickerTitle(target.Application, applyNow), Filter = "Icon artwork (*.svg;*.png;*.ico;*.webp)|*.svg;*.png;*.ico;*.webp", CheckFileExists = true, Multiselect = false, RestoreDirectory = true }) {
-                if (applyNow) iconWorker = ReadyFor(target.Application);
-                try { if (picker.ShowDialog(this) == DialogResult.OK) await ChangeAppIconAndApply(target, picker.FileName, applyNow); }
-                finally { if (iconWorker != null) iconWorker.Dispose(); iconWorker = null; }
+                choosingIcon = applyNow; Task change = null;
+                if (applyNow && iconWorker == null) iconWorker = ReadyFor(target.Application);
+                // Windows holds the window for up to a second while its dialog goes. The tile has the image before that (TakePlace).
+                if (applyNow) picker.FileOk += delegate { change = ChangeTile(target, picker.FileName); };
+                try { if (picker.ShowDialog(this) == DialogResult.OK) await (change ?? ChangeAppIconAndApply(target, picker.FileName, applyNow)); }
+                finally { choosingIcon = false; LetIconWorkerGo(); }
             }
         }
-        // The worker that will put the icon on the app's shortcuts gets ready while it is chosen: with the pack as it is, since the icon is
-        // not in it yet (ApplyToApp).
-        ReadyWorker iconWorker;
-        ReadyWorker ReadyFor(string application)
-        {
-            ThemeEntry pack = AppliedPack();
-            return new ReadyWorker(worker, new WorkerRequest { Action = "Apply", Scope = "CurrentUser", Application = application, Theme = pack == null ? null : pack.Id, PackFolder = pack == null ? null : PackFolder(pack) });
-        }
+        // On the Launcher the icon is saved in the pack that it shows, which is the one that is applied, and not in the one Manage Icons has
+        // selected. With the original icons applied it starts a pack of the user's own (ChangeTile).
         internal async Task ChangeAppIconAndApply(AppEntry target, string path, bool applyNow)
         {
-            if (applyNow) { await FromLauncher(() => SaveAndApplyIcon(target, path, true)); return; }
-            await SaveAndApplyIcon(target, path, false);
-        }
-        async Task SaveAndApplyIcon(AppEntry target, string path, bool applyNow)
-        {
-            // Where several programs were one app until now, the user says first which of them get the icon.
-            string left = applyNow ? await ChooseItsPrograms(target.Application) : "";
-            if (left == null) return;
-            ThemeEntry saved = null;
-            try { saved = await SaveAppIcon(target, path, applyNow); }
+            if (applyNow) { await ChangeTile(target, path); return; }
+            try { await ChangeAppIcon(target, path); }
             catch (Exception error) { NoteWebPFailure(error); Report(error); }
-            if (saved != null && applyNow) { await ApplyToApp(saved, target.Application); if (left.Length > 0) status.Text += left; }
         }
         // The icon in the pack Manage Icons has selected: Apply icons puts it to use.
-        async Task ChangeAppIcon(AppEntry target, string path) { await SaveAppIcon(target, path, false); }
-        // onApplied: the icon is saved in the pack the Launcher shows, which is the one that is applied, not in the one
-        // Manage Icons has selected. With the original icons applied it starts a pack of the user's own.
-        async Task<ThemeEntry> SaveAppIcon(AppEntry target, string path, bool onApplied)
+        async Task ChangeAppIcon(AppEntry target, string path)
         {
-            if (busy) return null;
-            ThemeEntry basis = onApplied ? AppliedPack() : SelectedTheme;
+            if (!await IconsDone() || busy) return;
+            ThemeEntry basis = SelectedTheme;
             SetBusy(true, "Saving icon for " + AppNames.Display(target.Application) + "...");
             try {
                 ThemeEntry saved = await SavePack(() => library.ReplaceAppIcon(basis, target.Application, path));
@@ -1366,8 +1374,7 @@ namespace BetterIcon.Tray
                 bool filesUsePack = SelectedFileTheme != null && SelectedFileTheme.Managed && SelectedFileTheme.LibraryId == saved.LibraryId;
                 ReloadPacks(saved.Id, filesUsePack ? saved.Id : null);
                 RemoveUnusedArtwork(); PackArtworkChanged();
-                status.Text = "Saved " + AppNames.Display(target.Application) + " icon in " + saved.Name + "." + StillLeftOut(saved) + NotCopied(basis, saved) + (onApplied ? "" : " Choose Apply icons to change Windows shortcuts.");
-                return saved;
+                status.Text = "Saved " + AppNames.Display(target.Application) + " icon in " + saved.Name + "." + StillLeftOut(saved) + NotCopied(basis, saved) + " Choose Apply icons to change Windows shortcuts.";
             }
             finally { SetBusy(false, null); }
         }
@@ -1382,7 +1389,7 @@ namespace BetterIcon.Tray
         }
         async void ImportPack(bool zip)
         {
-            if (busy) return;
+            if (!await IconsDone() || busy) return;
             string source = null;
             if (zip) using (OpenFileDialog picker = new OpenFileDialog { Title = "Import icon pack", Filter = "Icon pack ZIP (*.zip)|*.zip" }) { if (picker.ShowDialog(this) == DialogResult.OK) source = picker.FileName; }
             else using (FolderBrowserDialog picker = new FolderBrowserDialog { Description = "Choose a folder with an icon pack.", ShowNewFolderButton = false }) { if (picker.ShowDialog(this) == DialogResult.OK) source = picker.SelectedPath; }
@@ -1405,7 +1412,8 @@ namespace BetterIcon.Tray
         }
         async void ExportPack(ThemeEntry selected)
         {
-            if (busy || selected == null || !selected.Managed) return;
+            if (selected == null || !selected.Managed || !await IconsDone() || busy) return;
+            selected = AsItIs(selected);
             string destination;
             string filename = new string(selected.Name.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c).ToArray()).TrimEnd(' ', '.');
             using (SaveFileDialog picker = new SaveFileDialog { Title = "Export icon pack", Filter = "Icon pack ZIP (*.zip)|*.zip", DefaultExt = "zip", AddExtension = true, OverwritePrompt = true, FileName = filename + ".zip" }) {
@@ -1417,9 +1425,11 @@ namespace BetterIcon.Tray
             catch (Exception error) { Report(error); if (!IsDisposed && !Disposing) ReloadPacks(null, null); }
             finally { SetBusy(false, null); }
         }
-        void EditPack(bool useSelected, bool edit)
+        // A personal pack that got an icon since a menu was made for it has another revision now.
+        ThemeEntry AsItIs(ThemeEntry pack) { return !pack.Managed ? pack : themes.Items.OfType<ThemeEntry>().Concat(fileThemes.Items.OfType<ThemeEntry>()).FirstOrDefault(one => one.Managed && one.LibraryId == pack.LibraryId) ?? pack; }
+        async void EditPack(bool useSelected, bool edit)
         {
-            if (busy || (useSelected && (SelectedTheme == null || SelectedTheme.IsDefault)) || (edit && !SelectedTheme.Managed)) return;
+            if (!await IconsDone() || busy || (useSelected && (SelectedTheme == null || SelectedTheme.IsDefault)) || (edit && !SelectedTheme.Managed)) return;
             string before = status.Text;
             SetBusy(true, "Editing icon pack...");
             try {
@@ -1440,7 +1450,8 @@ namespace BetterIcon.Tray
         // pack, and a published one with nothing downloaded, has one choice: off the list.
         async Task RemovePack(ThemeEntry selected)
         {
-            if (busy || selected == null || selected.IsDefault) return;
+            if (selected == null || selected.IsDefault || !await IconsDone() || busy) return;
+            selected = AsItIs(selected);
             string title = "Remove " + selected.PackTitle + "?";
             // One pack can hold both kinds of artwork; removing it takes it out of both lists.
             bool both = selected.OffersAppIcons && selected.OffersFileIcons;
@@ -1500,7 +1511,7 @@ namespace BetterIcon.Tray
             catch (Exception error) { if (!IsDisposed && !Disposing) { SetBusy(false, null); Report(error); } return false; }
             if (IsDisposed || Disposing) return false;
             SetBusy(false, null);
-            await ReadCatalog(false);
+            await ReadCatalog();
             string chosen = SelectedTheme == null || SelectedTheme.Id == pack.Id ? ThemeEntry.DefaultThemeId : SelectedTheme.Id;
             ReloadPacks(chosen, preferences.FileTheme);
             SavePreferences();
@@ -1512,8 +1523,9 @@ namespace BetterIcon.Tray
                 : "Cleared the local copy of " + name + ". It downloads again when you choose it.";
             return true;
         }
-        void EditFilePack(bool edit)
+        async void EditFilePack(bool edit)
         {
+            if (!await IconsDone()) return;
             ThemeEntry selected = SelectedFileTheme;
             if (busy || selected == null || (edit && !selected.Managed)) return;
             string before = status.Text;

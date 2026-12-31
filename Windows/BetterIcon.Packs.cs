@@ -450,7 +450,7 @@ namespace BetterIcon.Tray
     public sealed class PackLibrary
     {
         public static string[] Applications { get { return ArtCraftApps.Keys; } }
-        const int MaxImageBytes = 16 * 1024 * 1024;
+        internal const int MaxImageBytes = 16 * 1024 * 1024;
         const long MaxPackBytes = 128L * 1024 * 1024;
         const int MaxMetadataBytes = 16 * 1024;
         // The description a shared pack has. Each stored pack has one beside its images, so the list can be made again with the
@@ -900,9 +900,11 @@ namespace BetterIcon.Tray
             if ((required && value.Length == 0) || value.Length > 64 || value.Any(Char.IsControl)) throw new ArgumentException(field + " must be " + (required ? "between 1 and 64" : "at most 64") + " characters without control characters.");
             return value;
         }
-        public ThemeEntry ReplaceAppIcon(ThemeEntry basis, string application, string path)
+        public ThemeEntry ReplaceAppIcon(ThemeEntry basis, string application, string path) { return ReplaceAppIcons(basis, new Dictionary<string, string> { { application, path } }); }
+        // images: a new image for each of these apps. However many they are, the pack gets one new revision.
+        public ThemeEntry ReplaceAppIcons(ThemeEntry basis, IDictionary<string, string> images)
         {
-            if (!Applications.Contains(application)) throw new ArgumentException("Unsupported app: " + application);
+            foreach (string application in images.Keys) if (!Applications.Contains(application)) throw new ArgumentException("Unsupported app: " + application);
             Dictionary<string, string> files = basis == null || basis.IsDefault ? new Dictionary<string, string>() : basis.Icons.ToDictionary(icon => icon.Application, icon => String.IsNullOrEmpty(icon.PreviewPath) ? icon.Path : icon.PreviewPath);
             if (basis != null) foreach (var file in ProjectFormat.Artwork(basis).Expanded()) files.Add(file.Key, file.Value);
             // The art for file types outside BetterIcon's list stays: a personal pack's item, or a pack's opted-in art.
@@ -910,7 +912,7 @@ namespace BetterIcon.Tray
             // So does the art for apps that are not added on this PC.
             if (basis != null && !basis.IsDefault && basis.BeyondIcons != null) foreach (var art in basis.BeyondIcons.Where(art => IsBeyond(art.Key) && !String.IsNullOrEmpty(art.Value) && File.Exists(art.Value))) files[art.Key] = art.Value;
             if (basis != null && !basis.IsDefault && basis.BeyondFileIcons != null) foreach (var art in basis.BeyondFileIcons.Where(art => IsBeyond(art.Key) && !String.IsNullOrEmpty(art.Value) && File.Exists(art.Value))) files[UnlistedKey(art.Key)] = art.Value;
-            files[application] = path;
+            foreach (var image in images) files[image.Key] = image.Value;
             if (basis != null && basis.Managed) return Save(basis.Name, files, basis.LibraryId, basis.Author, basis.Lost);
             return Save(FreeName(CopyName(basis), Read(false)), files, null, basis == null ? null : basis.Author);
         }

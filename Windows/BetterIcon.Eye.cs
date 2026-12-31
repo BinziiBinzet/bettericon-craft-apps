@@ -46,13 +46,15 @@ namespace BetterIcon.Tray
     // One app in the Launcher's grid.
     public sealed class LauncherTile : ListViewItem
     {
-        public readonly AppEntry Entry;
-        public readonly TileSource Source;
+        public AppEntry Entry { get; private set; }
+        public TileSource Source { get; private set; }
         // What the app is hidden and ordered by.
         public string Key { get { return Source.Key; } }
         // Hidden from the Launcher: in the grid only while the eye is open, and drawn faintly there.
         public bool Hidden;
-        public LauncherTile(AppEntry entry, int artwork, TileSource source) : base(source.Title, artwork) { Entry = entry; Tag = entry; Source = source; }
+        public LauncherTile(AppEntry entry, int artwork, TileSource source) : base(source.Title, artwork) { Take(entry, source); }
+        // The same app as it was read again.
+        public void Take(AppEntry entry, TileSource source) { Entry = entry; Tag = entry; Source = source; }
     }
 
     // The button: a closed lid at rest, and an open eye on a tile in the theme's accent color while hidden apps are shown. To the

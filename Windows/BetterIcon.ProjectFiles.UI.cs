@@ -39,6 +39,7 @@ namespace BetterIcon.Tray
         // and the earlier value is kept so it can be restored exactly.
         async Task ChangeFileIcons(bool restoring)
         {
+            if (!await IconsDone()) return;
             ThemeEntry pack = SelectedFileTheme;
             if (busy || (!restoring && pack == null)) return;
             // As Apply icons does, the pack's art for the files of other apps on this PC is offered first. Once they are added, the

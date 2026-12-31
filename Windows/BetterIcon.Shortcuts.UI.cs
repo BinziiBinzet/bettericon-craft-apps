@@ -712,18 +712,25 @@ namespace BetterIcon.Tray
         readonly LinkLabel showLeft = new LinkLabel();
         // What became of a change to the icons. A result at the Launcher's foot is an earlier one from now on. A window that was left
         // while the work ran stays open with the line until it was in front once more: nothing else tells.
-        void TellOutcome(string line) { OutcomeFollows(); status.Text = line; }
+        void TellOutcome(string line) { OutcomeFollows(); status.Text = outcome = line; }
+        // The last of them, which a look for apps and packs that ends after it leaves on the line (LookAgain).
+        string outcome;
         void OutcomeFollows() { ForgetResult(true); dismissTimer.Stop(); }
         void TellChange(string line, IEnumerable<ShortcutChange> changes)
+        {
+            TellInPlace(line, changes);
+            // Nothing else tells it, and where the text is large the line can be below what the window shows. How far the page
+            // scrolls is worked out first: the line may just have taken a second row.
+            settingsScroll.PerformLayout(); settingsScroll.ScrollControlIntoView(status);
+        }
+        // The same without scrolling, for changes that went on beside the window.
+        void TellInPlace(string line, IEnumerable<ShortcutChange> changes)
         {
             ShortcutChange[] all = changes.ToArray();
             string[] left = ShortcutChange.Apps(all.Where(one => one.Left));
             leftApps = left.Length == 0 ? null : AppRow.Of(all.Where(one => left.Contains(one.App, StringComparer.OrdinalIgnoreCase)), null, true);
             leftLine = line; TellOutcome(line);
             FitStatus();
-            // Nothing else tells it, and where the text is large the line can be below what the window shows. How far the page
-            // scrolls is worked out first: the line may just have taken a second row.
-            settingsScroll.PerformLayout(); settingsScroll.ScrollControlIntoView(status);
         }
         // The line after an Apply or a Restore: how many apps changed, and how many did not that were to. trouble: what became
         // of the shared shortcuts, or of a record, where that says it already. none: what it says when no app changed. files: these
@@ -890,7 +897,7 @@ namespace BetterIcon.Tray
             if (AppNames.Match(Path.GetFileNameWithoutExtension(path)) == null) return false;
             // An app update can land while BetterIcon is busy or checking. It is kept, never dropped, and looked
             // at once BetterIcon is done (FlushShortcutEvents).
-            if (busy || reconciling || sharedRunning) { eventPaths.Add(path); return true; }
+            if (busy || changingIcons || reconciling || sharedRunning) { eventPaths.Add(path); return true; }
             // BetterIcon's own writes are not app updates: the shortcut holds exactly what BetterIcon wrote.
             if (OwnWrite(path)) return true;
             // Each event restarts a quiet period of five seconds.
@@ -901,7 +908,7 @@ namespace BetterIcon.Tray
         // exactly what BetterIcon wrote there.
         void FlushShortcutEvents()
         {
-            if (eventPaths.Count == 0) return;
+            if (eventPaths.Count == 0 || changingIcons) return;
             bool changed = eventPaths.Any(path => !OwnWrite(path));
             eventPaths.Clear();
             if (changed) ScheduleReconcile(BackgroundTime(5), true);
@@ -980,7 +987,7 @@ namespace BetterIcon.Tray
         // The test Setup's stop request uses, so a check neither waits behind nor interrupts the user.
         bool CanReconcileNow()
         {
-            return !busy && !reconciling && !sharedRunning && (reapplyTask == null || reapplyTask.IsCompleted) && catalog != null && Enabled &&
+            return !busy && !changingIcons && !reconciling && !sharedRunning && (reapplyTask == null || reapplyTask.IsCompleted) && catalog != null && Enabled &&
                 (!IsHandleCreated || IsWindowEnabled(Handle)) && !OwnedForms.Any(form => form.Visible && form.Modal);
         }
         bool InstallerRunning()
@@ -1061,10 +1068,13 @@ namespace BetterIcon.Tray
         // A user operation lets a running check finish instead of failing on the state lock.
         async Task WaitForReconcile()
         {
-            Task running = reapplyTask;
-            if (running == null || running.IsCompleted) return;
+            if (reapplyTask == null || reapplyTask.IsCompleted) return;
             status.Text = ReapplyTexts.Waiting;
-            try { await running; }
+            await ReconcileEnded();
+        }
+        async Task ReconcileEnded()
+        {
+            try { if (reapplyTask != null) await reapplyTask; }
             catch (Exception error) { Trace.WriteLine("BetterIcon check for app updates: " + error.Message); }
         }
         SkipItem[] SkipList()
@@ -1298,6 +1308,8 @@ namespace BetterIcon.Tray
             if (status.Text == noticeText) return;
             noticeText = null;
             appearanceTips.SetToolTip(status, null);
+            // There is nothing more to say of the last thing, as after a pack was chosen: what goes on beside the window has the line again.
+            if (status.Text.Length == 0 && WorkText != null) ShowWork();
         }
         void UpdateApps(AppEntry[] fresh)
         {
@@ -1441,7 +1453,7 @@ namespace BetterIcon.Tray
         async Task<List<Notice>> ReapplySharedIcons(bool automatic)
         {
             var notices = new List<Notice>();
-            if (sharedRunning || (!automatic && busy) || IsDisposed || Disposing) return notices;
+            if ((!automatic && !await IconsDone()) || sharedRunning || (!automatic && busy) || IsDisposed || Disposing) return notices;
             sharedRunning = true;
             // What the pass covers decides its wording: put back after updates, or applied to new shortcuts too.
             bool anyNew = AnyNew(pendingShared);

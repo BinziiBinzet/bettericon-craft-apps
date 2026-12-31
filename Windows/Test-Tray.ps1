@@ -136,6 +136,25 @@ try {
     $launcherPreview = Run-Worker -Action RestorePreview -Application ArtCraftLauncher
     $launcherNoop = Run-Worker -Action Restore -Application ArtCraftLauncher -StateHash $launcherPreview.StateHash
     Assert ($launcherPreview.Success -and $launcherNoop.Success -and $launcherNoop.Results.Count -eq 0 -and (Get-FileHash -LiteralPath $launcherPath).Hash -ceq $launcherHash) 'The worker accepts ArtCraft Launcher and preserves an already-default shortcut'
+    # Icons for some apps alone, and in the same run other apps' own ones back: Windows is asked for permission once for both. What was
+    # looked at before has to be so still.
+    $one = Run-Worker -Action Preview -Extra @{ Applications = @('PhotoCraft') }
+    $oneApplied = Run-Worker -Action Apply -Plan $one.Plan -Extra @{ Applications = @('PhotoCraft') }
+    $noneAsked = Run-Worker -Action Preview -Extra @{ Applications = @() }; $strangeAsked = Run-Worker -Action Apply -Plan $one.Plan -Extra @{ Applications = @('PhotoCraft','NotAnApp') }; $emptyAsked = Run-Worker -Action Preview -Application ''
+    Assert ($one.Success -and $one.Plan.Count -eq 1 -and $oneApplied.Success -and $oneApplied.Results.Count -eq 1 -and $oneApplied.Results[0].Status -eq 'Applied' -and (Get-FileHash -LiteralPath $solidPath).Hash -ceq $original[$solidPath] -and
+        -not $noneAsked.Success -and -not $strangeAsked.Success -and -not $emptyAsked.Success) 'The tray can apply icons to some apps, which leaves the others alone, and a list with an unknown app, or with none, is refused'
+    $photoLink = Join-Path $links 'PhotoCraft.lnk'; $worn = (Get-FileHash -LiteralPath $photoLink).Hash; $some = @{ Applications = @('SolidCraft'); RestoreApplications = @('PhotoCraft') }
+    $next = Run-Worker -Action Preview -Extra @{ Applications = @('SolidCraft') }; $back = Run-Worker -Action RestorePreview -Extra @{ Applications = @('PhotoCraft') }
+    $oldRecords = Run-Worker -Action Apply -Plan $next.Plan -StateHash ('0' * 64) -Extra $some; $strangeBack = Run-Worker -Action Apply -Plan $next.Plan -StateHash $back.StateHash -Extra @{ Applications = @('SolidCraft'); RestoreApplications = @('NotAnApp') }
+    Assert (-not $oldRecords.Success -and -not $strangeBack.Success -and (Get-FileHash -LiteralPath $photoLink).Hash -ceq $worn -and (Get-FileHash -LiteralPath $solidPath).Hash -ceq $original[$solidPath]) 'Such a run changes nothing where the records changed since, or where it names an unknown app'
+    $together = Run-Worker -Action Apply -Plan $next.Plan -StateHash $back.StateHash -Extra $some
+    $did = @($together.Results | ForEach-Object { (Split-Path -Leaf $_.Shortcut) + ' ' + $_.Status }) -join ', '
+    Assert ($together.Success -and $did -ceq 'PhotoCraft.lnk Restored, SolidCraft CAD.lnk Applied' -and (Get-FileHash -LiteralPath $photoLink).Hash -ceq $original[$photoLink] -and (Get-FileHash -LiteralPath $solidPath).Hash -cne $original[$solidPath]) "One run gives an app its icon and another one its own icon back ($did)"
+    # A plan that is no longer right costs only the icons, since the others are back by then.
+    $worn = (Get-FileHash -LiteralPath $solidPath).Hash; $again = Run-Worker -Action RestorePreview -Extra @{ Applications = @('SolidCraft') }; $wrongPlan = @((Run-Worker -Action Preview -Extra @{ Applications = @('PhotoCraft') }).Plan | Select-Object *); $wrongPlan[0].OriginalHash = '0' * 64
+    $half = Run-Worker -Action Apply -Plan $wrongPlan -StateHash $again.StateHash -Extra @{ Applications = @('PhotoCraft'); RestoreApplications = @('SolidCraft') }
+    $did = @($half.Results | ForEach-Object { (Split-Path -Leaf $_.Shortcut) + ' ' + $_.Status }) -join ', '
+    Assert ($half.Success -and $did -ceq 'SolidCraft CAD.lnk Restored, PhotoCraft.lnk Failed' -and $half.Results[1].Message -like 'Your apps changed*' -and (Get-FileHash -LiteralPath $solidPath).Hash -ceq $original[$solidPath] -and (Get-FileHash -LiteralPath $photoLink).Hash -ceq $original[$photoLink]) "Where the icons can't change any more, the reply says what came back and what didn't change ($did)"
     $invalid = Run-Worker 'Execute arbitrary command'
     Assert (-not $invalid.Success -and $invalid.Error -eq 'Unknown tray operation.') 'The tray bridge accepts only defined operations'
 

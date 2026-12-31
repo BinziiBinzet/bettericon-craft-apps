@@ -601,8 +601,8 @@ namespace BetterIcon.Windows
 
         // ---- What an Apply would do --------------------------------------------------------------------------------------------------
         sealed class Candidate { public FileInfo File; public string Application; public bool Pin; }
-        // theme, folder: the ID and the folder of a pack on this computer. only: one app's shortcuts alone, or null.
-        public List<PlanItem> Plan(string theme, string folder, ShortcutPlaces places, string only)
+        // theme, folder: the ID and the folder of a pack on this computer. only: these apps' shortcuts alone, or null.
+        public List<PlanItem> Plan(string theme, string folder, ShortcutPlaces places, string[] only)
         {
             // Apps whose only artwork is WebP that cannot be used are missing, with the cause. For shared shortcuts that is judged as the
             // elevated Apply will judge it.
@@ -614,7 +614,7 @@ namespace BetterIcon.Windows
             try { records = ShortcutRecord.Read(places); } catch (InvalidDataException error) { unreadable = error.Message; }
             var plan = new List<PlanItem>();
             foreach (Candidate one in Candidates(places)) {
-                if (!String.IsNullOrEmpty(only) && one.Application != only) continue;
+                if (only != null && !only.Contains(one.Application, StringComparer.OrdinalIgnoreCase)) continue;
                 string app = one.Application, path = one.File.FullName, cause;
                 Found now = Read(path);
                 // The plan is about the same apps as the lists (Apps).
@@ -695,7 +695,7 @@ namespace BetterIcon.Windows
             ReadAhead(records.Select(record => record.Path));
             return records.Where(record => only == null || only.Contains(OfRecord(record), StringComparer.OrdinalIgnoreCase)).Select(record => {
                 string change = Change(record, places);
-                return new ResultItem { Shortcut = record.Path, Status = "Preview", Message = change == "Updated" ? "Already shows the app's own icon after an update. BetterIcon clears its record; backups are kept."
+                return new ResultItem { Shortcut = record.Path, Application = OfRecord(record), Status = "Preview", Message = change == "Updated" ? "Already shows the app's own icon after an update. BetterIcon clears its record; backups are kept."
                     : change == "Reverted" ? "Already shows the app's own icon. BetterIcon clears its record; backups are kept." : change == "InFlux" ? "Being updated. Try again in a moment."
                     : change == "Owned" || change == "Missing" ? "Restore original backup if the shortcut is unchanged." : "Changed outside BetterIcon. Left as it is." };
             }).ToList();
