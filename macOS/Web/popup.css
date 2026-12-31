@@ -82,8 +82,7 @@ html[data-gtk] ::-webkit-scrollbar-corner {
    when a bar appears and every control stays where it was. */
 :root[data-gtk] .scroll,
 :root[data-gtk] .grid,
-:root[data-gtk] dialog,
-:root[data-gtk] #packOptions {
+:root[data-gtk] dialog {
   overflow-y: scroll;
 }
 :root[data-gtk] .grid {
@@ -98,19 +97,10 @@ html[data-gtk] ::-webkit-scrollbar-corner {
 :root[data-gtk] dialog {
   padding-right: 10px;
 }
-/* A pack list is as wide as its button, so the strip comes out of its padding and its rows' spacing: each name still
-   gets the width it had. */
-:root[data-gtk] #packOptions {
-  padding-right: 0;
-}
-:root[data-gtk] #packOptions [role="option"] {
-  gap: 8px;
-  padding-right: 4px;
-}
-/* A menu takes its width from its rows, so the strip widens it, by 7px in place of the padding. Only a menu long
-   enough to scroll keeps the strip. */
-:root[data-gtk] #menu:has(> :nth-child(12)) {
-  overflow-y: scroll;
+/* A menu takes its width from its rows, so the strip widens it, in place of the padding. Only a menu that is too long to
+   show whole has one. */
+:root[data-gtk] #menu.scrolls,
+:root[data-gtk] .packs.scrolls {
   padding-right: 0;
 }
 :root[data-dark="true"] {
@@ -610,18 +600,7 @@ button.link {
     padding-bottom: 12px;
   }
 }
-/* In a narrow Launcher the line with the typed letters stays one line, so the app Return opens keeps its name in view. With a
-   system's large text the offer's link gives up a word as well. */
-@media (max-width: 380px) {
-  #filter .spare {
-    display: none;
-  }
-  /* Help steps aside in the narrowest Launcher, so the shortcut keeps room beside the eye and the gear. It is still in Manage
-     Icons and on the Settings page. */
-  #launcherHelp {
-    display: none;
-  }
-}
+/* With a system's large text the offer's link gives up a word in the narrowest Launcher. */
 @media (max-width: 290px) {
   #offerChoose .spare {
     display: none;
@@ -890,13 +869,15 @@ body.noDevTag .tile .devTag {
 .check input:focus-visible {
   outline-offset: 2px;
 }
-#slider {
+#slider,
+#footerSize {
   appearance: none;
   height: 6px;
   border-radius: 4px;
   background: linear-gradient(to right, var(--accent) 0 var(--fraction, 0%), var(--slider-track) var(--fraction, 0%) 100%);
 }
-#slider::-webkit-slider-thumb {
+#slider::-webkit-slider-thumb,
+#footerSize::-webkit-slider-thumb {
   appearance: none;
   width: 15px;
   height: 15px;
@@ -905,13 +886,27 @@ body.noDevTag .tile .devTag {
   background: var(--accent);
 }
 /* The slider is as high as its line, too low for a ring: its thumb has it. */
-#slider:focus-visible {
+#slider:focus-visible,
+#footerSize:focus-visible {
   outline: none;
 }
-#slider:focus-visible::-webkit-slider-thumb {
+#slider:focus-visible::-webkit-slider-thumb,
+#footerSize:focus-visible::-webkit-slider-thumb {
   box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent);
 }
+#footerSize {
+  flex: none;
+  width: 180px;
+  margin: 0;
+}
+/* Its text, its buttons and what is in them have one size, which the user sets and sizeFoot gives in these four. */
 footer {
+  --foot: 1;
+  --button: 40px;
+  --picture: 28px;
+  --glyph: 26px;
+  position: relative;
+  font-size: calc(14px * var(--foot));
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -931,18 +926,25 @@ footer {
 #filter {
   text-align: left;
   margin-right: auto;
-}
-/* What was typed stands in the shortcut's place. It stays in the page while it is empty, so that it is read out. */
-#filter {
+  /* No word of theirs pushes the buttons out. */
   overflow-wrap: anywhere;
 }
-/* So does what an action on the Launcher came to, for a while: two lines at most, and the whole of it as a tooltip. */
-#filter.result {
+/* What was typed stands in the shortcut's place. It stays in the page while it is empty, so that it is read out. So does what an
+   action on the Launcher came to, for a while, and what goes on: two lines at most, and the whole of it as a tooltip. */
+#filter.told {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+#filter.result {
   color: var(--ink);
+}
+/* In a narrow Launcher the line with the typed letters stays one line, so the app Return opens keeps its name in view, and Help
+   steps aside. */
+footer.narrow .spare,
+footer.narrow .help {
+  display: none;
 }
 #filter:empty {
   margin: 0 -8px 0 0;
@@ -976,8 +978,9 @@ button.footer-link:hover:enabled {
 #launcherSettings,
 footer .help {
   flex: none;
-  height: 40px;
-  width: 40px;
+  min-height: 0;
+  height: var(--button);
+  width: var(--button);
   border: 0;
   padding: 4px;
   border-radius: 7px;
@@ -985,14 +988,14 @@ footer .help {
   place-items: center;
 }
 footer img {
-  width: 28px;
-  height: 28px;
+  width: var(--picture);
+  height: var(--picture);
 }
 #appearance svg,
 .gear svg,
 .help svg {
-  width: 26px;
-  height: 26px;
+  width: var(--glyph);
+  height: var(--glyph);
   stroke: var(--ink);
   stroke-width: 1.6;
   fill: none;
@@ -1042,6 +1045,23 @@ footer img {
 #menu button.chosen {
   background: var(--selection);
 }
+/* BetterIcon's own icons: the first item over both columns, and rows so low that the smallest window has room for all of them. */
+#menu.pairs {
+  display: grid;
+  grid-template-columns: auto auto;
+  padding: 4px;
+}
+#menu.pairs > :first-child {
+  grid-column: 1 / -1;
+}
+#menu.pairs button {
+  min-height: 27px;
+  padding: 1px 12px 1px 8px;
+}
+#menu.scrolls,
+.packs.scrolls {
+  overflow-y: scroll;
+}
 #menu hr {
   margin: 5px 8px;
   border: 0;
@@ -1056,6 +1076,22 @@ footer img {
   width: 100%;
   display: block;
   margin-top: 2px;
+}
+/* What goes on beside the window: along the upper edge of the foot, in the room above its buttons and words. */
+.work {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  pointer-events: none;
+}
+/* What measures the words of a foot. */
+#ruler {
+  position: fixed;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 dialog {
   margin: auto;
@@ -1165,11 +1201,18 @@ dialog p {
   #preview:focus-visible .tile[aria-selected="true"] {
     outline: 3px dashed currentColor;
   }
+  .packs .choice {
+    outline: 2px solid currentColor;
+    outline-offset: -2px;
+  }
 }
 
 .pack-choice {position:relative; display:flex; align-items:center; justify-content:space-between; width:100%; min-height:32px; text-align:left; background:var(--input)}
 .pack-choice span {min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
 .pack-choice .pack-status {flex:none; padding-left:.3em}
+/* The name of a pack of the user's own, in a list and on the button that shows it: a filled field with round ends, where the
+   others have nothing. The name stands where theirs do. */
+.pack-choice .own, .packs .own {padding:1px 7px; margin-left:-7px; border-radius:999px; background:var(--accent); color:var(--accent-ink)}
 .pack-choice::after {content:"▾"; margin-left:auto; padding-left:8px}
 .pack-choice-row {
   display: grid;
@@ -1199,16 +1242,28 @@ dialog p {
   border-radius: 50%;
   background: var(--accent);
 }
-#packOptions {position:fixed; z-index:5; overflow:auto; padding:4px; border:1px solid var(--border); background:var(--surface); border-radius:7px; box-shadow:0 8px 24px #0004}
-#packOptions [role=option] {display:flex; justify-content:space-between; align-items:center; gap:12px; padding:5px 8px; border-radius:4px; cursor:default}
-/* The row a click or Return takes is filled. The pack in use has a bar at its left. */
-#packOptions .choice {background:var(--selection)}
-#packOptions [aria-selected=true] {box-shadow:inset 3px 0 0 var(--accent)}
-#packOptions [role=option] span {font-size:12px; color:var(--muted); white-space:nowrap}
-#packHover {position:fixed; z-index:6; width:min-content; margin:0; padding:4px; background:var(--surface); border:1px solid var(--border); border-radius:6px; box-shadow:0 4px 14px #0004; pointer-events:none}
-#hoverPreview {display:block; width:204px; height:64px; object-fit:contain}
-/* An app pack's square preview: 240 by 240 inside the same padding and border. */
-#packHover.square #hoverPreview {width:240px; height:240px}
+/* The open list, a menu, and beside it the packs of a creator, one more. Each is as wide as its rows ask for, within what
+   sizeMenu gives it. */
+#packOptions {position:fixed; top:0; left:0; z-index:5}
+.packs {position:fixed; width:max-content; overflow:hidden; padding:4px; border:1px solid var(--border); background:var(--surface); border-radius:7px; box-shadow:0 8px 24px #0004; outline:none; overscroll-behavior:contain}
+.packs hr {margin:5px 8px; border:0; border-top:1px solid var(--border)}
+.packs [role] {position:relative; display:flex; justify-content:space-between; align-items:center; gap:12px; padding:3px 8px 3px 10px; border-radius:4px; cursor:default; white-space:nowrap; outline:none}
+/* The list keeps a place at the right for the arrows of the creators. */
+.packs:first-child [role] {padding-right:22px}
+.packs [aria-haspopup]::after {content:""; position:absolute; right:10px; width:5px; height:5px; border:solid var(--muted); border-width:1.5px 1.5px 0 0; transform:rotate(45deg)}
+.packs [role] span:first-child {min-width:0; overflow:hidden; text-overflow:ellipsis}
+.packs [role] span:last-child {flex:none; font-size:12px; color:var(--muted)}
+/* The row a click or Return takes is filled, and lightly that of the creator whose packs show. The chosen pack has a bar at
+   its left, and so has its creator. */
+.packs [aria-expanded=true] {background:var(--band)}
+.packs .choice {background:var(--selection)}
+.packs [aria-checked=true], .packs .chosen {box-shadow:inset 3px 0 0 var(--accent)}
+/* A strip of 204 by 64 inside a padding and a border, or an app pack's square preview of 240 by 240. In a narrow page they
+   are smaller. */
+#packHover {position:fixed; z-index:6; width:214px; margin:0; padding:4px; background:var(--surface); border:1px solid var(--border); border-radius:6px; box-shadow:0 4px 14px #0004; pointer-events:none}
+#hoverPreview {display:block; width:100%; height:auto; aspect-ratio:204/64; object-fit:contain}
+#packHover.square {width:250px}
+#packHover.square #hoverPreview {aspect-ratio:1}
 /* Who made the pack. A long name goes on in the next line. */
 #hoverCredit {padding:4px 4px 2px; font-size:12px; text-align:center; color:var(--muted); overflow-wrap:anywhere}
 #hoverCredit:empty {display:none}
@@ -1222,8 +1277,9 @@ dialog p {
    shown. As large as the gear, and drawn the same way. */
 #launcherEye {
   flex: none;
-  height: 40px;
-  width: 40px;
+  min-height: 0;
+  height: var(--button);
+  width: var(--button);
   border: 0;
   padding: 4px;
   border-radius: 7px;
@@ -1231,8 +1287,8 @@ dialog p {
   place-items: center;
 }
 #launcherEye svg {
-  width: 26px;
-  height: 26px;
+  width: var(--glyph);
+  height: var(--glyph);
   stroke: var(--ink);
   stroke-width: 2.1;
   stroke-linecap: round;
@@ -1292,13 +1348,13 @@ button.update-tag,
   height: auto;
   min-height: 0;
   display: inline-block;
-  padding: 2px 10px;
+  padding: calc(2px * var(--foot)) calc(10px * var(--foot));
   border: 0;
   border-radius: 999px;
   background: var(--accent);
   color: var(--accent-ink);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: calc(12px * var(--foot));
+  line-height: 1.5;
   white-space: nowrap;
 }
 button.update-tag:hover:enabled,
