@@ -44,34 +44,14 @@ static partial class PackEditionTests
         Application.DoEvents();
         Wait(() => !Field<bool>(form, "busy"));
     }
-    [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left, Top, Right, Bottom; }
-    [StructLayout(LayoutKind.Sequential)] struct Info { public int Size; public Rect Item, Button; public int State; public IntPtr Combo, Edit, List; }
-    [DllImport("user32.dll")] static extern bool GetComboBoxInfo(IntPtr hwnd, ref Info info);
-    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr w, IntPtr l);
-    [DllImport("user32.dll", EntryPoint = "SendMessageW")] static extern IntPtr GetRect(IntPtr hwnd, int msg, IntPtr w, ref Rect r);
-    static IntPtr OpenRows(ComboBox combo)
-    {
-        combo.Focus(); combo.DroppedDown = true;
-        var info = new Info { Size = Marshal.SizeOf(typeof(Info)) };
-        if (!GetComboBoxInfo(combo.Handle, ref info) || info.List == IntPtr.Zero) throw new Exception("No native list");
-        return info.List;
-    }
-    static IntPtr RowPoint(IntPtr list, int index)
-    {
-        SendMessage(list, 0x0197, (IntPtr)index, IntPtr.Zero); // LB_SETTOPINDEX
-        var rect = new Rect();
-        if (GetRect(list, 0x0198, (IntPtr)index, ref rect).ToInt64() == -1) throw new Exception("No native row");
-        return (IntPtr)(((rect.Top + rect.Bottom) / 2 << 16) | (rect.Left + 8));
-    }
     static void Browse(ComboBox combo, ThemeEntry target, string cache)
     {
         var active = combo.SelectedItem;
         int before = Cached(cache);
-        var list = OpenRows(combo);
+        OpenList.Open(combo);
         foreach (var pack in combo.Items.OfType<ThemeEntry>().Where(t => t.NeedsDownload)) {
-            var point = RowPoint(list, combo.Items.IndexOf(pack));
-            SendMessage(list, 0x0200, IntPtr.Zero, point); // hover
-            SendMessage(combo.Handle, 0x0100, (IntPtr)Keys.Down, IntPtr.Zero);
+            OpenList.Point(OpenList.RowOf(combo, pack));
+            OpenList.Key(combo, Keys.Down);
         }
         combo.DroppedDown = false; combo.SelectedItem = target; Application.DoEvents();
         Check(Object.Equals(active, combo.SelectedItem) && target.NeedsDownload && Cached(cache) == before,
@@ -98,16 +78,10 @@ static partial class PackEditionTests
         EventHandler changed = delegate { changes.Add(label.Text); };
         label.TextChanged += changed;
         try {
-            IntPtr listWindow = OpenRows(combo);
-            int index = combo.Items.IndexOf(target);
-            IntPtr point = RowPoint(listWindow, index);
-            if (file && target.Name == "Standard") {
-                SendMessage(listWindow, 0x0186, (IntPtr)index, IntPtr.Zero); // LB_SETCURSEL
-                SendMessage(combo.Handle, 0x0100, (IntPtr)Keys.Enter, IntPtr.Zero);
-            } else {
-                SendMessage(listWindow, 0x0201, (IntPtr)1, point);
-                SendMessage(listWindow, 0x0202, IntPtr.Zero, point);
-            }
+            OpenList.Open(combo);
+            var row = OpenList.RowOf(combo, target);
+            if (file && target.Name == "Standard") { OpenList.Point(row); OpenList.Key(combo, Keys.Enter); }
+            else OpenList.Click(row);
             string name = target.DisplayName + "...";
             string first = (download ? "Downloading " : "Loading ") + name;
             bool reported = false;
@@ -431,19 +405,16 @@ static partial class PackEditionTests
         using (var host = new Form())
         using (var picker = (ComboBox)Activator.CreateInstance(type, true)) {
             picker.DropDownStyle = ComboBoxStyle.DropDownList; host.Controls.Add(picker);
-            var current = new ThemeEntry { Name = "First" };
-            var update = new ThemeEntry { Name = "Second", UpdateAvailable = true };
+            var current = new ThemeEntry { Name = "First", Author = "Ann" };
+            var update = new ThemeEntry { Name = "Second", Author = "Ann", UpdateAvailable = true };
             picker.Items.AddRange(new[] { current, update }); host.Show(); picker.SelectedItem = current;
             int choices = 0;
             type.GetEvent("PackChosen").AddEventHandler(picker, new EventHandler(delegate { choices++; }));
             picker.SelectedItem = update;
             Check(choices == 0 && picker.SelectedItem == update, "Restoring the current pack leaves its available update pending");
-            var list = OpenRows(picker);
-            IntPtr point = RowPoint(list, 1);
-            SendMessage(list, 0x0201, (IntPtr)1, point); SendMessage(list, 0x0202, IntPtr.Zero, point);
+            OpenList.Open(picker); OpenList.Click(OpenList.RowOf(picker, update));
             Check(choices == 1, "Clicking an already-selected row can download its update");
-            list = OpenRows(picker); SendMessage(list, 0x0186, (IntPtr)1, IntPtr.Zero);
-            SendMessage(picker.Handle, 0x0100, (IntPtr)Keys.Enter, IntPtr.Zero);
+            OpenList.Open(picker); OpenList.Point(OpenList.RowOf(picker, update)); OpenList.Key(picker, Keys.Enter);
             Check(choices == 2, "Enter also accepts an update to the current pack");
             type.GetMethod("ChooseItem").Invoke(picker, new object[] { update });
             Check(choices == 3, "The tray selection can update the currently selected pack");
@@ -582,7 +553,7 @@ static partial class PackEditionTests
             combo.Focus();
             Application.DoEvents();
             Check((combo.AccessibleDescription ?? "").Contains("New or updated packs are in the list."), "The list says to screen readers that it has something new");
-            OpenRows(combo); Application.DoEvents();
+            OpenList.Open(combo);
             Check(!Marked(combo) && savedNow().FreshPacks.Length == 0 && !(combo.AccessibleDescription ?? "").Contains("New or updated"), "Opening the list takes the dot away");
             combo.DroppedDown = false; Application.DoEvents();
             Check(State(combo, Find(combo, omitted), false) == omittedLabel && State(fileCombo, Find(fileCombo, changed), false) == changedLabel &&

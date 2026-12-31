@@ -917,9 +917,10 @@ namespace BetterIcon.Tray
             string chosen = catalog.CurrentPackId(selectId ?? wantedThemeId ?? (SelectedTheme == null ? preferences.Theme : SelectedTheme.Id));
             preferences.FileTheme = catalog.CurrentPackId(selectFileId ?? preferences.FileTheme);
             ThemeEntry defaults = new ThemeEntry { Id = ThemeEntry.DefaultThemeId, Name = "ArtCraft default", IsDefault = true, Icons = new ThemeIcon[0], IconCount = catalog.Apps.Select(a => a.Application).Distinct().Count() };
+            // The user's own packs by name, then the others by creator and name, with a creator's expanded ones after the rest.
             ThemeEntry[] visible = listed.Where(t => !t.IsDefault)
-                .OrderBy(t => t.ListAuthor, StringComparer.CurrentCultureIgnoreCase).ThenBy(t => t.Name, StringComparer.CurrentCultureIgnoreCase)
-                .ThenBy(t => t.Id, StringComparer.Ordinal).ToArray();
+                .OrderBy(t => !t.Managed).ThenBy(t => t.Managed ? "" : t.ListAuthor, StringComparer.CurrentCultureIgnoreCase).ThenBy(t => t.Expanded)
+                .ThenBy(t => t.Name, StringComparer.CurrentCultureIgnoreCase).ThenBy(t => t.Id, StringComparer.Ordinal).ToArray();
             // A pack whose app icons are all left out stays listed, so its reason and the WebP offer can be seen.
             catalog.Themes = new[] { defaults }.Concat(visible.Where(t => t.OffersAppIcons)).ToArray();
             chosen = Revised(visible, chosen); preferences.FileTheme = Revised(visible, preferences.FileTheme);

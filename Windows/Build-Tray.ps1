@@ -25,6 +25,8 @@ $projectSources = @((Join-Path $PSScriptRoot 'BetterIcon.ProjectFiles.cs'),(Join
 foreach ($dependency in $svgDependencies) { $resources += "/resource:$($dependency.Path),BetterIcon.Dependencies.$($dependency.Name).dll" }
 $svgReference = ($svgDependencies | Where-Object Name -EQ 'Svg').Path
 $projectSources += (Join-Path $PSScriptRoot 'BetterIcon.PackPreviews.cs')
+# The two pack lists, and the menu each opens.
+$projectSources += (Join-Path $PSScriptRoot 'BetterIcon.PackMenu.cs')
 # WebP artwork through Windows' decoder or BetterIcon's libwebp, and the optional downloads that bring them.
 $projectSources += @((Join-Path $PSScriptRoot 'BetterIcon.WebP.cs'), (Join-Path $PSScriptRoot 'BetterIcon.Downloads.UI.cs'))
 # The developer builds ArtCraft Launcher installs, and the pill that marks them in the Launcher.

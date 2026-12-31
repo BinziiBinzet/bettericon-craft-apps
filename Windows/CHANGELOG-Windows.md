@@ -5,6 +5,8 @@
 - **Change icons without waiting.** An icon you choose in the Launcher is on its tile at once, and BetterIcon changes the app in the background. Go on with the next one right away: your changes queue up and are done in that order. A thin bar at the bottom shows that BetterIcon is still at it. Windows asks for permission once at the end, not once for each app.
 - **Put an app's own icon back with one click.** In the Launcher, **Restore ArtCraft default** and **Restore original icon** no longer ask first.
 - **Look now doesn't stop you any more.** Keep using BetterIcon while it looks for apps and icon packs. After you add or remove an app, it reads your apps in the background too.
+- **The pack lists are menus by creator now.** Open **App icon pack** or **File type icon pack**, and rest the pointer on a creator to see their packs. Creators with a single pack are together under **More creators**. The menu opens where your chosen pack is, and the sample icons still appear beside each pack.
+- **Your own packs come first and stand out.** The name of every pack you customized, made or imported is on a field of color that fits BetterIcon's theme, also in the closed list.
 
 ## 1.45.1 - 2026-12-30
 

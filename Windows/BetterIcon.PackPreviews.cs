@@ -346,6 +346,7 @@ namespace BetterIcon.Tray
         CancellationTokenSource request;
         ThemeEntry current;
         Rectangle row;
+        Rectangle[] menus;
         PreviewWindow popup;
         readonly bool fileList;
         // A preview has been shown since the pointer entered the list or menu.
@@ -353,19 +354,20 @@ namespace BetterIcon.Tray
         public PackHoverPreview(PackPreviewStore source, Control control) : this(source, control, false) {}
         public PackHoverPreview(PackPreviewStore source, Control control, bool files) { store = source; owner = control; fileList = files; }
         public void WarmUp() { store.WarmUp(); }
-        public void Hover(ThemeEntry theme, Rectangle bounds)
+        // bounds: the pack's row. beside: what the preview is not to cover, the most first (PreviewWindow.Place).
+        public void Hover(ThemeEntry theme, Rectangle bounds, params Rectangle[] beside)
         {
             if (theme == null || theme.IsDefault || bounds.IsEmpty) { Clear(); return; }
             bool moved = bounds != row;
-            row = bounds;
+            row = bounds; menus = beside;
             if (Object.ReferenceEquals(current, theme)) {
-                if (moved && popup != null && popup.IsShowing) popup.Place(row);
+                if (moved && popup != null && popup.IsShowing) popup.Place(row, menus);
                 return;
             }
             CancelRequest(); current = theme;
             // A strip decoded before takes the last one's place at once, in the same window, without a blink.
             Bitmap ready = browsing && popup != null && popup.IsShowing ? store.Decoded(theme, fileList) : null;
-            if (ready != null) { popup.Display(ready, row, owner, theme); return; }
+            if (ready != null) { popup.Display(ready, row, menus, owner, theme); return; }
             // The last row's artwork never stands beside this one.
             if (popup != null) popup.ClearImage();
             request = new CancellationTokenSource();
@@ -386,7 +388,7 @@ namespace BetterIcon.Tray
                 if (image == null || token.IsCancellationRequested || request != pending || owner.IsDisposed || owner.Disposing) return;
                 if (popup == null) popup = new PreviewWindow();
                 store.Keep(theme, fileList, image);
-                popup.Display(image, row, owner, theme); image = null; browsing = true;
+                popup.Display(image, row, menus, owner, theme); image = null; browsing = true;
             } catch (OperationCanceledException) {
             } catch (Exception error) {
                 // Hover failure leaves the menu usable. A later rollover can retry.
@@ -436,7 +438,7 @@ namespace BetterIcon.Tray
                 base.WndProc(ref m);
             }
             // A window already showing takes the new artwork where it is, without hiding first.
-            public void Display(Bitmap image, Rectangle anchor, Control owner, ThemeEntry theme)
+            public void Display(Bitmap image, Rectangle anchor, Rectangle[] beside, Control owner, ThemeEntry theme)
             {
                 Bitmap old = art; art = image; AccessibleName = theme.DisplayName + " preview";
                 if (old != null) old.Dispose();
@@ -457,21 +459,23 @@ namespace BetterIcon.Tray
                 named = new Rectangle(pad, content.Bottom + gap, width, lines);
                 ClientSize = new Size(width + 2 * pad, named.Bottom + pad);
                 // Form.Show enters WinForms activation handling and dismisses an open
-                // native combo. Show this input-transparent HWND without activating it.
-                Place(anchor); Invalidate(); Update();
+                // menu. Show this input-transparent HWND without activating it.
+                Place(anchor, beside); Invalidate(); Update();
             }
-            public void Place(Rectangle anchor)
+            // At the height of the row, beside the first of these areas that leaves room on its right or else on its left. Where none
+            // does, below the row or above it.
+            public void Place(Rectangle anchor, Rectangle[] beside)
             {
                 Rectangle work = Screen.FromRectangle(anchor).WorkingArea;
-                int x = anchor.Right + 6;
-                int y = anchor.Top + (anchor.Height - Height) / 2;
-                if (x + Width > work.Right) {
-                    x = anchor.Left - Width - 6;
-                    if (x < work.Left) {
-                        x = anchor.Left + (anchor.Width - Width) / 2;
-                        y = anchor.Bottom + 6;
-                        if (y + Height > work.Bottom) y = anchor.Top - Height - 6;
-                    }
+                int x = anchor.Left + (anchor.Width - Width) / 2;
+                int y = anchor.Bottom + 6;
+                if (y + Height > work.Bottom) y = anchor.Top - Height - 6;
+                foreach (Rectangle area in beside.Concat(new[] { anchor })) {
+                    bool right = area.Right + 6 + Width <= work.Right;
+                    if (!right && area.Left - 6 - Width < work.Left) continue;
+                    x = right ? area.Right + 6 : area.Left - 6 - Width;
+                    y = anchor.Top + (anchor.Height - Height) / 2;
+                    break;
                 }
                 SetWindowPos(Handle, (IntPtr)(-1), Math.Max(work.Left, Math.Min(x, work.Right - Width)),
                     Math.Max(work.Top, Math.Min(y, work.Bottom - Height)), Width, Height, 0x0010 | 0x0040); // NOACTIVATE | SHOWWINDOW

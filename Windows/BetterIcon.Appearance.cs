@@ -23,8 +23,10 @@ namespace BetterIcon.Tray
             if (DrawMode != DrawMode.Normal) size.Height = Math.Max(size.Height, Math.Max(Height, ItemHeight + 8));
             return size;
         }
-        // The name of an item, and what a list says of it beside its name, in the open list and in the closed one.
+        // The name of an item, whether it stands on a field of the accent color, and what a list says of it beside its name, in the open
+        // list and in the closed one.
         internal virtual string ItemName(object item) { return item.ToString(); }
+        internal virtual bool ItemOwn(object item) { return false; }
         internal virtual string ItemState(object item, bool open) { return ""; }
         // Between the two where they stand in one line.
         internal const string StateGap = "  \u00B7  ";
@@ -1268,25 +1270,45 @@ namespace BetterIcon.Tray
             AppearancePalette p = hook.Palette; bool selected = (e.State & DrawItemState.Selected) != 0;
             using (Brush brush = new SolidBrush(selected ? p.Selection : p.Input)) e.Graphics.FillRectangle(brush, e.Bounds);
             object item = e.Index >= 0 && e.Index < combo.Items.Count ? combo.Items[e.Index] : null;
-            AppearanceComboBox list = combo as AppearanceComboBox; bool open = (e.State & DrawItemState.ComboBoxEdit) == 0;
-            string text = item == null ? combo.Text : list == null ? item.ToString() : list.ItemName(item), said = item == null || list == null ? "" : list.ItemState(item, open);
+            AppearanceComboBox list = item == null ? null : combo as AppearanceComboBox; bool own = list != null && list.ItemOwn(item);
+            string text = item == null ? combo.Text : list == null ? item.ToString() : list.ItemName(item), said = list == null ? "" : list.ItemState(item, false);
             Rectangle textBounds = Rectangle.Inflate(e.Bounds, -5, 0);
-            // A long name ends in an ellipsis. What is said of the item stays whole: at the right of its row in the open list, and
-            // after the name in the closed one, unless that is so narrow for its text that the name would have less than half of it.
+            // A long name ends in an ellipsis. What is said of the item stays whole after it, unless the list is so narrow for its text
+            // that the name would have less than half of it.
             const TextFormatFlags whole = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix, line = whole | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
-            Color color = combo.Enabled ? selected ? p.SelectionText : p.Text : p.Muted;
+            Color color = combo.Enabled ? selected ? p.SelectionText : p.Text : p.Muted; int width = 0;
             if (said.Length > 0) {
-                if (!open) said = AppearanceComboBox.StateGap + said;
-                if (!open && TextRenderer.MeasureText(e.Graphics, text + said, combo.Font, Size.Empty, whole).Width <= textBounds.Width) text += said;
+                said = AppearanceComboBox.StateGap + said;
+                if (!own && TextRenderer.MeasureText(e.Graphics, text + said, combo.Font, Size.Empty, whole).Width <= textBounds.Width) text += said;
                 else {
-                    int width = TextRenderer.MeasureText(e.Graphics, said, combo.Font, Size.Empty, whole | TextFormatFlags.NoPadding).Width;
-                    if (!open) width = Math.Min(width, textBounds.Width / 2);
-                    TextRenderer.DrawText(e.Graphics, said, combo.Font, new Rectangle(textBounds.Right - width, textBounds.Top, width, textBounds.Height), open && !selected ? p.Muted : color, line | TextFormatFlags.NoPadding);
+                    width = Math.Min(TextRenderer.MeasureText(e.Graphics, said, combo.Font, Size.Empty, whole | TextFormatFlags.NoPadding).Width, textBounds.Width / 2);
                     textBounds.Width -= width;
                 }
             }
-            TextRenderer.DrawText(e.Graphics, text, combo.Font, textBounds, color, line);
+            int end = textBounds.Right;
+            if (own) end = DrawOnField(e.Graphics, text, combo.Font, Rectangle.FromLTRB(e.Bounds.Left + 1, e.Bounds.Top, end, e.Bounds.Bottom), p, selected);
+            else TextRenderer.DrawText(e.Graphics, text, combo.Font, textBounds, color, line);
+            if (width > 0) TextRenderer.DrawText(e.Graphics, said, combo.Font, new Rectangle(end, textBounds.Top, width, textBounds.Height), color, line | TextFormatFlags.NoPadding);
             if ((e.State & DrawItemState.Focus) != 0) e.DrawFocusRectangle();
+        }
+        // A name on a field of the theme's accent with round ends, which tells the user's own packs from everybody else's. It begins at
+        // the left of room and is as wide as the name, which ends in an ellipsis where that is more than there is. Answers where it ends.
+        // It doesn't fade in a list that is disabled, where the name is to be read all the same. In high contrast it has the system's
+        // highlight, and an edge where the row under it is highlighted too.
+        internal static int FieldSide(Font font) { return font.Height * 2 / 5; }
+        internal static int DrawOnField(Graphics canvas, string name, Font font, Rectangle room, AppearancePalette p, bool selected)
+        {
+            const TextFormatFlags whole = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+            int side = FieldSide(font), width = Math.Max(0, Math.Min(room.Width - 2 * side, TextRenderer.MeasureText(canvas, name, font, Size.Empty, whole).Width)), high = Math.Min(room.Height - 2, font.Height + side / 2);
+            Rectangle field = new Rectangle(room.Left, room.Top + (room.Height - high) / 2, width + 2 * side, high);
+            GraphicsState saved = canvas.Save();
+            try {
+                FillPill(canvas, p.Accent, field);
+                if (p.HighContrast && selected) using (GraphicsPath edge = ScrollSkin.Rounded(new RectangleF(field.X + 0.5F, field.Y + 0.5F, field.Width - 1, field.Height - 1), high / 2F)) using (Pen pen = new Pen(p.AccentText)) canvas.DrawPath(pen, edge);
+            }
+            finally { canvas.Restore(saved); }
+            TextRenderer.DrawText(canvas, name, font, new Rectangle(field.Left + side, room.Top, width, room.Height), p.AccentText, whole | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            return field.Right;
         }
         sealed class MenuColors : ProfessionalColorTable
         {
@@ -1306,8 +1328,11 @@ namespace BetterIcon.Tray
         sealed class MenuRenderer : ToolStripProfessionalRenderer
         {
             readonly AppearancePalette p; public MenuRenderer(AppearancePalette palette) : base(new MenuColors(palette)) { p = palette; RoundedEdges = false; }
-            protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e) { e.ArrowColor = p.Text; base.OnRenderArrow(e); }
-            protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e) { e.TextColor = e.Item.Enabled ? p.Text : p.Muted; base.OnRenderItemText(e); }
+            // In high contrast the selected row has the system's highlight, whose words have a color of their own, and so has one whose
+            // submenu shows.
+            Color Words(ToolStripItem item) { return !item.Enabled ? p.Muted : item.Selected || item.Pressed ? p.SelectionText : p.Text; }
+            protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e) { e.ArrowColor = Words(e.Item); base.OnRenderArrow(e); }
+            protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e) { e.TextColor = Words(e.Item); base.OnRenderItemText(e); }
             // In a menu without a column for pictures, Windows Forms draws a line up to the right edge and not to the left one.
             protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
             {
@@ -1406,15 +1431,15 @@ namespace BetterIcon.Tray
         {
             readonly AppearancePalette palette;
             public AppIconMenuRenderer(AppearancePalette value) : base(new AppIconMenuColors(value)) { palette = value; RoundedEdges = false; }
+            static bool Lit(ToolStripItem row) { ToolStripMenuItem item = row as ToolStripMenuItem; return row.Selected || (item != null && item.Checked); }
             protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
             {
-                ToolStripMenuItem item = e.Item as ToolStripMenuItem;
-                using (Brush brush = new SolidBrush(e.Item.Selected || (item != null && item.Checked) ? palette.Selection : palette.Surface))
+                using (Brush brush = new SolidBrush(Lit(e.Item) ? palette.Selection : palette.Surface))
                     e.Graphics.FillRectangle(brush, new Rectangle(Point.Empty, e.Item.Size));
             }
             // Highlight the selected row without a checkmark column or overlay.
             protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e) { }
-            protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e) { e.TextColor = e.Item.Enabled ? palette.Text : palette.Muted; base.OnRenderItemText(e); }
+            protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e) { e.TextColor = !e.Item.Enabled ? palette.Muted : Lit(e.Item) ? palette.SelectionText : palette.Text; base.OnRenderItemText(e); }
         }
         void BuildAppearanceSettings()
         {

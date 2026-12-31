@@ -106,7 +106,9 @@ Nightly builds from ArtCraft Launcher stand beside your other apps with a **dev*
 
 The two lists in **Manage Icons** are independent. **App icon pack** is for your apps. **File type icon pack** is for your files, such as PhotoCraft projects (`.pcraft`). A pack with both kinds of artwork is in both lists.
 
-Rest the pointer on a pack to see its icons and who made it. Click it, or press **Enter**, to choose it. In an open list, a letter takes you to the next pack that begins with it. A pack that isn't on your computer yet downloads first, and the Launcher goes on working meanwhile.
+Rest the pointer on a pack to see its icons and who made it. Click it, or press **Enter**, to choose it. In an open list, a letter takes you to the next name that begins with it. A pack that isn't on your computer yet downloads first, and the Launcher goes on working meanwhile.
+
+**On Windows a list opens as a menu.** Your own packs come first, each name on a field of color. Below them are the creators. Rest the pointer on one, or press the right arrow key, to see their packs. Creators with a single pack are together under **More creators**. Beside a creator's name you see when one of their packs is in use, is new or has an update.
 
 [![On Linux the list of app packs is open. Beside it are the icons of Cryogenn’s dark pack with the line Created by Cryogenn.](screenshots/help/preview-app-pack-linux.png)](screenshots/help/preview-app-pack-linux.png)
 
