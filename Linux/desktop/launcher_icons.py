@@ -6,7 +6,7 @@ from pathlib import Path
 
 from gi.repository import GLib
 
-from catalog import atomic, desktop_icon, digest, entry_icon, load_json, log, reason, save_json
+from catalog import atomic, desktop_icon, digest, entry_icon, load_json, locked, log, reason, save_json
 from icon_themes import fit
 from packs import scaled
 
@@ -72,7 +72,8 @@ def give(icons, wanted):
                 ours = is_ours(picture)
                 if state is None:
                     if ours:
-                        take_back(icons, app)
+                        with locked(icons.file):
+                            take_back(icons, app)
                         picture.unlink()
                     given.pop(app, None)
                 elif ours or not picture.exists():
@@ -87,7 +88,8 @@ def give(icons, wanted):
 def take_back(icons, leaving=None):
     """With "Update app shortcuts" the Launcher also names a copy of its picture in the menu entry that it wrote for an AppImage, as
     it starts. It keeps the Icon= value from before, and the digest of its own. An entry that was BetterIcon's is made that again
-    before anybody judges it. leaving: an app whose picture goes. Its entry gets back what it had, whoever that was from."""
+    before anybody judges it. leaving: an app whose picture goes. Its entry gets back what it had, whoever that was from. It changes menu
+    entries, so the caller holds the lock of the records where another thread can be at them."""
     for pictures in folders():
         for written in sorted(pictures.glob("shortcut-backups/*/*.written")):
             app = written.parent.name

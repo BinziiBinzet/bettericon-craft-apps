@@ -578,7 +578,9 @@ def _join():
     if APP_NAMES != {**own, **titles}:
         APP_NAMES.clear()
         APP_NAMES.update({**own, **titles})
-    _APPS = apps
+    # Whoever looks through the apps beside the window tells by it whether they are still the same (BetterIcon.read).
+    if list(apps.items()) != list(_APPS.items()):
+        _APPS = apps
 
 
 def use_custom(names=(), records=()):
@@ -614,7 +616,7 @@ def told_names():
     whose key is another is left out: the artwork its letters name in a pack is another app's. The helper takes a name as it
     is composed."""
     return "\n".join(name if re.search("[A-Za-z0-9]", name) else unicodedata.normalize("NFC", name)
-                     for key, name in CUSTOM.items() if custom_key(name) == key)
+                     for key, name in list(CUSTOM.items()) if custom_key(name) == key)
 
 
 def use_apps(extra=()):
@@ -943,10 +945,21 @@ class Catalog:
                                                            installed / "upgraded"))
 
     def update(self, **changes):
+        """What the main thread saves. Without changes it only takes in what another thread has saved (save)."""
         with locked(self.config):
             updated = {**self.prefs, **self._saved(), **changes}
-            save_json(self.config, updated)
+            if changes:
+                save_json(self.config, updated)
         self.prefs = updated
+
+    def save(self, change):
+        """What another thread saves: change(the preferences as they are saved now) gives it. prefs are the main thread's alone. Each reads
+        the file and writes it under its lock, with its own changes on top, so neither loses what the other has saved."""
+        with locked(self.config):
+            saved = {**self.prefs, **self._saved()}
+            changes = change(saved)
+            if changes:
+                save_json(self.config, {**saved, **changes})
 
     def discover(self):
         self.entries = discover(self.apps_dir, self.prefs["folders"])
@@ -1282,7 +1295,7 @@ def nightly_entry(name):
     if NIGHTLY_ENTRY.fullmatch(name):
         return True
     lowered = name.lower()
-    return any(lowered == (entry["FlatpakId"] + ".nightly.desktop").lower() for entry in APP_IDS.values()
+    return any(lowered == (entry["FlatpakId"] + ".nightly.desktop").lower() for entry in list(APP_IDS.values())
                if isinstance(entry.get("FlatpakId"), str) and FLATPAK_ID.fullmatch(entry["FlatpakId"]))
 DEV_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 DEV_VERSION = re.compile(r"\d+\.\d+\.\d+-nightly(?:[.+][0-9A-Za-z.+-]*)?")
@@ -1724,6 +1737,17 @@ class DesktopIcons:
             return "updated"
         return "changed"
 
+    def follows(self, entry, records):
+        """Whether an entry has the icon that BetterIcon gives its app: not where somebody changed the entry outside BetterIcon, nor where it is
+        a link. Such an entry stays as it is."""
+        record = records.get(str(entry.target))
+        try:
+            return not entry.target.is_symlink() and (
+                record is None or bool(record.get("restoring")) or
+                self._state(record, entry.target.read_bytes() if entry.target.exists() else None) != "changed")
+        except OSError:
+            return False
+
     def _away(self, record, path, now):
         """Whether a missing entry may come back, so its record stays: one edited in place outside the user's
         applications folder, from the Trash or with a drive that is not mounted right now, also when its folder is the
@@ -1920,10 +1944,15 @@ class DesktopIcons:
                 # Counted from here on, as the entry may change before the run stops.
                 done.append(path)
                 record = records[str(path)]
-                if output is None:
-                    path.unlink(missing_ok=True)
-                elif output != now:
-                    atomic(path, output, record["mode"])
+                try:
+                    if output is None:
+                        path.unlink(missing_ok=True)
+                    elif output != now:
+                        atomic(path, output, record["mode"])
+                except OSError:
+                    # It is as it was, as one that was not reached.
+                    done.pop()
+                    raise
                 if action == "Restore":
                     del records[str(path)]
                 else:

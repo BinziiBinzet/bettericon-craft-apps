@@ -168,6 +168,7 @@ class Result:
     desktop_note: str = ""                          # why that database could not be brought up to date, or ''
     entries: object = None                          # catalog.Synced: what the check did to BetterIcon's desktop entries
     apps: object = None                             # the apps there are after the check, as catalog.discover finds them
+    settled: object = None                          # what the settings should remember of the added ones (catalog.settled)
     added: list = field(default_factory=list)       # the format labels a check added for newly installed apps
     lost: list = field(default_factory=list)        # labels a check took the icon from: their ArtCraft app no longer
                                                     # opens them by default
