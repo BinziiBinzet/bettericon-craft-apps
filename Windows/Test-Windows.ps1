@@ -1110,13 +1110,13 @@ public static class BetterIconTestAppId
     Assert ($rows.Count -eq 0 -and -not (Get-LinkIcon $u.Link) -and @((Read-Manifest $u.State).Entries).Count -eq 0) 'A later update does not bring the pack icon back to a shortcut restored that way'
 
     # Many installers write the path of the app's own icon into the shortcut. It is the program's, whose folder stays or is named for the version, or a
-    # file beside it. Others open the shortcut that is there and set the same once more, and what comes out is the file from before BetterIcon, as it
+    # file beside it, also one that the version before didn't have. Others open the shortcut that is there and set the same once more, and what comes out is the file from before BetterIcon, as it
     # can be after a repair. By hand the same path comes into a shortcut that is otherwise as it was, but for another start folder perhaps. Contents
     # that are copied back have their old time.
     $n = 0
-    $named = foreach ($case in 'same folder', 'folder of the version', 'file beside the program', 'opened again', 'repaired', 'by hand', 'the first file by hand', 'the first file with its time', 'an update, then by hand') {
+    $named = foreach ($case in 'same folder', 'folder of the version', 'file beside the program', 'another file beside it', 'opened again', 'repaired', 'by hand', 'the first file by hand', 'the first file with its time', 'an update, then by hand') {
         $n++; $u = New-UpdateFixture "named $n" -NoApply
-        $own = { param($exe) if ($case -like 'file beside*') { $ico = Join-Path (Split-Path $exe) 'app.ico'; [IO.File]::WriteAllText($ico, 'icon'); "$ico,0" } elseif ($case -notin 'repaired', 'by hand') { "$exe,0" } }
+        $own = { param($exe, $later) if ($case -like 'file beside*' -or ($later -and $case -like 'another file*')) { $ico = Join-Path (Split-Path $exe) 'app.ico'; [IO.File]::WriteAllText($ico, 'icon'); "$ico,0" } elseif ($case -notin 'repaired', 'by hand') { "$exe,0" } }
         [IO.File]::Delete($u.Link); $null = New-AppLink $u.Link $u.Exe (& $own $u.Exe); Set-Aged $u.Link 10800; $first = [IO.File]::ReadAllBytes($u.Link); $then = [IO.File]::GetLastWriteTimeUtc($u.Link)
         $null = Install-BetterIconTheme -Theme Cardboard -ShortcutDirectory $u.Links -StateDirectory $u.State -Confirm:$false; $ours = Get-LinkIcon $u.Link
         $said = foreach ($version in '2.0', '3.0') {
@@ -1127,7 +1127,7 @@ public static class BetterIconTestAppId
                 'by hand' { $shell = New-Object -ComObject WScript.Shell; $typed = $shell.CreateShortcut($u.Link); $typed.WorkingDirectory = $env:WINDIR; $typed.Save(); Set-InPlaceIcon $u.Link $u.Exe }
                 { $_ -in 'repaired', 'the first file by hand' } { [IO.File]::WriteAllBytes($u.Link, $first); Set-Aged $u.Link }
                 'the first file with its time' { [IO.File]::WriteAllBytes($u.Link, $first); [IO.File]::SetLastWriteTimeUtc($u.Link, $then) }
-                default { $null = [IO.Directory]::CreateDirectory((Split-Path $target)); Invoke-FakeUpdate $u.Link $target (& $own $target); Set-Aged $u.Link 7200 }
+                default { $null = [IO.Directory]::CreateDirectory((Split-Path $target)); Invoke-FakeUpdate $u.Link $target (& $own $target $true); Set-Aged $u.Link 7200 }
             }
             $written = Digest $u.Link; $shown = Get-LinkIcon $u.Link; $rows = Invoke-Reapply $u; $icon = Get-LinkIcon $u.Link
             "$(if ($rows.Count) { $rows[0].Change + ' ' + $rows[0].Status } else { 'nothing' }), $(if ($icon -ieq $ours) { 'ours' } elseif ($icon -ieq $shown) { 'its own' } else { $icon })"
@@ -1136,7 +1136,7 @@ public static class BetterIconTestAppId
         "$case`: $($said -join ', then '), $records, $(if ((Digest $u.Link) -ceq $written) { 'back' } else { 'other' })"
     }
     $kept = 'Updated Reapplied, ours, then Updated Reapplied, ours, 1, back'; $gone = 'Reverted Restored, its own, then nothing, its own, 0, back'
-    Assert (($named -join '; ') -ceq ((@('same folder', 'folder of the version', 'file beside the program', 'opened again', 'repaired' | ForEach-Object { "$_`: $kept" }) + "by hand: $gone", "the first file by hand: $gone",
+    Assert (($named -join '; ') -ceq ((@('same folder', 'folder of the version', 'file beside the program', 'another file beside it', 'opened again', 'repaired' | ForEach-Object { "$_`: $kept" }) + "by hand: $gone", "the first file by hand: $gone",
         'the first file with its time: nothing, its own, then Updated Reapplied, ours, 1, back', 'an update, then by hand: Updated Reapplied, ours, then Reverted Restored, its own, 0, back') -join '; ')) `
         "A shortcut that an update writes with the path of the app's own icon gets BetterIcon's back each time, and a Restore gives it what the update wrote. One that somebody gave its own icon by hand keeps that, and one that was put back as it was waits for the next update ($($named -join '; '))"
 
@@ -1382,15 +1382,18 @@ public static class BetterIconTestAppId
     Assert ((Get-Decision @{ IconPath = $photoExe; Advertised = $true; Identity = "$productB|Main|$component"; Stamp = $productB; ComponentState = 3 } @{ Advertised = $true; Identity = "$productA|Main|$component"; Stamp = $productA; ComponentState = 3; IconPath = $installerIcon }) -eq 'Updated') 'Decision: a new installer product with the program''s own icon is an update'
     Assert ((Get-Decision @{ IconPath = $photoExe } $plainBackup) -eq 'Reverted' -and (Get-Decision @{ IconPath = $plainBackup.IconPath; IconIndex = 2 } $plainBackup) -eq 'Reverted') 'Decision: the program''s own icon written in place with the same product is a restore'
     # The app's own icon: on a shortcut that is otherwise as it was, on one that was written anew, and on one written in the hour in which the program was
-    # put there. Then the file beside the program: that from before, one that is new there, another icon in it, and another file.
+    # put there. Then a file in the program's folder on a shortcut written anew: that from before, one that is new there, another icon in it, and another
+    # file. Then the same choices on a shortcut that is otherwise as it was, and a file elsewhere on one written anew.
     $plain = @{ IconPath = $photoExe; Stamp = 'then' }; $before = @{ Exe = 'C:\fixture\1.0\photocraft.exe'; IconPath = 'C:\fixture\1.0\app.ico'; Stamp = 'then' }; $beside = Join-Path (Split-Path $photoExe) 'app.ico'
     $decided = @(Get-Decision $plain $plain; Get-Decision @{ IconPath = $photoExe; Stamp = 'now' } $plain; Get-Decision $plain $plain -Together
         Get-Decision @{ IconPath = $beside; Stamp = 'now' } $before; Get-Decision @{ IconPath = $beside; Stamp = 'now' } $plain -Together; Get-Decision @{ IconPath = $beside; IconIndex = 1; Stamp = 'now' } $before -Together
-        Get-Decision @{ IconPath = (Join-Path (Split-Path $photoExe) 'mine.ico'); Stamp = 'now' } $before -Together)
-    Assert (($decided -join ' ') -ceq 'Reverted Updated Updated Updated Custom Custom Custom') "Decision: the app's own icon is an update where the shortcut was written anew or as the program was put there, and else a restore. Any other icon is a custom choice ($($decided -join ' '))"
+        Get-Decision @{ IconPath = (Join-Path (Split-Path $photoExe) 'mine.ico'); Stamp = 'now' } $before
+        Get-Decision @{ IconPath = $beside; Stamp = 'then' } $plain -Together; Get-Decision @{ IconPath = (Join-Path (Split-Path $photoExe) 'mine.ico'); Stamp = 'then' } $before -Together
+        Get-Decision @{ IconPath = 'C:\fixture\pictures\mine.ico'; Stamp = 'now' } $before -Together)
+    Assert (($decided -join ' ') -ceq 'Reverted Updated Updated Updated Updated Updated Updated Custom Custom Custom') "Decision: the app's own icon is an update where the shortcut was written anew or as the program was put there, and else a restore. So is one from the program's folder on a shortcut written anew. Any other icon is a custom choice ($($decided -join ' '))"
     $gone = @{ Exe = ''; Advertised = $true; Identity = "$productA|Main|$component"; ComponentState = -1; IconPath = $installerIcon }
     Assert ((Get-Decision $gone $plainBackup) -eq 'Stale' -and (Get-Decision $gone $plainBackup $true) -eq 'InFlux' -and (Get-Decision $gone $plainBackup -Manual) -eq 'Stale') 'Decision: an advertised shortcut whose program is not installed is stale while Windows Installer is idle and in flux while it runs'
-    Assert ((Get-Decision @{ IconPath = (Join-Path $env:WINDIR 'System32\imageres.dll') } $plainBackup) -eq 'Custom') 'Decision: another icon file is a custom choice'
+    Assert ((Get-Decision @{ IconPath = (Join-Path $env:WINDIR 'System32\imageres.dll') } $plainBackup) -eq 'Custom' -and (Get-Decision @{ IconPath = 'C:\fixture\photocraft.exe:icon' } $plainBackup) -eq 'Custom') 'Decision: another icon file is a custom choice, also one that is no path of a file'
     Assert ((Get-Decision @{ Exe = (Join-Path $env:WINDIR 'System32\notepad.exe') } $plainBackup) -eq 'Replaced') 'Decision: a different program is a replacement'
     $hostExe = Join-Path $env:WINDIR 'System32\cmd.exe'
     Assert ((Get-Decision @{ Exe = $hostExe; Arguments = '/c "launch photocraft"' } @{ Exe = $hostExe; Arguments = '/c "launch photocraft"'; IconPath = $plainBackup.IconPath; IconIndex = 2 }) -eq 'Updated' -and

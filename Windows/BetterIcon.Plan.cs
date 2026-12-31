@@ -429,10 +429,11 @@ namespace BetterIcon.Windows
             if (FileFacts.Under(Link.IconPath, IconRoots)) return "Edited";
             if (Link.IconPath.Length == 0 || Link.ShowsInstallerIcon) return "Updated";
             // Whoever picks the app's own icon by hand leaves the rest of the shortcut. An update writes it anew, or opens it and sets the same once more.
-            bool anew = Backup != null && (Together || Link.Stamp != Backup.Stamp);
+            // Written anew, it can name an icon file that is new in the program's folder.
+            bool written = Backup != null && Link.Stamp != Backup.Stamp, anew = written || (Backup != null && Together);
             bool native = Link.IconPath.Equals(Link.Exe, StringComparison.OrdinalIgnoreCase);
             bool before = Backup != null && Link.IconIndex == Backup.IconIndex && (Link.IconPath.Equals(Backup.IconPath, StringComparison.OrdinalIgnoreCase) || (Link.IconBeside != null && Link.IconBeside.Equals(Backup.IconBeside, StringComparison.OrdinalIgnoreCase)));
-            if (!native && !before) return "Custom";
+            if (!native && !before && !(written && Link.IconBeside != null)) return "Custom";
             return anew ? "Updated" : "Reverted";
         }
         // Written in the last five seconds, so an installer may still be at it. A time ahead of the clock, after that was set back,

@@ -28,17 +28,18 @@ function Update-StartMenuShortcut([string]$Executable, [switch]$Create) {
             if (-not $Create -and $link.Arguments -cne $arguments) { return }
         }
         $icon = $Executable + ',0'
-        # An icon that somebody chose for it stays, one of BetterIcon's packs included. Where the rest has to be written anew, BetterIcon takes that
-        # for an update and puts its icon back.
-        $shown = if ($exists) { $link.IconLocation -replace ',-?\d+$' }
-        $chosen = $shown -and [IO.Path]::GetFileName($shown) -ine 'BetterIcon-Tray.exe'
-        if (-not $exists -or $link.TargetPath -ine $Executable -or $link.Arguments -cne $arguments -or $link.WorkingDirectory -ine $PSScriptRoot -or (-not $chosen -and $link.IconLocation -ine $icon) -or $link.WindowStyle -ne 1) {
+        # An icon that somebody chose for it stays while its file is there, one of BetterIcon's packs included. For a program in another place, or a
+        # folder that was moved, it is another shortcut: BetterIcon goes by its own icon then.
+        $shown = if ($exists) { [Environment]::ExpandEnvironmentVariables(($link.IconLocation -replace ',-?\d+$')) }
+        $moved = -not $exists -or $link.TargetPath -ine $Executable -or $link.Arguments -cne $arguments
+        $chosen = -not $moved -and $shown -and [IO.Path]::GetFileName($shown) -ine 'BetterIcon-Tray.exe' -and (Test-Path -LiteralPath $shown -PathType Leaf)
+        if ($moved -or $link.WorkingDirectory -ine $PSScriptRoot -or (-not $chosen -and $link.IconLocation -ine $icon) -or $link.WindowStyle -ne 1) {
             $null = [IO.Directory]::CreateDirectory($programs)
             $link.TargetPath = $Executable
             $link.Arguments = $arguments
             $link.WorkingDirectory = $PSScriptRoot
             $link.Description = $description
-            $link.IconLocation = $icon
+            if (-not $chosen) { $link.IconLocation = $icon }
             $link.WindowStyle = 1
             $link.Save()
         }
