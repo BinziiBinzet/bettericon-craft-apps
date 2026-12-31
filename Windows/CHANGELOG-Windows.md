@@ -1,5 +1,10 @@
 # Windows installer changelog
 
+## 1.45.1 - 2026-12-30
+
+- **App updates no longer take your icons away.** On Windows, the installers of many apps put the app's own icon back into its shortcut, BetterIcon's own Setup among them. BetterIcon took that for your choice and left the app alone from then on. Now it puts your icon back. If you pick an app's own icon yourself, it stays.
+- **An icon you lost that way comes back** when you open **Manage Icons...**, choose the pack it came from and click **Apply icons...**.
+
 ## 1.45.0 - 2026-12-30
 
 - **Room for 500 apps of your own.** BetterIcon stopped at 64 added apps and said so only in a small line at the foot of its window, so **Add app...** seemed to do nothing. The new limit applies on Windows, Mac and Linux.
