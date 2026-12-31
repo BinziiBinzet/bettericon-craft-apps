@@ -7,6 +7,7 @@
 - **Look now doesn't stop you any more.** Keep using BetterIcon while it looks for apps and icon packs. After you add or remove an app, it reads your apps in the background too.
 - **The pack lists are menus by creator now.** Open **App icon pack** or **File type icon pack**, and rest the pointer on a creator to see their packs. Creators with a single pack are together under **More creators**. The menu opens where your chosen pack is, and the sample icons still appear beside each pack.
 - **Your own packs come first and stand out.** The name of every pack you customized, made or imported is on a field of color that fits BetterIcon's theme, also in the closed list.
+- **Six bold colors** for BetterIcon's icon and window: Cobalt, Crimson, Emerald, Fuchsia, Tangerine and Violet, each dark and light. To choose one, click BetterIcon's icon at the lower right of **Manage Icons**. Its menu now has two columns, dark and light.
 
 ## 1.45.1 - 2026-12-30
 

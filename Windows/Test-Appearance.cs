@@ -59,6 +59,8 @@ static class AppearanceTests
     // How strong a color is (0 for a gray), and where it stands on the color wheel, in degrees.
     static int Strength(Color c) { return Math.Max(c.R, Math.Max(c.G, c.B)) - Math.Min(c.R, Math.Min(c.G, c.B)); }
     static double Turned(Color a, Color b) { double apart = Math.Abs(a.GetHue() - b.GetHue()); return Math.Min(apart, 360 - apart); }
+    // How much of a color is color, whether it is a light or a dark one: 0 for a gray, 1 for the strongest there is.
+    static double Saturation(Color c) { return Strength(c) / (double)Math.Max(1, Math.Max((int)c.R, Math.Max(c.G, c.B))); }
     [StructLayout(LayoutKind.Sequential)] struct NativeRect { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll", EntryPoint = "SendMessageW")] static extern IntPtr SendRect(IntPtr window, int message, IntPtr wParam, ref NativeRect rect);
     [StructLayout(LayoutKind.Sequential)] struct BarInfo
@@ -459,6 +461,40 @@ static class AppearanceTests
             typeof(Form).GetMethod("OnResizeEnd", instance).Invoke(form, new object[] { EventArgs.Empty });
             pages.SelectedIndex = savedPage; form.PerformLayout();
         }
+    }
+    // The menu of BetterIcon's own icons: dark ones at the left, light ones at the right, one row for each color, under the item that goes
+    // by the app's theme.
+    static void CheckIconColumns(LauncherForm form, ContextMenuStrip menu, Action<bool, string> check)
+    {
+        ToolStripItem[] items = menu.Items.Cast<ToolStripItem>().ToArray(); int colors = AppBranding.Styles.Length; ToolStripItem first = items[0];
+        Func<string, ToolStripItem> named = text => items.Single(item => item.Text == text);
+        ToolStripItem[][] rows = AppBranding.Styles.Select(style => new[] { named(AppBranding.Title(style) + " Dark"), named(AppBranding.Title(style) + " Light") }).ToArray(); int top = first.Bounds.Bottom; List<string> crooked = new List<string>();
+        foreach (ToolStripItem[] row in rows) {
+            Rectangle dark = row[0].Bounds, light = row[1].Bounds;
+            if (dark.Top != top || light.Top != top || dark.Size != light.Size || dark.Left != first.Bounds.Left || light.Left != dark.Right) crooked.Add(row[0].Text + " " + dark + ", " + row[1].Text + " " + light);
+            top = dark.Bottom;
+        }
+        check(crooked.Count == 0 && first.Bounds.Width == 2 * items[1].Bounds.Width, "App-icon choices stand in two columns, dark at the left and light at the right, one row for each color under Match app theme (" + String.Join("; ", crooked.Take(3)) + ")");
+        // Where the screen has the room, all of it shows.
+        Size most = menu.MaximumSize; menu.Close(); menu.MaximumSize = Size.Empty; Size whole = menu.GetPreferredSize(Size.Empty); menu.MaximumSize = most;
+        check(whole.Height == (colors + 1) * first.Height + menu.Padding.Vertical && whole.Width == first.Width, "The menu is as high as these rows and no higher (" + whole + ", " + (colors + 1) + " rows)");
+        // The keys, through the menu's own handling of them, from no item on.
+        menu.Show(form, new Point(20, 20)); Application.DoEvents();
+        Func<string> chosen = () => items.Where(item => item.Selected).Select(item => item.Text).SingleOrDefault() ?? "nothing";
+        Func<Keys, string> press = key => { typeof(ToolStrip).GetMethod("ProcessDialogKey", instance, null, new[] { typeof(Keys) }, null).Invoke(menu, new object[] { key }); Application.DoEvents(); return chosen(); };
+        Keys[] keys = { Keys.Down, Keys.Down, Keys.Down, Keys.Right, Keys.Down, Keys.Left, Keys.Left, Keys.Up, Keys.Up, Keys.Up, Keys.Up, Keys.Right, Keys.Down, Keys.Right, Keys.End, Keys.Home };
+        string[] expected = { "Match app theme", "Clay Dark", "Copper Dark", "Copper Light", "Mauve Light", "Mauve Dark", "Mauve Light", "Copper Light", "Clay Light", "Match app theme", "High contrast Dark", "High contrast Light", "Match app theme", "Match app theme", "High contrast Light", "Match app theme" };
+        string[] went = keys.Select(press).ToArray(); bool typed = (bool)typeof(ToolStrip).GetMethod("ProcessMnemonic", instance).Invoke(menu, new object[] { 't' }); string letter = chosen();
+        check(went.SequenceEqual(expected) && typed && letter == "Teal Dark", "The arrow keys go through a column and across to the same color, Home, End and a letter as in every menu (" + String.Join(", ", keys.Zip(went, (key, item) => key + ": " + item)) + "; t: " + letter + ")");
+        menu.Close();
+        // On a low screen it scrolls, and an item the keys go to comes into view.
+        menu.MaximumSize = new Size(most.Width, 8 * first.Height); menu.Show(form, new Point(20, 20)); Application.DoEvents();
+        Func<ToolStripItem, bool> seen = item => item.Bounds.Top >= menu.DisplayRectangle.Top && item.Bounds.Bottom <= menu.DisplayRectangle.Bottom;
+        int height = menu.Height; bool firstSeen = seen(first), lastSeen = seen(items.Last()); press(Keys.End); bool lastThen = seen(items.Last()) && items.Last().Bounds.Top == named("High contrast Dark").Bounds.Top, firstThen = seen(first); press(Keys.Home); bool backAgain = seen(first) && !seen(items.Last());
+        // The arrows at its ends go row by row, past both columns at once.
+        MethodInfo scroll = typeof(ToolStripDropDownMenu).GetMethod("ScrollInternal", instance, null, new[] { typeof(bool) }, null); int start = first.Bounds.Top; scroll.Invoke(menu, new object[] { false }); scroll.Invoke(menu, new object[] { false }); int by = start - first.Bounds.Top; scroll.Invoke(menu, new object[] { true }); int back = start - first.Bounds.Top;
+        check(height == 8 * first.Height && firstSeen && !lastSeen && lastThen && !firstThen && backAgain && by == 2 * first.Height && back == first.Height, "On a low screen the two columns scroll together, with the keys and with the arrows at the ends (" + height + ", " + String.Join(", ", firstSeen, lastSeen, lastThen, firstThen, backAgain) + ", by " + by + " and back to " + back + ")");
+        menu.Close(); menu.MaximumSize = most;
     }
     static void SelectMode(LauncherForm form, string mode)
     {
@@ -928,7 +964,7 @@ static class AppearanceTests
                 holder.Close();
             }
         }
-        check(looks == 22 && wrong.Count == 0, "The words of a button that can't be pressed are readable in every look, also on the main button, and one that can keeps its own colors (" + wrong.Count + " are not: " + String.Join("; ", wrong.Take(4)) + ")");
+        check(looks == 34 && wrong.Count == 0, "The words of a button that can't be pressed are readable in every look, also on the main button, and one that can keeps its own colors (" + wrong.Count + " are not: " + String.Join("; ", wrong.Take(4)) + ")");
         check(unbuffered.Count == 0, "They are drawn into the button's buffer and reach the screen with it, so that nothing flickers (" + String.Join(", ", unbuffered) + ")");
     }
     // The app's own lists and slider use those colors, also while an operation disables them.
@@ -1006,14 +1042,25 @@ static class AppearanceTests
                 name + " text, inputs, selected items, primary actions and errors meet normal-text contrast (text " + words.ToString("0.0") + ", weakest " + weakest.ToString("0.0") + ")");
             // The words and what stands out carry the icon's own color, stronger than the icon has it. Where the icon is gray, so are they.
             Color tone = tones[mode == "Dark" ? 1 : 0]; Color[] marks = { p.Text, p.Muted, p.Accent, p.AccentHover, p.AccentPressed, p.Selection, p.Pressed, p.InactiveTab, p.Border, p.Band };
-            bool gray = style == "contrast" || style == "grayscale";
-            check(gray ? marks.All(mark => Strength(mark) == 0) : p.Accent != tone && Strength(p.Accent) >= Strength(tone) * 1.4 && Strength(p.Muted) > Strength(tone) && Turned(p.Accent, tone) <= 4 && Turned(p.Muted, tone) <= 4 && Turned(p.Text, tone) <= 6 && Strength(p.Text) >= 14,
-                name + (gray ? " stays without color in its words and highlights" : " gives its words and its highlights more of its icon's own color") + " (icon " + Strength(tone) + ", highlight " + Strength(p.Accent) + ", quiet words " + Strength(p.Muted) + ", words " + Strength(p.Text) + ")");
+            bool gray = style == "contrast" || style == "grayscale", bold = AppBranding.Bold.Contains(style);
+            // A bold theme's icon is strong already. Its highlight is as strong, and stronger than that of any quiet theme.
+            int quiet = AppBranding.Styles.Except(AppBranding.Bold).Max(other => Strength(AppAppearance.Resolve(mode, null, false, other).Accent));
+            check(gray ? marks.All(mark => Strength(mark) == 0) : bold ? Strength(p.Accent) > quiet && Strength(p.Accent) >= Strength(tone) * 0.95 && Turned(p.Accent, tone) <= 4 && Turned(p.Muted, tone) <= 4 && Turned(p.Text, tone) <= 6 && Strength(p.Text) >= 14 : p.Accent != tone && Strength(p.Accent) >= Strength(tone) * 1.4 && Strength(p.Muted) > Strength(tone) && Turned(p.Accent, tone) <= 4 && Turned(p.Muted, tone) <= 4 && Turned(p.Text, tone) <= 6 && Strength(p.Text) >= 14,
+                name + (gray ? " stays without color in its words and highlights" : bold ? " has highlights in its icon's strong color, stronger than any quiet theme's, and words of that color" : " gives its words and its highlights more of its icon's own color") + " (icon " + Strength(tone) + ", highlight " + Strength(p.Accent) + ", quiet words " + Strength(p.Muted) + ", words " + Strength(p.Text) + ")");
             check(Contrast(p.Accent, p.SliderTrack) >= 1.5 && Contrast(p.SliderTrack, p.Surface) >= 1.5,
                 name + " shows how far a slider is filled, and all of it (" + Contrast(p.Accent, p.SliderTrack).ToString("0.0") + " between the parts, " + Contrast(p.SliderTrack, p.Surface).ToString("0.0") + " to the background)");
             // The band under every other group of the Settings page is a shade darker, and has the theme's color.
-            check(Light(p.Band) < Light(p.Surface) != (style == "contrast" && mode == "Dark") && Contrast(p.Band, p.Surface) >= 1.1 && Contrast(p.Band, p.Surface) <= 1.3 && (gray || (Strength(p.Band) >= Strength(p.Surface) - 2 && Turned(p.Band, p.Surface) <= 25)),
+            check(Light(p.Band) < Light(p.Surface) != (style == "contrast" && mode == "Dark") && Contrast(p.Band, p.Surface) >= 1.1 && Contrast(p.Band, p.Surface) <= 1.3 && (gray || (bold ? Saturation(p.Band) >= Saturation(p.Surface) - 0.02 && Turned(p.Band, p.Surface) <= 8 : Strength(p.Band) >= Strength(p.Surface) - 2 && Turned(p.Band, p.Surface) <= 25)),
                 name + " has a band for the Settings page that is a shade of its background (" + Contrast(p.Band, p.Surface).ToString("0.00") + ", " + p.Band + " on " + p.Surface + ")");
+        }
+        // The bold themes are told apart at a glance: their colors stand well apart on the color wheel. What is filled with the highlight,
+        // such as a switch, stands out from the page and from a band, and an error from the words around it, the quiet ones too.
+        foreach (string mode in new[] { "Dark", "Light" }) {
+            AppearancePalette[] bold = AppBranding.Bold.Select(style => AppAppearance.Resolve(mode, null, false, style)).ToArray();
+            double nearest = bold.SelectMany((p, at) => bold.Skip(at + 1).Select(other => Turned(p.Accent, other.Accent))).Min(), faintest = bold.Min(p => Math.Min(Contrast(p.Accent, p.Surface), Contrast(p.Accent, p.Band)));
+            Func<Color, Color, int> apart = (a, b) => Math.Max(Math.Abs(a.R - b.R), Math.Max(Math.Abs(a.G - b.G), Math.Abs(a.B - b.B)));
+            int words = bold.Min(p => apart(p.Error, p.Text)), quiet = bold.Min(p => apart(p.Error, p.Muted));
+            check(bold.Length == 6 && nearest >= 25 && faintest >= 3 && words >= 50 && quiet >= 30, mode + ": the six bold themes have colors of their own, whose highlights and errors stand out (" + nearest.ToString("0") + " degrees apart, highlights " + faintest.ToString("0.0") + ", errors " + words + " from the words and " + quiet + " from the quiet ones)");
         }
         // Each theme's words and highlights are its own.
         foreach (string mode in new[] { "Dark", "Light" }) {
@@ -1061,12 +1108,27 @@ static class AppearanceTests
             && mockup(stone.ControlOutline, 0x65635D) && Same(stone.ControlGlyph, Color.Black),
             "Stone Dark's dropdown button matches the user's color mock-up within three levels, with a black arrow");
         string[] resources = typeof(AppBranding).Assembly.GetManifestResourceNames();
-        check(AppBranding.Styles.Length == 10 && resources.Count(name => name.StartsWith("BetterIcon.AppIcons.", StringComparison.Ordinal)) == 20 && AppBranding.Styles.All(style => new[] { "dark", "light" }.All(variant => resources.Contains(AppBranding.ResourceName(style, variant)))), "The built executable embeds all ten Dark and Light icon pairs, including Grayscale and High contrast");
+        check(AppBranding.Styles.Length == 16 && resources.Count(name => name.StartsWith("BetterIcon.AppIcons.", StringComparison.Ordinal)) == 32 && AppBranding.Styles.All(style => new[] { "dark", "light" }.All(variant => resources.Contains(AppBranding.ResourceName(style, variant)))), "The built executable embeds all sixteen Dark and Light icon pairs, including the bold ones, Grayscale and High contrast");
         Func<string, string, bool> neutral = (style, variant) => AppBranding.Tones(style, variant).All(tone => Math.Abs(tone.R - tone.G) <= 1 && Math.Abs(tone.G - tone.B) <= 1);
         Color[] blackOnWhite = AppBranding.Tones("contrast", "light"), whiteOnBlack = AppBranding.Tones("contrast", "dark");
         check(neutral("grayscale", "dark") && neutral("grayscale", "light") && !neutral("slate", "dark")
             && blackOnWhite[0].R <= 8 && blackOnWhite[1].R >= 247 && whiteOnBlack[0].R <= 8 && whiteOnBlack[1].R >= 247 && Contrast(whiteOnBlack[0], whiteOnBlack[1]) >= 18,
             "The Grayscale icons hold no color and the High contrast icons are black and white");
+        // The bold icons are the Slate drawing in two other tones, and nothing between them but its smooth edges.
+        List<string> otherDrawing = new List<string>();
+        foreach (string style in AppBranding.Bold) foreach (string variant in new[] { "dark", "light" }) foreach (string folder in new[] { "", "32px" }) {
+            Func<string, Bitmap> art = name => new Bitmap(Path.Combine(sourceFolder, "Assets", "AppIcons", folder, "betterIcon_icon_" + name + "_" + variant + ".png"));
+            using (Bitmap drawn = art(style)) using (Bitmap slate = art("slate")) {
+                int step = folder == "" ? 11 : 1, flat = 0, all = 0; bool same = drawn.Size == slate.Size; double middle = (Light(slate.GetPixel(slate.Width / 2, slate.Height / 8)) + Light(slate.GetPixel(slate.Width * 3 / 10, slate.Height * 3 / 10))) / 2;
+                Color ground = drawn.GetPixel(drawn.Width / 2, drawn.Height / 8), tile = drawn.GetPixel(drawn.Width * 3 / 10, drawn.Height * 3 / 10); bool paper = Light(slate.GetPixel(slate.Width / 2, slate.Height / 8)) < middle;
+                for (int y = 0; same && y < drawn.Height; y += step) for (int x = 0; x < drawn.Width; x += step) {
+                    Color now = drawn.GetPixel(x, y), was = slate.GetPixel(x, y); same &= now.A == was.A; if (now.A < 255) continue;
+                    all++; if (Same(now, ground) || Same(now, tile)) { flat++; same &= Same(now, ground) == (Light(was) < middle == paper); } else same &= Along(ground, tile, now);
+                }
+                if (!same || all < 400 || flat < all * (folder == "" ? 0.97 : 0.6) || Contrast(ground, tile) < 3) otherDrawing.Add(style + " " + variant + " " + folder + " (" + flat + " of " + all + ", " + ground + ", " + tile + ")");
+            }
+        }
+        check(otherDrawing.Count == 0, "The bold icons are the same drawing as the others, in two flat tones (" + String.Join("; ", otherDrawing) + ")");
         bool exactSmall = true;
         foreach (string style in AppBranding.Styles) foreach (string variant in new[] { "dark", "light" }) {
             using (Bitmap source = new Bitmap(Path.Combine(sourceFolder, "Assets", "AppIcons", "32px", "betterIcon_icon_" + style + "_" + variant + ".png")))
@@ -1094,10 +1156,10 @@ static class AppearanceTests
             form.ShowManager(); pages.SelectedIndex = 1;
             // The main button has the accent color while its list shows a pack that is not in use.
             pref.AppliedTheme = "Craft-Icons-Zach/Another"; Invoke(form, "UpdatePackButtons"); Invoke(form, "BuildPackMenu", false);
-            string[] expectedChoices = new[] { "Match app theme" }.Concat(AppBranding.Styles.SelectMany(style => new[] { AppBranding.Title(style) + " Dark", AppBranding.Title(style) + " Light" })).ToArray();
+            string[] expectedChoices = new[] { "Match app theme" }.Concat(new[] { " Dark", " Light" }.SelectMany(shade => AppBranding.Styles.Select(style => AppBranding.Title(style) + shade))).ToArray();
             // As it opens: its pictures are drawn then.
             Invoke(form, "ShowAppIconMenu"); iconChoices.Close();
-            check(iconChoices.Items.Cast<ToolStripItem>().Select(item => item.Text).SequenceEqual(expectedChoices) && iconChoices.Items.OfType<ToolStripMenuItem>().All(item => item.Image != null && item.DropDownItems.Count == 0), "The app-icon menu is one image-and-name list with all twenty variants and automatic pairing");
+            check(iconChoices.Items.Cast<ToolStripItem>().Select(item => item.Text).SequenceEqual(expectedChoices) && iconChoices.Items.OfType<ToolStripMenuItem>().All(item => item.Image != null && item.DropDownItems.Count == 0), "The app-icon menu is one image-and-name list with all thirty-two variants and automatic pairing");
             check(!Descendants(form).OfType<ComboBox>().Any(control => control.AccessibleName == "App theme" || control.AccessibleName == "BetterIcon icon style" || control.AccessibleName == "BetterIcon icon variant"), "Appearance dropdowns are replaced by the two footer buttons");
             SelectMode(form, "Dark");
             foreach (string mode in new[] { "Light", "System", "Dark" }) {
@@ -1107,7 +1169,7 @@ static class AppearanceTests
             chooseIcon("Match app theme");
             iconButton.PerformClick(); Application.DoEvents();
             check(iconChoices.Visible && (bool)typeof(LauncherForm).GetProperty("AppearanceMenuOpen", instance).GetValue(form, null) && Screen.FromControl(form).WorkingArea.Contains(iconChoices.Bounds), "The app-icon button opens its guarded menu entirely inside the monitor working area");
-            check(iconChoices.Items.Cast<ToolStripItem>().Zip(iconChoices.Items.Cast<ToolStripItem>().Skip(1), (first, second) => first.Bounds.Bottom <= second.Bounds.Top && first.Bounds.Left == second.Bounds.Left).All(value => value), "App-icon choices form a nonoverlapping vertical list");
+            CheckIconColumns(form, iconChoices, check);
             iconChoices.Close();
             AppearancePalette darkPalette = AppAppearance.Resolve("Dark", style: pref.AppIconStyle);
             ListView launcherGrid = (ListView)Field(form, "apps"), packGrid = (ListView)Field(form, "packPreview");
@@ -1134,7 +1196,7 @@ static class AppearanceTests
                         "Selecting " + AppBranding.Title(style) + " " + variant + " gives the app that icon's color scheme");
                 }
             }
-            check(signatures.Count == 20, "Every supplied color and variant produces distinct embedded artwork");
+            check(signatures.Count == 32, "Every supplied color and variant produces distinct embedded artwork");
             AppearancePalette worn = (AppearancePalette)Field(form, "appearancePalette"); pref.AppliedTheme = ((ThemeEntry)((ComboBox)Field(form, "themes")).SelectedItem).Id; Invoke(form, "UpdatePackButtons");
             check(applyButton.BackColor.ToArgb() != worn.Accent.ToArgb() && applyButton.ForeColor == worn.Text, "The main button is a plain one while the pack its list shows is in use");
             using (Icon small = AppBranding.Load(pref.AppIconStyle, AppBranding.Variant(pref.AppIconVariant, AppAppearance.Resolve(pref.AppearanceMode).Dark), SystemInformation.SmallIconSize.Width))

@@ -7,6 +7,8 @@ using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
+using System.Windows.Forms.Layout;
+using BetterIcon.Windows;
 using Microsoft.Win32;
 
 namespace BetterIcon.Tray
@@ -573,7 +575,9 @@ namespace BetterIcon.Tray
     }
     public static class AppBranding
     {
-        public static readonly string[] Styles = { "clay", "copper", "mauve", "ochre", "sage", "slate", "stone", "teal", "grayscale", "contrast" };
+        // The bold ones have strong tones, and stand after the quiet ones.
+        public static readonly string[] Bold = { "cobalt", "crimson", "emerald", "fuchsia", "tangerine", "violet" };
+        public static readonly string[] Styles = new[] { "clay", "copper", "mauve", "ochre", "sage", "slate", "stone", "teal" }.Concat(Bold).Concat(new[] { "grayscale", "contrast" }).ToArray();
         static readonly Dictionary<string, Color[]> tones = new Dictionary<string, Color[]>();
         // Each icon is drawn in two tones. Returns the darker one, then the lighter one.
         public static Color[] Tones(string style, string variant)
@@ -724,8 +728,9 @@ namespace BetterIcon.Tray
                 bool strong = style == "contrast";
                 Color low = strong ? Color.Black : tones[0], high = strong ? Color.White : tones[1];
                 p = new AppearancePalette { Dark = dark };
+                if (AppBranding.Bold.Contains(style)) Bold(p, dark ? low : high, dark ? high : low, style == "crimson" || style == "fuchsia");
                 // glow: the tone the window's highlights are made of.
-                if (dark) {
+                else if (dark) {
                     Color glow = Vivid(high, 60);
                     p.Surface = low; p.Background = strong ? low : Mix(low, Color.Black, 0.18); p.Input = strong ? low : Mix(low, Color.Black, 0.12);
                     p.Band = strong ? Mix(low, high, 0.11) : Vivid(Mix(low, Color.Black, 0.16), 8);
@@ -766,6 +771,23 @@ namespace BetterIcon.Tray
                 schemes[key] = p;
                 return p;
             }
+        }
+        // A bold theme takes its icon's tones as they are, strong already, and more of them than a quiet one in bands, chosen rows and
+        // borders. Its words are nearly white on a dark background and nearly black on a light one. red: where everything is red or
+        // pink, words in red would not stand out, so an error is yellow there, and brown on a light background.
+        static void Bold(AppearancePalette p, Color back, Color glow, bool red)
+        {
+            bool dark = p.Dark; Color far = dark ? Color.White : Color.Black;
+            p.Surface = back; p.Input = dark ? Mix(back, Color.Black, 0.20) : Mix(back, Color.White, 0.60);
+            p.Background = dark ? Mix(back, Color.Black, 0.18) : Mix(back, glow, 0.07); p.Band = dark ? Mix(back, Color.Black, 0.24) : Mix(back, glow, 0.13);
+            p.InactiveTab = Mix(back, glow, 0.20); p.Selection = Mix(back, glow, dark ? 0.28 : 0.24); p.Pressed = Mix(back, glow, 0.36);
+            p.Border = Mix(back, glow, dark ? 0.60 : 0.62);
+            p.Text = Readable(Readable(Mix(glow, far, dark ? 0.78 : 0.60), 7, p.Surface, p.Input, p.Background, p.Band), 4.5, p.Selection, p.InactiveTab, p.Pressed);
+            p.Muted = Readable(Mix(glow, far, dark ? 0.35 : 0.22), 4.5, p.Surface, p.Background, p.InactiveTab, p.Band);
+            p.Accent = dark ? glow : Readable(glow, 4.5, Color.White);
+            p.AccentHover = Mix(p.Accent, far, dark ? 0.25 : 0.18); p.AccentPressed = Mix(p.Accent, far, dark ? 0.45 : 0.34);
+            p.AccentText = dark ? Readable(Mix(back, Color.Black, 0.35), 4.5, p.Accent, p.AccentHover, p.AccentPressed) : Color.White;
+            p.Error = Readable(red ? (dark ? Color.FromArgb(255, 209, 102) : Color.FromArgb(138, 74, 0)) : dark ? Color.FromArgb(255, 161, 154) : Color.Firebrick, 4.5, p.Surface, p.Background, p.Band);
         }
         public static AppearancePalette Resolve(string mode, bool? systemDark = null, bool? highContrast = null, string style = null)
         {
@@ -1408,7 +1430,7 @@ namespace BetterIcon.Tray
     public sealed partial class LauncherForm
     {
         readonly Button appIconButton = new Button(), appearanceModeButton = new Button();
-        readonly ContextMenuStrip appIconMenu = new ContextMenuStrip();
+        readonly AppIconMenu appIconMenu = new AppIconMenu();
         readonly ToolTip appearanceTips = new ToolTip();
         AppearancePalette appearancePalette;
         Icon ownedAppIcon, ownedTrayIcon;
@@ -1441,6 +1463,51 @@ namespace BetterIcon.Tray
             protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e) { }
             protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e) { e.TextColor = !e.Item.Enabled ? palette.Muted : Lit(e.Item) ? palette.SelectionText : palette.Text; base.OnRenderItemText(e); }
         }
+        // BetterIcon's own icons to choose from. The first item, which goes by the app's theme, has a row of its own. Under it stands one row
+        // for each color, dark at the left and light at the right. The items come column by column, as Windows Forms scrolls a menu that
+        // is higher than the screen by the distance from one item to the next.
+        sealed class AppIconMenu : ContextMenuStrip
+        {
+            sealed class Columns : LayoutEngine
+            {
+                public override bool Layout(object container, LayoutEventArgs e) { ((AppIconMenu)container).Arrange(); return false; }
+            }
+            readonly Columns columns = new Columns();
+            public override LayoutEngine LayoutEngine { get { return columns; } }
+            int Colors { get { return Items.Count / 2; } }
+            Size Cell { get { Size[] sizes = Items.Cast<ToolStripItem>().Select(item => item.GetPreferredSize(Size.Empty)).ToArray(); return new Size(sizes.Max(size => size.Width), sizes.Max(size => size.Height)); } }
+            public override Size GetPreferredSize(Size proposedSize)
+            {
+                if (Items.Count == 0) return base.GetPreferredSize(proposedSize);
+                Size cell = Cell, all = new Size(2 * cell.Width, (Colors + 1) * cell.Height + Padding.Vertical);
+                return MaximumSize.IsEmpty ? all : new Size(Math.Min(all.Width, MaximumSize.Width), Math.Min(all.Height, MaximumSize.Height));
+            }
+            void Arrange()
+            {
+                if (Items.Count == 0) return;
+                Size cell = Cell;
+                for (int at = 0; at < Items.Count; at++) {
+                    Items[at].Size = new Size(at == 0 ? 2 * cell.Width : cell.Width, cell.Height);
+                    // A menu item moves itself to the left by the menu's padding.
+                    SetItemLocation(Items[at], new Point(at > Colors ? cell.Width + Padding.Left : 0, DisplayRectangle.Top + (at == 0 ? 0 : (at - 1) % Colors + 1) * cell.Height));
+                }
+            }
+            // The arrow keys go down and up a column, round by way of the first item. Without an item to start from this is Home and End.
+            public override ToolStripItem GetNextItem(ToolStripItem start, ArrowDirection direction)
+            {
+                int at = Items.IndexOf(start); bool on = direction == ArrowDirection.Down || direction == ArrowDirection.Right;
+                if (at < 0) return Items[on ? 0 : Items.Count - 1];
+                return Items[at == 0 ? (on ? 1 : Colors) : on ? (at % Colors == 0 ? 0 : at + 1) : (at - 1) % Colors == 0 ? 0 : at - 1];
+            }
+            // Left and Right go across to the same color. Windows Forms takes them for the way into and out of submenus.
+            protected override bool ProcessDialogKey(Keys key)
+            {
+                int at = Items.Cast<ToolStripItem>().TakeWhile(item => !item.Selected).Count();
+                if ((key != Keys.Left && key != Keys.Right) || at == Items.Count) return base.ProcessDialogKey(key);
+                if (at > 0) Items[at > Colors ? at - Colors : at + Colors].Select();
+                return true;
+            }
+        }
         void BuildAppearanceSettings()
         {
             foreach (Button button in new[] { appIconButton, appearanceModeButton }) {
@@ -1456,7 +1523,7 @@ namespace BetterIcon.Tray
             ToolStripMenuItem automatic = new ToolStripMenuItem("Match app theme") { Tag = "Auto", ImageScaling = ToolStripItemImageScaling.None };
             automatic.Click += delegate { if (!busy) { preferences.AppIconVariant = "Auto"; ChangeAppearance(); } };
             appIconMenu.Items.Add(automatic);
-            foreach (string color in AppBranding.Styles) foreach (string shade in new[] { "Dark", "Light" }) {
+            foreach (string shade in new[] { "Dark", "Light" }) foreach (string color in AppBranding.Styles) {
                 string style = color, variant = shade;
                 ToolStripMenuItem item = new ToolStripMenuItem(AppBranding.Title(style) + " " + variant) {
                     Tag = style + "/" + variant, ImageScaling = ToolStripItemImageScaling.None

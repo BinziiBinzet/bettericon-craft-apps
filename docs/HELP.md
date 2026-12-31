@@ -346,7 +346,7 @@ These controls are in **Manage Icons**. They change BetterIcon only, not the ico
 - **Show names** shows or hides the names under the icons.
 - **Launcher icon size** is for both tabs. Drag the slider, or click the number and type a size. Or hold **Ctrl**, on a Mac also **Command**, and scroll. **Reset** goes back to 48 pixels, and **Esc** takes back the change you are making.
 - The **moon, sun or screen** at the lower right switches between **Dark**, **Light** and **System**, which follows your computer.
-- **BetterIcon's own icon** beside it, ![BetterIcon's icon in Sage](../Windows/Assets/AppIcons/32px/betterIcon_icon_sage_dark.png), has ten colors, each dark and light. The window takes its colors from the one you choose. **Match app theme** lets it follow Dark and Light again.
+- **BetterIcon's own icon** beside it, ![BetterIcon's icon in Sage](../Windows/Assets/AppIcons/32px/betterIcon_icon_sage_dark.png), has ten colors, each dark and light. On Windows there are six bold ones as well: Cobalt, Crimson, Emerald, Fuchsia, Tangerine and Violet. The window takes its colors from the one you choose. **Match app theme** lets it follow Dark and Light again.
 
 ## Settings
 

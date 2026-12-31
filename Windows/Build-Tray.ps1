@@ -48,7 +48,7 @@ $resources += @('/reference:System.Xml.dll', '/reference:System.Xml.Linq.dll', '
 # BetterIcon's own updates: the release pages, what is new, and the update in place.
 $projectSources += @((Join-Path $PSScriptRoot 'BetterIcon.Updates.cs'), (Join-Path $PSScriptRoot 'BetterIcon.Updates.UI.cs'))
 $resources += '/reference:' + ($svgDependencies | Where-Object Name -EQ 'SixLabors.ImageSharp').Path
-foreach ($style in @('clay','copper','mauve','ochre','sage','slate','stone','teal','grayscale','contrast')) {
+foreach ($style in @('clay','copper','mauve','ochre','sage','slate','stone','teal','cobalt','crimson','emerald','fuchsia','tangerine','violet','grayscale','contrast')) {
     foreach ($mode in @('dark','light')) {
         $png = Join-Path $PSScriptRoot ('Assets\AppIcons\betterIcon_icon_' + $style + '_' + $mode + '.png')
         if (-not (Test-Path -LiteralPath $png -PathType Leaf)) { throw "Missing approved app icon: $png" }
