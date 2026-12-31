@@ -538,7 +538,7 @@ namespace BetterIcon.Tray
         // A new size is saved once it has stood for a moment, and not at each step of the wheel. Whatever saves the settings before that
         // saves it too. Hiding the window and work that begins don't wait for the moment.
         readonly System.Windows.Forms.Timer iconSizeKept = new System.Windows.Forms.Timer { Interval = 400 };
-        void KeepIconSize() { if (iconSizeKept.Enabled) SaveIconSize(); }
+        void KeepIconSize() { if (iconSizeKept.Enabled) SaveIconSize(); if (footerSizeKept.Enabled) SaveFooterSize(); }
         void SaveIconSize()
         {
             iconSizeKept.Stop();
@@ -580,7 +580,8 @@ namespace BetterIcon.Tray
         {
             preferences.ShowAppNames = showAppNames.Checked;
             apps.ShowAppNames = packPreview.ShowAppNames = filePreview.ShowAppNames = preferences.ShowAppNames;
-            LayoutManageIcons();
+            // A row of icons is as high as its names make it, and the Launcher's foot leaves it room.
+            LayoutManageIcons(); PlaceLauncherFooter();
             try { WritePreferences(); }
             catch (IOException) { status.Text = "App name visibility changed for this session, but could not be saved."; }
             catch (UnauthorizedAccessException) { status.Text = "App name visibility changed for this session, but could not be saved."; }
@@ -835,7 +836,8 @@ namespace BetterIcon.Tray
             footer.Controls.Add(appVersion, 0, 0); footer.Controls.Add(updateNote, 1, 0);
             footer.Controls.Add(appearanceModeButton, 3, 0); footer.Controls.Add(appIconButton, 4, 0); footer.Controls.Add(manageHelp, 5, 0); footer.Controls.Add(manageSettings, 6, 0);
             root.Controls.Add(footer, 0, 1);
-            footer.ClientSizeChanged += delegate { FitVersions(); };
+            // Once the page has its new layout: while it is made, the foot could not get another height.
+            root.SizeChanged += delegate { FitVersions(); };
             settingsScroll.ClientSizeChanged += delegate { LayoutManageIcons(); };
             settingsContent.Layout += delegate { LayoutManageIcons(); };
             // The hover previews' decoder is prepared in the background as Manage Icons opens, well before a pack list does.

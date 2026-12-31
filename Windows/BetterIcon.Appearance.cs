@@ -105,6 +105,15 @@ namespace BetterIcon.Tray
         [StructLayout(LayoutKind.Sequential)] struct CustomDraw { public NotifyHeader Header; public int Stage; public IntPtr Device; public Rect Bounds; public IntPtr Item; public int State; public IntPtr Data; }
         [DllImport("user32.dll", EntryPoint = "SendMessageW")] static extern IntPtr SendRect(IntPtr window, int message, IntPtr wParam, ref Rect rect);
         [DllImport("user32.dll")] static extern bool InvalidateRect(IntPtr window, ref Rect area, bool erase);
+        // What a screen reader says of a place. Without it Windows answers how far along the slider that is.
+        public Func<int, string> Says;
+        sealed class SpokenPlace : ControlAccessibleObject
+        {
+            readonly ThemedTrackBar slider;
+            public SpokenPlace(ThemedTrackBar slider) : base(slider) { this.slider = slider; }
+            public override string Value { get { return slider.Says(slider.Value); } }
+        }
+        protected override AccessibleObject CreateAccessibilityInstance() { return Says == null ? base.CreateAccessibilityInstance() : new SpokenPlace(this); }
         bool thumbHot;
         Rectangle ThumbBounds() { Rect thumb = new Rect(); SendRect(Handle, 0x0419, IntPtr.Zero, ref thumb); return Rectangle.FromLTRB(thumb.Left, thumb.Top, thumb.Right, thumb.Bottom); } // TBM_GETTHUMBRECT
         // Repaints the thumb in its new color: only the thumb, and without erasing. Erasing first fills the whole slider
@@ -614,11 +623,13 @@ namespace BetterIcon.Tray
         }
         public static Bitmap Preview(string style, string variant, int size)
         {
-            Bitmap output = new Bitmap(size, size);
-            using (Icon icon = Load(style, variant, size)) using (Graphics canvas = Graphics.FromImage(output)) {
-                canvas.Clear(Color.Transparent); canvas.DrawIcon(icon, new Rectangle(0, 0, size, size));
+            using (Icon icon = Load(style, variant, size)) {
+                // The icon has no picture of this size. Windows would stretch the nearest: a large one is made smaller instead.
+                if (icon.Width != size) using (Icon large = Load(style, variant)) using (Bitmap whole = large.ToBitmap()) return ArtworkScale.FitIcon(whole, size);
+                Bitmap output = new Bitmap(size, size);
+                using (Graphics canvas = Graphics.FromImage(output)) { canvas.Clear(Color.Transparent); canvas.DrawIcon(icon, new Rectangle(0, 0, size, size)); }
+                return output;
             }
-            return output;
         }
         public static string Title(string style) { return style == "contrast" ? "High contrast" : Char.ToUpperInvariant(style[0]) + style.Substring(1); }
     }
@@ -1488,8 +1499,7 @@ namespace BetterIcon.Tray
                 Size cell = Cell;
                 for (int at = 0; at < Items.Count; at++) {
                     Items[at].Size = new Size(at == 0 ? 2 * cell.Width : cell.Width, cell.Height);
-                    // A menu item moves itself to the left by the menu's padding.
-                    SetItemLocation(Items[at], new Point(at > Colors ? cell.Width + Padding.Left : 0, DisplayRectangle.Top + (at == 0 ? 0 : (at - 1) % Colors + 1) * cell.Height));
+                    SetItemLocation(Items[at], new Point(at > Colors ? cell.Width : 0, DisplayRectangle.Top + (at == 0 ? 0 : (at - 1) % Colors + 1) * cell.Height));
                 }
             }
             // The arrow keys go down and up a column, round by way of the first item. Without an item to start from this is Home and End.
@@ -1499,14 +1509,22 @@ namespace BetterIcon.Tray
                 if (at < 0) return Items[on ? 0 : Items.Count - 1];
                 return Items[at == 0 ? (on ? 1 : Colors) : on ? (at % Colors == 0 ? 0 : at + 1) : (at - 1) % Colors == 0 ? 0 : at - 1];
             }
-            // Left and Right go across to the same color. Windows Forms takes them for the way into and out of submenus.
+            // Left and Right go across to the same color, and to the first item while none is chosen. Windows Forms takes them for the way
+            // into and out of submenus, and would close the menu.
             protected override bool ProcessDialogKey(Keys key)
             {
+                if (key != Keys.Left && key != Keys.Right) return base.ProcessDialogKey(key);
                 int at = Items.Cast<ToolStripItem>().TakeWhile(item => !item.Selected).Count();
-                if ((key != Keys.Left && key != Keys.Right) || at == Items.Count) return base.ProcessDialogKey(key);
-                if (at > 0) Items[at > Colors ? at - Colors : at + Colors].Select();
+                Items[at % Items.Count == 0 ? 0 : at > Colors ? at - Colors : at + Colors].Select();
                 return true;
             }
+        }
+        // One of them, which stays in its column. A menu item moves itself to the left by the menu's padding whenever it gets a place: as
+        // the menu is laid out, and each time it scrolls.
+        sealed class AppIconItem : ToolStripMenuItem
+        {
+            public AppIconItem(string text) : base(text) { }
+            protected override void SetBounds(Rectangle place) { if (Owner != null) place.X += Owner.Padding.Left; base.SetBounds(place); }
         }
         void BuildAppearanceSettings()
         {
@@ -1520,12 +1538,12 @@ namespace BetterIcon.Tray
             appIconMenu.Name = "AppIconMenu"; appIconMenu.Font = Font;
             appIconMenu.ShowCheckMargin = false; appIconMenu.ShowImageMargin = true;
             appIconMenu.ImageScalingSize = new Size(32, 32); appIconMenu.Padding = new Padding(4);
-            ToolStripMenuItem automatic = new ToolStripMenuItem("Match app theme") { Tag = "Auto", ImageScaling = ToolStripItemImageScaling.None };
+            ToolStripMenuItem automatic = new AppIconItem("Match app theme") { Tag = "Auto", ImageScaling = ToolStripItemImageScaling.None };
             automatic.Click += delegate { if (!busy) { preferences.AppIconVariant = "Auto"; ChangeAppearance(); } };
             appIconMenu.Items.Add(automatic);
             foreach (string shade in new[] { "Dark", "Light" }) foreach (string color in AppBranding.Styles) {
                 string style = color, variant = shade;
-                ToolStripMenuItem item = new ToolStripMenuItem(AppBranding.Title(style) + " " + variant) {
+                ToolStripMenuItem item = new AppIconItem(AppBranding.Title(style) + " " + variant) {
                     Tag = style + "/" + variant, ImageScaling = ToolStripItemImageScaling.None
                 };
                 // The app takes the chosen icon's color scheme, so a Dark or Light icon also sets that theme.
@@ -1609,7 +1627,6 @@ namespace BetterIcon.Tray
                 foreach (Form dialog in OwnedForms) dialog.Icon = replacement;
                 if (previous != null) previous.Dispose();
                 if (previousSmall != null) previousSmall.Dispose();
-                Image old = appIconButton.Image; appIconButton.Image = AppBranding.Preview(preferences.AppIconStyle, variant, 32); if (old != null) old.Dispose();
                 // In the Launcher it stands in for the icon of an app that has none.
                 if (appSources.Any(source => source.StandIn)) { appSources.Clear(); RenderApps(); }
             }
@@ -1633,10 +1650,7 @@ namespace BetterIcon.Tray
             appearanceModeButton.AccessibleName = "Appearance: " + preferences.AppearanceMode;
             appearanceModeButton.AccessibleDescription = "Click to switch to " + next + ". Cycles Dark, Light and System.";
             appearanceTips.SetToolTip(appearanceModeButton, preferences.AppearanceMode + " appearance. Click to switch to " + next + ".");
-            Image oldGlyph = appearanceModeButton.Image;
-            appearanceModeButton.Image = AppThemeGlyph(preferences.AppearanceMode, appearancePalette.Text);
-            if (oldGlyph != null) oldGlyph.Dispose();
-            UpdateSettingsGlyphs();
+            DrawFootButtons();
             pages.Invalidate();
         }
         // The Settings gear, drawn as the theme glyphs beside it are: filled, in the theme's text color. Eight teeth
@@ -1679,11 +1693,12 @@ namespace BetterIcon.Tray
             }
             return image;
         }
-        static Bitmap AppThemeGlyph(string mode, Color color)
+        static Bitmap AppThemeGlyph(string mode, Color color, int size)
         {
-            Bitmap image = new Bitmap(32, 32);
+            Bitmap image = new Bitmap(size, size);
             using (Graphics canvas = Graphics.FromImage(image)) using (Pen pen = new Pen(color, 2F)) using (Brush brush = new SolidBrush(color)) {
                 canvas.Clear(Color.Transparent); canvas.SmoothingMode = SmoothingMode.AntiAlias;
+                canvas.ScaleTransform(size / 32F, size / 32F);
                 if (mode == "Dark") {
                     // FillRegion ignores antialiasing. Join the same two ellipses
                     // at their intersections so both edges receive smooth alpha coverage.

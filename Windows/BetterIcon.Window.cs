@@ -144,6 +144,7 @@ namespace BetterIcon.Tray
             AddSetting(general, "CheckForUpdatesSetting", UpdateTexts.Setting, "", UpdateTexts.SettingTip, updateSwitch, SettingButton(updateSetting, "UpdateButton", UpdateTexts.CheckNowButton));
             updateSwitch.Click += delegate { if (!busy) ToggleUpdateChecks(); };
             updateSetting.Click += delegate { if (UpdateReady) OpenUpdate(); else CheckNow(); };
+            BuildFooterSetting(general);
 
             SettingsGroup launcher = AppSettingsSection("LauncherSettingsSection", SettingsTexts.Launcher);
             openAppsSwitch.Name = "SwitchToOpenSwitch"; devBuildsSwitch.Name = "DeveloperBuildsSwitch"; devTagSwitch.Name = "DevTagSwitch";
@@ -191,6 +192,7 @@ namespace BetterIcon.Tray
             appSettingsStatus.AutoEllipsis = true; appSettingsStatus.TextAlign = ContentAlignment.MiddleLeft;
             appSettingsStatus.Margin = new Padding(0, 0, 12, 0); appSettingsStatus.Text = status.Text;
             status.TextChanged += delegate { appSettingsStatus.Text = status.Text; };
+            appSettingsStatus.TextChanged += delegate { FitSettingsFoot(); }; appSettingsView.SizeChanged += delegate { FitVersions(); };
             appSettingsVersion.Name = "AppSettingsVersion"; appSettingsVersion.Text = fullVersion;
             ConfigureFooterLink(appSettingsVersion, "Open the BetterIcon project on GitHub.");
             appSettingsVersion.Anchor = AnchorStyles.Right; appSettingsVersion.Margin = Padding.Empty;
@@ -235,16 +237,6 @@ namespace BetterIcon.Tray
                 button.Click += delegate { OpenPage(SettingsTexts.HelpPage); };
             }
             launcherHelp.Name = "LauncherHelpButton"; manageHelp.Name = "ManageHelpButton"; settingsHelp.Name = "SettingsHelpButton";
-        }
-        // The gears take the theme's text color. Both are as large as the glyphs beside the one in Manage Icons.
-        void UpdateSettingsGlyphs()
-        {
-            if (appearancePalette == null) return;
-            foreach (Button button in new[] { manageSettings, launcherSettings, manageHelp, launcherHelp, settingsHelp }) {
-                Image old = button.Image;
-                button.Image = button == manageSettings || button == launcherSettings ? AppSettingsGlyph(appearancePalette.Text, 32) : AppHelpGlyph(appearancePalette.Text, 32);
-                if (old != null) old.Dispose();
-            }
         }
         // The page is built when it is first opened or first asked about. Built with the window, it took about 0.2 s of
         // every start on the test PC, and 40 ms more to keep up to date until the window showed.
@@ -338,7 +330,7 @@ namespace BetterIcon.Tray
                 DescribeSetting("LauncherShortcutSetting", null, !preferences.Hotkey.Enabled ? SettingsTexts.HotkeyOff
                     : registered ? preferences.Hotkey.ToString() : String.Format(SettingsTexts.HotkeyTaken, preferences.Hotkey));
                 hotkeySetting.Enabled = idle && hotkey != null;
-                DescribeUpdates(idle);
+                DescribeUpdates(idle); UpdateFooterSetting(idle);
 
                 openAppsSwitch.Checked = preferences.SwitchToOpen; openAppsSwitch.Enabled = idle;
                 // Offered while a developer build is installed, as in the tray menu before.
@@ -484,7 +476,7 @@ namespace BetterIcon.Tray
             List<string> forms = new List<string> { result };
             for (int end = result.LastIndexOf(". ", StringComparison.Ordinal); end > 0; end = result.LastIndexOf(". ", end - 1, StringComparison.Ordinal))
                 if (result.IndexOf(' ') < end) forms.Add(result.Substring(0, end + 1));
-            string found = forms.FirstOrDefault(text => fits(text, 2 * font.Height + 6 <= launcherSettings.Height ? 2 : 1)) ?? forms.FirstOrDefault(text => fits(text, 2));
+            string found = forms.FirstOrDefault(text => fits(text, 2 * font.Height + launcherSettings.Height / 7 <= launcherSettings.Height ? 2 : 1)) ?? forms.FirstOrDefault(text => fits(text, 2));
             string[] words = forms.Last().Split(' ');
             for (int count = words.Length - 1; found == null && count > 0; count--) { string cut = String.Join(" ", words.Take(count)).TrimEnd(',') + "\u2026"; if (count == 1 || fits(cut, 2)) found = cut; }
             return (found ?? forms.Last()) + after;
@@ -500,6 +492,7 @@ namespace BetterIcon.Tray
                 // As Manage Icons' foot: 6 above the gear, and the gear 6 in from the tab's own edge.
                 const int top = 6, gap = 12, inset = 6;
                 int width = launcherFooter.ClientSize.Width;
+                SizeLauncherFoot(width - inset - FooterGap - gap, top);
                 Size link = launcherSettings.Size;
                 // The shortcut takes the lines it needs beside the gear, and the two share their middle.
                 // Help steps aside where the shortcut's words would not have the room of two of them beside three buttons. It is
@@ -533,7 +526,8 @@ namespace BetterIcon.Tray
                 launcherSettings.Location = new Point(Math.Max(0, width - inset - link.Width), top + (height - link.Height) / 2);
                 launcherHelp.Location = new Point(Math.Max(0, launcherSettings.Left - FooterGap - launcherHelp.Width), launcherSettings.Top);
                 launcherEye.Location = new Point(Math.Max(0, (help ? launcherHelp.Left : launcherSettings.Left) - FooterGap - launcherEye.Width), launcherSettings.Top);
-                launcherFooter.Height = top + height;
+                // The page may be docking the foot at this moment, and then doesn't do it again for a new height: the lower edge stays.
+                launcherFooter.SetBounds(0, launcherFooter.Bottom - top - height, 0, top + height, BoundsSpecified.Y | BoundsSpecified.Height);
             }
             finally { placingLauncherFooter = false; }
         }

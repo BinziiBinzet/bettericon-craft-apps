@@ -482,6 +482,8 @@ static class AppearanceTests
         menu.Show(form, new Point(20, 20)); Application.DoEvents();
         Func<string> chosen = () => items.Where(item => item.Selected).Select(item => item.Text).SingleOrDefault() ?? "nothing";
         Func<Keys, string> press = key => { typeof(ToolStrip).GetMethod("ProcessDialogKey", instance, null, new[] { typeof(Keys) }, null).Invoke(menu, new object[] { key }); Application.DoEvents(); return chosen(); };
+        string sideways = press(Keys.Right); bool open = menu.Visible; menu.Close(); menu.Show(form, new Point(20, 20)); Application.DoEvents(); sideways += ", " + press(Keys.Left); open &= menu.Visible; menu.Close(); menu.Show(form, new Point(20, 20)); Application.DoEvents();
+        check(open && sideways == "Match app theme, Match app theme", "Left and Right begin at the first item while none is chosen, and leave the menu open (" + sideways + ", " + open + ")");
         Keys[] keys = { Keys.Down, Keys.Down, Keys.Down, Keys.Right, Keys.Down, Keys.Left, Keys.Left, Keys.Up, Keys.Up, Keys.Up, Keys.Up, Keys.Right, Keys.Down, Keys.Right, Keys.End, Keys.Home };
         string[] expected = { "Match app theme", "Clay Dark", "Copper Dark", "Copper Light", "Mauve Light", "Mauve Dark", "Mauve Light", "Copper Light", "Clay Light", "Match app theme", "High contrast Dark", "High contrast Light", "Match app theme", "Match app theme", "High contrast Light", "Match app theme" };
         string[] went = keys.Select(press).ToArray(); bool typed = (bool)typeof(ToolStrip).GetMethod("ProcessMnemonic", instance).Invoke(menu, new object[] { 't' }); string letter = chosen();
@@ -490,10 +492,13 @@ static class AppearanceTests
         // On a low screen it scrolls, and an item the keys go to comes into view.
         menu.MaximumSize = new Size(most.Width, 8 * first.Height); menu.Show(form, new Point(20, 20)); Application.DoEvents();
         Func<ToolStripItem, bool> seen = item => item.Bounds.Top >= menu.DisplayRectangle.Top && item.Bounds.Bottom <= menu.DisplayRectangle.Bottom;
-        int height = menu.Height; bool firstSeen = seen(first), lastSeen = seen(items.Last()); press(Keys.End); bool lastThen = seen(items.Last()) && items.Last().Bounds.Top == named("High contrast Dark").Bounds.Top, firstThen = seen(first); press(Keys.Home); bool backAgain = seen(first) && !seen(items.Last());
+        // Each column stays where it is meanwhile, and lies on nothing of the other.
+        List<string> slid = new List<string>(); Action<string> columns = when => { if (rows.Any(row => row[0].Bounds.Left != first.Bounds.Left || row[1].Bounds.Left != row[0].Bounds.Right || row[1].Bounds.Right != first.Bounds.Right)) slid.Add(when + " " + rows[0][0].Bounds + ", " + rows[0][1].Bounds); };
+        columns("open"); int height = menu.Height; bool firstSeen = seen(first), lastSeen = seen(items.Last()); press(Keys.End); columns("End"); bool lastThen = seen(items.Last()) && items.Last().Bounds.Top == named("High contrast Dark").Bounds.Top, firstThen = seen(first); press(Keys.Home); columns("Home"); bool backAgain = seen(first) && !seen(items.Last());
         // The arrows at its ends go row by row, past both columns at once.
-        MethodInfo scroll = typeof(ToolStripDropDownMenu).GetMethod("ScrollInternal", instance, null, new[] { typeof(bool) }, null); int start = first.Bounds.Top; scroll.Invoke(menu, new object[] { false }); scroll.Invoke(menu, new object[] { false }); int by = start - first.Bounds.Top; scroll.Invoke(menu, new object[] { true }); int back = start - first.Bounds.Top;
+        MethodInfo scroll = typeof(ToolStripDropDownMenu).GetMethod("ScrollInternal", instance, null, new[] { typeof(bool) }, null); int start = first.Bounds.Top; scroll.Invoke(menu, new object[] { false }); scroll.Invoke(menu, new object[] { false }); int by = start - first.Bounds.Top; scroll.Invoke(menu, new object[] { true }); int back = start - first.Bounds.Top; columns("arrows");
         check(height == 8 * first.Height && firstSeen && !lastSeen && lastThen && !firstThen && backAgain && by == 2 * first.Height && back == first.Height, "On a low screen the two columns scroll together, with the keys and with the arrows at the ends (" + height + ", " + String.Join(", ", firstSeen, lastSeen, lastThen, firstThen, backAgain) + ", by " + by + " and back to " + back + ")");
+        check(slid.Count == 0, "Neither column moves to the side while it scrolls (" + String.Join("; ", slid) + ")");
         menu.Close(); menu.MaximumSize = most;
     }
     static void SelectMode(LauncherForm form, string mode)

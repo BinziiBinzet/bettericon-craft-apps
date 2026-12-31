@@ -348,6 +348,8 @@ These controls are in **Manage Icons**. They change BetterIcon only, not the ico
 - The **moon, sun or screen** at the lower right switches between **Dark**, **Light** and **System**, which follows your computer.
 - **BetterIcon's own icon** beside it, ![BetterIcon's icon in Sage](../Windows/Assets/AppIcons/32px/betterIcon_icon_sage_dark.png), has ten colors, each dark and light. On Windows there are six bold ones as well: Cobalt, Crimson, Emerald, Fuchsia, Tangerine and Violet. The window takes its colors from the one you choose. **Match app theme** lets it follow Dark and Light again.
 
+On Windows, **Settings → Footer size** makes the text and the buttons at the bottom of the window smaller or larger.
+
 ## Settings
 
 Click the **gear** at the lower right. **Back** or **Esc** returns you to where you were. A setting is there only while it applies to your computer.
@@ -357,6 +359,7 @@ Click the **gear** at the lower right. **Back** or **Esc** returns you to where 
 | **Open at login** | Starts BetterIcon in the tray or menu bar when you log in. |
 | **Launcher shortcut** | **Change…** sets the [keys that open the Launcher](#change-the-shortcut). |
 | **Check for updates** | Turn on updates to use **Check now**. When a newer version is available, **What's new…** shows the changes and offers the update. |
+| **Footer size**, on Windows | Makes the text and the buttons at the bottom of the window smaller or larger, from 70% to 160%. In a small window they grow only as far as they fit. **Esc** takes back the change you are making. |
 | **Switch to apps that are already open** | A click brings an open app to the front instead of opening it again. |
 | **Show developer builds in the Launcher**, **Show dev tag on developer builds** | Show or hide the [nightly builds](#developer-builds) and their tag. |
 | **App order** | **Reset** returns the apps to their usual order. |

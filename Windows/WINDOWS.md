@@ -282,6 +282,8 @@ Icons chosen in the Launcher wait in a queue (`BetterIcon.Work.cs`) while the wi
 
 The window takes its colors from BetterIcon's own icon. The bold, the Grayscale and the High contrast icons are made from the Slate artwork: change a bold color in `Assets\AppIcons\Make-DerivedAppIcons.ps1` and run it. A new color needs its name there, in `Build-Tray.ps1` and in `AppBranding` (`BetterIcon.Appearance.cs`). Build then, and run `Export-Themes.ps1 -Executable <the program>`, which writes `Shared\themes.json` for the Mac and Linux.
 
+The feet of the three pages get their size from `SizeFeet` in `BetterIcon.Foot.cs`. Whoever adds something to a foot names it there, in the call of `SetFoot`, and takes heights and fonts from the controls, never from a number of pixels.
+
 To try the window by itself, start `BetterIcon-Tray.exe` with `--config` and a JSON file that names `ShortcutDirectory` (a list of folders) and `StateDirectory`. It then uses only these folders and writes `tray-events.jsonl` there. `KeepOpenForAutomation: true` keeps the window open when it loses the focus. `--source-folder` says where the scripts are, for a program built somewhere else.
 
 See the [changelog](CHANGELOG-Windows.md) and the [validation record](WINDOWS-VALIDATION.md).

@@ -524,16 +524,16 @@ static class SettingsTests
             check(!(bool)Call(form, "ManageIconSizeWheel", back.Handle, 120) && live.IconSize == size, "Ctrl and the mouse wheel change no icon size on the Settings page");
 
             // What the page offers follows what applies. These states are set by hand, and nothing runs while they are.
-            string[] always = { "LauncherShortcutSetting", "CheckForUpdatesSetting", "SwitchToOpenSetting", "LookAgainSetting" };
+            string[] always = { "LauncherShortcutSetting", "CheckForUpdatesSetting", "FooterSizeSetting", "SwitchToOpenSetting", "LookAgainSetting" };
             string[] sometimes = { "DeveloperBuildsSetting", "DevTagSetting", "AppOrderSetting", "RemovedPacksSetting", "SharedShortcutsSetting", "WebPSupportSetting", "SetupDownloadsSetting" };
             string[] every = always.Concat(sometimes).Concat(new[] { "OpenAtLoginSetting", "BeyondArtCraftSetting", "AddedAppsSetting", "AutomaticSharedSetting" }).ToArray();
             // What assistive technology says of each button: what it does. A switch has the name of its row.
-            Dictionary<string, string> spoken = new Dictionary<string, string> { { "LauncherShortcutSetting", "Change the Launcher shortcut" }, { "AppOrderSetting", "Reset the app order" }, { "LookAgainSetting", "Look for new apps and packs" }, { "RemovedPacksSetting", "Show the removed packs again" },
+            Dictionary<string, string> spoken = new Dictionary<string, string> { { "LauncherShortcutSetting", "Change the Launcher shortcut" }, { "FooterSizeSetting", "Footer size" }, { "AppOrderSetting", "Reset the app order" }, { "LookAgainSetting", "Look for new apps and packs" }, { "RemovedPacksSetting", "Show the removed packs again" },
                 { "AddedAppsSetting", "Add app..." }, { "SharedShortcutsSetting", "Apply your icons to shared shortcuts" }, { "WebPSupportSetting", "Install WebP support" }, { "SetupDownloadsSetting", "Download what you chose in Setup" } };
             // The rows as the page has them, from top to bottom, and no other.
             Func<Control, IEnumerable<Control>> inOrder = table => table.Controls.Cast<Control>().OrderBy(part => ((TableLayoutPanel)table).GetRow(part));
             string[] rows = inOrder(view.Controls.Find("AppSettingsContent", true).Single()).SelectMany(inOrder).Select(part => part.Name).Where(name => name.EndsWith("Setting", StringComparison.Ordinal)).ToArray();
-            check(rows.SequenceEqual(new[] { "OpenAtLoginSetting", "LauncherShortcutSetting", "CheckForUpdatesSetting", "SwitchToOpenSetting", "DeveloperBuildsSetting", "DevTagSetting", "AppOrderSetting", "LookAgainSetting", "RemovedPacksSetting",
+            check(rows.SequenceEqual(new[] { "OpenAtLoginSetting", "LauncherShortcutSetting", "CheckForUpdatesSetting", "FooterSizeSetting", "SwitchToOpenSetting", "DeveloperBuildsSetting", "DevTagSetting", "AppOrderSetting", "LookAgainSetting", "RemovedPacksSetting",
                 "BeyondArtCraftSetting", "AddedAppsSetting", "AutomaticSharedSetting", "SharedShortcutsSetting", "WebPSupportSetting", "SetupDownloadsSetting" }), "The page has one row for each thing to set: updates, looking for apps and packs, and the added apps are one row each (" + String.Join(", ", rows) + ")");
             Func<string, bool> shown = name => SettingsPage.Offered(form, name) && SettingsPage.Any(form, name).Panel.Visible;
             Func<string, bool> gone = name => !SettingsPage.Offered(form, name) && !SettingsPage.Any(form, name).Panel.Visible;

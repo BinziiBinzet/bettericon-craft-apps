@@ -428,6 +428,10 @@ namespace BetterIcon.Tray
         public string AppIconStyle { get { return appIconStyle; } set { appIconStyle = AppBranding.Styles.Contains(value) ? value : "sage"; } }
         public string AppIconVariant { get { return appIconVariant; } set { appIconVariant = value == "Dark" || value == "Light" ? value : "Auto"; } }
         public int IconSize { get { return iconSize; } set { iconSize = Math.Max(MinimumIconSize, Math.Min(MaximumIconSize, value)); } }
+        // The size of the text and the buttons at the bottom of the window, in percent.
+        public const int MinimumFooterSize = 70, MaximumFooterSize = 160, FooterSizeStep = 10;
+        int footerSize = 100;
+        public int FooterSize { get { return footerSize; } set { footerSize = (int)Math.Round(Math.Max(MinimumFooterSize, Math.Min(MaximumFooterSize, value)) / (double)FooterSizeStep) * FooterSizeStep; } }
         public Preferences()
         {
             Hotkey = new HotkeySettings(); DefaultShortcuts = new string[0]; ShowAppNames = true; ShowDevTag = true; ShowDeveloperBuilds = true; SwitchToOpen = true; CheckForUpdates = true;
@@ -1396,6 +1400,7 @@ namespace BetterIcon.Tray
             BuildShowLeft();
             ExplainControls();
             BuildLoadingIndicator(); BuildWorkBar();
+            BuildFeet();
             iconMenu.ShowItemToolTips = true; iconMenu.Items.Add(chooseAppIcon); iconMenu.Items.Add(restoreIconDefault);
             iconMenu.Items.Add(hideAppLine); iconMenu.Items.Add(renameApp); iconMenu.Items.Add(hideApp);
             // An app the user added, beyond ArtCraft's, can leave BetterIcon again. Nothing is uninstalled.
@@ -2431,7 +2436,7 @@ namespace BetterIcon.Tray
             // While an app is carried, Escape puts it back and does nothing else.
             if (key == Keys.Escape && apps.Reordering) { apps.CancelDrag(); return true; }
             // Escape takes back the size that is being chosen, and leaves everything else to the next press.
-            if (key == Keys.Escape && GiveUpIconSize()) return true;
+            if (key == Keys.Escape && (GiveUpIconSize() || GiveUpFooterSize())) return true;
             // On the Settings page Escape goes back, as its Back button does also while an operation runs, and every other
             // key is the page's own.
             if (AppSettingsOpen) {

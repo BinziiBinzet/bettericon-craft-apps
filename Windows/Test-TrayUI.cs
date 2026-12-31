@@ -77,7 +77,7 @@ static class TrayTests
     static readonly string[] chosen = (Environment.GetEnvironmentVariable("BETTERICON_TRAYUI_GROUPS") ?? "").Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Select(name => name.Trim()).ToArray();
     static readonly List<object> groups = new List<object>();
     static string group = "";
-    static readonly string[] GroupNames = { "launcher", "context", "devbuilds", "startup", "scopes", "filetypes", "reapply", "login", "reapplyfix", "webp", "updates", "eye", "packlist", "saved", "beyond", "speed", "queue", "packmenu" };
+    static readonly string[] GroupNames = { "launcher", "context", "devbuilds", "startup", "scopes", "filetypes", "reapply", "login", "reapplyfix", "webp", "updates", "eye", "packlist", "saved", "beyond", "speed", "queue", "packmenu", "foot" };
     static bool Selected(string name)
     {
         if (chosen.Length > 0 && !chosen.Contains(name)) return false;
@@ -2093,6 +2093,7 @@ static class TrayTests
             Group("packlist", () => { DownloadTests.Run(root, args[1], Check); PackListTests.Run(root, args[1], Check); PackListTests.Words(Check); ManageIconsTests.Run(root, args[1], Check); });
             Group("packmenu", () => PackMenuTests.Run(root, args[1], Check));
             Group("saved", () => SavedDataTests.Run(root, args[1], Check));
+            Group("foot", () => FootTests.Run(root, args[1], Check));
             Group("speed", () => SpeedTests.Run(root, args[1], Check));
             Group("queue", () => QueueTests.Run(root, args[1], Check));
             Group("beyond", () => { BeyondTests.Run(root, args[1], Check); BeyondTests.Twins(root, args[1], Check); BeyondTests.Earlier(root, args[1], Check); BeyondTests.Moved(root, args[1], Check); BeyondTests.Places(root, args[1], Check); BeyondTests.Later(root, args[1], Check); BeyondTests.Made(root, args[1], Check); BeyondTests.Lists(root, args[1], Check); BeyondTests.Store(root, args[1], Check); BeyondTests.Permission(root, args[1], Check); BeyondTests.Foot(root, args[1], Check); });

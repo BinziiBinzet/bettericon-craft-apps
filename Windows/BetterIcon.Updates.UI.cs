@@ -392,31 +392,15 @@ namespace BetterIcon.Tray
         }
         void ShowUpdateNote()
         {
-            bool shown = UpdateReady && !UpdateSkipped;
             foreach (UpdateTag note in new[] { updateNote, settingsUpdateNote }) {
-                if (shown) {
+                if (NoteShown) {
                     string tip = String.Format(UpdateTexts.NoteTip, appUpdate.VersionText);
                     note.AccessibleDescription = tip; appearanceTips.SetToolTip(note, tip);
                 }
-                note.Visible = shown;
+                note.Visible = NoteShown;
             }
             FitVersions();
             UpdateAppSettings();
-        }
-        // The version stands before the note in its short form where the whole one leaves too little room: at the foot of Manage
-        // Icons on a strongly scaled display, where the buttons would be pushed out of the window, and at the foot of Settings,
-        // whose status line would be cut.
-        void FitVersions()
-        {
-            bool shown = UpdateReady && !UpdateSkipped;
-            string brief = String.Format(UpdateTexts.Version, ReleaseVersion.Text(ReleaseVersion.Running));
-            TableLayoutPanel foot = appVersion.Parent as TableLayoutPanel;
-            if (foot == null) return;
-            int needed = foot.Padding.Horizontal + foot.Controls.Cast<Control>().Sum(item => item.Margin.Horizontal +
-                (item == appVersion ? LineWidth(fullVersion, appVersion.Font) : item is Button ? item.Width : item.GetPreferredSize(Size.Empty).Width));
-            string fits = shown && needed > foot.ClientSize.Width ? brief : fullVersion, beside = shown ? brief : fullVersion;
-            if (appVersion.Text != fits) appVersion.Text = fits;
-            if (appSettingsVersion.Text != beside) appSettingsVersion.Text = beside;
         }
         // What the last check found, the line of the switch. Empty while the checks are off or none has ended. A version that is on
         // offer stays so when a later check gets no answer.
