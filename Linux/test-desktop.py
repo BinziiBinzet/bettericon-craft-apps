@@ -9410,10 +9410,10 @@ def page_session():
 
             shows("launcher", work=changing)
             order = [js(line)]
-            js("el('apps').focus(); true")
+            # Something is begun there, and its result comes after more was typed.
+            js("askLauncher('nothing'); el('apps').focus(); true")
             typed("ph")
             order.append(js(line).split(" · ")[0])
-            js("askLauncher('nothing'); true")
             app.status = "PhotoCraft has it."
             redraw()
             order += [js(line), js(status)]

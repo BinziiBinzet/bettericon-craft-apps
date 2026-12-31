@@ -681,7 +681,8 @@ function askLauncher(action, data = {}) {
 }
 function forgetResult() {
   clearTimeout(resultTimer);
-  launcherAsked = null;
+  // While work goes on beside the window, the result of what was begun here can still be to come.
+  if (!model?.work) launcherAsked = null;
   if (!launcherResult) return;
   launcherResult = "";
   if (model) launcherFoot();
