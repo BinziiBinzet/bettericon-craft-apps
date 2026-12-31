@@ -9,6 +9,8 @@
 - **Your own packs come first and stand out.** The name of every pack you customized, made or imported is on a field of color that fits BetterIcon's theme, also in the closed list.
 - **Six bold colors** for BetterIcon's icon and window: Cobalt, Crimson, Emerald, Fuchsia, Tangerine and Violet, each dark and light. To choose one, click BetterIcon's icon at the lower right of **Manage Icons**. Its menu now has two columns, dark and light.
 - **Footer size** in Settings makes the text and the buttons at the bottom of the window smaller or larger.
+- **More app updates keep your icons.** Some updates give an app's shortcut an icon file that the version before didn't have. BetterIcon took that for your own choice. Now it puts your icon back. If an app lost its icon that way before, click **Apply icons...** once.
+- **An icon you choose for one app stays,** also when you had put all apps' own icons back before. The app's next update used to take it away.
 
 ## 1.45.1 - 2026-12-30
 

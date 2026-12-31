@@ -1080,6 +1080,15 @@ static class ManageIconsTests
         check(told.SequenceEqual(new[] { "6 runs, 4 here, done: Downloaded the 4 icon packs you chose in Setup.", "2 runs, 1 here, kept: 3 of the icon packs you chose in Setup weren't downloaded. Couldn't download New / RepairFixture: GitHub answered with HTTP 429. Choose the pack again to retry.",
             "1 runs, 0 here, kept: 4 of the icon packs you chose in Setup weren't downloaded. Couldn't download Later / RepairFixture: BetterIcon couldn't reach GitHub. Check your internet connection, then choose the pack again." }),
             "The packs that Setup handed over wait for a connection that goes for a moment. Without one, and while GitHub refuses, the others aren't asked for (" + String.Join(" | ", told) + ")");
+        // A reading of the apps that the user waits for goes before them, or it would begin again with each pack that comes.
+        FixtureConfig behind = begin("behind"); int early = 0, late = 0;
+        CurlStandIn.Use(curl);
+        AppUpdateTests.Session(source, behind, false, async form => {
+            await Page(form); CurlStandIn.Runs(curl); List<string> looks = (List<string>)Field(form, "looks"); looks.Add("Looking for your apps..."); SetupDownloadRequest.Merge(behind.StateDirectory, "app-packs"); Task come = (Task)Call(form, "ProcessSetupDownloads", false);
+            await Task.Delay(1500); early = CurlStandIn.Runs(curl).Length; looks.Clear(); await come; late = CurlStandIn.Runs(curl).Length; return false;
+        });
+        CurlStandIn.Use(null);
+        check(early == 0 && late == 4, "The packs that Setup handed over wait while the user waits for a reading of the apps (" + early + ", then " + late + " downloads)");
         // As it is left when BetterIcon ends, or the PC, while they come.
         FixtureConfig cut = begin("ended"); new SetupDownloadRequest { AppPacks = true, Attempts = 1 }.Write(cut.StateDirectory); string offers = null;
         AppUpdateTests.Session(source, cut, false, async form => { await Page(form); offers = ((Label)Field(form, "status")).Text + " " + String.Join(", ", ((Control)Field(form, "setupActions")).Controls.OfType<LinkLabel>().Where(link => link.Visible).Select(link => link.Text)); return false; });

@@ -16,7 +16,7 @@ Each section tells of the version it names. What has been replaced since is in t
 
 **Shortcuts all users share** wait for permission. If you gave one the app's own icon, that now also lasts through the app's next update, as long as the BetterIcon of every Windows account has seen it by then. One that hasn't can put the pack's icon back, for everyone.
 
-**What can still go wrong.** An installer can open the old shortcut, save it again and copy a program that was built more than an hour before: the icon goes, and **Apply icons...** with its pack brings it back. An app can write the same shortcut a second time later on. And if you pick an app's own icon within an hour of an update that ran unseen, or while BetterIcon isn't running and the app is updated before it runs again, BetterIcon undoes that once.
+**What can still go wrong.** An installer can open the old shortcut, save it again and copy a program that was built more than an hour before: the icon goes, and **Apply icons...** with its pack brings it back. An app can write the same shortcut a second time later on. And if you pick an app's own icon within an hour of an update that ran unseen, or while BetterIcon isn't running and the app is updated before it runs again, BetterIcon undoes that once. An update can also give its shortcut an icon file that is neither the program nor the one from before. BetterIcon takes that for your own choice, and so does **Apply icons...**. Choose the program's icon in Windows' **Change Icon...** window first, then click **Apply icons...**.
 
 **The numbers** of the release's own run are in its pull request.
 

@@ -311,7 +311,11 @@ static class PackMenuTests
             for (int i = 0; i < 4; i++) { OpenList.Key(held, Keys.Down, true); ToolStripMenuItem on = OpenList.Selected(OpenList.Active(held)); if (OpenList.Active(held) == first || about() == null || about() != OpenList.Entry(on)) stay.Add(on + ": " + about()); }
             // They come back to the row under the pointer when it moves there again.
             ToolStripMenuItem pointed = OpenList.Selected(OpenList.Active(held)); OpenList.Point(pointed); OpenList.Key(held, Keys.Down); bool left = about() != OpenList.Entry(pointed); OpenList.Point(pointed); bool again = about() == OpenList.Entry(pointed) && OpenList.Selected(pointed.Owner) == pointed;
+            // The pointer goes on to one of the user's own packs, and the submenu it came from closes a moment later.
+            ToolStripMenuItem creator = OpenList.Rows(first).First(row => row.HasDropDownItems && row.DropDown.Visible), mine = OpenList.Rows(first).First(row => OpenList.Entry(row) is ThemeEntry && ((ThemeEntry)OpenList.Entry(row)).Managed);
+            OpenList.Point(mine); creator.HideDropDown(); Application.DoEvents(); bool beside = about() == OpenList.Entry(mine) && !creator.DropDown.Visible;
             held.DroppedDown = false; check(stay.Count == 0 && left && again && about() == null, "The sample icons go with the row, also while an arrow key is held down, back to the pointer when it moves, and with the menu they go (" + String.Join(", ", stay) + "; " + left + ", " + again + ")");
+            check(beside, "The sample icons of a pack stay when the submenu closes that the pointer came from");
             check(covered.Count == 0 && places.Contains("over left left") && places.Contains("under right right"), "At every edge of the screen the menu stands under its list or above it, its submenu beside it, and the sample icons beside both (" + String.Join(", ", places.Distinct()) + (covered.Count == 0 ? "" : "; " + String.Join("; ", covered.Take(3))) + ")");
             return false;
         });

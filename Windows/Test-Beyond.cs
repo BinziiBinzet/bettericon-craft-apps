@@ -43,8 +43,8 @@ static class BeyondTests
         }
         if (work == null || !work.IsCompleted) throw new Exception("A step did not end: " + (question ?? "no question"));
         await work;
-        // An icon chosen on the Launcher is on its way then.
-        await AppUpdateTests.Until(() => !(bool)Field(form, "busy") && !QueueTests.Waits(form), 60);
+        // An icon chosen on the Launcher is on its way then, and so may be a reading of the apps.
+        await AppUpdateTests.Until(() => !(bool)Field(form, "busy") && !QueueTests.Waits(form) && !QueueTests.Looks(form), 60);
     }
     // A click, and the dialog it opens handled by the check.
     static async Task Handle(LauncherForm form, Action click, string question, Action<Form> answer)
@@ -470,7 +470,7 @@ static class BeyondTests
             foreach (Form asked in Application.OpenForms.Cast<Form>().Where(open => open != form && open.Visible && open.DialogResult == DialogResult.None).ToArray()) answer(asked);
         if (work == null || !work.IsCompleted) throw new Exception("A step did not end: " + String.Join(", ", Application.OpenForms.Cast<Form>().Select(open => open.Text)));
         await work;
-        await AppUpdateTests.Until(() => !(bool)Field(form, "busy") && !QueueTests.Waits(form), 60);
+        await AppUpdateTests.Until(() => !(bool)Field(form, "busy") && !QueueTests.Waits(form) && !QueueTests.Looks(form), 60);
     }
     static async Task<string> Add(LauncherForm form, string path)
     {
@@ -1309,7 +1309,7 @@ static class BeyondTests
             check(none == "None yet." && !stops && three == "3 apps. [Show]" && line.TabStop && without == "/" && tip() == BeyondTexts.ShowTip + "/" + BeyondTexts.ShowTip && add.Text == "Add app..." && add.AccessibleDescription == "3 apps.",
                 "Settings says how many apps the user added, and offers to show them, with a tooltip, only while there are any (" + none + ", " + three + "; " + without + " then " + tip() + ")");
             Func<Form, string> rows = dialog => String.Join(", ", Part<ListView>(dialog, "AppListRows").Items.Cast<ListViewItem>().Select(item => item.Text + (item.Selected ? "*" : "")));
-            List<string> seen = new List<string>(), questions = new List<string>(); string behind = null, trouble = null; bool keys = false, again = false;
+            List<string> seen = new List<string>(), questions = new List<string>(); string behind = null, trouble = null, goes = null; bool keys = false, again = false;
             await Talk(form, () => (Task)Call(form, "ShowAddedApps"), asked => {
                 if (asked.Text == BeyondTexts.RemoveTitle) { questions.Add(String.Join(" ", Words(asked))); asked.DialogResult = questions.Count == 1 ? DialogResult.Cancel : DialogResult.OK; return; }
                 if (!(asked is AppListDialog)) { seen.Add("a window named " + asked.Text); asked.DialogResult = DialogResult.Cancel; return; }
@@ -1321,7 +1321,7 @@ static class BeyondTests
                     last.Selected = last.Focused = true; remove.PerformClick();
                 }
                 else if (seen.Count == 2) remove.PerformClick();
-                else { again = ready; ((Button)asked.CancelButton).PerformClick(); }
+                else { again = ready; goes = Tiles(form) + (QueueTests.Looks(form) ? ", still reading" : "") + ", " + status.Text; ((Button)asked.CancelButton).PerformClick(); }
             });
             const string all = "Compass (Added East)*, Compass (Added West), Zeta Tool";
             check(seen.Count > 0 && seen[0] == all && behind == east && trouble == null && keys,
@@ -1329,6 +1329,14 @@ static class BeyondTests
             check(questions.Count == 2 && questions[0].Contains("Remove Zeta Tool from BetterIcon?") && questions[0].Contains("does not uninstall") && seen.Count == 3 && seen[1] == "Compass (Added East), Compass (Added West), Zeta Tool*" && seen[2] == "Compass (Added East), Compass (Added West)*" &&
                 live.CustomApps.SequenceEqual(new[] { "Compass", "Compass" }) && AddedLine(form) == "2 apps. [Show]" && status.Text == String.Format(BeyondTexts.Removed, "Zeta Tool") && again && SettingsPage.IsOpen(form),
                 "Remove... asks as ever, and after either answer the list is there again at the same place, until it is closed (" + questions.Count + "; " + again + "; " + String.Join(" / ", seen) + "; " + AddedLine(form) + "; " + status.Text + ")");
+            check(goes != null && !goes.Contains("Zeta Tool zetatool") && goes.Contains("PhotoCraft") && goes.EndsWith(", still reading, " + String.Format(BeyondTexts.Removed, "Zeta Tool"), StringComparison.Ordinal) && !QueueTests.Looks(form), "A removed app's tile is gone at once, and the list and the words don't wait until the others were read (" + goes + ")");
+            // Two are added while a window lies over this one, so that no reading of the apps can end.
+            using (Form over = new Form { ShowInTaskbar = false }) {
+                over.Show(form); Task<string> adds = (Task<string>)Call(form, "AddApp", paths[0]); await AppUpdateTests.Until(() => (bool)Field(form, "listsWait"), 60);
+                string next = Shortcut(fixture, "Yearly Tool", Program(root, "Added Yearly", "yearly.exe")); Task<string> more = (Task<string>)Call(form, "AddApp", next); await AppUpdateTests.Until(() => live.AddedApps.Length == 4, 60); await Task.Delay(300); int readings = ((List<string>)Field(form, "looks")).Count; over.Close(); await adds; await more;
+                check(readings == 1 && AddedLine(form) == "4 apps. [Show]" && Tiles(form).Contains("Zeta Tool zetatool") && Tiles(form).Contains("Yearly Tool yearlytool") && status.Text == String.Format(BeyondTexts.Added, "Yearly Tool"),
+                    "Apps that are added one after the other are read together, and the line names the last one (" + readings + "; " + AddedLine(form) + "; " + Tiles(form) + "; " + status.Text + ")");
+            }
             SettingsPage.Close(form);
             return false;
         });

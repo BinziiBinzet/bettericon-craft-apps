@@ -27,6 +27,8 @@ static class QueueTests
     static ComboBox Packs(LauncherForm form) { return (ComboBox)Field(form, "themes"); }
     static ThemeEntry Chosen(LauncherForm form) { return (ThemeEntry)Packs(form).SelectedItem; }
     // Icon changes are not done yet, or not taken in.
+    // The apps, or the packs, are still being read for something the user did.
+    internal static bool Looks(LauncherForm form) { return ((List<string>)Field(form, "looks")).Count > 0; }
     internal static bool Waits(LauncherForm form) { return (bool)typeof(LauncherForm).GetProperty("IconsUnderWay", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form, null); }
     // The last change is on its shortcuts. The lists and the tiles may still have to take it in (Over).
     static async Task Done(LauncherForm form) { if (!await AppUpdateTests.Until(() => !Is(form, "changingIcons"), 120)) throw new Exception("The icon changes did not end: " + Status(form)); }
@@ -222,6 +224,13 @@ static class QueueTests
             open("SoundCraft"); await pick("FilmCraft", "gold"); await Done(form); told = Status(form); rest = Waits(form); apply = null; form.BeginInvoke(new Action(() => apply = (Task)Call(form, "ApplyTheme")));
             came = await AppUpdateTests.Until(() => Asks(form) is IconChangeDialog, 60); if (came) Asks(form).DialogResult = DialogResult.Cancel; await AppUpdateTests.Until(() => apply != null && apply.IsCompleted && !Is(form, "busy"), 60);
             check(rest && came && !menu.Visible && !Waits(form) && told == String.Format(BeyondTexts.AppliedOne, "FilmCraft") && Status(form) == told, "An operation that was given up leaves what came of the icon change on the line (" + String.Join(", ", rest, came) + "; " + told + "; " + Status(form) + ")");
+            // An app that was moved in the Launcher takes its picture along. Each tile keeps the one of its app, whatever is chosen and read after that.
+            Func<string, string> named = app => { object from = ((System.Collections.IList)Field(form, "appSources"))[Tile(form, app).ImageIndex]; return Path.GetFileNameWithoutExtension((string)from.GetType().GetField("Path").GetValue(from)); };
+            List<string> mixed = new List<string>(); Action<string> see = when => { foreach (string app in Apps) if (named(app) != app && !(when == "chosen" && app == "VectorCraft")) mixed.Add(when + ": " + named(app) + " on " + app); };
+            see("before"); Call(form, "ReorderApps", Tile(form, "VectorCraft"), 0); see("moved"); bool leads = grid.Items[0] == Tile(form, "VectorCraft");
+            using (Hold(fixture)) { await pick("VectorCraft", "violet"); see("chosen"); first = Shows(form, "VectorCraft"); } await Done(form); await Over(form); see("done"); first += " " + Shows(form, "VectorCraft") + " " + Has(link("VectorCraft"));
+            Call(form, "ReorderApps", Tile(form, "SoundCraft"), 0); await (Task)Call(form, "RefreshCatalog"); see("read");
+            check(leads && mixed.Count == 0 && first == "violet violet violet", "Each tile keeps its app's picture after apps were moved, also as an icon is chosen and the apps are read (" + leads + "; " + first + "; " + String.Join(", ", mixed) + ")");
             return false;
         });
     }
@@ -309,7 +318,7 @@ static class QueueTests
         fixture.SharedShortcutDirectory = new[] { shared }; fixture.SharedStateDirectory = records;
         Func<string, string> link = app => Path.Combine(fixture.ShortcutDirectory[0], app + ".lnk"); Func<int> requests = () => Events(fixture).Count(line => line == "Elevation requested");
         AppUpdateTests.Session(source, fixture, false, async form => {
-            await Open(form); Func<string, string, Task> pick = (app, image) => (Task)Call(form, "ChangeTile", Tile(form, app).Entry, image == null ? null : images[image]);
+            await Open(form); Func<string, string, Task> pick = (app, image) => (Task)Call(form, "ChangeTile", Tile(form, app).Entry, image == null ? null : images[image]); object usual = Field(form, "askAfter"); AppUpdateTests.Set(form, "askAfter", 0.0);
             Func<string[], Task<string>> change = async apps => { using (Hold(fixture)) foreach (string one in apps) { string[] parts = one.Split(' '); await pick(parts[0], parts.Length == 1 ? null : parts[1]); } await Done(form); string line = Status(form); await Over(form); return line; };
             string no = await change(new[] { "PhotoCraft red", "FilmCraft blue", "VectorCraft" }); int once = requests(); object left = Field(form, "leftApps");
             check(once == 1 && no == String.Format(Many, 2) + " " + ChangeTexts.Refused && Has(link("PhotoCraft")) == "red" && Has(link("FilmCraft")) == "blue" && ((AppRow[])left).Select(row => row.Name).SequenceEqual(new[] { "FilmCraft", "PhotoCraft", "VectorCraft" }),
@@ -317,21 +326,26 @@ static class QueueTests
             fixture.ElevationProbe = "Allow"; string yes = await change(new[] { "PhotoCraft gold", "SoundCraft", "VectorCraft" });
             check(requests() == 2 && yes == String.Format(BeyondTexts.AppliedMany, "PhotoCraft", 2) + " " + String.Format(ChangeTexts.RestoredMany, 2) && Field(form, "leftApps") == null, "With permission they are changed in that one go as well, chosen icons and original ones together (" + requests() + "; " + yes + ")");
 
+            // Icons for one app after the other, with a moment between them in which each is on the user's own shortcut. Then the dialog for one more is open.
+            AppUpdateTests.Set(form, "askAfter", 3.0); foreach (string one in new[] { "PhotoCraft", "SoundCraft" }) { await pick(one, "blue"); await AppUpdateTests.Until(() => Has(link(one)) == "blue", 60); await Task.Delay(500); }
+            int early = requests(); string waits = Status(form); using (Form over = new Form { ShowInTaskbar = false }) { over.Show(form); await Task.Delay(3500); early += requests(); over.Close(); } await Done(form); yes = Status(form); await Over(form); AppUpdateTests.Set(form, "askAfter", 0.0);
+            check(4.0.Equals(usual) && early == 4 && requests() == 3 && waits == String.Format(More, "PhotoCraft", 1) && yes == String.Format(Many, 2), "Whoever chooses icons for one app after the other is asked for permission once, a few seconds after the last choice, and not while another image is being chosen (" + usual + "; " + early + ", " + requests() + "; " + waits + "; " + yes + ")");
+
             // Only the shared shortcut of an app comes back, for somebody changed the user's own. The records can't take note of that.
             yes = await change(new[] { "VectorCraft green" }); BeyondTests.Dress(link("VectorCraft"), Path.Combine(Environment.SystemDirectory, "shell32.dll") + ",3"); await (Task)Call(form, "RefreshCatalog");
             Func<int, Task> asks = async times => { if (!await AppUpdateTests.Until(() => requests() == times, 60)) throw new Exception("Windows was not asked for permission."); };
-            fixture.ElevationProbe = "Wait"; await pick("VectorCraft", null); await asks(4); File.AppendAllText(Path.Combine(fixture.StateDirectory, "manifest.json"), " "); fixture.ElevationProbe = "Allow"; await Done(form); no = Status(form); await Over(form);
+            fixture.ElevationProbe = "Wait"; await pick("VectorCraft", null); await asks(5); File.AppendAllText(Path.Combine(fixture.StateDirectory, "manifest.json"), " "); fixture.ElevationProbe = "Allow"; await Done(form); no = Status(form); await Over(form);
             check(no == String.Format(ChangeTexts.RestoredOne, "VectorCraft") + " " + ChangeTexts.LeftShortcut, "A shared shortcut that is changed counts as changed, whatever becomes of the note about it in the user's own records (" + no + ")");
 
             // Windows' question has the focus. The window that made it ask stays, where one that is left while icons change goes.
             using (Form other = new Form { Text = "Another program", StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(Screen.PrimaryScreen.WorkingArea.Location, new Size(300, 200)) }) {
-                fixture.KeepOpenForAutomation = false; fixture.ElevationProbe = "Wait"; Front(form); await pick("FilmCraft", "violet"); await asks(5); Front(other); bool away = !form.ContainsFocus; await Task.Delay(700); bool stays = form.Visible;
+                fixture.KeepOpenForAutomation = false; fixture.ElevationProbe = "Wait"; Front(form); await pick("FilmCraft", "violet"); await asks(6); Front(other); bool away = !form.ContainsFocus; await Task.Delay(700); bool stays = form.Visible;
                 fixture.ElevationProbe = "Allow"; await Done(form); await Over(form); stays &= form.Visible; Front(form); await Task.Delay(300); Front(other); await Task.Delay(700); bool goes = !form.Visible; form.ShowManager(); Front(form); await Task.Delay(300);
                 using (Hold(fixture)) { await pick("SoundCraft", "green"); Front(other); await Task.Delay(700); goes &= !form.Visible; } await Over(form); fixture.KeepOpenForAutomation = true;
                 check(away && stays && goes, "The window stays while Windows asks for permission, and goes when it is left while icons change (" + String.Join(", ", away, stays, goes) + ")");
             }
             // Another program has the list of the personal packs for itself as a change is taken in. What the tile showed until then is forgotten all the same.
-            fixture.ElevationProbe = "Wait"; await pick("FilmCraft", "blue"); await asks(7); using (new FileStream(Path.Combine(fixture.StateDirectory, "packs", "library.json"), FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { fixture.ElevationProbe = "Allow"; await Done(form); await Over(form); }
+            fixture.ElevationProbe = "Wait"; await pick("FilmCraft", "blue"); await asks(8); using (new FileStream(Path.Combine(fixture.StateDirectory, "packs", "library.json"), FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { fixture.ElevationProbe = "Allow"; await Done(form); await Over(form); }
             Task back = null; form.BeginInvoke(new Action(() => back = (Task)Call(form, "RestoreIcons", "FilmCraft"))); if (await AppUpdateTests.Until(() => Asks(form) is IconChangeDialog, 60)) Asks(form).DialogResult = DialogResult.OK; await AppUpdateTests.Until(() => back != null && back.IsCompleted && !Is(form, "busy"), 60);
             check(Has(link("FilmCraft")) == "own" && Shows(form, "FilmCraft") == "own", "A tile shows what is true also after the lists couldn't take in an icon change (" + Has(link("FilmCraft")) + ", " + Shows(form, "FilmCraft") + ")");
             return false;
@@ -364,16 +378,19 @@ static class QueueTests
         check(hides && comes, "Whoever opens BetterIcon again after Exit, while it still finishes the changes, keeps it (" + hides + ", " + comes + ")");
         check(runs && !asked && Has(link("PhotoCraft")) == "gold" && Has(link("SoundCraft")) == "violet" && saved.AppliedTheme.StartsWith("User/", StringComparison.Ordinal) && saved.AppliedArtwork.ContainsKey("SoundCraft") && File.Exists(saved.AppliedArtwork["SoundCraft"]),
             "Exit hides the window at once and ends BetterIcon after the changes, which are complete and saved then (" + runs + ", " + asked + "; " + Has(link("PhotoCraft")) + " " + Has(link("SoundCraft")) + "; " + said + ")");
-        // Where they don't end, it waits for ten seconds, here for one.
-        string shortcut = BeyondTests.Digest(link("PhotoCraft")); bool changing = false; object usual = null;
-        using (Hold(fixture)) {
-            AppUpdateTests.Session(source, fixture, false, async form => { await Open(form); usual = Field(form, "leavingWait"); AppUpdateTests.Set(form, "leavingWait", 1000); form.FormClosed += delegate { changing = Is(form, "changingIcons"); }; await (Task)Call(form, "ChangeAppIconAndApply", Tile(form, "PhotoCraft").Entry, images["green"], true); Call(form, "ExitLauncher"); return true; });
-            check(changing && 10000.Equals(usual) && BeyondTests.Digest(link("PhotoCraft")) == shortcut && AppUpdateTests.Saved(fixture).AppliedTheme == saved.AppliedTheme, "A change that doesn't end keeps BetterIcon for ten seconds only, and leaves the app as it was");
-        }
-        // Its copy of the chosen image stayed.
+        // However long they take, BetterIcon notes them before it ends: ten seconds, here one, are only for the lists that take them in.
+        bool stays = false; object usual = null; string again = null; Func<LauncherForm, Task> begin = async form => {
+            await Open(form); usual = Field(form, "leavingWait"); AppUpdateTests.Set(form, "leavingWait", 1000); await (Task)Call(form, "ChangeAppIconAndApply", Tile(form, "PhotoCraft").Entry, images["green"], true);
+            await AppUpdateTests.Until(() => ((Array)Field(form, "iconsNow")).Length == 1, 20); await (Task)Call(form, "ChangeAppIconAndApply", Tile(form, "SoundCraft").Entry, images["red"], true); Call(form, "ExitLauncher"); await Task.Delay(2500);
+            stays = !form.IsDisposed && !form.Visible && Is(form, "changingIcons");
+        };
+        AppUpdateTests.Session(source, fixture, false, async form => { using (Hold(fixture)) await begin(form); return true; }); Preferences late = AppUpdateTests.Saved(fixture);
+        check(stays && 10000.Equals(usual) && Has(link("PhotoCraft")) == "green" && Has(link("SoundCraft")) == "red" && late.AppliedTheme != saved.AppliedTheme && new[] { "PhotoCraft", "SoundCraft" }.All(app => late.AppliedArtwork.ContainsKey(app) && File.Exists(late.AppliedArtwork[app])),
+            "Changes that take longer than ten seconds are done and noted as well before BetterIcon ends (" + stays + ", " + usual + "; " + Has(link("PhotoCraft")) + " " + Has(link("SoundCraft")) + "; " + (late.AppliedTheme != saved.AppliedTheme) + ")");
+        // The copies of the chosen images stayed.
         string copies = Path.Combine(fixture.StateDirectory, "chosen-icons"); bool left = Directory.Exists(copies); fixture.PackSweepDelay = 1;
-        AppUpdateTests.Session(source, fixture, false, async form => { await AppUpdateTests.Until(() => !Directory.Exists(copies), 30); return false; });
-        check(left && !Directory.Exists(copies), "The next start removes what such a change left behind (" + left + ", " + Directory.Exists(copies) + ")");
+        AppUpdateTests.Session(source, fixture, false, async form => { await AppUpdateTests.Until(() => !Directory.Exists(copies), 30); again = Shows(form, "PhotoCraft") + " " + Shows(form, "SoundCraft"); return false; });
+        check(left && !Directory.Exists(copies) && again == "green red", "The next start removes what such a change left behind, and its tiles are as the shortcuts are (" + left + ", " + Directory.Exists(copies) + ", " + again + ")");
     }
 
     // The thin bar along the foot of each page.
@@ -452,7 +469,7 @@ static class QueueTests
             check(!held && Tile(form, "GridCraft") != null && said.Contains("Looking for your apps...") && Status(form) == "", "The apps are read again without holding the window, and the line says so until they are here (" + held + ", " + (Tile(form, "GridCraft") != null) + "; " + String.Join(" | ", said) + ")");
             // The chosen pack isn't on this PC, and comes with the look.
             SavedDataTests.CopyFolder(Path.Combine(root, "repair-packs-source"), Path.Combine(curl, "files")); AppUpdateTests.Set(form, "wantedThemeId", come); await (Task)Call(form, "LookAgain"); string whole = Status(form);
-            check(Chosen(form).Id == come && !Chosen(form).NeedsDownload && whole == "No new apps or packs.", "A look that fetches the chosen pack ends with the same sentence (" + Chosen(form).Id + ", " + Chosen(form).NeedsDownload + "; " + whole + ")");
+            check(Chosen(form).Id == come && !Chosen(form).NeedsDownload && whole == "No new apps or packs." && Foot(form) == whole, "A look that fetches the chosen pack ends with the same sentence, also on the Launcher (" + Chosen(form).Id + ", " + Chosen(form).NeedsDownload + "; " + whole + "; " + Foot(form) + ")");
             // Another request for the list has ended and hasn't had its turn to say so.
             bool heard = false, stuck = false; AppUpdateTests.Set(form, "packRefresh", Task.FromResult(0));
             using (System.Windows.Forms.Timer turn = new System.Windows.Forms.Timer { Interval = 2500 }) using (new System.Threading.Timer(delegate { if (heard) return; stuck = true; AppUpdateTests.Set(form, "packRefresh", null); }, null, 10000, System.Threading.Timeout.Infinite)) {
@@ -462,6 +479,12 @@ static class QueueTests
             // As after a start that couldn't read them.
             object had = Field(form, "catalog"); AppUpdateTests.Set(form, "catalog", null); second = (Task)Call(form, "LookAgain"); ended = await AppUpdateTests.Until(() => second.IsCompleted, 60); found = Status(form); bool read2 = Field(form, "catalog") != null; if (!read2) AppUpdateTests.Set(form, "catalog", had);
             check(ended && read2 && found == "No new apps or packs.", "Look now reads the apps and packs also where there are none yet (" + ended + ", " + read2 + "; " + found + ")");
+            // Something else that is done meanwhile, as the setting for other apps that is turned over, has its own words, and they stay.
+            bool went; string turned; using (Form over = new Form { ShowInTaskbar = false }) {
+                over.Show(form); second = (Task)Call(form, "LookAgain"); went = await AppUpdateTests.Until(() => Is(form, "listsWait"), 60); await (Task)Call(form, "ToggleBeyond"); turned = Status(form); went &= !second.IsCompleted; over.Close();
+            }
+            await second; string stayed = Status(form); await (Task)Call(form, "ToggleBeyond");
+            check(went && turned == BeyondTexts.TurnedOn && stayed == turned, "A look that ends after something else was done leaves the words about that (" + went + "; " + turned + "; " + stayed + ")");
             return false;
         });
         CurlStandIn.Use(null);

@@ -476,14 +476,16 @@ namespace BetterIcon.Tray
         // The list was made again since BetterIcon started. Which of a pack's folders are still in use is then a guess.
         bool renewed;
         static bool GuidName(string value) { return value != null && Regex.IsMatch(value, @"^[a-f0-9]{32}\z"); }
-        public static void RegularPath(string path)
+        // looked: the folders without a link on their way, for whoever asks about many files. Each folder is looked at once then.
+        public static void RegularPath(string path, HashSet<string> looked = null)
         {
-            string current = Path.GetFullPath(path);
-            while (!String.IsNullOrEmpty(current)) {
+            string current = Path.GetFullPath(path), folder = Path.GetDirectoryName(current);
+            while (!String.IsNullOrEmpty(current) && (looked == null || !looked.Contains(current))) {
                 if ((File.Exists(current) || Directory.Exists(current)) && (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0 && BetterIcon.Windows.ShellLink.IsRedirectedPath(current))
                     throw new IOException("Linked files or folders are not supported: " + current);
                 current = Path.GetDirectoryName(current);
             }
+            if (looked != null) looked.Add(folder);
         }
         // The list's text, or null where there is none. BetterIcon writes no list longer than this.
         string ListText()
@@ -809,10 +811,10 @@ namespace BetterIcon.Tray
         // An image of a pack is decoded, or drawn to see that it can be, three at once: more would mostly wait beside each other, and
         // the window's own painting with them.
         static readonly int AtOnce = Math.Max(1, Math.Min(3, Environment.ProcessorCount - 1));
-        static bool ImageIsWhole(string path)
+        static bool ImageIsWhole(string path, HashSet<string> looked = null)
         {
             // BetterIcon stored no link.
-            try { RegularPath(path); }
+            try { RegularPath(path, looked); }
             catch (IOException) { return false; }
             catch (System.ComponentModel.Win32Exception) { return false; }
             try {
@@ -826,12 +828,12 @@ namespace BetterIcon.Tray
         // An image that is missing or damaged costs only its own item, which the pack then names as left out.
         ThemeEntry Theme(StoredPack pack)
         {
-            List<LeftOutItem> leftOut = new List<LeftOutItem>();
+            List<LeftOutItem> leftOut = new List<LeftOutItem>(); HashSet<string> looked = new HashSet<string>();
             Func<Dictionary<string, string>, string, string, Func<string, string>, Dictionary<string, string>> stored = (items, folder, kind, key) => {
                 var found = new Dictionary<string, string>();
                 foreach (var item in (items ?? found).Where(p => p.Key.StartsWith(".", StringComparison.Ordinal) || Applications.Contains(p.Key))) {
                     string path = Path.Combine(Folder(pack), folder, item.Value);
-                    if (ImageIsWhole(path)) found[item.Key] = path;
+                    if (ImageIsWhole(path, looked)) found[item.Key] = path;
                     else leftOut.Add(new LeftOutItem { Item = ItemName(key(item.Key)), Key = key(item.Key), Reason = LostImage, Kind = kind });
                 }
                 return found;
@@ -846,7 +848,7 @@ namespace BetterIcon.Tray
                 var found = new Dictionary<string, string>();
                 foreach (var item in (items ?? found).Where(p => IsBeyond(p.Key))) {
                     string path = Path.Combine(Folder(pack), art ? "FileTypes" : "", item.Value);
-                    if (ImageIsWhole(path)) found[item.Key] = path;
+                    if (ImageIsWhole(path, looked)) found[item.Key] = path;
                     else leftOut.Add(new LeftOutItem { Item = item.Key + (art ? " files" : ""), Reason = LostImage, Kind = art ? "File" : "App", OtherApp = art ? UnlistedKey(item.Key) : item.Key });
                 }
                 return found;

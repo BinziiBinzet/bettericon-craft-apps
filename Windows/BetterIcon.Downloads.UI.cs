@@ -458,6 +458,8 @@ namespace BetterIcon.Tray
                 List<string> ids = SetupPackIds(request);
                 total = ids.Count;
                 for (int at = 0, tries = 0; at < total; at++) {
+                    // With each pack that comes a reading of the apps and packs begins again. One that the user waits for goes first.
+                    while (looks.Count > 0) { await Task.Delay(200, setupCancel.Token); if (IsDisposed || Disposing) return; }
                     setupCancel.Token.ThrowIfCancellationRequested();
                     string id = ids[at], trouble = null; ThemeEntry pack = CurrentPack(id);
                     if (pack == null || !pack.NeedsDownload) { done++; continue; }

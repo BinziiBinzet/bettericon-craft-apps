@@ -142,7 +142,7 @@ namespace BetterIcon.Tray
         // ---- The setting ----
         readonly ThemedTrackBar footerSizeSlider = new ThemedTrackBar();
         // The size from before the change that is being made with the slider, and from before its thumb was taken up: Escape goes back to
-        // them. The change lasts until the keys are elsewhere. 0 while there is none.
+        // them. The change lasts until it is saved, or the keys are elsewhere. 0 while there is none.
         int footerSizeBefore, footerSizeBeforeDrag;
         // A new size is saved once the slider has been let go, and has stood for a moment when it is moved with the keys.
         readonly System.Windows.Forms.Timer footerSizeKept = new System.Windows.Forms.Timer { Interval = 400 };
@@ -191,7 +191,7 @@ namespace BetterIcon.Tray
         }
         void SaveFooterSize()
         {
-            footerSizeKept.Stop();
+            footerSizeKept.Stop(); footerSizeBefore = 0;
             try { WritePreferences(); if (status.Text == FooterTexts.NotSaved) status.Text = ""; }
             catch (IOException) { status.Text = FooterTexts.NotSaved; }
             catch (UnauthorizedAccessException) { status.Text = FooterTexts.NotSaved; }

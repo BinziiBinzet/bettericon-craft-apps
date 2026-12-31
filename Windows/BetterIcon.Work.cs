@@ -131,6 +131,9 @@ namespace BetterIcon.Tray
         bool IconsUnderWay { get { return changingIcons || !iconsTaken.IsCompleted; } }
         // An operation waits for them and holds the window (IconsDone).
         bool finishingIcons;
+        // When the last change was chosen, and for how many seconds after it Windows doesn't ask for permission yet.
+        DateTime chosenAt;
+        double askAfter = 4;
 
         // An icon was chosen for a Launcher tile, or with path null the app's own one. The tile shows it at once, and the shortcuts follow in
         // their turn.
@@ -144,7 +147,7 @@ namespace BetterIcon.Tray
             if (IsDisposed || Disposing) return;
             ForgetResult(true);
             IconChange change = new IconChange { App = target.Application, Name = AppNames.Display(target.Application), Picture = path, Besides = besides, Shows = path == null };
-            iconsWait.Add(change);
+            iconsWait.Add(change); chosenAt = DateTime.UtcNow;
             bool begins = !changingIcons;
             if (begins && iconsTaken.IsCompleted) usedChoice = SelectedTheme != null && themes.InUse(SelectedTheme) ? SelectedTheme.Id : null;
             if (begins) { changingIcons = true; catalogEpoch++; }
@@ -209,9 +212,9 @@ namespace BetterIcon.Tray
             ThemeEntry theme = AppliedTheme(); bool defaults = preferences.AppliedTheme == ThemeEntry.DefaultThemeId;
             AppEntry[] entries = appTiles.Select(tile => tile.Entry).ToArray();
             try {
-                for (int at = 0; at < entries.Length; at++) {
-                    if (entries[at].Application != app) continue;
-                    KeyValuePair<string, int> art = TileArtwork(entries[at], entries, theme, defaults);
+                foreach (LauncherTile tile in appTiles.Where(one => one.Entry.Application == app).ToArray()) {
+                    // A tile that was moved has the picture of its old place still (ReorderApps).
+                    int at = tile.ImageIndex; KeyValuePair<string, int> art = TileArtwork(tile.Entry, entries, theme, defaults);
                     if (appSources[at].Path == art.Key && appSources[at].Index == art.Value) continue;
                     ArtworkSource source = DescribeCachedArtwork(thumbnails, art.Key, art.Value);
                     Bitmap image = Decode(thumbnails, new[] { source }, preferences.IconSize)[0];
@@ -342,6 +345,10 @@ namespace BetterIcon.Tray
             IconChange[] changes = iconsDone.Where(one => !one.Told && !one.SharedDone && one.Rows.Any(row => row.Shared && row.Stays == null)).ToArray();
             if (changes.Length == 0) return null;
             iconsNow = changes; ShowWork();
+            // Whoever chooses icons one after the other is asked once, after the last of them. Not in the moment after one was chosen, and not
+            // while a menu or the dialog for the next one is open.
+            while (iconsWait.Count == 0 && Visible && !finishingIcons && !leaving && !IsDisposed && !Disposing && (!NothingHeld || DateTime.UtcNow - chosenAt < BackgroundTime(askAfter))) await Task.Delay(50);
+            if (iconsWait.Count > 0 || IsDisposed || Disposing) { iconsNow = new IconChange[0]; return null; }
             foreach (IconChange one in changes) one.SharedDone = true;
             try {
                 IconChange[] icons = changes.Where(one => one.Picture != null).ToArray(), own = changes.Except(icons).ToArray();
@@ -505,8 +512,8 @@ namespace BetterIcon.Tray
             SetBusy(false, null);
             return true;
         }
-        // Exit BetterIcon, while icon changes wait: the window goes at once, and BetterIcon ends after them, or after ten seconds. Whoever
-        // opens it meanwhile keeps it.
+        // Exit BetterIcon, while icon changes wait: the window goes at once, and BetterIcon ends after them. The lists that take them in have ten
+        // seconds. Whoever opens it meanwhile keeps it.
         int leavingWait = 10000;
         bool leaving;
         async Task LeaveAfterIcons()
@@ -514,6 +521,8 @@ namespace BetterIcon.Tray
             if (leaving) return;
             leaving = true; Hide(); tray.Visible = false;
             await Task.WhenAny(IconsOver(), Task.Delay(leavingWait));
+            // A worker that has begun writes in any case, and BetterIcon has to note that.
+            await Task.WhenAny(iconWork);
             if (!leaving || IsDisposed || Disposing) return;
             exiting = true; Close();
         }

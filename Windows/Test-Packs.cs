@@ -1673,7 +1673,8 @@ static class SavedDataTests
             asked[dialog.Text] = Words(dialog); dialog.DialogResult = yes(dialog.Text) ? DialogResult.OK : DialogResult.Cancel; await AppUpdateTests.Until(() => !dialog.Visible, 10);
         }
         if (work == null || !work.IsCompleted) throw new Exception("A step did not end (" + String.Join(", ", asked.Keys) + ").");
-        await work; await Idle(form); return asked;
+        // The apps may still be read after one was removed.
+        await work; await AppUpdateTests.Until(() => !QueueTests.Looks(form), 60); await Idle(form); return asked;
     }
     static void OtherApps(string root, string source, Action<bool, string> check)
     {

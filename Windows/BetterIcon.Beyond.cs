@@ -581,7 +581,7 @@ namespace BetterIcon.Tray
             // The apps, the packs' art for them and the expanded packs come and go with the setting.
             if (some) await RefreshInstalledApps(); else { UseAddedApps(); ReloadPacks(null, null); }
             // It may have been turned over again while the apps were read.
-            if (preferences.BeyondArtCraft == on) status.Text = result;
+            if (preferences.BeyondArtCraft == on) status.Text = outcome = result;
             // A list that is on its way is read once more with the setting as it is (TakeNewLists).
             catalogEpoch++;
         }
@@ -1002,7 +1002,8 @@ namespace BetterIcon.Tray
             }
             await RefreshInstalledApps();
             ShowAdded(app);
-            status.Text = String.Format(plan.Program == null ? BeyondTexts.Added : StoreApp.Of(plan.Program) != null ? BeyondTexts.AddedStore : BeyondTexts.AddedMade, app.Name);
+            // A look for apps and packs that ends later leaves this on the line.
+            status.Text = outcome = String.Format(plan.Program == null ? BeyondTexts.Added : StoreApp.Of(plan.Program) != null ? BeyondTexts.AddedStore : BeyondTexts.AddedMade, app.Name);
             return null;
         }
         // Whoever adds an app wants to see it, also when one of its name was hidden before.
@@ -1202,8 +1203,11 @@ namespace BetterIcon.Tray
             try { WritePreferences(); }
             catch (IOException) { result += " This could not be saved."; }
             catch (UnauthorizedAccessException) { result += " This could not be saved."; }
-            await RefreshInstalledApps();
-            status.Text = result;
+            // Its tile goes at once. Nobody has to wait until the others are read, unless the window does (RefreshCatalog).
+            if (catalog != null) UpdateApps(catalog.Apps.Where(entry => entry.Application != key).ToArray());
+            Task reading = RefreshInstalledApps();
+            if (busy) await reading;
+            TellOutcome(result);
         }
         // An added app's name, with the place of its program where another added app has the same name.
         string NameOfAdded(AddedApp app) { return AppNames.Display(app.Key); }

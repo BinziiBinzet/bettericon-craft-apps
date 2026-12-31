@@ -2279,9 +2279,9 @@ namespace BetterIcon.Tray
                 AppEntry[] entries = OrderedLauncherEntries();
                 List<ArtworkRequest> artwork = entries.Select(entry => TileArtwork(entry, entries, theme, defaults)).Select(art => new ArtworkRequest { Path = art.Key, Index = art.Value }).ToList();
                 TakeAppArtwork(artwork);
-                // The same apps as before keep their tiles, so that the grid isn't filled anew.
+                // The same apps as before keep their tiles, so that the grid isn't filled anew. One that was moved had the picture of its old place.
                 if (entries.Length == appTiles.Count && entries.Zip(appTiles, (entry, tile) => TileOf(entry).Key == tile.Key && TileOf(entry).Title == tile.Text && entry.DeveloperBuild == tile.Entry.DeveloperBuild).All(same => same))
-                    for (int i = 0; i < entries.Length; i++) appTiles[i].Take(entries[i], TileOf(entries[i]));
+                    for (int i = 0; i < entries.Length; i++) { appTiles[i].Take(entries[i], TileOf(entries[i])); if (appTiles[i].ImageIndex != i) appTiles[i].ImageIndex = i; }
                 else {
                     apps.Items.Clear(); appTiles.Clear(); tilesShown = null;
                     for (int i = 0; i < entries.Length; i++) appTiles.Add(new LauncherTile(entries[i], i, TileOf(entries[i])));

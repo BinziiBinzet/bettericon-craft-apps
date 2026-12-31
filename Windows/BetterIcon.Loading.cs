@@ -379,7 +379,7 @@ namespace BetterIcon.Tray
                 if (IsDisposed || Disposing || !needed()) return false;
                 if (old()) { TraceFixture((catalogUnconfirmed ? "Kept apps" : "Apps") + " and packs read again"); continue; }
                 // The status line keeps what it says of the last thing the user did.
-                if (!same) ShowCatalog(read, true, catalogUnconfirmed || status.Text.Length == 0 || status.Text == workSaid || catalog.Apps.Length == 0);
+                if (!same) ShowCatalog(read, true, status.Text.Length == 0 || status.Text == workSaid || (status.Text != outcome && (catalogUnconfirmed || catalog.Apps.Length == 0)));
                 return true;
             }
             return false;
@@ -396,11 +396,14 @@ namespace BetterIcon.Tray
         }
         // The apps and packs as they are now. The window goes on meanwhile, except where it has none to show yet, and where the worker
         // gives shortcuts their own icons back on the way (AppsWithStrays). True when it has them.
+        Task<bool> appsRead = Task.FromResult(true);
         async Task<bool> RefreshCatalog()
         {
             if (catalog == null || AppsWithStrays().Length > 0) return await ReadCatalog();
             returnedStrays = new ResultItem[0];
-            try { return await Looking(LookingForApps, () => ReadBeside(() => true, true)); }
+            // Whoever asks while they are being read, as after one app and another were added, waits for that reading, which begins again.
+            if (appsRead.IsCompleted) appsRead = Looking(LookingForApps, () => ReadBeside(() => true, true)); else { UseKnownApps(); catalogEpoch++; }
+            try { return await appsRead; }
             catch (Exception error) { if (!IsDisposed && !Disposing) TellTrouble(error.Message, true); return false; }
         }
         // Everything a reading of the packs goes by, as one digest: this build, what reads WebP here, the apps and file types, the pack
@@ -489,7 +492,7 @@ namespace BetterIcon.Tray
             try { result = await Looking(LookingForPacks, LookForAll); }
             finally { lookingAgain = false; if (!IsDisposed && !Disposing) { UpdateAppSettings(); GiveKeysBack(); } }
             // What the user did meanwhile has told what came of it, and that stays.
-            if (!IsDisposed && !Disposing && !busy && (outcome == null || status.Text != outcome)) status.Text = result;
+            if (!IsDisposed && !Disposing && !busy && (outcome == null || status.Text != outcome)) { status.Text = result; if (launcherResult == null) TellLauncher(result); }
         }
         async Task<string> LookForAll()
         {
@@ -925,8 +928,8 @@ namespace BetterIcon.Tray
             }
         }
         // Once per start, some time after the packs are read: what a download that was ended left behind goes, and the copies of
-        // downloaded packs that an earlier version left. Not while a pack loads or downloads, an Apply runs or the packs are read:
-        // the timer then asks again.
+        // downloaded packs that an earlier version left. Not while a pack loads or downloads, or an Apply runs: the timer then asks
+        // again.
         System.Windows.Forms.Timer packSweepTimer;
         int packSweeps;
         void StartPackSweep()

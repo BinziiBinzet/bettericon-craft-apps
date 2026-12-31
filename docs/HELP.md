@@ -19,7 +19,7 @@ Open your apps from the **Launcher**. Give your apps and files a matching look i
 ## Quick start
 
 1. Open BetterIcon from the tray on Windows or Linux, or from the menu bar on a Mac.
-2. Click **Manage Icons** and open the list under **App icon pack**. Rest the pointer on a pack to see its icons, and click one to choose it.
+2. Click **Manage Icons** and open the list under **App icon pack**. On Windows, rest the pointer on a creator to see their packs. Rest it on a pack to see its icons, and click one to choose it.
 3. Click **Apply icons…**. A window says how many of your apps get the icons. Click **Apply** there.
 4. For your files, choose a **File type icon pack** and click **Apply file icons…**. You can leave either side alone.
 
@@ -127,7 +127,7 @@ The line under a list says how much the pack covers, such as **Icons for 20 of y
 
 BetterIcon checks for new packs at startup and about every 30 minutes. A dot marks a list with something new. To check for installed apps, new packs and pack updates right away, go to **Settings → Look for new apps and packs → Look now**. This can also add newly supported apps and file types.
 
-For a matching set, try **Skewd on Squares** for apps and **Skewd** for files.
+For a matching set, try OmegaDarling's **Skewd on Squares** for apps and **Skewd** for files.
 
 ## Change app icons
 

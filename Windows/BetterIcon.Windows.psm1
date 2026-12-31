@@ -1189,8 +1189,9 @@ function Test-ReleasedRecord($State, $Facts, $Legacy) {
     # this app was restored on its own, perhaps while this shortcut was missing. A record an earlier version of
     # BetterIcon had already seen changed when it last wrote the records, refused by its Apply or left by its
     # Restore, is let go too: it waits for the next Apply instead of getting an older pack back. So is the shortcut of
-    # another program that had an added app's icon by mistake: it never gets that again.
-    if (Test-OriginalIconsChosen $State) { return $true }
+    # another program that had an added app's icon by mistake: it never gets that again. An icon that was chosen for one
+    # app after all had their own ones back is newer than that, and stays.
+    if ((Test-OriginalIconsChosen $State) -and $Facts.Since -le (ConvertTo-UtcTime $State.LastApply.Utc)) { return $true }
     if ($script:Known.IsStray([string]$Facts.Application, $Facts.Link)) { return $true }
     if ((Get-KeptApplications $State) -contains [string]$Facts.Application) { return $true }
     return [bool]($null -ne $Legacy -and -not $Facts.Owned -and $Facts.Written -le $Legacy)

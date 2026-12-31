@@ -140,7 +140,7 @@ namespace BetterIcon.Tray
         protected override void WndProc(ref Message m)
         {
             switch (m.Msg) {
-                // CB_SHOWDROPDOWN and CB_GETDROPPEDSTATE: DroppedDown, and the expand and collapse of assistive technology.
+                // CB_SHOWDROPDOWN and CB_GETDROPPEDSTATE: DroppedDown, and how assistive technology opens the list. It hears of the menu then.
                 case 0x014F: if (m.WParam == IntPtr.Zero) CloseMenu(); else OpenMenu(); m.Result = (IntPtr)1; return;
                 case 0x0157: m.Result = (IntPtr)(Browsing ? 1 : 0); return;
                 case 0x0201: case 0x0203: // WM_LBUTTONDOWN, WM_LBUTTONDBLCLK
@@ -220,7 +220,8 @@ namespace BetterIcon.Tray
                 Items.AddRange(part);
             }
             MouseLeave += delegate { Preview(null); };
-            Closed += delegate { Preview(null); };
+            // A submenu that closes leaves the sample icons to the list, where the pointer may be on a pack by now.
+            Closed += delegate { PackMenu menu = OwnerItem == null ? this : (PackMenu)OwnerItem.Owner; menu.Preview(menu.Current); };
         }
         protected override void Dispose(bool disposing)
         {

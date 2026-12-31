@@ -284,6 +284,8 @@ namespace BetterIcon.Tray
             TabPage tab = appSettingsReturn;
             appSettingsReturn = null; underSettings = false;
             pages.Visible = true; appSettingsView.Visible = false;
+            // The tabs have their places again.
+            PlaceWorkBar();
             if (!back) return;
             if (tab != null) pages.SelectedTab = tab;
             ReadyPage(pages.SelectedTab);
