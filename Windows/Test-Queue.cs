@@ -26,9 +26,9 @@ static class QueueTests
     static LauncherTile Tile(LauncherForm form, string name) { return ((ListView)Field(form, "apps")).Items.Cast<LauncherTile>().FirstOrDefault(tile => tile.Text == name); }
     static ComboBox Packs(LauncherForm form) { return (ComboBox)Field(form, "themes"); }
     static ThemeEntry Chosen(LauncherForm form) { return (ThemeEntry)Packs(form).SelectedItem; }
-    // Icon changes are not done yet, or not taken in.
     // The apps, or the packs, are still being read for something the user did.
     internal static bool Looks(LauncherForm form) { return ((List<string>)Field(form, "looks")).Count > 0; }
+    // Icon changes are not done yet, or not taken in.
     internal static bool Waits(LauncherForm form) { return (bool)typeof(LauncherForm).GetProperty("IconsUnderWay", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form, null); }
     // The last change is on its shortcuts. The lists and the tiles may still have to take it in (Over).
     static async Task Done(LauncherForm form) { if (!await AppUpdateTests.Until(() => !Is(form, "changingIcons"), 120)) throw new Exception("The icon changes did not end: " + Status(form)); }
@@ -323,13 +323,14 @@ static class QueueTests
             string no = await change(new[] { "PhotoCraft red", "FilmCraft blue", "VectorCraft" }); int once = requests(); object left = Field(form, "leftApps");
             check(once == 1 && no == String.Format(Many, 2) + " " + ChangeTexts.Refused && Has(link("PhotoCraft")) == "red" && Has(link("FilmCraft")) == "blue" && ((AppRow[])left).Select(row => row.Name).SequenceEqual(new[] { "FilmCraft", "PhotoCraft", "VectorCraft" }),
                 "For several changes Windows is asked for permission once, after the user's own shortcuts. A no leaves the shared ones as they are, and Show lists them (" + once + "; " + no + "; " + (left == null ? "none" : String.Join(", ", ((AppRow[])left).Select(row => row.Name + ": " + row.What))) + ")");
-            fixture.ElevationProbe = "Allow"; string yes = await change(new[] { "PhotoCraft gold", "SoundCraft", "VectorCraft" });
+            fixture.ElevationProbe = "Allow"; System.Diagnostics.Stopwatch lap = System.Diagnostics.Stopwatch.StartNew(); string yes = await change(new[] { "PhotoCraft gold", "SoundCraft", "VectorCraft" }); double takes = lap.Elapsed.TotalSeconds;
             check(requests() == 2 && yes == String.Format(BeyondTexts.AppliedMany, "PhotoCraft", 2) + " " + String.Format(ChangeTexts.RestoredMany, 2) && Field(form, "leftApps") == null, "With permission they are changed in that one go as well, chosen icons and original ones together (" + requests() + "; " + yes + ")");
 
             // Icons for one app after the other, with a moment between them in which each is on the user's own shortcut. Then the dialog for one more is open.
-            AppUpdateTests.Set(form, "askAfter", 3.0); foreach (string one in new[] { "PhotoCraft", "SoundCraft" }) { await pick(one, "blue"); await AppUpdateTests.Until(() => Has(link(one)) == "blue", 60); await Task.Delay(500); }
-            int early = requests(); string waits = Status(form); using (Form over = new Form { ShowInTaskbar = false }) { over.Show(form); await Task.Delay(3500); early += requests(); over.Close(); } await Done(form); yes = Status(form); await Over(form); AppUpdateTests.Set(form, "askAfter", 0.0);
-            check(4.0.Equals(usual) && early == 4 && requests() == 3 && waits == String.Format(More, "PhotoCraft", 1) && yes == String.Format(Many, 2), "Whoever chooses icons for one app after the other is asked for permission once, a few seconds after the last choice, and not while another image is being chosen (" + usual + "; " + early + ", " + requests() + "; " + waits + "; " + yes + ")");
+            // How long a change takes here is part of that moment: with the usual seconds a busy PC would be asked in between, and rightly so.
+            AppUpdateTests.Set(form, "askAfter", 3 + takes); foreach (string one in new[] { "PhotoCraft", "SoundCraft" }) { await pick(one, "blue"); await AppUpdateTests.Until(() => Has(link(one)) == "blue", 60); await Task.Delay(500); }
+            int early = requests(); string waits = Status(form); using (Form over = new Form { ShowInTaskbar = false }) { over.Show(form); await Task.Delay(TimeSpan.FromSeconds(3.5 + takes)); early += requests(); over.Close(); } await Done(form); yes = Status(form); await Over(form); AppUpdateTests.Set(form, "askAfter", 0.0);
+            check(4.0.Equals(usual) && early == 4 && requests() == 3 && waits == String.Format(More, "PhotoCraft", 1) && yes == String.Format(Many, 2), "Whoever chooses icons for one app after the other is asked for permission once, a few seconds after the last choice, and not while another image is being chosen (" + usual + "; " + takes.ToString("0.0") + " s; " + early + ", " + requests() + "; " + waits + "; " + yes + ")");
 
             // Only the shared shortcut of an app comes back, for somebody changed the user's own. The records can't take note of that.
             yes = await change(new[] { "VectorCraft green" }); BeyondTests.Dress(link("VectorCraft"), Path.Combine(Environment.SystemDirectory, "shell32.dll") + ",3"); await (Task)Call(form, "RefreshCatalog");

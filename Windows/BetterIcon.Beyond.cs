@@ -13,6 +13,7 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using BetterIcon.Windows;
@@ -56,7 +57,7 @@ namespace BetterIcon.Tray
         public const string NothingToAdd = "There is no other app on your Desktop or in the Start menu. For another program, choose Browse and pick its program file.";
         // Why a shortcut in the list can't be added.
         public const string RowGone = "Its program is no longer there: {0}", RowNotInstalled = "Its program is not installed now", RowDocument = "Opens a document: {0}", RowFolder = "Opens a folder: {0}";
-        public const string RowNoProgram = "Starts no program file", RowUnread = "Windows can't read this shortcut", RowName = "An app's name needs between 1 and 40 letters or digits";
+        public const string RowAway = "Can't be reached now: {0}", RowNoProgram = "Starts no program file", RowUnread = "Windows can't read this shortcut", RowName = "An app's name needs between 1 and 40 letters or digits";
         public const string RowAdded = "Already one of your apps", RowHidden = "Already one of your apps, hidden from the Launcher";
         public const string BrowseTip = "Choose a program file, or a shortcut on the Desktop or in the Start menu. A program that has no shortcut there gets one in the Start menu.";
         public const string AddedMade = "Added {0}, with a shortcut in the Start menu that BetterIcon made for it. Right-click its tile in the Launcher to choose an icon for it.";
@@ -80,6 +81,7 @@ namespace BetterIcon.Tray
         public const string Elsewhere = "BetterIcon changes shortcuts on the Desktop and in the Start menu. Put a shortcut to this app in one of them, then add it.";
         public const string NoProgram = "This shortcut doesn't start a program file, so BetterIcon can't give it an icon.";
         public const string ProgramGone = "The program this shortcut starts is no longer there, so BetterIcon can't add it.";
+        public const string ProgramAway = "The drive or the PC this shortcut leads to doesn't answer, so BetterIcon can't add the app now. Try again in a moment.";
         public const string Applying = "Changing the icon of {0}...";
         public const string AppliedOne = "{0} now has the icon you chose.", AppliedMany = "{0} now has the icon you chose, on {1} shortcuts.";
         public const string NoShortcuts = "The icon is saved in {1}, but no shortcut of {0} could be changed.";
@@ -106,6 +108,48 @@ namespace BetterIcon.Tray
         public const string WhichYes = "Choose icon...", WhichBack = " The one you left out has its own icon back.", WhichBackMany = " The ones you left out have their own icons back.", WhichShared = " Shared shortcuts to what you left out keep the icon until you restore or remove {0}.";
     }
 
+    // The network shares and network drives that programs are on. When a PC doesn't answer, Windows can take more than ten minutes to say
+    // so. So each place is asked for on a thread of its own, once at a time, and nobody waits for it longer than a moment.
+    public static class NetworkPlaces
+    {
+        sealed class Question { public Task<bool> Answer; public readonly Stopwatch Since = Stopwatch.StartNew(); }
+        static readonly Dictionary<string, Question> questions = new Dictionary<string, Question>(StringComparer.OrdinalIgnoreCase);
+        // Counted from the question, so all those that are asked for together take no longer than one.
+        public static TimeSpan Patience = TimeSpan.FromSeconds(3);
+        // The place a file is on, or null for one on this PC, and whether that is there. The checks have their own.
+        public static Func<string, string> Of = OnNetwork;
+        public static Func<string, bool> IsThere = Directory.Exists;
+        static string OnNetwork(string file)
+        {
+            string root = Path.GetPathRoot(file) ?? "";
+            if (root.StartsWith(@"\\", StringComparison.Ordinal)) return root;
+            try { return root.Length > 0 && new DriveInfo(root).DriveType == DriveType.Network ? root : null; }
+            catch (ArgumentException) { return null; }
+        }
+        // Asks for the place a file is on, without waiting. A yes holds for half a minute, and a no for a moment only: the user may just
+        // have connected it.
+        public static void Ask(string file) { About(file); }
+        static Question About(string file)
+        {
+            string place = Of(file);
+            if (place == null) return null;
+            lock (questions) {
+                Question one;
+                if (!questions.TryGetValue(place, out one) || one.Answer.IsCompleted && one.Since.Elapsed > TimeSpan.FromSeconds(one.Answer.Result ? 30 : 5))
+                    questions[place] = one = new Question { Answer = Task.Factory.StartNew(() => IsThere(place), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default) };
+                return one;
+            }
+        }
+        // Whether the place a file is on can be reached: not when it hasn't answered by now.
+        public static bool Answers(string file)
+        {
+            Question one = About(file);
+            if (one == null) return true;
+            TimeSpan left = Patience - one.Since.Elapsed;
+            return (one.Answer.IsCompleted || left > TimeSpan.Zero && one.Answer.Wait(left)) && one.Answer.Result;
+        }
+    }
+
     // A shortcut on the Desktop or in the Start menu, and the program it starts. Or a Store app, which has none (Link null).
     public sealed class ProgramShortcut
     {
@@ -124,13 +168,21 @@ namespace BetterIcon.Tray
         public bool IsStore { get { return StoreApp.Of(Exe) != null; } }
         public bool StartsProgram { get { return Works && (IsStore || IsProgram(Exe)); } }
         // Whether the drive or the share a file is on can't be reached: nothing says that the file is gone.
-        public static bool IsAway(string file) { return StoreApp.Of(file) == null && !Directory.Exists(Path.GetPathRoot(file)); }
+        public static bool IsAway(string file) { return StoreApp.Of(file) == null && !(NetworkPlaces.Answers(file) && Directory.Exists(Path.GetPathRoot(file))); }
         public static ProgramShortcut OfStore(string id, string name)
         {
             string target = StoreApp.Target(id);
             return new ProgramShortcut { Name = name, Letters = ArtCraftApps.CustomKey(name), Target = target, Exe = target, Program = ProgramIdentity.Of(target, ""), Works = true };
         }
-        public static ProgramShortcut Read(string link)
+        public static ProgramShortcut Read(string link) { ProgramShortcut found = Load(link); found.Look(); return found; }
+        // Whether its program is there.
+        void Look()
+        {
+            if (Exe == null || IsStore) return;
+            bool there = NetworkPlaces.Answers(Exe); Works = there && File.Exists(Exe); Away = !there || !Works && IsAway(Exe);
+        }
+        // What it says, without a look for its program.
+        static ProgramShortcut Load(string link)
         {
             ProgramShortcut found = new ProgramShortcut { Link = link, Name = Path.GetFileNameWithoutExtension(link) };
             found.Letters = ArtCraftApps.CustomKey(found.Name);
@@ -141,7 +193,9 @@ namespace BetterIcon.Tray
                 string store = StoreApp.Of(found.Target, found.Arguments);
                 if (store != null) { found.Exe = StoreApp.Target(store); found.Works = StoreApp.IsThere(found.Exe); found.Gone = !found.Works; return found; }
                 found.Exe = Path.GetFullPath(Environment.ExpandEnvironmentVariables(found.Target.Trim().Trim('"')));
-                found.Works = File.Exists(found.Exe); found.Away = !found.Works && IsAway(found.Exe);
+                // A folder or a document on another PC is no app, there or not: that PC is not asked.
+                if (!IsProgram(found.Exe) && NetworkPlaces.Of(found.Exe) != null) { found.Exe = found.Program = null; return found; }
+                NetworkPlaces.Ask(found.Exe);
             }
             catch (Exception error) {
                 // Any program may have written it, and it may be damaged.
@@ -161,10 +215,12 @@ namespace BetterIcon.Tray
             List<ProgramShortcut> found = new List<ProgramShortcut>();
             foreach (string file in files) {
                 if (!wanted(Path.GetFileNameWithoutExtension(file))) continue;
-                ProgramShortcut link = Read(file);
+                ProgramShortcut link = Load(file);
                 link.AtSignIn = startup.Any(folder => file.StartsWith(folder, StringComparison.OrdinalIgnoreCase));
                 found.Add(link);
             }
+            // Every network place has been asked for by now, so those that don't answer cost one moment together.
+            foreach (ProgramShortcut link in found) link.Look();
             return found;
         }
     }
@@ -800,7 +856,7 @@ namespace BetterIcon.Tray
         {
             if (link.Unread) return BeyondTexts.RowUnread;
             if (link.Program == null || link.IsStore && link.Gone) return link.Gone ? BeyondTexts.RowNotInstalled : BeyondTexts.RowNoProgram;
-            if (!link.Works) return String.Format(Directory.Exists(link.Exe) ? BeyondTexts.RowFolder : BeyondTexts.RowGone, link.Exe);
+            if (!link.Works) return String.Format(link.Away ? BeyondTexts.RowAway : Directory.Exists(link.Exe) ? BeyondTexts.RowFolder : BeyondTexts.RowGone, link.Exe);
             return link.StartsProgram ? BeyondTexts.RowName : String.Format(BeyondTexts.RowDocument, link.Exe);
         }
         // Why an app of this name that is this program can't be added, or null when it can. links: the shortcuts as they are
@@ -881,7 +937,7 @@ namespace BetterIcon.Tray
                 all = ProgramShortcut.Find(here.Roots, here.SignIn, name => ArtCraftApps.CustomKey(name) == link.Letters).Concat(new[] { link }).ToArray();
                 plan.Problem = AddProblem(here, all, link.Name, program, out plan.Again) ??
                     (here.Roots.Any(root => full.StartsWith(root.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)) ? null : BeyondTexts.Elsewhere) ??
-                    (link.StartsProgram ? null : link.Program != null && !link.Works && !Directory.Exists(link.Exe) || link.Gone ? BeyondTexts.ProgramGone : BeyondTexts.NoProgram);
+                    (link.StartsProgram ? null : link.Away ? BeyondTexts.ProgramAway : link.Program != null && !link.Works && !Directory.Exists(link.Exe) || link.Gone ? BeyondTexts.ProgramGone : BeyondTexts.NoProgram);
                 if (plan.Problem != null) return plan;
             }
             else {
@@ -1282,7 +1338,7 @@ namespace BetterIcon.Tray
             while (busy && !IsDisposed && !Disposing) await Task.Delay(50);
             if (!await IconsDone()) return null;
             // By their paths: the names say nothing. One that is gone from this PC is no longer to be chosen.
-            string[] programs = await Task.Run(() => AddedRecords.Identities(app.Programs).Where(program => StoreApp.IsThere(ProgramIdentity.FileOf(program)) || ProgramShortcut.IsAway(ProgramIdentity.FileOf(program))).OrderBy(program => program, StringComparer.Ordinal).ToArray());
+            string[] programs = await Task.Run(() => AddedRecords.Identities(app.Programs).Where(program => ProgramShortcut.IsAway(ProgramIdentity.FileOf(program)) || StoreApp.IsThere(ProgramIdentity.FileOf(program))).OrderBy(program => program, StringComparer.Ordinal).ToArray());
             string[] places = programs.Select(program => app.Programs.First(one => one != null && ProgramIdentity.Of(one.Target, one.Arguments) == program)).Select((one, at) => PlaceOf(Environment.ExpandEnvironmentVariables(one.Target), programs[at], one.Arguments)).ToArray();
             bool[] chosen = programs.Select(program => true).ToArray();
             // Those need permission, and wait for the app's next Restore or Remove.

@@ -8,6 +8,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using BetterIcon.Tray;
@@ -850,6 +851,41 @@ static class BeyondTests
                 "Another program's shortcut that couldn't be looked at or written at the first start gets its own icon back at a later one, and that is told then (" + String.Join("; ", applied, asks, told, kept, back, then, still, Record(form, "notepad").Strays) + ")");
             return false;
         });
+    }
+    // Shortcuts to a PC that doesn't answer. A folder here stands for what is on it, so whoever looks there without asking for the PC first
+    // finds its files.
+    public static void Network(string root, string source, Action<bool, string> check)
+    {
+        string far = Path.Combine(root, "beyond programs", "Far PC"), farTool = Program(root, "Far PC", "fartool.exe"), nearTool = Program(root, "Near PC", "neartool.exe");
+        FixtureConfig fixture = Settings(root, "network", new Dictionary<string, object>());
+        string output = Shortcut(fixture, "Far Output", far), tool = Shortcut(fixture, "Far Tool", farTool); Shortcut(fixture, "Near Tool", nearTool);
+        Func<string, string> of = NetworkPlaces.Of; Func<string, bool> isThere = NetworkPlaces.IsThere; TimeSpan patience = NetworkPlaces.Patience;
+        int questions = 0;
+        using (ManualResetEvent on = new ManualResetEvent(false)) {
+            NetworkPlaces.Of = file => file.StartsWith(far, StringComparison.OrdinalIgnoreCase) ? far : of(file);
+            NetworkPlaces.IsThere = place => { if (place != far) return isThere(place); Interlocked.Increment(ref questions); return on.WaitOne(TimeSpan.FromMinutes(5)); };
+            NetworkPlaces.Patience = TimeSpan.FromSeconds(1);
+            try {
+                AppUpdateTests.Session(source, fixture, true, async form => {
+                    Known(form, new[] { SettingsApp, "WhatsApp" });
+                    string rows = ""; System.Diagnostics.Stopwatch time = new System.Diagnostics.Stopwatch();
+                    Func<Task> list = () => { time.Restart(); return Talk(form, () => (Task)Call(form, "AddAppFromDialog"), asked => {
+                        ListBox box = asked is AddAppDialog ? Part<ListBox>(asked, "AddAppList") : null; if (box == null || box.Items.Count == 0) return;
+                        time.Stop(); rows = String.Join(" | ", box.Items.Cast<object>().Select(row => row.ToString())); asked.DialogResult = DialogResult.Cancel;
+                    }); };
+                    Func<string, string> away = file => ", " + String.Format(BeyondTexts.RowAway, file);
+                    await list(); string first = rows; long took = time.ElapsedMilliseconds; await list(); long again = time.ElapsedMilliseconds; int once = questions;
+                    check(first == "Near Tool | WhatsApp | Far Output, " + BeyondTexts.RowNoProgram + " | Far Tool" + away(farTool) && rows == first && took < 20000 && again < 1000 && once == 1,
+                        "Add app lists the apps of this PC while shortcuts lead to another that doesn't answer. An app on that one is gray and says so, a folder is none, and the other PC is asked for once (" + first + "; " + took + " and " + again + " ms; " + once + ")");
+                    string refused = await Add(form, tool), folder = await Add(form, output), added = await Add(form, nearTool); once = questions;
+                    on.Set(); await AppUpdateTests.Until(() => NetworkPlaces.Answers(far), 10); await list(); string later = await Add(form, tool);
+                    check(refused == BeyondTexts.ProgramAway && folder == BeyondTexts.NoProgram && added == null && once == 1 && rows == "Far Tool | WhatsApp | Far Output, " + BeyondTexts.RowNoProgram && later == null && Tiles(form) == "Far Tool fartool|Near Tool neartool",
+                        "An app on the other PC can't be added meanwhile, with the reason, and one on this PC can. As soon as the other answers, its app can be added too (" + String.Join("; ", refused, folder, added, once, rows, later, Tiles(form)) + ")");
+                    return false;
+                });
+            }
+            finally { on.Set(); NetworkPlaces.Of = of; NetworkPlaces.IsThere = isThere; NetworkPlaces.Patience = patience; }
+        }
     }
     // Remove deletes the shortcut BetterIcon made, and nothing else.
     public static void Made(string root, string source, Action<bool, string> check)

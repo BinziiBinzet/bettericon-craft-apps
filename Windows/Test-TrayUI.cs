@@ -1608,13 +1608,21 @@ static class TrayTests
     static int Main(string[] args)
     {
         if (args[0] == "--disable") return CurlStandIn.Answer(args);
-        // The desktop the checks run on never hears that a mouse button was let go which somebody held as they began.
+        // The desktop the checks run on never hears that a mouse button was let go which somebody held as they began, or as a window opened
+        // here later on (letGo). BetterIcon would wait for that button for good.
         SetKeyboardState(new byte[256]);
         // No check asks GitHub, unless one names what there is.
         BetterIcon.Windows.GitHub.Curl = CurlStandIn.Program;
         string failure = null, root = args[0];
         Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+        DateTime held = DateTime.MaxValue; System.Windows.Forms.Timer letGo = new System.Windows.Forms.Timer { Interval = 500, Enabled = true };
+        letGo.Tick += delegate {
+            if (Control.MouseButtons == MouseButtons.None) { held = DateTime.MaxValue; return; }
+            if (held == DateTime.MaxValue) held = DateTime.UtcNow;
+            if (DateTime.UtcNow - held < TimeSpan.FromSeconds(5)) return;
+            Console.WriteLine("  " + Control.MouseButtons + " mouse button down for good: let go"); held = DateTime.MaxValue; SetKeyboardState(new byte[256]);
+        };
         // The WebP checks run their packs in a process of their own (WebPTests.RunPacks): a process loads WebP support once.
         if (args.Length > 2 && args[2] == "--webp-packs") return WebPTests.RunPacksChild(args[0], args[1]);
         try {
@@ -2096,7 +2104,7 @@ static class TrayTests
             Group("foot", () => FootTests.Run(root, args[1], Check));
             Group("speed", () => SpeedTests.Run(root, args[1], Check));
             Group("queue", () => QueueTests.Run(root, args[1], Check));
-            Group("beyond", () => { BeyondTests.Run(root, args[1], Check); BeyondTests.Twins(root, args[1], Check); BeyondTests.Earlier(root, args[1], Check); BeyondTests.Moved(root, args[1], Check); BeyondTests.Places(root, args[1], Check); BeyondTests.Later(root, args[1], Check); BeyondTests.Made(root, args[1], Check); BeyondTests.Lists(root, args[1], Check); BeyondTests.Store(root, args[1], Check); BeyondTests.Permission(root, args[1], Check); BeyondTests.Foot(root, args[1], Check); });
+            Group("beyond", () => { BeyondTests.Run(root, args[1], Check); BeyondTests.Twins(root, args[1], Check); BeyondTests.Earlier(root, args[1], Check); BeyondTests.Moved(root, args[1], Check); BeyondTests.Places(root, args[1], Check); BeyondTests.Network(root, args[1], Check); BeyondTests.Later(root, args[1], Check); BeyondTests.Made(root, args[1], Check); BeyondTests.Lists(root, args[1], Check); BeyondTests.Store(root, args[1], Check); BeyondTests.Permission(root, args[1], Check); BeyondTests.Foot(root, args[1], Check); });
         }
         catch (Exception error) { failure = error.ToString(); Console.Error.WriteLine(failure); }
         finally { File.WriteAllText(Path.Combine(root, "results.json"), new JavaScriptSerializer().Serialize(new { Passed = failure == null, Error = failure, Checks = checks, Groups = groups, Chosen = chosen, ArtifactDirectory = root })); }
