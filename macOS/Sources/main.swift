@@ -83,8 +83,10 @@ func startBetterIcon() throws {
         let builtins = try published.list(), packs = lib.visible(builtins, expanded: Craft.beyondOn)
         let apart = Craft.beyondOn ? [] : lib.visible(builtins).filter(\.expanded)
         let turnOn = "Turn on “Customize icons beyond ArtCraft?” in BetterIcon’s Settings to use"
+        // What the window shows by a color has a word here.
+        func listed(_ pack: Pack) -> String { pack.title + (pack.personal ? " (personal)" : "") }
         if listPacks {
-            for pack in packs { print([pack.id, pack.title, String(pack.icons.count)].joined(separator: "\t")) }
+            for pack in packs { print([pack.id, listed(pack), String(pack.icons.count)].joined(separator: "\t")) }
             // Beside the list, so that what reads it finds nothing else in it.
             if !apart.isEmpty {
                 let note = "\(apart.count) expanded icon \(apart.count == 1 ? "pack is" : "packs are") not listed. \(turnOn) \(apart.count == 1 ? "it" : "them").\n"
@@ -94,7 +96,7 @@ func startBetterIcon() throws {
         }
         func named(_ pack: Pack) -> Bool {
             guard let packName else { return false }
-            return pack.id == packName || pack.title == packName || pack.name == packName
+            return pack.id == packName || pack.title == packName || listed(pack) == packName || pack.name == packName
                 || pack.previousIDs.contains { $0 == packName || ($0 as NSString).lastPathComponent == packName }
         }
         let matches = packs.filter(named)
@@ -118,7 +120,7 @@ func startBetterIcon() throws {
             apps = covered()
         }
         let plan = backend.review(
-            apps: apps, pack: pack, scope: scope, restore: restore || pack.isDefault, only: only)
+            apps: apps, pack: pack, scope: scope, restore: restore || pack.isDefault, only: only.map { [$0] })
         for row in plan.rows { print(row.message + "\t" + row.app.url.path) }
         if yes {
             // A Restore of all apps is noted before the first icon goes back, for a start after it was cut off.

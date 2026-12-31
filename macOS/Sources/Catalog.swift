@@ -506,10 +506,15 @@ enum Craft {
         guard let given = bundleIDs[id], !given.isEmpty, (given + ".nightly").lowercased() != artcraft.lowercased() else { return [artcraft] }
         return [artcraft, given + ".nightly"]
     }
+    /// Held by useKnown from its first look at the files until what they say is in use.
+    private static let telling = NSLock()
     /// Sets the apps beyond BetterIcon's own: those of ArtCraft Launcher's catalog on this computer, then those of main's
     /// list as the pack helper last kept it in the state folder, which is how a new ArtCraft app arrives without a new
     /// BetterIcon, and the apps the user added. Returns whether they changed.
     @discardableResult static func useKnown(state: URL, catalog: URL?) -> Bool {
+        // One after the other: what a look for packs read before the user added an app must not take the app away again.
+        telling.lock()
+        defer { telling.unlock() }
         let published = Lists.appEntries(Lists.folder(state).appendingPathComponent("ArtCraftApps.json"))
         let found = ids([own, published])
         lock.lock()
@@ -1117,18 +1122,15 @@ struct PackArt {
             || canFiles && (!self.documents.isEmpty || !self.appFiles.isEmpty || !self.unlisted.isEmpty || !self.beyondFiles.isEmpty)
     }
     var model: [String: Any] {
-        ["id": id, "title": title, "author": author, "status": isDefault ? "Default" : status, "default": isDefault,
-         "personal": personal, "canApps": canApps, "canFiles": canFiles || isDefault, "hasPreview": canPreview,
+        ["id": id, "title": title, "name": shortTitle, "author": author, "status": isDefault ? "Default" : status, "default": isDefault,
+         "personal": personal, "expanded": expanded, "canApps": canApps, "canFiles": canFiles || isDefault, "hasPreview": canPreview,
          "hasFilePreview": canFilePreview,
          // The apps beyond ArtCraft's that the pack has an icon for and that are not added here: the page counts them.
          "beyond": beyondIconApps.count]
     }
     var isDefault: Bool { id == "ArtCraft/Default" }
-    var title: String {
-        if isDefault { return name }
-        let credit = name == "Root" && !personal ? author : shortTitle + (author.isEmpty ? "" : " / " + author)
-        return credit + (personal ? " (personal)" : "")
-    }
+    /// The name with its creator's. That a pack is the user's own the lists show by themselves.
+    var title: String { isDefault ? name : name == "Root" && !personal ? author : shortTitle + (author.isEmpty ? "" : " / " + author) }
     /// The name alone, for a sentence. The folder of a published file type pack says so, as Skewd_filetypes does. Its list does too.
     var shortTitle: String { personal ? name : name == "Root" ? author : name.hasSuffix("_filetypes") ? String(name.dropLast(10)) : name }
     static let defaults = Pack(id: "ArtCraft/Default", name: "ArtCraft default", author: "", icons: [:])
@@ -1286,6 +1288,9 @@ struct Preferences: Codable {
     static let openingPack = "Craft-Icons-Zach/Cardboard"
     var selected = Preferences.openingPack
     var size = 48
+    /// The size of the text and the buttons at the bottom of the window, in percent: 70 to 160 in tens. Nil is 100.
+    var footerSize: Int?
+    static func footer(_ size: Int) -> Int { (min(160, max(70, size)) + 5) / 10 * 10 }
     var names = true
     var theme = "System"
     var color = "sage"
@@ -1371,6 +1376,16 @@ struct Preferences: Codable {
             let kept = (restoredApps ?? []).filter { !ids.contains($0.bundleID) && !paths.contains($0.path) }
             restoredApps = kept.isEmpty ? nil : kept
         }
+    }
+    /// Icons chosen for some apps were put on these, from the pack they were saved in. What the tiles of the others showed until now, they
+    /// keep showing: their recorded artwork stays, also where the pack was edited since without an Apply, and an app with none recorded
+    /// takes the pack's, as its tile showed it.
+    mutating func noteChosen(_ plan: Review, _ result: IconResult, pack: Pack) {
+        let earlier = appliedArt ?? [:]
+        noteApplied(plan, result, pack: pack)
+        var art = earlier.merging(pack.icons.mapValues(\.path)) { kept, _ in kept }
+        for row in plan.rows where result.changed.contains(row.app.url.path) { art[row.app.craft] = pack.icons[row.app.craft]?.path }
+        appliedArt = art
     }
     /// The original icons are in use: no pack is.
     mutating func useOriginals() {

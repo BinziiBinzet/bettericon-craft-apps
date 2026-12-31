@@ -162,10 +162,12 @@ struct IconChanges: ChangeWords {
             return tried.isEmpty && others.isEmpty ? nil : App(name: app.name, items: tried + others)
         }
     }
+    /// The apps that changed, by name.
+    var changed: [String] { apps.filter { $0.items.contains { $0.stays == nil } }.map(\.name) }
     /// The status line: how many apps changed, and how many did not that were to.
     var outcome: String {
-        let done = apps.filter { $0.items.contains { $0.stays == nil } }, one = done.count == 1
-        guard let name = done.first?.name else { return "No icons changed." + (idle ?? left) }
+        let done = changed, one = done.count == 1
+        guard let name = done.first else { return "No icons changed." + (idle ?? left) }
         return Self.done(one ? name : "\(done.count) apps", one: one, pack: pack) + left
     }
     /// What was left as it is, and why, as a sentence that follows another. An app of which only some copies changed is one that did:

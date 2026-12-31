@@ -135,14 +135,14 @@ final class ArtScheme: NSObject, WKURLSchemeHandler {
         sources.removeAll()
         generation += 1
     }
-    /// How often each artwork file was replaced at its path, which only the repair of a damaged download does.
+    /// How often each artwork file was replaced at its path, as by the repair of a damaged download, and how often each app got another icon.
     private var replaced = [String: Int]()
     func replace(_ files: [URL]) {
         for file in files { replaced[file.path, default: 0] += 1 }
     }
     func link(_ url: URL, system: Bool = false) -> String {
         // An app's icon can change in place. A new address after each reset keeps WebKit from reusing the old image.
-        let again = system ? nil : replaced[url.path].map { ":\($0)" }
+        let again = replaced[url.path].map { ":\($0)" }
         let key = digest(Data(((system ? "app:\(generation):" : "file:") + url.path + (again ?? "")).utf8))
         sources[key] = system ? .app(url) : .file(url)
         return "bettericon-art://image/" + key
@@ -171,11 +171,7 @@ final class ArtScheme: NSObject, WKURLSchemeHandler {
         if let known = cache.object(forKey: key as NSString) { return answer(task, .success((known as Data, "png"))) }
         let work = BlockOperation { [self] in
             let picture = autoreleasepool { Result { try self.picture(source, pixels, key) } }
-            // Also while a question of the app's is open.
-            RunLoop.main.perform(inModes: [.common]) {
-                if self.waiting.removeValue(forKey: id) != nil { self.answer(task, picture) }
-            }
-            CFRunLoopWakeUp(CFRunLoopGetMain())
+            onMain { if self.waiting.removeValue(forKey: id) != nil { self.answer(task, picture) } }
         }
         // While the window is closed, as after a login, nobody waits for it.
         work.qualityOfService = webView.window?.isVisible == true ? .userInitiated : .utility
