@@ -7765,7 +7765,7 @@ PAGE_TITLES = (
     "BetterIcon's own icons stand in two columns, dark and light, the smallest window has room for all of them, also with the largest foot, and "
     "the arrow keys go in all four directions",
     "in all 32 color schemes the name of a pack of the user's own reads on its field, which has the accent, in the open list and on its button, and "
-    "the field is drawn with round ends",
+    "the field is drawn with round ends. The button is as high with it as the other one",
     "what goes on beside the window is told on the status line, which Settings repeats, and at the Launcher's foot, and a thin bar runs along the "
     "foot of each page. Nothing moves for it, nothing is held, and both end with the work",
     "at the Launcher's foot a result comes before what was typed, that before the work and the work before the shortcut. The status line has the "
@@ -8255,9 +8255,9 @@ def page_session():
                 return by_keys("Right")[0].startswith(name + ": ")
 
             def chosen_by(act):
-                """The packs that are chosen with this, without their being loaded."""
+                """The app packs that are chosen with this, without their being loaded."""
                 sent = []
-                with patch.object(app, "select_pack", lambda key, group: sent.append(key)):
+                with patch.object(app, "select_pack", lambda key, group: sent.append(key if group == "apps" else (key, group))):
                     act()
                     wait(lambda: bool(sent), 4)
                 return sent
@@ -8746,6 +8746,8 @@ def page_session():
 
             open_at("launcher")
             js("el('launcherSettings').focus(); true")
+            # A window that has just opened can still be without the keys.
+            wait(lambda: js("document.hasFocus()"))
             before = len(actions)
             key("Right")
             lit = wait(lambda: js("[document.activeElement.id, selected.apps !== '']") == ["apps", True])
@@ -9367,6 +9369,7 @@ def page_session():
             app.catalog.update(selected=pictured)
             shows("manage")
             left, top, width, height = js("(() => { const box = el('packs').firstChild.getBoundingClientRect(); return [box.left, box.top, box.width, box.height].map(Math.round); })()")
+            level = js("new Set(['packs', 'filePacks'].map((id) => el(id).getBoundingClientRect().height)).size") == 1
             accent, under = theme("accent", "input")
 
             def ends():
@@ -9383,7 +9386,7 @@ def page_session():
                     return [name, look, hex(own.backgroundColor), hex(own.color), hex(button.backgroundColor), hex(button.color), other.backgroundColor]; }}));
                 applyTheme(model.theme); return seen; }})()""")
             weak = [row for row in fields if not row[2] == row[4] == schemes[row[0]][row[1]]["accent"] or min(contrast(row[2], row[3]), contrast(row[4], row[5])) < 4.5 or row[6] != "rgba(0, 0, 0, 0)"]
-            told(drawn and len(fields) == 32 and not weak, drawn, ends(), len(fields), weak[:3])
+            told(drawn and len(fields) == 32 and not weak and level, drawn, ends(), len(fields), weak[:3], level)
 
             # ---- What goes on beside the window.
             changing, thin = "Changing the icon of PhotoCraft…", "[...document.querySelectorAll('.work')].find((one) => one.getClientRects().length)"
