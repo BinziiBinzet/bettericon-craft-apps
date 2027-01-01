@@ -10658,6 +10658,27 @@ import WebKit
         let added = await jsUntil(host, "model.apps.some((app) => app.name === 'Whale' && !app.hidden)", 20), held = await js(host, "held.join()") as? String
         try check(added && held == "", "an app that was added is found and shown without holding the window: \(added) \(held ?? "?")")
     }
+    /// A new installation downloads the packs of the offer. Look now brings its news meanwhile, and doesn't wait for the last of them.
+    @MainActor static func lookDuringDownloads(resources: URL, root: URL) async throws {
+        let install = try emptyFixture(resources, root, "offer"), all = try PublishedPacks(resources: resources, state: install.state).list()
+        let goes = DispatchSemaphore(value: 0), fresh = Pack(id: "Craft-Icons-Checks/Fresh", name: "Fresh", author: "Checks", icons: [:], status: "Download")
+        let host = try startHost(install, acquire: { _ in
+            _ = goes.wait(timeout: .now() + 60)
+            return all + [fresh]
+        }, refresh: { all + [fresh] })
+        defer {
+            for _ in all { goes.signal() }
+            retire([host])
+        }
+        _ = await jsUntil(host, "typeof model !== 'undefined' && !!model && !el('offer').hidden && !working")
+        host.show()
+        _ = await js(host, "send('downloadPacks', {apps: true, files: true}); true")
+        let loading = "!!model.downloads && !model.downloads.done", began = await jsUntil(host, loading, 10)
+        _ = await js(host, "send('lookAgain'); true")
+        let told = await jsUntil(host, "model.statusLine === 'Found 1 new pack.' && !model.looking && !model.work", 20), still = await js(host, loading) as? Bool
+        let line = await js(host, "model.statusLine") as? String ?? ""
+        try check(began && told && still == true, "Look now ends while the packs of the offer download: \(began) \(told) \(still ?? false) \(line)")
+    }
     /// Apply offers other apps first. From the yes until its own question nothing else gets in, however fast somebody clicks.
     @MainActor static func offerHoldsChecks(resources: URL, root: URL) async throws {
         ModalStub.install()
@@ -11007,15 +11028,19 @@ import WebKit
         struct Seen {
             let title, info, line: String, buttons: [String], count: Int, box: Bool, rows: [String]
         }
+        // BetterIcon can find an icon that was changed elsewhere right after the line, and tell of that in its place.
+        _ = await js(packs.host, "window.toldLines = []; { const update = betterIcon.update; betterIcon.update = (next) => { toldLines.push(next.statusLine); update(next); }; } true")
         /// Run an Apply or a Restore until the line has this, or without a word of it until the window was answered: what was asked, and
         /// the line.
         func go(_ restore: Bool, _ until: String? = nil, only: String? = nil) async -> Seen {
+            _ = await js(packs.host, "toldLines.length = 0; true")
             let before = ModalStub.alerts.count, message = "'review', {restore: \(restore)" + (only.map { ", only: '\($0)'" } ?? "") + "}"
             (ModalStub.lines, ModalStub.asksShared) = ([], false)
             if let until { _ = await bench.send(message, until) } else { _ = await packs.alerts(1) { _ = await js(packs.host, "send(\(message)); true") } }
-            let asked = ModalStub.alerts.dropFirst(before), last = asked.last
+            let asked = ModalStub.alerts.dropFirst(before), last = asked.last, now = await statusText(packs.host)
+            let told = await js(packs.host, "toldLines") as? [String] ?? [], line = until.flatMap { word in now.contains(word) ? nil : told.last { $0.contains(word) } } ?? now
             return Seen(
-                title: last?.title ?? "", info: last?.info ?? "", line: await statusText(packs.host), buttons: last?.buttons ?? [], count: asked.count,
+                title: last?.title ?? "", info: last?.info ?? "", line: line, buttons: last?.buttons ?? [], count: asked.count,
                 box: ModalStub.asksShared, rows: ModalStub.lines.map { $0.name + ": " + $0.what })
         }
         func themed() -> [Bool] { [photo, film, filmAll, grid].map { !clean($0) } + [(try? customFlag(link)) == true] }
@@ -15479,6 +15504,13 @@ import WebKit
             on.status == 0 && Set(listed(on)) == Set(all.map(\.id) + [Pack.defaults.id]) && on.errors.isEmpty
                 && chosen.errors == "BetterIcon: Select this pack in Manage Icons to download it first.\n",
             "with them on it lists every pack, and an expanded one is taken like the others: \(on.status) \(on.errors) \(listed(on).count) \(chosen.errors)")
+        // A pack of the user's own with the name of a published one. The published one is not on this Mac yet, which tells them apart.
+        let library = try PackLibrary(state.appendingPathComponent("Packs"))
+        _ = try library.store(name: one.name, author: one.author, files: ["FilmCraft": paint(root.appendingPathComponent("twin.png"), .systemTeal)])
+        let twins = try [one.title, one.title + " (personal)"].map { try command(resources, s.root, ["--apply", $0, "--scope", "all"]) }
+        try check(
+            twins[0].errors == chosen.errors && twins[1].status == 0 && twins[1].errors.isEmpty,
+            "a pack of the user's own doesn't take a published one's name: \(twins.map(\.errors))")
     }
     /// The list of personal packs made again from the packs' folders, a damaged file of choices, and a damaged record.
     static func savedDataChecks(resources: URL, root: URL) throws {
@@ -17568,6 +17600,7 @@ import WebKit
         try await part("download during icon changes") { try await downloadDuringChangeChecks(resources: resources, root: out.appendingPathComponent("download-during")) }
         try await part("update after icon changes") { try await updateAfterChangeChecks(resources: resources, root: out.appendingPathComponent("update-after")) }
         try await part("quit during icon changes") { try await quitChangeChecks(resources: resources, root: out.appendingPathComponent("quit-changes")) }
+        try await part("look during downloads") { try await lookDuringDownloads(resources: resources, root: out.appendingPathComponent("look-downloads")) }
         try await part("look beside the window") { try await lookBesideChecks(resources: resources, root: out.appendingPathComponent("look-beside")) }
         try await part("an Apply that offers apps") { try await offerHoldsChecks(resources: resources, root: out.appendingPathComponent("offer-holds")) }
         try await part("chosen after a Restore") { try await chosenAfterRestoreChecks(resources: resources, root: out.appendingPathComponent("chosen-again")) }

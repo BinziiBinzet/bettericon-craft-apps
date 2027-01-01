@@ -13041,7 +13041,8 @@ QUEUE_APP_TITLES = (
     "in turn the last counts, no check gives a restored one the pack's icon again, and the line counts both",
     "Apply icons, chosen while changes wait, comes after them: the window says that it finishes them, and the question comes once they are done. "
     "So does everything else that changes icons, packs or the added apps",
-    "the pack that is looked at in Manage Icons stays chosen, and where it was the one in use the pack that has the icons now is chosen",
+    "the pack that is looked at in Manage Icons stays chosen, and where it was the one in use the pack that has the icons now is chosen. "
+    "Remove, chosen meanwhile, is about the pack it was chosen for",
     "a menu entry that somebody changed outside BetterIcon keeps its icon, and its tile shows that, while another program of the app gets the "
     "chosen one, and the line says so",
     "an icon chosen after Restore ArtCraft defaults is there again after the app's next update, on an entry of the user's own and on BetterIcon's "
@@ -13286,6 +13287,23 @@ def queue_in_app(app, js, settle):
                 app.catalog.update(selected=shelved, appliedPack=own.id)
                 app.packs.remove(pack)
         want = [[True, False, True, True, False], [True, False, False, True, True], [False, True, False, True, True], [False, True, False, True, False]]
+        # Remove, chosen for a published pack in use while a change puts a copy of it in its place, asks about the pack that was chosen.
+        app.catalog.update(selected=published.id, appliedPack=published.id)
+        app.render()
+        with patch.object(app, "remove_pack", lambda pack: seen.append(pack.id)):
+            with module.locked(app.icons.file):
+                choose("GridCraft", "red")
+                begun()
+                js("send('remove', {group: 'apps'}); true")
+                wait(lambda: js("working"), 5)
+            wait(lambda: len(seen) > 4, 20)
+            done()
+        copy = app.packs.all[app.catalog.prefs["appliedPack"]]
+        seen.append(copy.personal and app.catalog.prefs["selected"] == copy.id)
+        app.catalog.update(selected=shelved, appliedPack=own.id)
+        if copy.personal:
+            app.packs.remove(copy)
+        want += [published.id, True]
         check(seen == want, QUEUE_APP_TITLES[5] + ("" if seen == want else f"; {seen}"))
 
         files["other"] = user / "bitest-queue-other.desktop"

@@ -99,7 +99,8 @@ func startBetterIcon() throws {
             return pack.id == packName || pack.title == packName || listed(pack) == packName || pack.name == packName
                 || pack.previousIDs.contains { $0 == packName || ($0 as NSString).lastPathComponent == packName }
         }
-        let matches = packs.filter(named)
+        // Of packs with one name, the one that --list-packs names just so.
+        let called = packs.filter(named), exact = called.filter { listed($0) == packName }, matches = exact.count == 1 ? exact : called
         if matches.isEmpty, let pack = apart.first(where: named) { throw Problem("\(pack.name) is an expanded icon pack. \(turnOn) it.") }
         guard restore || matches.count == 1 else { throw Problem("Specify a pack ID from --list-packs.") }
         let pack = matches.first ?? .defaults

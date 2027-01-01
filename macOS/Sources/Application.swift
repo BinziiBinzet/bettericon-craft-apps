@@ -2631,7 +2631,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             if goesOn { render() }
         }
         if same(rows) { return end() }
-        whenFree { [weak self] in
+        // Look now doesn't wait for the downloads of the offer, which can take long.
+        whenFree(downloading: then != nil) { [weak self] in
             guard let self else { return }
             if changes == self.listChanges {
                 self.builtins = rows
@@ -2649,17 +2650,19 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     }
     /// Whether nothing the app knows of is under way: no work or download, no alert, panel or dialog, no menu of the menu bar
     /// icon, and no button of the mouse held.
-    private var free: Bool {
-        !working && !modal && !nativePanel && !reviewing && !trackingStatusMenu && downloadingIDs.isEmpty && NSEvent.pressedMouseButtons == 0
+    /// With `downloading`, downloads count for nothing.
+    private func free(downloading: Bool) -> Bool {
+        !working && !modal && !nativePanel && !reviewing && !trackingStatusMenu && (downloading || downloadingIDs.isEmpty)
+            && NSEvent.pressedMouseButtons == 0
     }
     /// Go on once that is so and the page, while its window is there, has none of its own menus or lists open.
-    private func whenFree(_ then: @escaping () -> Void) {
-        func again() { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.whenFree(then) } }
-        guard free else { return again() }
+    private func whenFree(downloading: Bool, _ then: @escaping () -> Void) {
+        func again() { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.whenFree(downloading: downloading, then) } }
+        guard free(downloading: downloading) else { return again() }
         guard ready, window.isVisible else { return then() }
         web.evaluateJavaScript("document.querySelector('#menu:not([hidden]), #packOptions:not([hidden])') === null") { [weak self] none, _ in
             guard let self else { return }
-            if none as? Bool != false && self.free { then() } else { again() }
+            if none as? Bool != false && self.free(downloading: downloading) { then() } else { again() }
         }
     }
     private func preview(_ id: String, token: Int, files: Bool) {

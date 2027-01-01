@@ -4389,7 +4389,7 @@ class BetterIcon(Gtk.Application):
 
     def action(self, name, v):
         p, pop = self.catalog.prefs, self.popup
-        target = self.file_pack if v.get("group") == "files" else self.pack
+        target = self.packs.all.get(v.get("pack")) or (self.file_pack if v.get("group") == "files" else self.pack)
         if name == "ready":
             pop.ready = True
             self.render()
@@ -4426,7 +4426,9 @@ class BetterIcon(Gtk.Application):
             return
         # An icon chosen on a Launcher tile waits only where a question comes first (ask_which), whose answer makes other apps.
         waits = name == "chooseIcon" and (not v.get("now") or getattr(added_apps().get(v.get("craft")), "ask", False))
-        if (waits or name in AFTER_ICONS) and self.after_icons(lambda: self.action(name, v)):
+        # Export and Remove are about the pack that is chosen now. Another one can be when the icon changes are done.
+        then = {**v, "pack": target.id} if name in ("export", "remove") else v
+        if (waits or name in AFTER_ICONS) and self.after_icons(lambda: self.action(name, then)):
             return
         if name == "select":
             self.select_pack(v.get("id"), v.get("group", "apps"))
