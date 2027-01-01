@@ -92,7 +92,7 @@ The same goes for a shortcut that an update gave another name. Nothing new chang
 
 ## Icons for files
 
-Windows shows one icon per file class. Formats that an app registers together, such as PNG and JPEG in PhotoCraft, change together. BetterIcon 1.45.1 includes 104 extensions. **Settings → Look now** checks the [published file list](ProjectFileTypes.json) for additions.
+Windows shows one icon per file class. Formats that an app registers together, such as PNG and JPEG in PhotoCraft, change together. BetterIcon 1.46.0 includes 104 extensions. **Settings → Look now** checks the [published file list](ProjectFileTypes.json) for additions.
 
 - **ArtCraft's own formats**, such as `.pcraft`, can get an icon even if no app opens them yet.
 - **Common formats**, such as PDF, change only while an ArtCraft app opens them by default. That includes an app you chose through **Open with**. Windows has one icon for that choice, so the app's entry in **Open with** menus can change too.

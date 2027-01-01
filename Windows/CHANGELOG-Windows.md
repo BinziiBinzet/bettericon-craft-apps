@@ -1,17 +1,17 @@
 # Windows installer changelog
 
-## Unreleased
+## 1.46.0 - 2027-01-01
 
-- **Change icons without waiting.** An icon you choose in the Launcher is on its tile at once, and BetterIcon changes the app in the background. Go on with the next one right away: your changes queue up and are done in that order. A thin bar at the bottom shows that BetterIcon is still at it. Windows asks for permission once at the end, not once for each app.
+- **Change icons without waiting.** An icon you choose in the Launcher is on its tile at once, and BetterIcon changes the app in the background. Go on with the next one right away: your changes queue up and are done in that order. A thin bar at the bottom shows that BetterIcon is still at it. Where Windows has to ask for permission, it asks once at the end, not once for each app.
 - **Put an app's own icon back with one click.** In the Launcher, **Restore ArtCraft default** and **Restore original icon** no longer ask first.
 - **Look now doesn't stop you any more.** Keep using BetterIcon while it looks for apps and icon packs. After you add or remove an app, it reads your apps in the background too.
 - **The pack lists are menus by creator now.** Open **App icon pack** or **File type icon pack**, and rest the pointer on a creator to see their packs. Creators with a single pack are together under **More creators**. The menu opens where your chosen pack is, and the sample icons still appear beside each pack.
 - **Your own packs come first and stand out.** The name of every pack you customized, made or imported is on a field of color that fits BetterIcon's theme, also in the closed list.
 - **Six bold colors** for BetterIcon's icon and window: Cobalt, Crimson, Emerald, Fuchsia, Tangerine and Violet, each dark and light. To choose one, click BetterIcon's icon at the lower right of **Manage Icons**. Its menu now has two columns, dark and light.
 - **Footer size** in Settings makes the text and the buttons at the bottom of the window smaller or larger.
-- **More app updates keep your icons.** Some updates give an app's shortcut an icon file that the version before didn't have. BetterIcon took that for your own choice. Now it puts your icon back. If an app lost its icon that way before, click **Apply icons...** once.
-- **Add app... no longer gets stuck.** A single shortcut to a shared folder on another PC could keep BetterIcon looking for apps for minutes when that PC didn't answer, and no app could be added. Now the list is there after a few seconds. An app on a PC that doesn't answer is gray and says so.
-- **An icon you choose for one app stays,** also when you had put all apps' own icons back before. The app's next update used to take it away.
+- **More app updates on Windows keep your icons.** Some updates give an app's shortcut an icon file that the version before didn't have. BetterIcon took that for your own choice. Now it puts your icon back. If an app lost its icon that way before, click **Apply icons...** once.
+- **Add app... on Windows no longer gets stuck.** A single shortcut to a shared folder on another PC could keep BetterIcon looking for apps for minutes when that PC didn't answer, and no app could be added. Now the list is there after a few seconds. An app on a PC that doesn't answer is gray and says so.
+- **An icon you choose for one app on Windows stays,** also when you had put all apps' own icons back before. The app's next update used to take it away.
 
 ## 1.45.1 - 2026-12-30
 

@@ -288,7 +288,7 @@ Mixed/
 
 ### How file icons are matched
 
-BetterIcon 1.45.1 includes 104 [file extensions](../Windows/ProjectFileTypes.json). For a file such as `scene.fbx`, BetterIcon looks for these images in order.
+BetterIcon 1.46.0 includes 104 [file extensions](../Windows/ProjectFileTypes.json). For a file such as `scene.fbx`, BetterIcon looks for these images in order.
 
 | First available image | What it covers |
 | --- | --- |

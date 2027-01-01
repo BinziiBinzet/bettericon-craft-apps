@@ -1,6 +1,6 @@
 # BetterIcon-Craft Apps Windows support.
 Set-StrictMode -Version Latest
-$script:Version = '1.45.1'
+$script:Version = '1.46.0'
 $script:SvgArtworkType = $null
 # The WebP types (Get-WebpArtworkType), and the program they and the others come from (Get-BuiltProgram).
 $script:WebpArtworkType = $null

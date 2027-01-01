@@ -54,7 +54,7 @@ BetterIcon gives each file type an icon in your account, in every icon theme you
 - **Files shows previews** of pictures and some other files instead of their icon.
 - **Press F5** in an open Files window to see new icons.
 
-BetterIcon 1.45.1 includes 104 extensions. **Settings → Look now** checks for additions to the [file list](../Windows/ProjectFileTypes.json). Extensions Linux groups under one MIME type share an icon.
+BetterIcon 1.46.0 includes 104 extensions. **Settings → Look now** checks for additions to the [file list](../Windows/ProjectFileTypes.json). Extensions Linux groups under one MIME type share an icon.
 
 ### Other file types
 
