@@ -523,7 +523,9 @@ function grid(id, items) {
   const area = el(id);
   if (shows(area, items)) return tellSelected(id);
   const previous = area.scrollTop,
-    kept = pictures(area);
+    kept = pictures(area),
+    framed = [...area.querySelectorAll(".noArt")].map((tile) => tile.dataset.key),
+    lit = id === "apps" && hoveredApp;
   if (id === "apps") {
     highlightHoveredApp(null);
     pressApp(null);
@@ -542,6 +544,8 @@ function grid(id, items) {
     if (item.key) b.dataset.name = item.key;
     const faint = id === "apps" && Boolean(item.hidden);
     b.classList.toggle("faint", faint);
+    // A tile without a picture keeps its frame until it has one: it is asked for again each time.
+    b.classList.toggle("noArt", framed.includes(item.id));
     b.title = (item.hint || item.name) + "\n" + (faint
       ? "Click to open. Hidden from the Launcher: right-click and choose Show in Launcher."
       : item.dev
@@ -583,6 +587,8 @@ function grid(id, items) {
   area.replaceChildren(...nodes);
   area.scrollTop = previous;
   tellSelected(id);
+  // A pointer that rests tells nothing: the app that is under it now is lit, as the one before was.
+  if (lit && pointerLast) highlightHoveredApp(document.elementFromPoint(...pointerLast)?.closest("#apps .tile") || null);
 }
 // The apps with what was typed anywhere in their names. Those whose name begins with it come first, then those with a word
 // that does, then the others, each in the Launcher's order: Return opens the first.
@@ -669,7 +675,8 @@ function grids() {
 // What was begun on the Launcher ends there: its result stands in the shortcut's place at the foot for a while. The status
 // line is in Manage Icons. The app counts how often it writes that line (statusCount), and sends what it wrote without the
 // progress of downloads (statusLine): the same words can be a result twice, and a pack that arrives is none. launcherAsked
-// is the count from when the Launcher last asked the app for something.
+// is the count from when the Launcher last asked the app for something, or from when work began beside the window: its words
+// stand there too, wherever it was begun.
 let launcherAsked = null,
   launcherResult = "",
   resultTimer = 0;
@@ -681,7 +688,7 @@ function askLauncher(action, data = {}) {
 }
 function forgetResult() {
   clearTimeout(resultTimer);
-  // While work goes on beside the window, the result of what was begun here can still be to come.
+  // While work goes on beside the window its result is still to come.
   if (!model?.work) launcherAsked = null;
   if (!launcherResult) return;
   launcherResult = "";
@@ -885,6 +892,7 @@ function update(next) {
   offer(model.downloadOffer, model.downloads);
   takeFootSize(p.footerSize || usualFoot);
   showWork();
+  if (model.work) launcherAsked ??= model.statusCount || 0;
   if (launcherAsked !== null && launcherAsked !== (model.statusCount || 0)) {
     launcherAsked = model.statusCount || 0;
     tellResult(model.statusLine);

@@ -7772,8 +7772,10 @@ PAGE_TITLES = (
     "newest of result and work, and the thin bar waits while the bar of what holds the window shows",
     "while the page is drawn again and again an open menu, an open pack list, an open dialog, a typed letter and a button that is held stay as they are",
     "a tile whose picture changes keeps the old one until the new one can be painted, also when the page is drawn again meanwhile, and gets the "
-    "empty frame where the new one can't be read",
+    "empty frame where the new one can't be read, which stays while it is asked for again",
+    "the app under a pointer that rests stays lit while another one's picture changes, and where the apps change places it is the one that is there then",
     "while BetterIcon looks for apps and packs nothing is off but Look now, which says so, and it has the keys again afterwards",
+    "what comes of a look that was begun in Settings is told at the Launcher's foot too, where its words stood. News that no work brought is not",
     "at every size the feet show all they have in the smallest window, also with a system's large text: the longest shortcut, a long result, what "
     "was typed and the note that an update is available. A larger one leaves the Launcher a row of icons",
     "at 100% the feet are as they were, and at every size BetterIcon's icon in them comes in the pixels it has",
@@ -9492,8 +9494,12 @@ def page_session():
 
             def answer_late(request, name, file):
                 return held.append((request, name, file)) if file == blue and held is not None else native_answer(request, name, file)
+            # The app that is lit, and whether the pointer does it.
+            lit = "[el('apps').querySelector('.hovered')?.dataset.craft, el('apps').classList.contains('pointer')]"
             shows("launcher")
             wait(lambda: painted_now()[2] > 0)
+            point("[...el('apps').children].find((one) => one.dataset.craft === 'FilmCraft').firstChild")
+            rests = [wait(lambda: js(lit) == ["FilmCraft", True])]
             wait(lambda: False, .3)
             old = painted_now()
             with patch.object(pop, "answer", answer_late):
@@ -9514,8 +9520,16 @@ def page_session():
             kept = js(f"[{photo_tile}.firstChild.src.split('?')[0], {photo_tile}.classList.contains('noArt')]")
             framed = wait(lambda: js(f"{photo_tile}.classList.contains('noArt')"), 8)
             others = js("[...el('apps').children].filter((one) => one.classList.contains('noArt')).length")
-            told(asked and old[2] > 0 and meanwhile == [old, old] and changed and kept == [app.art(blue), False] and framed and others == 1, asked, old, meanwhile, changed, kept, framed, others)
+            redraw()
+            stays = js(f"{photo_tile}.classList.contains('noArt')")
+            told(asked and old[2] > 0 and meanwhile == [old, old] and changed and kept == [app.art(blue), False] and framed and others == 1 and stays,
+                 asked, old, meanwhile, changed, kept, framed, others, stays)
             broken.chmod(0o600)
+            rests.append(js(lit))
+            told_too["apps"] = lambda apps: apps[::-1]
+            redraw()
+            rests.append(js(lit))
+            told(rests == [True, ["FilmCraft", True], ["PhotoCraft", True]], rests)
 
             # ---- Look now.
             shows("settings")
@@ -9534,6 +9548,20 @@ def page_session():
             after = js(state)
             told(before == after and before[:2] == ["Look now", "lookAgain"] and during[:2] == ["Looking…", "settingsBack"] and set(during[2]) - set(before[2]) == {"lookAgain"} and quiet,
                  before, during, after, quiet)
+            told_too.update(work="Looking for icon packs…", looking=True)
+            redraw()
+            js("requestTab('launcher'); true")
+            wait(lambda: js("document.body.dataset.page") == "launcher")
+            ends = [js(line)]
+            told_too.clear()
+            app.status = "You have 2 apps and 130 packs."
+            redraw()
+            ends.append(js(line))
+            js("forgetResult(); true")
+            app.status = "News of something else."
+            redraw()
+            ends.append(js(line))
+            told(ends == ["Looking for icon packs…", "You have 2 apps and 130 packs.", ""], ends)
 
             # ---- The feet, at every size.
             result = "24 apps have Satin’s icons. 2 apps are as they were, because their icons were changed outside BetterIcon."
