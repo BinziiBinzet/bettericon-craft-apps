@@ -14,9 +14,8 @@ let pointerPosition, pointerRested, pointerLast, keyedAt = -1000;
 // The row the pointer has come to, the timer that opens a creator's packs once it has rested there, where the pointer was on
 // that creator's row last, and the timer for a pointer that stops on its way to those packs.
 let restRow, restTimer, restPlace, wayTimer;
-// Whether the creators' packs open to the right of the list, as those of the list at the left do, and how wide the two menus
-// can be together.
-let opensRight, bothWide;
+// Whether the creators' packs open to the right of the list, as those of the list at the left do, and how wide they can be.
+let opensRight, packsWide;
 // While a list is open: the strip of each row whose preview came, and whether one has been shown. A row seen before
 // then needs no lookup, and once a preview is showing the next row waits 60 ms instead of 180.
 let previewURLs = new Map(), previewShown = false;
@@ -173,8 +172,8 @@ function tellCut(menu) {
 // ---- Where the menus and the samples stand ----
 // All of it is inside the window. The list lines up with its button and opens the creators' packs towards the other side of the
 // window, and the sample icons stand beyond them, so that they cover neither menu. sampleWide: how wide the samples are, and how
-// small they get beside long names where the window is smaller than usual and the two menus have less than menusWide.
-const menuEdge = 8, menuSeam = 3, sampleGap = 5, menusWide = 590, sampleWide = { apps: [250, 180], files: [214, 145] };
+// small they can get for the names of a creator's packs. Those that differ only at their end can be told apart in namesWide.
+const menuEdge = 8, menuSeam = 3, sampleGap = 5, namesWide = 325, sampleWide = { apps: [250, 180], files: [214, 145] };
 // As wide as the widest row asks for, between these widths, and as high as the rows, up to high. Then it scrolls. It stays as
 // wide while it is open, whatever its rows say by then.
 function sizeMenu(menu, least, most, high) {
@@ -187,17 +186,16 @@ function sizeMenu(menu, least, most, high) {
 function placeList(menu, group) {
   const box = packAnchor.getBoundingClientRect(), below = innerHeight - box.bottom - menuSeam - menuEdge, above = box.top - menuSeam - menuEdge;
   opensRight = box.left + box.right < innerWidth;
-  // The list goes by what the two menus have beside whole samples. The packs of a creator can take more in a small window: the names of
-  // many differ only at their end. In a narrow page, as with a system's large text, the samples give way first.
+  // wide: what the two menus have beside whole samples. In a narrow page, as with a system's large text, the samples give way first.
   const room = (opensRight ? innerWidth - box.left : box.right) - menuEdge, [whole, least] = sampleWide[group], wide = Math.max(room - whole - sampleGap, Math.min(room, 400));
-  bothWide = Math.max(wide, Math.min(room - least - sampleGap, menusWide));
   // Under its button, or over it where not all rows have room below and there is more above.
   const up = sizeMenu(menu, 0, wide, innerHeight).height > below && above > below;
   // It is as wide as its button where the packs of a creator have room beside that. Otherwise it gets less than half: only what
   // is said of the creators takes more, and a long name of the user's own ends in an ellipsis.
   const creators = menuRows(menu).filter(packsOf).map(row => row.firstChild.offsetWidth + row.lastChild.offsetWidth + 54),
     most = Math.min(Math.max(wide / 2, wide - 215), Math.max(wide * 0.46, ...creators));
-  sizeMenu(menu, Math.min(most, Math.max(170, Math.min(box.width, 360, wide - 345))), most, up ? above : below);
+  const listed = sizeMenu(menu, Math.min(most, Math.max(170, Math.min(box.width, 360, wide - 345))), most, up ? above : below).width - menuSeam;
+  packsWide = Math.min(480, Math.max(wide - listed, Math.min(room - least - sampleGap - listed, namesWide)));
   Object.assign(menu.style, { left: opensRight ? box.left + "px" : "auto", right: opensRight ? "auto" : innerWidth - box.right + "px",
     top: up ? "auto" : box.bottom + menuSeam + "px", bottom: up ? innerHeight - box.top + menuSeam + "px" : "auto" });
 }
@@ -208,7 +206,7 @@ function showPacks(row) {
   const menu = packsOf(row), list = row.parentElement.getBoundingClientRect(), box = row.getBoundingClientRect(), chosen = menu.querySelector('[aria-checked="true"]');
   row.setAttribute("aria-expanded", "true");
   menu.hidden = false;
-  const { width, height } = sizeMenu(menu, 0, Math.min(480, bothWide - list.width + menuSeam), innerHeight - 2 * menuEdge);
+  const { width, height } = sizeMenu(menu, 0, packsWide, innerHeight - 2 * menuEdge);
   menu.style.left = (opensRight ? Math.min(list.right - menuSeam, innerWidth - menuEdge - width) : Math.max(list.left + menuSeam - width, menuEdge)) + "px";
   menu.style.top = Math.max(menuEdge, Math.min(box.top - 5, innerHeight - menuEdge - height)) + "px";
   menu.scrollTop = 0;
