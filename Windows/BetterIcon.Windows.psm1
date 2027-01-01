@@ -1,6 +1,6 @@
 # BetterIcon-Craft Apps Windows support.
 Set-StrictMode -Version Latest
-$script:Version = '1.45.1'
+$script:Version = '1.46.0'
 $script:SvgArtworkType = $null
 # The WebP types (Get-WebpArtworkType), and the program they and the others come from (Get-BuiltProgram).
 $script:WebpArtworkType = $null
@@ -430,11 +430,11 @@ function Get-BetterIconPlan {
     param([Parameter(Mandatory)][string]$Theme,
         [ValidateSet('CurrentUser','AllUsers')][string]$Scope = 'CurrentUser',
         [string[]]$ShortcutDirectory, [string]$Repository = $script:RepositoryRoot, [string]$StateDirectory,
-        # Only this app's shortcuts, as when the tray gives one app the icon the user chose for it.
-        [ValidateScript({ [bool](Get-CanonicalApplication $_) })][string]$Application,
+        # Only the shortcuts of these apps, as when the tray gives them the icons the user chose for them.
+        [ValidateNotNullOrEmpty()][ValidateScript({ [bool](Get-CanonicalApplication $_) })][string[]]$Application,
         # Where all the files of the pack are, for whoever knows that. The pack list is not read then.
         [string]$PackFolder)
-    if ($Application) { $Application = Get-CanonicalApplication $Application }
+    if ($Application) { $Application = @($Application | ForEach-Object { Get-CanonicalApplication $_ }) }
     $selected = if ($PackFolder) { [pscustomobject]@{ Id = $Theme; Path = $PackFolder; Status = 'Available' } } else { Resolve-Theme $Theme $Repository }
     if ($selected.Status -eq 'Download') { throw 'This pack has not been downloaded yet. Select it in BetterIcon first.' }
     try { $plan = (Get-ShortcutReader).Plan($selected.Id, $selected.Path, (Get-ShortcutPlaces $Scope $ShortcutDirectory $StateDirectory), $Application) } catch { throw (Get-FailureText $_) }
@@ -875,14 +875,14 @@ function Install-BetterIconTheme {
         [ValidateSet('CurrentUser','AllUsers')][string]$Scope = 'CurrentUser',
         [string[]]$ShortcutDirectory, [string]$Repository = $script:RepositoryRoot, [string]$StateDirectory,
         [object[]]$ExpectedPlan,
-        # Only this app's shortcuts: the others, and the pack that later shortcuts get, stay as they are.
-        [ValidateScript({ [bool](Get-CanonicalApplication $_) })][string]$Application,
+        # Only the shortcuts of these apps: the others, and the pack that later shortcuts get, stay as they are.
+        [ValidateNotNullOrEmpty()][ValidateScript({ [bool](Get-CanonicalApplication $_) })][string[]]$Application,
         # As for Get-BetterIconPlan.
         [string]$PackFolder)
     # Shortcuts that appear after this moment are new to this Apply.
     $started = [DateTime]::UtcNow
-    $one = @{}; if ($Application) { $one.Application = $Application }
-    $plan = @(Get-BetterIconPlan -Theme $Theme -Scope $Scope -ShortcutDirectory $ShortcutDirectory -Repository $Repository -StateDirectory $StateDirectory -PackFolder $PackFolder @one)
+    $some = @{}; if ($Application) { $some.Application = $Application }
+    $plan = @(Get-BetterIconPlan -Theme $Theme -Scope $Scope -ShortcutDirectory $ShortcutDirectory -Repository $Repository -StateDirectory $StateDirectory -PackFolder $PackFolder @some)
     if ($PSBoundParameters.ContainsKey('ExpectedPlan') -and -not (Test-SamePlan $ExpectedPlan $plan)) { throw 'Your apps changed while this window was open. No icons changed. Choose Apply icons again.' }
     $directory = if ($StateDirectory) { Get-FullPath $StateDirectory } else { Get-BetterIconStateDirectory $Scope }
     $ready = @($plan | Where-Object Status -eq 'Ready')
@@ -1189,8 +1189,9 @@ function Test-ReleasedRecord($State, $Facts, $Legacy) {
     # this app was restored on its own, perhaps while this shortcut was missing. A record an earlier version of
     # BetterIcon had already seen changed when it last wrote the records, refused by its Apply or left by its
     # Restore, is let go too: it waits for the next Apply instead of getting an older pack back. So is the shortcut of
-    # another program that had an added app's icon by mistake: it never gets that again.
-    if (Test-OriginalIconsChosen $State) { return $true }
+    # another program that had an added app's icon by mistake: it never gets that again. An icon that was chosen for one
+    # app after all had their own ones back is newer than that, and stays.
+    if ((Test-OriginalIconsChosen $State) -and $Facts.Since -le (ConvertTo-UtcTime $State.LastApply.Utc)) { return $true }
     if ($script:Known.IsStray([string]$Facts.Application, $Facts.Link)) { return $true }
     if ((Get-KeptApplications $State) -contains [string]$Facts.Application) { return $true }
     return [bool]($null -ne $Legacy -and -not $Facts.Owned -and $Facts.Written -le $Legacy)
@@ -1521,7 +1522,7 @@ function Restore-BetterIcon {
     if (-not $selected.Count) { return }
     $places = Get-ShortcutPlaces $Scope $null $directory
     if (-not $PSCmdlet.ShouldProcess("$($selected.Count) $Scope shortcut(s)", 'Restore original icons and shortcuts')) {
-        (Get-ShortcutReader).Restore($places, $Application) | Select-Object Shortcut,Status,Message
+        (Get-ShortcutReader).Restore($places, $Application) | Select-Object Shortcut,Status,Message,Application
         return
     }
     $lock = Open-StateLock $directory $Scope
@@ -1532,7 +1533,7 @@ function Restore-BetterIcon {
         # A shortcut that has its original again is known by its contents, whatever the records say of it. So these are written once,
         # after all of them.
         $done = @{}; $write = $false; $reader = Get-ShortcutReader
-        $restoredAny = $false; $leftMissing = $false; $worn = $false
+        $restoredAny = $false; $worn = $false; $own = New-Object 'Collections.Generic.List[string]'
         foreach ($entry in @($state.Entries)) {
             if (-not (Test-EntrySelected $entry $Application ([bool]$Stray))) { continue }
             $change = ''
@@ -1540,11 +1541,11 @@ function Restore-BetterIcon {
                 Assert-RegularPath $entry.Path
                 $facts = Get-ShortcutFacts $entry $places $reader
                 $change = $facts.Change($script:Known, $false)
-                if ($change -eq 'Missing') { $leftMissing = $true; throw 'Shortcut is missing. Left missing; backup retained.' }
+                if ($change -eq 'Missing') { $own.Add((Get-EntryApplication $entry)); throw 'Shortcut is missing. Left missing; backup retained.' }
                 if ($change -eq 'InFlux') { throw $script:ReapplyText.Busy }
                 if ($change -in 'Updated','Reverted') {
                     # The shortcut already shows the app's own icon. Writing the old backup would undo the update.
-                    $done[$entry.Id] = $true; $restoredAny = $true
+                    $done[$entry.Id] = $true; $restoredAny = $true; $own.Add((Get-EntryApplication $entry))
                     New-Result $entry.Path 'Restored' "The app's own icon is already in place. BetterIcon cleared its record and kept the backups."
                     continue
                 }
@@ -1560,7 +1561,7 @@ function Restore-BetterIcon {
                     }
                     [BetterIcon.Windows.NextShortcut]::Restore($entry.Path, $backup, $entry.OriginalHash, $currentHash)
                 }
-                $done[$entry.Id] = $true; $restoredAny = $true
+                $done[$entry.Id] = $true; $restoredAny = $true; $own.Add((Get-EntryApplication $entry))
                 [BetterIcon.Windows.ShellLink]::Notify($entry.Path)
                 New-Result $entry.Path 'Restored' 'Original shortcut restored exactly. Backup kept.'
             }
@@ -1580,9 +1581,10 @@ function Restore-BetterIcon {
                 $write = $true
             }
         }
-        elseif (($restoredAny -or $leftMissing) -and (Set-KeepOriginal $state @($Application) @())) {
+        elseif ($own.Count -and (Set-KeepOriginal $state @($own) @())) {
             # An app restored on its own keeps its own icon on shortcuts that appear for it later, and on a
-            # shortcut of it that was missing now, should an update bring it back.
+            # shortcut of it that was missing now, should an update bring it back. Of several apps each one goes
+            # by its own shortcuts.
             $write = $true
         }
         if ($write) { Write-State $state $directory 'Your icons changed.' }

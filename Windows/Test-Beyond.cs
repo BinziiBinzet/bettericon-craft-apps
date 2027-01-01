@@ -8,6 +8,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using BetterIcon.Tray;
@@ -43,7 +44,8 @@ static class BeyondTests
         }
         if (work == null || !work.IsCompleted) throw new Exception("A step did not end: " + (question ?? "no question"));
         await work;
-        await AppUpdateTests.Until(() => !(bool)Field(form, "busy"), 60);
+        // An icon chosen on the Launcher is on its way then, and so may be a reading of the apps.
+        await AppUpdateTests.Until(() => !(bool)Field(form, "busy") && !QueueTests.Waits(form) && !QueueTests.Looks(form), 60);
     }
     // A click, and the dialog it opens handled by the check.
     static async Task Handle(LauncherForm form, Action click, string question, Action<Form> answer)
@@ -52,7 +54,8 @@ static class BeyondTests
         form.BeginInvoke(new Action(() => { try { click(); } catch (Exception error) { failure = error; } clicked = true; }));
         for (DateTime end = DateTime.UtcNow.AddSeconds(60); !(answered && clicked && !(bool)Field(form, "busy")) && failure == null; await Task.Delay(40)) {
             if (DateTime.UtcNow > end) throw new Exception("No answer to " + question);
-            Form asked = answered ? null : Application.OpenForms.Cast<Form>().FirstOrDefault(open => open.Text == question && open.Visible);
+            // The window that adds an app reads them once it is open.
+            Form asked = answered ? null : Application.OpenForms.Cast<Form>().FirstOrDefault(open => open.Text == question && open.Visible && !open.Controls.Find("AddAppEmpty", true).Any(line => line.Text == BeyondTexts.Reading));
             if (asked != null) { answered = true; answer(asked); }
         }
         if (failure != null) throw failure;
@@ -69,6 +72,8 @@ static class BeyondTests
         link.GetType().InvokeMember("Save", BindingFlags.InvokeMethod, null, link, null);
         System.Runtime.InteropServices.Marshal.FinalReleaseComObject(link); System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shell);
     }
+    // Another icon on a shortcut that is there.
+    internal static void Dress(string path, string icon) { LinkInfo link = ShellLink.Read(path); Link(path, link.Target, link.Arguments, icon); }
     internal static string Digest(string path)
     {
         using (FileStream file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
@@ -123,7 +128,7 @@ static class BeyondTests
             List<string> lines = new List<string>(); status.TextChanged += delegate { lines.Add(status.Text); };
             await Step(form, () => (Task)Call(form, "ChangeAppIconAndApply", Tile(form, "Blender").Entry, red, true));
             string both = String.Format(BeyondTexts.AppliedMany, "Blender", 2);
-            check(foot() == both && status.Text == both && tips.GetToolTip(link) == both && pages.SelectedIndex == 0 && timer.Enabled && lines.Any(line => line.StartsWith("Saved Blender icon in ", StringComparison.Ordinal)) && !lines.Any(line => line.Contains("Choose Apply icons")),
+            check(foot() == both && status.Text == both && tips.GetToolTip(link) == both && pages.SelectedIndex == 0 && timer.Enabled && lines.Contains("Changing the icon of Blender...") && !lines.Any(line => line.Contains("Choose Apply icons")),
                 "An icon chosen on a tile ends with a line at the Launcher's foot that says how many shortcuts have it (" + foot() + "; " + String.Join(" | ", lines) + ")");
             string applied = ((ThemeEntry)Call(form, "AppliedTheme")).Name;
             check(titleNow == "Change Blender's icon now (saved in " + applied + ")" && title(true) == titleNow && plural.EndsWith("s' icon in " + copy + " (2)", StringComparison.Ordinal) &&
@@ -148,14 +153,17 @@ static class BeyondTests
             string[] first = rows; rows = null; Call(form, "SetFilter", "ble"); Call(form, "TellLauncher", some, left); await show(); string letters = foot(); Call(form, "SetFilter", "");
             check(rows != null && rows.SequenceEqual(first) && letters.StartsWith("Apps matching", StringComparison.Ordinal) && foot() == "[" + shortcut + "]", "Show opens the list while letters are typed as well, and they show again after it (" + letters + "; " + foot() + ")");
 
-            // Restore from a tile, given up. From the pack preview of Manage Icons it is no result of the Launcher's.
-            await Handle(form, () => menu("Blender", "restoreIconDefault"), ChangeTexts.RestoreTitle, dialog => dialog.DialogResult = DialogResult.Cancel);
-            string cancelled = foot(); pages.SelectedIndex = 1; Application.DoEvents(); status.Text = "";
+            // Restore from the pack preview of Manage Icons, given up: that is no result of the Launcher's.
+            pages.SelectedIndex = 1; Application.DoEvents(); status.Text = "";
             ListView preview = (ListView)Field(form, "packPreview"); preview.Items.Cast<ListViewItem>().First(item => item.Tag as string == "blender" || (item.Tag is AppEntry && ((AppEntry)item.Tag).Application == "blender")).Selected = true;
             Call(form, "ShowIconMenu", preview, (Point?)null); iconMenu.Close(); ToolStripMenuItem restore = (ToolStripMenuItem)Field(form, "restoreIconDefault"); bool offered = restore.Enabled;
             await Handle(form, () => restore.PerformClick(), ChangeTexts.RestoreTitle, dialog => dialog.DialogResult = DialogResult.Cancel); string there = status.Text;
             pages.SelectedIndex = 0; Application.DoEvents();
-            check(cancelled == "[" + shortcut + "]" && offered && there == "" && foot() == cancelled, "A Restore that was given up is nothing to tell, at the Launcher's foot or in Manage Icons (" + cancelled + ", " + there + ", " + foot() + ")");
+            check(offered && there == "" && foot() == "[" + shortcut + "]", "A Restore that was given up in Manage Icons is nothing to tell, there or at the Launcher's foot (" + there + ", " + foot() + ")");
+            // From a tile it asks nothing, and its result stands at the foot, with Show for the shortcut that somebody changed.
+            bool asked = false; System.Windows.Forms.Timer look = new System.Windows.Forms.Timer { Interval = 20 }; look.Tick += delegate { asked |= Application.OpenForms.Count > 1; }; look.Start();
+            menu("Blender", "restoreIconDefault"); await AppUpdateTests.Until(() => !QueueTests.Waits(form), 60); look.Stop(); string restored = foot(); Call(form, "ForgetResult", true);
+            check(!asked && restored == "Blender has its own icon back. 1 shortcut was left as it is. \u00b7 [Show]" && !IconOf(blender).StartsWith(fixture.StateDirectory, StringComparison.OrdinalIgnoreCase) && foot() == "[" + shortcut + "]", "Restore from a tile asks nothing, and its result stands at the Launcher's foot (" + asked + ", " + restored + ")");
 
             // Add app... from the Launcher's own menu, while letters are typed: the new tile shows and has the keys.
             Call(form, "SetFilter", "zz"); Call(form, "ShowIconMenu", grid, (Point?)new Point(grid.ClientSize.Width - 6, grid.ClientSize.Height - 6)); ((ContextMenuStrip)Field(form, "launcherMenu")).Close();
@@ -270,11 +278,11 @@ static class BeyondTests
             LauncherTile tile = Tile(form, Roodini);
             Rectangle spot = tile.GetBounds(ItemBoundsPortion.Icon);
             Call(form, "ShowIconMenu", grid, (Point?)new Point(spot.Left + spot.Width / 2, spot.Top + spot.Height / 2));
-            bool mine = remove.Visible && remove.Enabled && restore.Text == BeyondTexts.RestoreItem && ((ToolStripMenuItem)Field(form, "chooseAppIcon")).Enabled;
+            bool mine = remove.Visible && remove.Enabled && restore.Text == "Restore original icon" && ((ToolStripMenuItem)Field(form, "chooseAppIcon")).Enabled;
             iconMenu.Close();
             spot = Tile(form, "FilmCraft").GetBounds(ItemBoundsPortion.Icon);
             Call(form, "ShowIconMenu", grid, (Point?)new Point(spot.Left + spot.Width / 2, spot.Top + spot.Height / 2));
-            bool theirs = !remove.Visible && restore.Text == "Restore ArtCraft default...";
+            bool theirs = !remove.Visible && restore.Text == "Restore ArtCraft default";
             iconMenu.Close();
             check(mine && theirs, "An added app's tile offers Remove from BetterIcon and its original icon; an ArtCraft app's does not (" + mine + ", " + theirs + ")");
 
@@ -297,7 +305,7 @@ static class BeyondTests
 
             // An edit of the applied pack in Manage Icons is not applied. A tile's Change icon now still saves in that pack, which
             // keeps the edit, and only its own app's shortcut and tile change.
-            await Step(form, () => (Task)Call(form, "ChangeAppIcon", Tile(form, "PhotoCraft").Entry, green));
+            Call(form, "ReloadPacks", second.Id, null); await Step(form, () => (Task)Call(form, "ChangeAppIcon", Tile(form, "PhotoCraft").Entry, green));
             ThemeEntry changed = (ThemeEntry)typeof(LauncherForm).GetProperty("SelectedTheme", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form, null);
             bool lost = (ThemeEntry)Call(form, "AppliedTheme") == null;
             await Step(form, () => (Task)Call(form, "ChangeAppIconAndApply", Tile(form, Roodini).Entry, green, true));
@@ -463,7 +471,7 @@ static class BeyondTests
             foreach (Form asked in Application.OpenForms.Cast<Form>().Where(open => open != form && open.Visible && open.DialogResult == DialogResult.None).ToArray()) answer(asked);
         if (work == null || !work.IsCompleted) throw new Exception("A step did not end: " + String.Join(", ", Application.OpenForms.Cast<Form>().Select(open => open.Text)));
         await work;
-        await AppUpdateTests.Until(() => !(bool)Field(form, "busy"), 60);
+        await AppUpdateTests.Until(() => !(bool)Field(form, "busy") && !QueueTests.Waits(form) && !QueueTests.Looks(form), 60);
     }
     static async Task<string> Add(LauncherForm form, string path)
     {
@@ -645,6 +653,10 @@ static class BeyondTests
             Call(form, "ToggleHiddenApps"); string shown = Tiles(form); Call(form, "ToggleHiddenApps"); Call(form, "ShowHiddenApps", "Studio");
             bool asks = Record(form, "studio").Ask && ProgramsOf(Record(form, "studio")).Split('|').OrderBy(program => program, StringComparer.Ordinal).SequenceEqual(new[] { "Studio 1\\studio.exe", "Studio 2\\studio.exe" }) && Dressed(fixture, first) && Dressed(fixture, second);
             string firstIcon = IconOf(first); List<string> seen = new List<string>();
+            // A pack is being loaded as the image is chosen: the question waits for it.
+            Call(form, "SetLooking", "Loading a pack..."); Task early = (Task)Call(form, "ChangeAppIconAndApply", TileAt(form, first).Entry, green, true); await Task.Delay(300); bool later = !early.IsCompleted && !QueueTests.Waits(form); int askedThen = 0;
+            await Talk(form, () => { Call(form, "SetBusy", false, null); return early; }, asked => { if (asked.Text == "Which Studio should BetterIcon change?") { askedThen++; asked.DialogResult = DialogResult.Cancel; } });
+            check(later && askedThen == 1 && Record(form, "studio").Ask && IconOf(first) == firstIcon, "Which of several programs is meant is asked also where a pack was loaded as the image was chosen (" + later + ", " + askedThen + ")");
             status.Text = "Something was done."; await Talk(form, () => (Task)Call(form, "ChangeAppIconAndApply", TileAt(form, first).Entry, green, true), asked => { if (asked.Text == "Which Studio should BetterIcon change?") asked.DialogResult = DialogResult.Cancel; });
             bool cancelled = status.Text == "Something was done." && Record(form, "studio").Ask && IconOf(first) == firstIcon && Dressed(fixture, second);
             await Talk(form, () => (Task)Call(form, "ChangeAppIconAndApply", TileAt(form, first).Entry, green, true), asked => {
@@ -839,6 +851,41 @@ static class BeyondTests
                 "Another program's shortcut that couldn't be looked at or written at the first start gets its own icon back at a later one, and that is told then (" + String.Join("; ", applied, asks, told, kept, back, then, still, Record(form, "notepad").Strays) + ")");
             return false;
         });
+    }
+    // Shortcuts to a PC that doesn't answer. A folder here stands for what is on it, so whoever looks there without asking for the PC first
+    // finds its files.
+    public static void Network(string root, string source, Action<bool, string> check)
+    {
+        string far = Path.Combine(root, "beyond programs", "Far PC"), farTool = Program(root, "Far PC", "fartool.exe"), nearTool = Program(root, "Near PC", "neartool.exe");
+        FixtureConfig fixture = Settings(root, "network", new Dictionary<string, object>());
+        string output = Shortcut(fixture, "Far Output", far), tool = Shortcut(fixture, "Far Tool", farTool); Shortcut(fixture, "Near Tool", nearTool);
+        Func<string, string> of = NetworkPlaces.Of; Func<string, bool> isThere = NetworkPlaces.IsThere; TimeSpan patience = NetworkPlaces.Patience;
+        int questions = 0;
+        using (ManualResetEvent on = new ManualResetEvent(false)) {
+            NetworkPlaces.Of = file => file.StartsWith(far, StringComparison.OrdinalIgnoreCase) ? far : of(file);
+            NetworkPlaces.IsThere = place => { if (place != far) return isThere(place); Interlocked.Increment(ref questions); return on.WaitOne(TimeSpan.FromMinutes(5)); };
+            NetworkPlaces.Patience = TimeSpan.FromSeconds(1);
+            try {
+                AppUpdateTests.Session(source, fixture, true, async form => {
+                    Known(form, new[] { SettingsApp, "WhatsApp" });
+                    string rows = ""; System.Diagnostics.Stopwatch time = new System.Diagnostics.Stopwatch();
+                    Func<Task> list = () => { time.Restart(); return Talk(form, () => (Task)Call(form, "AddAppFromDialog"), asked => {
+                        ListBox box = asked is AddAppDialog ? Part<ListBox>(asked, "AddAppList") : null; if (box == null || box.Items.Count == 0) return;
+                        time.Stop(); rows = String.Join(" | ", box.Items.Cast<object>().Select(row => row.ToString())); asked.DialogResult = DialogResult.Cancel;
+                    }); };
+                    Func<string, string> away = file => ", " + String.Format(BeyondTexts.RowAway, file);
+                    await list(); string first = rows; long took = time.ElapsedMilliseconds; await list(); long again = time.ElapsedMilliseconds; int once = questions;
+                    check(first == "Near Tool | WhatsApp | Far Output, " + BeyondTexts.RowNoProgram + " | Far Tool" + away(farTool) && rows == first && took < 20000 && again < 1000 && once == 1,
+                        "Add app lists the apps of this PC while shortcuts lead to another that doesn't answer. An app on that one is gray and says so, a folder is none, and the other PC is asked for once (" + first + "; " + took + " and " + again + " ms; " + once + ")");
+                    string refused = await Add(form, tool), folder = await Add(form, output), added = await Add(form, nearTool); once = questions;
+                    on.Set(); await AppUpdateTests.Until(() => NetworkPlaces.Answers(far), 10); await list(); string later = await Add(form, tool);
+                    check(refused == BeyondTexts.ProgramAway && folder == BeyondTexts.NoProgram && added == null && once == 1 && rows == "Far Tool | WhatsApp | Far Output, " + BeyondTexts.RowNoProgram && later == null && Tiles(form) == "Far Tool fartool|Near Tool neartool",
+                        "An app on the other PC can't be added meanwhile, with the reason, and one on this PC can. As soon as the other answers, its app can be added too (" + String.Join("; ", refused, folder, added, once, rows, later, Tiles(form)) + ")");
+                    return false;
+                });
+            }
+            finally { on.Set(); NetworkPlaces.Of = of; NetworkPlaces.IsThere = isThere; NetworkPlaces.Patience = patience; }
+        }
     }
     // Remove deletes the shortcut BetterIcon made, and nothing else.
     public static void Made(string root, string source, Action<bool, string> check)
@@ -1298,7 +1345,7 @@ static class BeyondTests
             check(none == "None yet." && !stops && three == "3 apps. [Show]" && line.TabStop && without == "/" && tip() == BeyondTexts.ShowTip + "/" + BeyondTexts.ShowTip && add.Text == "Add app..." && add.AccessibleDescription == "3 apps.",
                 "Settings says how many apps the user added, and offers to show them, with a tooltip, only while there are any (" + none + ", " + three + "; " + without + " then " + tip() + ")");
             Func<Form, string> rows = dialog => String.Join(", ", Part<ListView>(dialog, "AppListRows").Items.Cast<ListViewItem>().Select(item => item.Text + (item.Selected ? "*" : "")));
-            List<string> seen = new List<string>(), questions = new List<string>(); string behind = null, trouble = null; bool keys = false, again = false;
+            List<string> seen = new List<string>(), questions = new List<string>(); string behind = null, trouble = null, goes = null; bool keys = false, again = false;
             await Talk(form, () => (Task)Call(form, "ShowAddedApps"), asked => {
                 if (asked.Text == BeyondTexts.RemoveTitle) { questions.Add(String.Join(" ", Words(asked))); asked.DialogResult = questions.Count == 1 ? DialogResult.Cancel : DialogResult.OK; return; }
                 if (!(asked is AppListDialog)) { seen.Add("a window named " + asked.Text); asked.DialogResult = DialogResult.Cancel; return; }
@@ -1310,7 +1357,7 @@ static class BeyondTests
                     last.Selected = last.Focused = true; remove.PerformClick();
                 }
                 else if (seen.Count == 2) remove.PerformClick();
-                else { again = ready; ((Button)asked.CancelButton).PerformClick(); }
+                else { again = ready; goes = Tiles(form) + (QueueTests.Looks(form) ? ", still reading" : "") + ", " + status.Text; ((Button)asked.CancelButton).PerformClick(); }
             });
             const string all = "Compass (Added East)*, Compass (Added West), Zeta Tool";
             check(seen.Count > 0 && seen[0] == all && behind == east && trouble == null && keys,
@@ -1318,6 +1365,14 @@ static class BeyondTests
             check(questions.Count == 2 && questions[0].Contains("Remove Zeta Tool from BetterIcon?") && questions[0].Contains("does not uninstall") && seen.Count == 3 && seen[1] == "Compass (Added East), Compass (Added West), Zeta Tool*" && seen[2] == "Compass (Added East), Compass (Added West)*" &&
                 live.CustomApps.SequenceEqual(new[] { "Compass", "Compass" }) && AddedLine(form) == "2 apps. [Show]" && status.Text == String.Format(BeyondTexts.Removed, "Zeta Tool") && again && SettingsPage.IsOpen(form),
                 "Remove... asks as ever, and after either answer the list is there again at the same place, until it is closed (" + questions.Count + "; " + again + "; " + String.Join(" / ", seen) + "; " + AddedLine(form) + "; " + status.Text + ")");
+            check(goes != null && !goes.Contains("Zeta Tool zetatool") && goes.Contains("PhotoCraft") && goes.EndsWith(", still reading, " + String.Format(BeyondTexts.Removed, "Zeta Tool"), StringComparison.Ordinal) && !QueueTests.Looks(form), "A removed app's tile is gone at once, and the list and the words don't wait until the others were read (" + goes + ")");
+            // Two are added while a window lies over this one, so that no reading of the apps can end.
+            using (Form over = new Form { ShowInTaskbar = false }) {
+                over.Show(form); Task<string> adds = (Task<string>)Call(form, "AddApp", paths[0]); await AppUpdateTests.Until(() => (bool)Field(form, "listsWait"), 60);
+                string next = Shortcut(fixture, "Yearly Tool", Program(root, "Added Yearly", "yearly.exe")); Task<string> more = (Task<string>)Call(form, "AddApp", next); await AppUpdateTests.Until(() => live.AddedApps.Length == 4, 60); await Task.Delay(300); int readings = ((List<string>)Field(form, "looks")).Count; over.Close(); await adds; await more;
+                check(readings == 1 && AddedLine(form) == "4 apps. [Show]" && Tiles(form).Contains("Zeta Tool zetatool") && Tiles(form).Contains("Yearly Tool yearlytool") && status.Text == String.Format(BeyondTexts.Added, "Yearly Tool"),
+                    "Apps that are added one after the other are read together, and the line names the last one (" + readings + "; " + AddedLine(form) + "; " + Tiles(form) + "; " + status.Text + ")");
+            }
             SettingsPage.Close(form);
             return false;
         });

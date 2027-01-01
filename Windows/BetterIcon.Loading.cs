@@ -138,241 +138,6 @@ namespace BetterIcon.Tray
         }
     }
 
-    // A native combo changes its selected index while browsing, including on arrow keys.
-    // Only activating a list row or confirming it with Enter may initiate a download.
-    sealed class PackPicker : AppearanceComboBox
-    {
-        // ---- What the list says of a pack ----
-        // The ID of the pack in use, or null, and the IDs of the packs that have come since a list with them was last open.
-        string applied;
-        string[] fresh = new string[0];
-        // Those that the open list had when it was opened: they stay new in it while it is open.
-        readonly HashSet<string> arrived = new HashSet<string>(StringComparer.Ordinal);
-        // The first entry of a list: the icons the apps, or the files, came with.
-        public static bool IsOriginal(object item) { ThemeEntry pack = item as ThemeEntry; return pack == null || pack.IsDefault; }
-        // A personal pack that was edited since it was applied has another ID, for its library's next revision.
-        public bool InUse(object item)
-        {
-            if (item == null || applied == null) return false;
-            if (IsOriginal(item)) return applied == ThemeEntry.DefaultThemeId;
-            ThemeEntry pack = (ThemeEntry)item;
-            return pack.Id == applied || (pack.Managed && applied.StartsWith("User/" + pack.LibraryId + "/", StringComparison.Ordinal));
-        }
-        internal override string ItemName(object item) { ThemeEntry pack = item as ThemeEntry; return pack == null ? item.ToString() : pack.DisplayName; }
-        // In use is the pack that was last applied. The closed list says only what matters for the pack it shows. The open one
-        // also says which packs are on this PC and which are not, and which have come since it was last open.
-        internal override string ItemState(object item, bool open)
-        {
-            ThemeEntry pack = item as ThemeEntry;
-            if (pack != null && pack.UpdateAvailable) return "Update available";
-            if (pack != null && pack.Withdrawn) return "No longer offered";
-            bool missing = pack != null && pack.NeedsDownload;
-            if (!missing && InUse(item)) return "In use";
-            if (open && missing && (arrived.Contains(pack.Id) || fresh.Contains(pack.Id))) return "New";
-            return missing ? "Download" : open && pack != null && pack.Downloaded ? "Downloaded" : "";
-        }
-        internal override bool Marked { get { return fresh.Length > 0 && Items.OfType<ThemeEntry>().Any(pack => fresh.Contains(pack.Id)); } }
-        string Words(object item, bool open) { string said = ItemState(item, open); return ItemName(item) + (said.Length == 0 ? "" : StateGap + said); }
-        // The entry that was chosen. While the list is open its selected row is the one under the pointer, or the arrow keys'.
-        public object Chosen { get { return browsing ? accepted : SelectedItem; } }
-        // The closed list in words.
-        public string ShownText { get { return Chosen == null ? "" : Words(Chosen, false); } }
-        // Windows keeps a text for every row, which assistive technology reads.
-        protected override void OnFormat(ListControlConvertEventArgs e) { if (e.ListItem != null) e.Value = Words(e.ListItem, true); base.OnFormat(e); }
-        public void Describe(string inUse, string[] news)
-        {
-            news = news ?? new string[0];
-            if (applied == inUse && fresh.SequenceEqual(news)) return;
-            applied = inUse; fresh = news;
-            RefreshLabels();
-        }
-        // A right-click on the list, at this place, or the menu key, without one.
-        public event Action<Point?> MenuRequested;
-
-        [StructLayout(LayoutKind.Sequential)]
-        struct Rect { public int Left, Top, Right, Bottom; }
-        [StructLayout(LayoutKind.Sequential)]
-        struct ComboInfo { public int Size; public Rect Item, Button; public int ButtonState; public IntPtr Combo, Edit, List; }
-        [StructLayout(LayoutKind.Sequential)]
-        struct MouseTracking { public int Size, Flags; public IntPtr Window; public int HoverTime; }
-        [DllImport("user32.dll")] static extern bool GetComboBoxInfo(IntPtr combo, ref ComboInfo info);
-        [DllImport("user32.dll")] static extern bool TrackMouseEvent(ref MouseTracking tracking);
-        [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window, ref Point point);
-        [DllImport("user32.dll")] static extern bool InvalidateRect(IntPtr window, IntPtr area, bool erase);
-        [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr w, IntPtr l);
-        [DllImport("user32.dll", EntryPoint = "SendMessageW")] static extern IntPtr GetItemRect(IntPtr hwnd, int msg, IntPtr index, ref Rect rect);
-        readonly Rows rows;
-        PackHoverPreview hover;
-        bool browsing, updating, labelsWait;
-        object accepted;
-        public event EventHandler PackChosen;
-        public PackPicker() { rows = new Rows(this); FormattingEnabled = true; }
-        public void EnablePreviews(PackPreviewStore store, bool fileList = false) { hover = new PackHoverPreview(store, this, fileList); }
-        sealed class Rows : NativeWindow
-        {
-            readonly PackPicker picker;
-            IntPtr? pointer, procedure;
-            public Rows(PackPicker owner) { picker = owner; }
-            public void Attach(IntPtr list) { AssignHandle(list); procedure = WindowHooks.Procedure(list); }
-            public void LetGo() { if (procedure.HasValue) WindowHooks.LetGo(this, procedure.Value); }
-            object Hit(IntPtr point, out Rectangle screen)
-            {
-                screen = Rectangle.Empty;
-                int xy = unchecked((int)point.ToInt64()), x = (short)xy, y = (short)(xy >> 16);
-                int hit = SendMessage(Handle, 0x01A9, IntPtr.Zero, point).ToInt32(); // LB_ITEMFROMPOINT
-                int index = hit & 0xffff;
-                var rect = new Rect();
-                if ((hit >> 16) != 0 || index >= picker.Items.Count || GetItemRect(Handle, 0x0198, (IntPtr)index, ref rect).ToInt64() == -1 ||
-                    x < rect.Left || x >= rect.Right || y < rect.Top || y >= rect.Bottom) return null;
-                var top = new Point(rect.Left, rect.Top);
-                if (!ClientToScreen(Handle, ref top)) return null;
-                screen = new Rectangle(top.X, top.Y, rect.Right - rect.Left, rect.Bottom - rect.Top);
-                return picker.Items[index];
-            }
-            public void ResetHover()
-            {
-                pointer = null;
-                if (picker.hover != null) picker.hover.Clear();
-            }
-            public void RefreshHover()
-            {
-                if (!pointer.HasValue || !picker.browsing || picker.hover == null) return;
-                Rectangle bounds;
-                var theme = Hit(pointer.Value, out bounds) as ThemeEntry;
-                picker.hover.Hover(theme, bounds);
-            }
-            // The wheel moves the rows under a pointer that rests. The row that is there now is the one previewed, and the one
-            // Enter takes: Windows leaves the list's current row where it was, which may be out of sight.
-            public void FollowWheel()
-            {
-                RefreshHover();
-                Rectangle bounds;
-                object row = pointer.HasValue && picker.browsing ? Hit(pointer.Value, out bounds) : null;
-                if (row != null) SendMessage(Handle, 0x0186, (IntPtr)picker.Items.IndexOf(row), IntPtr.Zero); // LB_SETCURSEL
-            }
-            protected override void WndProc(ref Message m)
-            {
-                object clicked = null;
-                Rectangle bounds;
-                if (m.Msg == 0x0202 && picker.browsing) clicked = Hit(m.LParam, out bounds);
-                base.WndProc(ref m);
-                if (clicked != null && !picker.IsDisposed) picker.ChooseItem(clicked);
-                if (!picker.browsing || picker.hover == null) return;
-                switch (m.Msg) {
-                    case 0x0200: // WM_MOUSEMOVE
-                        if (!pointer.HasValue) {
-                            var track = new MouseTracking { Size = Marshal.SizeOf(typeof(MouseTracking)), Flags = 2, Window = Handle };
-                            TrackMouseEvent(ref track);
-                        }
-                        pointer = m.LParam; RefreshHover(); break;
-                    case 0x02A3: case 0x00A0: // WM_MOUSELEAVE, WM_NCMOUSEMOVE (scrollbar)
-                        ResetHover(); break;
-                    case 0x020A: FollowWheel(); break; // WM_MOUSEWHEEL
-                    case 0x0115: case 0x0197: // WM_VSCROLL, LB_SETTOPINDEX
-                        RefreshHover(); break;
-                }
-            }
-        }
-        protected override void OnDropDown(EventArgs e)
-        {
-            browsing = true;
-            if (hover != null) hover.WarmUp();
-            arrived.UnionWith(Items.OfType<ThemeEntry>().Select(pack => pack.Id).Where(fresh.Contains));
-            // Two pickers share the row, so let the list grow to show each full pack name.
-            int widest = Width;
-            foreach (object item in Items) widest = Math.Max(widest, TextRenderer.MeasureText(Words(item, true), Font).Width + SystemInformation.VerticalScrollBarWidth + 12);
-            if (DropDownWidth != widest) DropDownWidth = widest;
-            var info = new ComboInfo { Size = Marshal.SizeOf(typeof(ComboInfo)) };
-            if (GetComboBoxInfo(Handle, ref info) && info.List != rows.Handle) {
-                // A list held from before went with the picker's earlier window.
-                if (rows.Handle != IntPtr.Zero) rows.ReleaseHandle();
-                if (info.List != IntPtr.Zero) rows.Attach(info.List);
-            }
-            base.OnDropDown(e);
-        }
-        protected override void OnDropDownClosed(EventArgs e)
-        {
-            browsing = false; arrived.Clear();
-            rows.ResetHover();
-            if (!updating) SetSilently(accepted);
-            base.OnDropDownClosed(e);
-            if (labelsWait) RefreshLabels();
-        }
-        void SetSilently(object item)
-        {
-            updating = true;
-            try { SelectedItem = item; } finally { updating = false; }
-        }
-        public void ChooseItem(object item)
-        {
-            if (!Enabled || item == null || !Items.Contains(item)) return;
-            bool changed = !Object.Equals(accepted, item);
-            var pack = item as ThemeEntry;
-            accepted = item;
-            if (DroppedDown) DroppedDown = false;
-            SetSilently(item);
-            if (changed || (pack != null && (pack.UpdateAvailable || pack.CanRepair))) NotifyChoice();
-        }
-        protected override void OnSelectedIndexChanged(EventArgs e)
-        {
-            base.OnSelectedIndexChanged(e);
-            if (browsing || updating) return;
-            var pack = SelectedItem as ThemeEntry;
-            if (pack != null && pack.NeedsDownload) { SetSilently(accepted); return; }
-            if (Object.Equals(accepted, SelectedItem)) return;
-            accepted = SelectedItem;
-            // Restoring an installed pack can reveal an update. Only an explicit
-            // row click, Enter or tray selection should start that update.
-            if (pack == null || !pack.UpdateAvailable) NotifyChoice();
-        }
-        void NotifyChoice() { var chosen = PackChosen; if (chosen != null) chosen(this, EventArgs.Empty); }
-        void ConfirmRow()
-        {
-            int index = rows.Handle == IntPtr.Zero ? -1 : SendMessage(rows.Handle, 0x0188, IntPtr.Zero, IntPtr.Zero).ToInt32(); // LB_GETCURSEL
-            if (index >= 0 && index < Items.Count) ChooseItem(Items[index]);
-        }
-        protected override bool ProcessCmdKey(ref Message msg, Keys key)
-        {
-            if (browsing && key == Keys.Enter) { ConfirmRow(); return true; }
-            if (!DroppedDown && (key == Keys.Up || key == Keys.Down || key == Keys.Home || key == Keys.End || key == Keys.PageUp || key == Keys.PageDown)) DroppedDown = true;
-            return base.ProcessCmdKey(ref msg, key);
-        }
-        protected override void WndProc(ref Message m)
-        {
-            // WM_CONTEXTMENU covers right-click, Shift+F10 and the menu key.
-            if (m.Msg == 0x007B && MenuRequested != null) {
-                long position = m.LParam.ToInt64();
-                MenuRequested(unchecked((int)position) == -1 ? (Point?)null : PointToClient(new Point(unchecked((short)position), unchecked((short)(position >> 16)))));
-                m.Result = IntPtr.Zero; return;
-            }
-            if (browsing && m.Msg == 0x0100 && m.WParam.ToInt32() == (int)Keys.Enter) { ConfirmRow(); return; }
-            base.WndProc(ref m);
-            if (browsing && m.Msg == 0x020A) rows.FollowWheel();
-            if (browsing && (m.Msg == 0x0100 || m.Msg == 0x0115)) rows.RefreshHover();
-        }
-        public void RefreshLabels()
-        {
-            // Filling the list again takes it to the pack in use, and the rows under a pointer that is about to click are others
-            // then. An open list draws its rows from the packs themselves, so it only has to be painted.
-            labelsWait = browsing && rows.Handle != IntPtr.Zero;
-            if (labelsWait) { InvalidateRect(rows.Handle, IntPtr.Zero, false); return; }
-            object selected = SelectedItem;
-            updating = true;
-            try { RefreshItems(); SelectedItem = selected; } finally { updating = false; }
-            Invalidate();
-        }
-        protected override void OnHandleDestroyed(EventArgs e)
-        {
-            if (rows != null) { rows.ResetHover(); rows.LetGo(); }
-            base.OnHandleDestroyed(e);
-        }
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing && hover != null) { hover.Dispose(); hover = null; }
-            base.Dispose(disposing);
-        }
-    }
-
     // The apps and packs as BetterIcon last showed them, kept in the state folder. Reading them takes the worker several
     // seconds, and almost every start finds them as the last one left them. So a start shows the kept ones at once and
     // reads them again in the background: the window is in use meanwhile, and they are drawn again only if the reading
@@ -537,58 +302,109 @@ namespace BetterIcon.Tray
             }
         }
         // The reading that follows a start from the kept apps and packs. Nothing waits for it and nothing is disabled
-        // meanwhile. It is shown only if it differs from what is on screen, and only while nothing else is going on. An
-        // operation that began meanwhile may have changed the apps or packs itself, so the reading starts again once that
-        // is over. A reading the user asks for, or one that ends an operation, confirms them as well, and this one then
+        // meanwhile. A reading the user asks for, or one that ends an operation, confirms them as well, and this one then
         // has nothing left to do.
         async Task ConfirmCatalog()
         {
-            while (catalogUnconfirmed && !IsDisposed && !Disposing) {
-                if (busy) { await Task.Delay(200); continue; }
-                int epoch = catalogEpoch;
-                try {
-                    // ArtCraft may have added an app. The worker this reading starts is told of it.
-                    UseKnownApps();
-                    Task listed = ListShortcuts();
-                    await SettleAddedApps(false);
-                    if (IsDisposed || Disposing || !catalogUnconfirmed) return;
-                    // Most starts find the packs as the last reading did. Then only the shortcuts are read, by this program.
-                    string from = await Task.Run(() => PacksStamp());
-                    AppEntry[] apps = from != null && from == catalog.ReadFrom ? await worker.Apps() : null;
-                    Catalog read = apps != null ? SamePacks(apps) : (await worker.Run(new WorkerRequest { Action = "Catalog" }, false)).Catalog;
-                    read.ReadFrom = from;
-                    await listed;
-                    string signature = await Task.Run(() => StartupCatalog.Signature(read, read.Themes));
-                    if (IsDisposed || Disposing || !catalogUnconfirmed) return;
-                    if (busy || epoch != catalogEpoch) { TraceFixture("Kept apps and packs read again"); continue; }
-                    if (signature == StartupCatalog.Signature(catalog, bundledThemes)) {
-                        // As the last start left them: nothing is drawn again. Only what a pack says of apps that are not added
-                        // here was written before the shortcuts were known.
-                        catalogUnconfirmed = false;
-                        catalog.ReadFrom = from; KeepCatalogSoon();
-                        ShowTaskbarIcons();
-                        NotePreview(packPreview, SelectedTheme, false); NotePreview(filePreview, SelectedFileTheme, true);
-                        TraceFixture("Kept apps and packs confirmed");
-                        return;
-                    }
-                    // They differ. The window takes the reading at a moment when nothing is open or held.
-                    while (!CatalogCanChange() && epoch == catalogEpoch) {
-                        await Task.Delay(200);
-                        if (IsDisposed || Disposing || !catalogUnconfirmed) return;
-                    }
-                    if (busy || epoch != catalogEpoch) { TraceFixture("Kept apps and packs read again"); continue; }
-                    ShowCatalog(read, true);
-                    TraceFixture("Kept apps and packs replaced");
-                    return;
-                }
-                catch (Exception error) {
-                    // The kept apps and packs stay on screen. The failure is reported as a start without them reports it.
-                    if (IsDisposed || Disposing || !catalogUnconfirmed) return;
-                    TraceFixture("Kept apps and packs not confirmed");
-                    TellTrouble(error.Message, true);
-                    return;
-                }
+            Catalog kept = catalog;
+            try { if (await ReadBeside(() => catalogUnconfirmed, false) && catalog != kept) TraceFixture("Kept apps and packs replaced"); }
+            catch (Exception error) {
+                // The kept apps and packs stay on screen. The failure is reported as a start without them reports it.
+                if (IsDisposed || Disposing || !catalogUnconfirmed) return;
+                TraceFixture("Kept apps and packs not confirmed");
+                TellTrouble(error.Message, true);
             }
+        }
+        // ---- Reading beside the window ------------------------------------------------------------------------------
+        // One reading of the apps and packs. fetch: the pack lists come from GitHub first. asked: the added apps whose strays the
+        // worker looks for as well (TakeStrays). With the packs as they were read before, only the apps are read, by this program.
+        async Task<WorkerReply> ReadPacks(bool fetch, AddedApp[] asked)
+        {
+            // Beside the worker, which looks through the same folders and takes longer.
+            Task listed = ListShortcuts();
+            string from = await Task.Run(() => PacksStamp());
+            AppEntry[] apps = !fetch && asked.Length == 0 && catalog != null && from != null && from == catalog.ReadFrom ? await worker.Apps() : null;
+            WorkerReply reply = apps == null ? null : new WorkerReply { Catalog = SamePacks(apps) };
+            if (reply == null) {
+                // Another request for new lists would find them locked. One that has just ended says so in its turn (packRefresh).
+                while (fetch && packRefresh != null) { await PackRefreshEnded(); await Task.Delay(1); }
+                Task<WorkerReply> read = worker.Run(new WorkerRequest { Action = fetch ? "RefreshPackCatalog" : "Catalog", ReturnStrays = asked.Length > 0 }, false);
+                if (fetch) packRefresh = read;
+                try { reply = await read; } finally { if (fetch) packRefresh = null; }
+            }
+            reply.Catalog.ReadFrom = from;
+            await listed;
+            return reply;
+        }
+        // The apps and packs are read while the window goes on, and once more where something may have changed them meanwhile. The
+        // window takes them at a moment when nothing is open or held. The chosen packs stay chosen, and no pack is downloaded.
+        // needed: whether the reading still has a purpose. asked: somebody waits for it. The window takes it then also where it
+        // shows the same already, for the user's own packs and the developer builds are read with it. lists: with the lists of apps,
+        // file types and packs as GitHub has them, which are fetched first where fetch says so. Returns whether the window has
+        // it now.
+        async Task<bool> ReadBeside(Func<bool> needed, bool asked, bool lists = false, bool fetch = false)
+        {
+            while (needed() && !IsDisposed && !Disposing) {
+                // While the packs that Setup handed over come, each of them changes what a reading finds. The list is fetched at once, so
+                // that those still to come are main's, and read once they are here. One that nobody waits for stands back behind one
+                // that the user asked for.
+                if (busy || IconsUnderWay || catalog == null || (!asked && (looks.Count > 0 || (setupDownloading && !fetch)))) { await Task.Delay(200); continue; }
+                int epoch = catalogEpoch;
+                // ArtCraft may have added an app. The worker is told of it, and the packs' icons for it are only in a list that is
+                // fetched with the app known.
+                fetch |= UseKnownApps() && lists;
+                await SettleAddedApps(false);
+                if (IsDisposed || Disposing || !needed()) return false;
+                Catalog read = (await ReadPacks(fetch, new AddedApp[0])).Catalog;
+                // The new list can come with newer lists of apps and file types. The worker made it without them: once more then.
+                fetch = lists && UseKnownApps();
+                string signature = asked || fetch ? null : await Task.Run(() => StartupCatalog.Signature(read, read.Themes));
+                if (IsDisposed || Disposing || !needed()) return false;
+                if (fetch) continue;
+                bool same = signature != null && signature == StartupCatalog.Signature(catalog, bundledThemes);
+                Func<bool> old = () => epoch != catalogEpoch || (!asked && looks.Count > 0);
+                if (same && catalogUnconfirmed && !busy && !IconsUnderWay && !old()) {
+                    // As the last start left them: nothing is drawn again. Only what a pack says of apps that are not added
+                    // here was written before the shortcuts were known.
+                    catalogUnconfirmed = false;
+                    catalog.ReadFrom = read.ReadFrom; KeepCatalogSoon();
+                    ShowTaskbarIcons();
+                    NotePreview(packPreview, SelectedTheme, false); NotePreview(filePreview, SelectedFileTheme, true);
+                    TraceFixture("Kept apps and packs confirmed");
+                    return true;
+                }
+                listsWait = true;
+                while (!IsDisposed && !Disposing && needed() && !old() && !CatalogCanChange()) await Task.Delay(200);
+                listsWait = false;
+                if (IsDisposed || Disposing || !needed()) return false;
+                if (old()) { TraceFixture((catalogUnconfirmed ? "Kept apps" : "Apps") + " and packs read again"); continue; }
+                // The status line keeps what it says of the last thing the user did.
+                if (!same) ShowCatalog(read, true, status.Text.Length == 0 || status.Text == workSaid || (status.Text != outcome && (catalogUnconfirmed || catalog.Apps.Length == 0)));
+                return true;
+            }
+            return false;
+        }
+        // The words for each look that the user waits for, in their order (WorkText).
+        readonly List<string> looks = new List<string>();
+        async Task<T> Looking<T>(string words, Func<Task<T>> look)
+        {
+            // What was told before it gives way to its words (ShowWork).
+            if (looks.Count == 0) outcome = null;
+            looks.Add(words); ShowWork();
+            try { return await look(); }
+            finally { looks.Remove(words); if (!IsDisposed && !Disposing) ShowWork(); }
+        }
+        // The apps and packs as they are now. The window goes on meanwhile, except where it has none to show yet, and where the worker
+        // gives shortcuts their own icons back on the way (AppsWithStrays). True when it has them.
+        Task<bool> appsRead = Task.FromResult(true);
+        async Task<bool> RefreshCatalog()
+        {
+            if (catalog == null || AppsWithStrays().Length > 0) return await ReadCatalog();
+            returnedStrays = new ResultItem[0];
+            // Whoever asks while they are being read, as after one app and another were added, waits for that reading, which begins again.
+            if (appsRead.IsCompleted) appsRead = Looking(LookingForApps, () => ReadBeside(() => true, true)); else { UseKnownApps(); catalogEpoch++; }
+            try { return await appsRead; }
+            catch (Exception error) { if (!IsDisposed && !Disposing) TellTrouble(error.Message, true); return false; }
         }
         // Everything a reading of the packs goes by, as one digest: this build, what reads WebP here, the apps and file types, the pack
         // lists, and the packs' files by length, time and what their first and last bytes say of them. Taken before the worker is asked, so
@@ -611,15 +427,12 @@ namespace BetterIcon.Tray
             }
             catch (Exception error) { System.Diagnostics.Trace.WriteLine("BetterIcon packs: " + error.Message); return null; }
         }
-        // Nothing the user is in the middle of: no operation or dialog, no open list or menu, no mouse button held.
-        bool CatalogCanChange()
-        {
-            return !busy && Enabled && (!IsHandleCreated || IsWindowEnabled(Handle)) && !OwnedForms.Any(form => form.Visible) && !PackListOpen && !AppearanceMenuOpen && !MenuOpen && Control.MouseButtons == MouseButtons.None;
-        }
+        // Nothing the user is in the middle of, and no operation or icon change under way.
+        bool CatalogCanChange() { return !busy && !IconsUnderWay && NothingHeld; }
         // ---- Lists that keep themselves up to date ------------------------------------------------------------------
-        // The background's request for a new pack list, while its worker runs. Another one would find that list locked.
+        // A request for a new pack list, while its worker runs. Another one would find that list locked.
         Task packRefresh;
-        // New lists are read and wait for a moment to be shown. Nothing runs meanwhile.
+        // A reading is there and waits for a moment to be shown. Nothing runs meanwhile.
         bool listsWait;
         async Task PackRefreshEnded()
         {
@@ -628,40 +441,13 @@ namespace BetterIcon.Tray
             try { await running; } catch (Exception error) { System.Diagnostics.Trace.WriteLine("BetterIcon pack refresh: " + error.Message); }
         }
         // The regular check found packs or updates the lists don't have, or apps and file types nobody knew. The lists are fetched
-        // and read in the background as a start reads its kept ones again (ConfirmCatalog): nothing is disabled, and they are shown
-        // at a moment when nothing is open or held. The chosen packs stay chosen, and no pack is downloaded. A list the user asks
-        // for meanwhile has the new ones too, and this one then has nothing left to do.
+        // and read beside the window. A list the user asks for meanwhile has the new ones too, and this one then has nothing left to do.
         async Task TakeNewLists()
         {
             int generation = packCheckGeneration;
-            bool refresh = true;
-            while (generation == packCheckGeneration && !IsDisposed && !Disposing) {
-                // While the packs that Setup handed over come, each of them changes what a reading finds. The list is fetched at once, so
-                // that those still to come are main's, and read once they are here.
-                if (busy || catalog == null || (setupDownloading && !refresh)) { await Task.Delay(200); continue; }
-                int epoch = catalogEpoch;
-                refresh |= UseKnownApps();
-                await SettleAddedApps(false);
-                if (IsDisposed || Disposing) return;
-                Task<WorkerReply> asked = worker.Run(new WorkerRequest { Action = refresh ? "RefreshPackCatalog" : "Catalog" }, false);
-                if (refresh) packRefresh = asked;
-                WorkerReply reply;
-                try { reply = await asked; } finally { packRefresh = null; }
-                // The new list can come with newer lists of apps and file types. The worker made it without them: once more then.
-                refresh = UseKnownApps();
-                if (IsDisposed || Disposing || refresh || busy || epoch != catalogEpoch) continue;
-                Catalog read = reply.Catalog;
-                string signature = await Task.Run(() => StartupCatalog.Signature(read, read.Themes));
-                listsWait = true;
-                while (!IsDisposed && !Disposing && epoch == catalogEpoch && generation == packCheckGeneration && !CatalogCanChange()) await Task.Delay(200);
-                listsWait = false;
-                if (IsDisposed || Disposing || epoch != catalogEpoch || generation != packCheckGeneration) continue;
-                // The status line keeps what it says of the last thing the user did.
-                if (catalogUnconfirmed || signature != StartupCatalog.Signature(catalog, bundledThemes)) ShowCatalog(read, true, status.Text.Length == 0 || catalog.Apps.Length == 0);
-                packCheckGeneration++; previewStore.Refresh();
-                TraceFixture("New lists taken in");
-                return;
-            }
+            if (!await ReadBeside(() => generation == packCheckGeneration, false, true, true)) return;
+            packCheckGeneration++; previewStore.Refresh();
+            TraceFixture("New lists taken in");
         }
         // The packs that have come, or got an update, since the user last opened a list with them. Packs the user took off the lists,
         // and expanded ones while their setting is off, are in no list and don't count. Neither does the first list there is. After
@@ -690,32 +476,61 @@ namespace BetterIcon.Tray
             preferences.FreshPacks = left;
             SavePreferences(); DescribeLists();
         }
-        // Look now in Settings: the packs and the installed apps, and in one sentence what came of both.
+        // Look now in Settings: the packs and the installed apps, and in one sentence what came of both. Only its button is off meanwhile.
+        bool lookingAgain;
+        const string LookingForPacks = "Looking for icon packs...";
         async Task LookAgain()
         {
-            if (busy) return;
+            if (busy || lookingAgain) return;
+            // Where the start could read no apps and packs there is nothing to go on with. The window waits for them as it did then.
+            if (catalog == null && !await RefreshCatalog()) return;
+            lookingAgain = true;
+            // The keys come back to the button once it can be pressed again, unless they went elsewhere (GiveKeysBack).
+            if (KeysAt() == lookAgainSetting) { bool here = ContainsFocus; keysBefore = lookAgainSetting; ActiveControl = null; if (here) Focus(); }
+            UpdateAppSettings();
+            string result = null;
+            try { result = await Looking(LookingForPacks, LookForAll); }
+            finally { lookingAgain = false; if (!IsDisposed && !Disposing) { UpdateAppSettings(); GiveKeysBack(); } }
+            // What the user did meanwhile has told what came of it, and that stays.
+            if (!IsDisposed && !Disposing && !busy && (outcome == null || status.Text != outcome)) { status.Text = result; if (launcherResult == null) TellLauncher(result); }
+        }
+        async Task<string> LookForAll()
+        {
             // An app is told by its shortcuts, and a developer build by its program: what its tile goes by changes once another app
             // has its name.
             Func<LauncherTile, IEnumerable<string>> places = tile => tile.Source.Shortcuts.Select(app => app.Shortcut ?? app.Target);
             HashSet<string> apps = new HashSet<string>(appTiles.SelectMany(places), StringComparer.OrdinalIgnoreCase);
             Dictionary<string, bool> packs = ListableThemes().GroupBy(pack => pack.Id).ToDictionary(same => same.Key, same => same.Any(pack => pack.UpdateAvailable), StringComparer.Ordinal);
+            // A WebP decoder Windows lacked until now, such as the Store's WebP Image Extensions, is looked for again.
+            WebpArtwork.ForgetMissingWindowsDecoder();
             // A reading of the packs brings the apps as well. They are read by themselves when it fails, and when it left shortcuts that
             // still have to get their own icons back.
-            bool read = await ReadCatalog(true); string failed = read ? null : status.Text;
-            if (IsDisposed || Disposing) return;
-            if (read && AppsWithStrays().Length == 0) LookAtShortcuts(); else await RefreshInstalledApps();
+            string failed = null;
+            try {
+                UseKnownApps();
+                if (await ReadBeside(() => true, true, true, await worker.News(true))) { packCheckGeneration++; previewStore.Refresh(); }
+            }
+            catch (Exception error) {
+                // The worker says what kept it from GitHub in a sentence of its own.
+                const string sentence = "Couldn't look for icon packs";
+                failed = error.Message.StartsWith(sentence, StringComparison.Ordinal) ? error.Message : sentence + ". " + error.Message;
+            }
+            if (IsDisposed || Disposing) return null;
+            returnedStrays = new ResultItem[0];
+            if (failed == null && AppsWithStrays().Length == 0) LookAtShortcuts(); else await RefreshInstalledApps();
             string strays = returnedStrays.Length > 0 ? StraysText(returnedStrays) : null;
-            if (read) await RestoreChosenPacks();
-            if (IsDisposed || Disposing || busy) return;
+            // What the chosen packs leave out, or that they couldn't be fetched.
+            string fetched = failed == null ? await RestoreChosenPacks() : null;
+            if (IsDisposed || Disposing) return null;
+            string besides = failed ?? fetched ?? CatalogText();
             ThemeEntry[] listed = ListableThemes();
             bool had;
             int newApps = appTiles.Count(tile => !places(tile).Any(apps.Contains)), newPacks = listed.Count(pack => !packs.ContainsKey(pack.Id)),
                 updates = listed.Count(pack => pack.UpdateAvailable && packs.TryGetValue(pack.Id, out had) && !had);
             string[] found = new[] { newApps == 0 ? null : newApps + (newApps == 1 ? " new app" : " new apps"), newPacks == 0 ? null : newPacks + (newPacks == 1 ? " new pack" : " new packs"),
                 updates == 0 ? null : updates == 1 ? "an update for 1 pack" : "updates for " + updates + " packs" }.Where(part => part != null).ToArray();
-            string result = found.Length > 0 ? "Found " + AppNames.Join(found) + "." : read ? "No new apps or packs." : null;
-            // What the chosen packs leave out is on the status line already.
-            status.Text = String.Join(" ", new[] { result, strays, failed ?? status.Text }.Where(part => !String.IsNullOrEmpty(part)));
+            string result = found.Length > 0 ? "Found " + AppNames.Join(found) + "." : failed == null ? "No new apps or packs." : null;
+            return String.Join(" ", new[] { result, strays, besides }.Where(part => !String.IsNullOrEmpty(part)));
         }
         // What is on screen is kept for the next start: a moment after it last changed, and as BetterIcon closes. ArtCraft Launcher
         // gets the icons of its apps then as well (GiveLauncherIcons).
@@ -728,7 +543,7 @@ namespace BetterIcon.Tray
         {
             catalogSaveTimer.Stop();
             // While an operation runs, nothing is kept: its end asks again.
-            if (savedCatalogPath == null || catalog == null || busy) return;
+            if (savedCatalogPath == null || catalog == null || busy || IconsUnderWay) return;
             try {
                 string signature = StartupCatalog.Signature(catalog, bundledThemes) + catalog.ReadFrom;
                 if (signature == savedCatalogSignature) return;
@@ -762,7 +577,7 @@ namespace BetterIcon.Tray
             loadingPanel.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
             Controls.Add(loadingPanel); loadingPanel.BringToFront();
             loadingWait = fixtureSettings == null ? 150 : Math.Max(0, fixtureSettings.LoadingIndicatorDelay ?? 0);
-            loadingDelay.Tick += delegate { loadingDelay.Stop(); if (loadingWanted && !IsDisposed) RevealLoading(); };
+            loadingDelay.Tick += delegate { loadingDelay.Stop(); if (loadingWanted && !IsDisposed) ShowIndicator(true, null); };
         }
         static void ConfigureIndicator(TableLayoutPanel panel, Label label, ProgressBar bar)
         {
@@ -788,24 +603,23 @@ namespace BetterIcon.Tray
         // Over the Launcher's foot, the bar gives way to what is typed there meanwhile, and to what is told there, as of an app that
         // doesn't open.
         bool BarGivesWay { get { return onlyLooking && (filterText.Length > 0 || launcherResult != null) && pages.SelectedTab == launcherPage && !AppSettingsOpen; } }
+        // The loading bar has the foot to itself (PlaceWorkBar).
+        bool loadingShown;
+        void ShowIndicator(bool visible, string message)
+        {
+            loadingDelay.Stop(); loadingShown = visible;
+            UpdateIndicator(loadingPanel, loadingMessage, loadingProgress, visible, message);
+            PlaceWorkBar();
+            if (visible) loadingPanel.BringToFront();
+        }
         void ShowLoading(bool value, string message)
         {
             loadingWanted = value;
-            if (value && BarGivesWay) { loadingDelay.Stop(); UpdateIndicator(loadingPanel, loadingMessage, loadingProgress, false, message); return; }
-            if (!value || loadingWait <= 0 || loadingPanel.Visible) {
-                loadingDelay.Stop();
-                UpdateIndicator(loadingPanel, loadingMessage, loadingProgress, value, message);
-                if (value) loadingPanel.BringToFront();
-                return;
-            }
+            if (value && BarGivesWay) { ShowIndicator(false, message); return; }
+            if (!value || loadingWait <= 0 || loadingPanel.Visible) { ShowIndicator(value, message); return; }
             // Not on screen yet: the message waits in the bar for the moment it appears.
             if (!String.IsNullOrEmpty(message)) loadingMessage.Text = loadingMessage.AccessibleName = loadingProgress.AccessibleName = message;
             if (!loadingDelay.Enabled) { loadingDelay.Interval = loadingWait; loadingDelay.Start(); }
-        }
-        void RevealLoading()
-        {
-            UpdateIndicator(loadingPanel, loadingMessage, loadingProgress, true, null);
-            loadingPanel.BringToFront();
         }
         static string PackActivity(ThemeEntry theme, bool fetched = false)
         {
@@ -1083,18 +897,19 @@ namespace BetterIcon.Tray
         }
         // After an upgrade from a build that carried every pack, the chosen packs are still saved but are no
         // longer on the computer. Download them once, so the app opens as it was left. A failure is not
-        // reported in a dialog: the choices stay saved, and the next start or pack refresh tries again.
-        async Task RestoreChosenPacks()
+        // reported in a dialog: the choices stay saved, and the next start or pack refresh tries again. Returns what the status line
+        // says of it, or null where there was nothing to do.
+        async Task<string> RestoreChosenPacks()
         {
             // Only from apps and packs that have been read: kept ones may name a pack that has since been downloaded.
-            if (busy || catalog == null || catalogUnconfirmed || IsDisposed || Disposing) return;
+            if (busy || catalog == null || catalogUnconfirmed || IsDisposed || Disposing) return null;
             var wanted = new List<ThemeEntry>();
             ThemeEntry app = wantedThemeId == null ? null : catalog.Themes.FirstOrDefault(theme => theme.Id == wantedThemeId && theme.NeedsDownload);
             if (app != null) wanted.Add(app);
             string fileId = preferences.FileTheme;
             ThemeEntry file = fileId == null ? null : fileThemes.Items.OfType<ThemeEntry>().FirstOrDefault(theme => theme.Id == fileId && theme.NeedsDownload);
             if (file != null && !wanted.Contains(file)) wanted.Add(file);
-            if (wanted.Count == 0) return;
+            if (wanted.Count == 0) return null;
             bool failed = false;
             SetLooking(PackActivity(wanted[0]));
             try {
@@ -1102,10 +917,10 @@ namespace BetterIcon.Tray
                     status.Text = PackActivity(pack); ShowLoading(true, status.Text);
                     try { await DownloadTheme(pack); }
                     catch (Exception) { failed = true; }
-                    if (IsDisposed || Disposing) return;
+                    if (IsDisposed || Disposing) return null;
                 }
                 ReloadPacks(wantedThemeId, fileId);
-                status.Text = failed ? "Couldn't download your chosen icon pack. BetterIcon will try again the next time it starts."
+                return status.Text = failed ? "Couldn't download your chosen icon pack. BetterIcon will try again the next time it starts."
                     : LeftOutStatus() ?? "";
             }
             finally {
@@ -1113,8 +928,8 @@ namespace BetterIcon.Tray
             }
         }
         // Once per start, some time after the packs are read: what a download that was ended left behind goes, and the copies of
-        // downloaded packs that an earlier version left. Not while a pack loads or downloads, an Apply runs or the packs are read:
-        // the timer then asks again.
+        // downloaded packs that an earlier version left. Not while a pack loads or downloads, or an Apply runs: the timer then asks
+        // again.
         System.Windows.Forms.Timer packSweepTimer;
         int packSweeps;
         void StartPackSweep()
@@ -1128,11 +943,11 @@ namespace BetterIcon.Tray
         }
         async Task SweepPacks()
         {
-            if (packSweepTimer == null || busy || setupDownloading || IsDisposed || Disposing) return;
+            if (packSweepTimer == null || busy || IconsUnderWay || setupDownloading || IsDisposed || Disposing) return;
             // Once: the timer ends before the look, whatever comes of it.
             packSweepTimer.Stop(); packSweepTimer.Dispose(); packSweepTimer = null;
             // Artwork of personal packs that were removed or edited, also by an earlier version.
-            RemoveUnusedArtwork();
+            RemoveUnusedArtwork(); DropPictures();
             int removed = 0;
             // A failure changes nothing for the user: every pack stays as it was, and the next start looks again.
             try { removed = await Task.Run(() => worker.Packs().Sweep()); }

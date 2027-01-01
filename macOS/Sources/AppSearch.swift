@@ -1,5 +1,10 @@
 import Foundation
 
+/// Run this on the main thread, also while a question of the app's or a quit that waits is open there: the main queue can stand still then.
+func onMain(_ work: @escaping () -> Void) {
+    RunLoop.main.perform(inModes: [.common], block: work)
+    CFRunLoopWakeUp(CFRunLoopGetMain())
+}
 private final class Held<T> { var value: T? }
 /// What `look` finds, or nil when that takes longer than this, as on a disk that does not answer. Its thread is then left
 /// alone.

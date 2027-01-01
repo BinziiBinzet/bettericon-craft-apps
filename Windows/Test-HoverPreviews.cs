@@ -11,16 +11,6 @@ using BetterIcon.Tray;
 
 static partial class PackEditionTests
 {
-    // The probe sends native row messages directly. Ignore queued physical mouse
-    // messages for this disposable list so it can run without moving the user's mouse.
-    sealed class FixturePointer : IMessageFilter
-    {
-        public IntPtr List;
-        public bool PreFilterMessage(ref Message m)
-        {
-            return m.HWnd == List && (m.Msg == 0x0200 || m.Msg == 0x02A3 || m.Msg == 0x00A0);
-        }
-    }
     static bool VisiblePreview(object hover)
     {
         var popup = Field<Form>(hover, "popup");
@@ -51,20 +41,18 @@ static partial class PackEditionTests
         var before = File.ReadAllBytes(Path.Combine(state, "tray-preferences.json"));
         var previous = combo.SelectedItem;
         bool needed = target.NeedsDownload;
-        int oldHeight = combo.DropDownHeight;
-        bool integral = combo.IntegralHeight;
-        if (scroll) combo.DropDownHeight = combo.ItemHeight * 4 + 2;
-        var pointer = new FixturePointer { List = OpenRows(combo) };
-        Application.AddMessageFilter(pointer);
+        var menu = OpenList.Open(combo);
         try {
             var hover = Field<object>(combo, "hover");
-            IntPtr point = RowPoint(pointer.List, combo.Items.IndexOf(target));
-            SendMessage(pointer.List, 0x0200, IntPtr.Zero, point);
-            Check(Object.ReferenceEquals(Field<ThemeEntry>(hover, "current"), target) && !VisiblePreview(hover), "Native rollover waits before displaying the hovered row");
+            var row = OpenList.RowOf(combo, target); var rows = row.Owner;
+            OpenList.Point(row);
+            // With room for the row and one more, the menu scrolls.
+            if (scroll) rows.MaximumSize = new Size(0, row.Bounds.Bottom + row.Height);
+            Check(Object.ReferenceEquals(Field<ThemeEntry>(hover, "current"), target) && !VisiblePreview(hover), "The rollover waits before displaying the hovered row");
             AwaitPreview(() => VisiblePreview(hover), "decoded " + target.Name + " preview");
             var popup = Field<Form>(hover, "popup");
             var art = Field<Bitmap>(popup, "art");
-            Check(art != null, "The preview retains its decoded artwork while the native dropdown is open");
+            Check(art != null, "The preview retains its decoded artwork while the list is open");
             string previews = Path.Combine(source, "..", "PackPreviews");
             var entry = File.ReadLines(Path.Combine(previews, "catalog.tsv")).Select(l => l.Split('\t')).Single(f => f[0] == (key ?? target.Id));
             string largeIndex = Path.Combine(previews, "LargeApps", "catalog.tsv");
@@ -74,8 +62,9 @@ static partial class PackEditionTests
             Size expected = large != null ? new Size(240, 240) : new Size(entry[4].Split(',').Length * 70 - 6, 64);
             shown = String.Join(",", Enumerable.Range(0, (art.Width + 3) / 4).Select(i => art.GetPixel(i * 4, art.Height / 2).ToArgb().ToString("x8")));
             Check(art.Size == expected && popup.AccessibleName == target.DisplayName + " preview" &&
-                  combo.DroppedDown && !popup.ContainsFocus, "The correct preview appears beside the open dropdown without taking focus");
-            Check(Screen.FromRectangle(popup.Bounds).WorkingArea.Contains(popup.Bounds), "The hover preview fits within the display's working area");
+                  combo.DroppedDown && rows.Visible && !popup.ContainsFocus, "The correct preview appears beside the open list without taking focus");
+            Check(Screen.FromRectangle(popup.Bounds).WorkingArea.Contains(popup.Bounds) && !popup.Bounds.IntersectsWith(rows.Bounds) && !popup.Bounds.IntersectsWith(menu.Bounds),
+                "The hover preview fits within the display's working area, and covers neither the pack's menu nor the list it is in");
             using (var shot = new Bitmap(popup.Width, popup.Height)) {
                 popup.DrawToBitmap(shot, new Rectangle(Point.Empty, shot.Size));
                 shot.Save(Path.Combine(state, "hover-window.png"));
@@ -85,23 +74,20 @@ static partial class PackEditionTests
             var cache = Path.Combine(state, "pack-previews", entry[2] + ".webp");
             Check(File.Exists(Path.Combine(previews, entry[1])) && !File.Exists(cache), "A rollover reads the image that ships with the app and downloads nothing");
             if (scroll) {
-                int top = SendMessage(pointer.List, 0x018E, IntPtr.Zero, IntPtr.Zero).ToInt32();
-                SendMessage(pointer.List, 0x0197, (IntPtr)(top > 1 ? top - 1 : top + 1), IntPtr.Zero);
-                int hit = SendMessage(pointer.List, 0x01A9, IntPtr.Zero, point).ToInt32() & 0xffff;
-                var next = (ThemeEntry)combo.Items[hit];
+                var under = OpenList.Wheel(combo, row, -120); if (under == row) under = OpenList.Wheel(combo, row, 120);
+                var next = (ThemeEntry)OpenList.Entry(under);
                 Check(next != target && !next.IsDefault && Object.ReferenceEquals(Field<ThemeEntry>(hover, "current"), next) && !VisiblePreview(hover),
                     "Scrolling beneath a stationary pointer immediately hides the previous row's artwork");
                 AwaitPreview(() => VisiblePreview(hover), "new row under the stationary pointer");
                 Check(popup.AccessibleName == next.DisplayName + " preview", "The row scrolled under the pointer gets its own completed preview");
             }
-            SendMessage(pointer.List, 0x02A3, IntPtr.Zero, IntPtr.Zero);
+            OpenList.Leave(rows);
             Check(!VisiblePreview(hover) && Field<ThemeEntry>(hover, "current") == null, "Leaving the list immediately clears the preview");
             combo.DroppedDown = false;
             Check(Object.Equals(combo.SelectedItem, previous) && target.NeedsDownload == needed &&
                   File.ReadAllBytes(Path.Combine(state, "tray-preferences.json")).SequenceEqual(before), "Browsing preserves both selections and the full-pack download status");
         } finally {
-            Application.RemoveMessageFilter(pointer); combo.DroppedDown = false;
-            if (scroll) { combo.DropDownHeight = oldHeight; combo.IntegralHeight = integral; }
+            combo.DroppedDown = false;
         }
         return shown;
     }
@@ -148,7 +134,7 @@ static partial class PackEditionTests
         using (var popup = (Form)Activator.CreateInstance(type, true)) {
             Func<string, int, string> show = (author, width) => {
                 var image = new Bitmap(width, 64); using (var g = Graphics.FromImage(image)) g.Clear(Color.Lime);
-                type.GetMethod("Display").Invoke(popup, new object[] { image, new Rectangle(form.Left + 20, form.Top + 20, 80, 20), form, new ThemeEntry { Managed = true, Name = "Own", Author = author } });
+                type.GetMethod("Display").Invoke(popup, new object[] { image, new Rectangle(form.Left + 20, form.Top + 20, 80, 20), new Rectangle[0], form, new ThemeEntry { Managed = true, Name = "Own", Author = author } });
                 using (var shot = new Bitmap(popup.Width, popup.Height)) { popup.DrawToBitmap(shot, new Rectangle(Point.Empty, shot.Size)); return Credited(popup, shot); }
             };
             string plain = show(null, 204); Size alone = popup.ClientSize;
@@ -181,7 +167,7 @@ static partial class PackEditionTests
             };
             var store = Activator.CreateInstance(asm.GetType("BetterIcon.Tray.PackPreviewStore"), new object[] { win, isolated, fetch });
             using (var hover = (IDisposable)Activator.CreateInstance(asm.GetType("BetterIcon.Tray.PackHoverPreview"), new object[] { store, form })) {
-                Action<ThemeEntry> over = t => hover.GetType().GetMethod("Hover").Invoke(hover, new object[] { t, new Rectangle(30, 30, 100, 20) });
+                Action<ThemeEntry> over = t => hover.GetType().GetMethod("Hover").Invoke(hover, new object[] { t, new Rectangle(30, 30, 100, 20), new Rectangle[0] });
                 try {
                     over(target); AwaitPreview(() => began.IsSet, "delayed response");
                     Check(!VisiblePreview(hover), "No popup appears while a WebP is still downloading");

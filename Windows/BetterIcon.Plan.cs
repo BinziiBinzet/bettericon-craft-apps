@@ -399,7 +399,8 @@ namespace BetterIcon.Windows
     public sealed class ShortcutFacts
     {
         public string Path, Application, OriginalHash, Hash = "";
-        public DateTime Written;
+        // Since: when BetterIcon gave it its icon.
+        public DateTime Written, Since;
         // Owned: its contents are ones BetterIcon knows. Returned: they are the original ones again, and somebody else wrote them: BetterIcon's own
         // Restore removes the record. Together: since BetterIcon gave it its icon, the program or the icon's file was replaced, within
         // an hour of when the shortcut was written. Linked: its path runs through a link now. Damaged: the file opens but holds no shortcut.
@@ -429,10 +430,11 @@ namespace BetterIcon.Windows
             if (FileFacts.Under(Link.IconPath, IconRoots)) return "Edited";
             if (Link.IconPath.Length == 0 || Link.ShowsInstallerIcon) return "Updated";
             // Whoever picks the app's own icon by hand leaves the rest of the shortcut. An update writes it anew, or opens it and sets the same once more.
-            bool anew = Backup != null && (Together || Link.Stamp != Backup.Stamp);
+            // Written anew, it can name an icon file that came into the program's folder with the update.
+            bool written = Backup != null && Link.Stamp != Backup.Stamp, anew = written || (Backup != null && Together);
             bool native = Link.IconPath.Equals(Link.Exe, StringComparison.OrdinalIgnoreCase);
             bool before = Backup != null && Link.IconIndex == Backup.IconIndex && (Link.IconPath.Equals(Backup.IconPath, StringComparison.OrdinalIgnoreCase) || (Link.IconBeside != null && Link.IconBeside.Equals(Backup.IconBeside, StringComparison.OrdinalIgnoreCase)));
-            if (!native && !before) return "Custom";
+            if (!native && !before && !(written && Together && Link.IconBeside != null)) return "Custom";
             return anew ? "Updated" : "Reverted";
         }
         // Written in the last five seconds, so an installer may still be at it. A time ahead of the clock, after that was set back,
@@ -508,7 +510,8 @@ namespace BetterIcon.Windows
             if (facts.Returned) facts.Backup = facts.Link;
             else if (!facts.Owned) { LinkInfo original = Original(record, places); if (original != null) facts.Backup = new LinkFacts(original); }
             // The kept copy was made, or its time renewed, as the shortcut got its icon.
-            facts.Together = facts.Readable && facts.Backup != null && new[] { facts.Link.Exe, facts.Link.IconPath }.Select(FileFacts.PutThere).Any(put => put > File.GetCreationTimeUtc(Kept(record, places)) && Math.Abs((facts.Written - put).TotalHours) <= 1);
+            facts.Since = File.GetCreationTimeUtc(Kept(record, places));
+            facts.Together = facts.Readable && facts.Backup != null && new[] { facts.Link.Exe, facts.Link.IconPath }.Select(FileFacts.PutThere).Any(put => put > facts.Since && Math.Abs((facts.Written - put).TotalHours) <= 1);
             return facts;
         }
         string Change(ShortcutRecord record, ShortcutPlaces places) { return Facts(record, places, false).Change(apps, false); }
@@ -600,8 +603,8 @@ namespace BetterIcon.Windows
 
         // ---- What an Apply would do --------------------------------------------------------------------------------------------------
         sealed class Candidate { public FileInfo File; public string Application; public bool Pin; }
-        // theme, folder: the ID and the folder of a pack on this computer. only: one app's shortcuts alone, or null.
-        public List<PlanItem> Plan(string theme, string folder, ShortcutPlaces places, string only)
+        // theme, folder: the ID and the folder of a pack on this computer. only: these apps' shortcuts alone, or null.
+        public List<PlanItem> Plan(string theme, string folder, ShortcutPlaces places, string[] only)
         {
             // Apps whose only artwork is WebP that cannot be used are missing, with the cause. For shared shortcuts that is judged as the
             // elevated Apply will judge it.
@@ -613,7 +616,7 @@ namespace BetterIcon.Windows
             try { records = ShortcutRecord.Read(places); } catch (InvalidDataException error) { unreadable = error.Message; }
             var plan = new List<PlanItem>();
             foreach (Candidate one in Candidates(places)) {
-                if (!String.IsNullOrEmpty(only) && one.Application != only) continue;
+                if (only != null && !only.Contains(one.Application, StringComparer.OrdinalIgnoreCase)) continue;
                 string app = one.Application, path = one.File.FullName, cause;
                 Found now = Read(path);
                 // The plan is about the same apps as the lists (Apps).
@@ -694,7 +697,7 @@ namespace BetterIcon.Windows
             ReadAhead(records.Select(record => record.Path));
             return records.Where(record => only == null || only.Contains(OfRecord(record), StringComparer.OrdinalIgnoreCase)).Select(record => {
                 string change = Change(record, places);
-                return new ResultItem { Shortcut = record.Path, Status = "Preview", Message = change == "Updated" ? "Already shows the app's own icon after an update. BetterIcon clears its record; backups are kept."
+                return new ResultItem { Shortcut = record.Path, Application = OfRecord(record), Status = "Preview", Message = change == "Updated" ? "Already shows the app's own icon after an update. BetterIcon clears its record; backups are kept."
                     : change == "Reverted" ? "Already shows the app's own icon. BetterIcon clears its record; backups are kept." : change == "InFlux" ? "Being updated. Try again in a moment."
                     : change == "Owned" || change == "Missing" ? "Restore original backup if the shortcut is unchanged." : "Changed outside BetterIcon. Left as it is." };
             }).ToList();

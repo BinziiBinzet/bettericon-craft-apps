@@ -335,14 +335,8 @@ final class IconKeeper {
         return running
     }
 
-    /// Runs `done` on the main thread once no pass is under way. It is given to the run loop, because the main queue stands
-    /// still while macOS waits for the answer to a quit that began on it, as after an update.
-    func whenIdle(_ done: @escaping () -> Void) {
-        queue.async {
-            CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue, done)
-            CFRunLoopWakeUp(CFRunLoopGetMain())
-        }
-    }
+    /// Runs `done` on the main thread once no pass is under way, also while macOS waits for the answer to a quit.
+    func whenIdle(_ done: @escaping () -> Void) { queue.async { onMain(done) } }
 
     private func arm(_ delay: TimeInterval) {
         guard !armed else { return }

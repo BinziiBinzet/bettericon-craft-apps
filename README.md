@@ -22,7 +22,7 @@ Open your ArtCraft apps from the tray on Windows and Linux or from the menu bar 
 
 *Manage Icons on a Mac: a pack for apps on the left, a pack for files on the right.*
 
-<img src="docs/screenshots/pack-preview-linux.webp" width="900" alt="The list of app packs on Linux. Beside it are the icons of Icon Lab - 3D - Original with the line Created by Dead-Pianist.">
+<img src="docs/screenshots/pack-preview-linux.webp" width="900" alt="The menu of app packs on Linux: a pack of your own, the creators, and the packs of Dead-Pianist. Beside them are the icons of Icon Lab - Tahoe - Pastel.">
 
 *The list of packs on Linux, with a look at Icon Lab - 3D - Original by Dead-Pianist.*
 
@@ -96,7 +96,7 @@ OmegaDarling's 13 styles also come as expanded packs. Each has the style's 24 Ar
 
 In **Manage Icons**, open the **•••** menu beside either pack list and choose **New pack…**. To try a matching app and project icon, [download the Daybreak starter pack](docs/community/daybreak-starter-pack.zip?raw=true) and choose **Import…** then **From ZIP…**. [Help](docs/HELP.md#make-and-share-packs) walks you through the editor.
 
-The [Community Guide (PDF)](docs/community/making-icons-for-artcraft.pdf) shows how to draw icons for small sizes, name the 24 built-in apps, add other apps in `Beyond/` and package your artwork for Windows, macOS and Linux. Its index covers all 104 file extensions built into BetterIcon 1.45.1. Check the current [app names](Windows/ArtCraftApps.json) and [file types](Windows/ProjectFileTypes.json) for later additions.
+The [Community Guide (PDF)](docs/community/making-icons-for-artcraft.pdf) shows how to draw icons for small sizes, name the 24 built-in apps, add other apps in `Beyond/` and package your artwork for Windows, macOS and Linux. Its index covers all 104 file extensions built into BetterIcon 1.46.0. Check the current [app names](Windows/ArtCraftApps.json) and [file types](Windows/ProjectFileTypes.json) for later additions.
 
 ### Artwork for files
 

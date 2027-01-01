@@ -46,20 +46,24 @@ namespace BetterIcon.Tray
     // One app in the Launcher's grid.
     public sealed class LauncherTile : ListViewItem
     {
-        public readonly AppEntry Entry;
-        public readonly TileSource Source;
+        public AppEntry Entry { get; private set; }
+        public TileSource Source { get; private set; }
         // What the app is hidden and ordered by.
         public string Key { get { return Source.Key; } }
         // Hidden from the Launcher: in the grid only while the eye is open, and drawn faintly there.
         public bool Hidden;
-        public LauncherTile(AppEntry entry, int artwork, TileSource source) : base(source.Title, artwork) { Entry = entry; Tag = entry; Source = source; }
+        public LauncherTile(AppEntry entry, int artwork, TileSource source) : base(source.Title, artwork) { Take(entry, source); }
+        // The same app as it was read again.
+        public void Take(AppEntry entry, TileSource source) { Entry = entry; Tag = entry; Source = source; }
     }
 
     // The button: a closed lid at rest, and an open eye on a tile in the theme's accent color while hidden apps are shown. To the
     // keyboard and to assistive technology it is a button that stays pressed.
     public sealed class EyeToggle : CheckBox
     {
-        bool hot, pressed;
+        bool hot, pressed; int picture = 32;
+        // How large the eye is drawn, as the picture of the gear beside it.
+        public int PictureSize { get { return picture; } set { if (picture == value) return; picture = value; Invalidate(); } }
         public EyeToggle()
         {
             Appearance = Appearance.Button; AutoCheck = false; AutoSize = false; Text = ""; UseMnemonic = false;
@@ -93,8 +97,7 @@ namespace BetterIcon.Tray
                     if (on) using (GraphicsPath shape = ScrollSkin.Rounded(new RectangleF(0.5F, 0.5F, Width - 1.5F, Height - 1.5F), round)) using (Brush brush = new SolidBrush(tile)) canvas.FillPath(brush, shape);
                     else { canvas.SmoothingMode = SmoothingMode.None; using (Brush brush = new SolidBrush(tile)) canvas.FillRectangle(brush, ClientRectangle); canvas.SmoothingMode = SmoothingMode.AntiAlias; }
                 }
-                // As large as the gear's: 32 in a button of 44.
-                using (Bitmap eye = Glyph(on, glyph, 32)) canvas.DrawImageUnscaled(eye, (Width - eye.Width) / 2, (Height - eye.Height) / 2);
+                using (Bitmap eye = Glyph(on, glyph, picture)) canvas.DrawImageUnscaled(eye, (Width - eye.Width) / 2, (Height - eye.Height) / 2);
                 if (Focused && ShowFocusCues)
                     using (GraphicsPath ring = ScrollSkin.Rounded(new RectangleF(2.5F, 2.5F, Width - 5.5F, Height - 5.5F), round)) using (Pen pen = new Pen(glyph)) canvas.DrawPath(pen, ring);
             }

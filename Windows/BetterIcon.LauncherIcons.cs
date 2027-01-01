@@ -124,7 +124,7 @@ namespace BetterIcon.Tray
         // An app that isn't on this PC has the applied pack's icon there, as it gets it here once it is installed.
         void GiveLauncherIcons()
         {
-            if (launcherIcons == null || catalog == null || busy || IsDisposed || Disposing) return;
+            if (launcherIcons == null || catalog == null || busy || IconsUnderWay || IsDisposed || Disposing) return;
             ThemeEntry theme = AppliedTheme(); string[] kept = KeptApps();
             var icons = new Dictionary<string, string>();
             foreach (string app in ArtCraftApps.Keys.Where(key => !ArtCraftApps.IsCustom(key))) {

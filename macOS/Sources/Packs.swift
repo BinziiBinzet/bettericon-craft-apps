@@ -46,13 +46,29 @@ final class PackLibrary {
     let root: URL
     var formats = [ProjectFormat]() { didSet { projectKeys = Set(formats.map(\.Key)) } }
     private(set) var projectKeys = Set<String>()
-    private var index: LibraryIndex
+    private var list: LibraryIndex
+    /// The list as it is now. The window reads it while a pack is saved.
+    private var index: LibraryIndex {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return list
+        }
+        set {
+            lock.lock()
+            list = newValue
+            lock.unlock()
+        }
+    }
     /// What is wrong with the saved list: it cannot be read, or it is gone while packs' folders are there. The packs are
     /// those made again from what is left then, and nothing is saved before `renew`.
     enum Trouble { case damaged, missing }
     private(set) var trouble: Trouble?
-    /// Held while the list or a pack's folder changes: unused artwork is deleted beside the user's work.
+    /// Held while the list or a pack's folder changes, which can take a while: a pack is saved, and unused artwork deleted, beside the
+    /// user's work.
     private let changes = NSLock()
+    /// Held for a moment alone, by whoever reads or sets `list` or `drawable`.
+    private let lock = NSLock()
     /// Whether each stored image can be drawn, by path, as first looked at: every look at the list asks.
     private var drawable = [String: Bool]()
     /// Why an item of a personal pack is left out. It follows the item's name.
@@ -77,9 +93,9 @@ final class PackLibrary {
     init(_ root: URL, recovering: Bool = false) throws {
         self.root = root
         let file = root.appendingPathComponent("library.json")
-        do { index = try saved(LibraryIndex.self, at: file, fallback: LibraryIndex()) } catch {
+        do { list = try saved(LibraryIndex.self, at: file, fallback: LibraryIndex()) } catch {
             guard recovering else { throw error }
-            index = LibraryIndex()
+            list = LibraryIndex()
             recover(file)
             trouble = .damaged
         }
@@ -228,7 +244,7 @@ final class PackLibrary {
     /// What the lists show of these published packs and of the personal ones. With `expanded` off, as while the setting for
     /// icons beyond ArtCraft is, they leave out the expanded packs.
     func visible(_ builtins: [Pack], expanded: Bool = true) -> [Pack] {
-        let apps = Craft.drawn
+        let apps = Craft.drawn, index = self.index
         let personal = index.personal.map { p -> Pack in
             let dir = folder(p)
             /// An image that can be drawn. One that can't leaves out its item alone.
@@ -270,7 +286,8 @@ final class PackLibrary {
     }
     /// How many of these published packs the user took off the lists.
     func removed(_ builtins: [Pack], expanded: Bool = true) -> Int {
-        builtins.filter { index.hidden.contains($0.id) && (expanded || !$0.expanded) }.count
+        let hidden = index.hidden
+        return builtins.filter { hidden.contains($0.id) && (expanded || !$0.expanded) }.count
     }
     /// A personal pack's images by what each is for now: the apps and file types BetterIcon changes, those apps' files of types
     /// outside the list, by app, and the apps that are not added here, by item. `apps` is Craft.drawn. Art for an app beyond
@@ -296,16 +313,23 @@ final class PackLibrary {
         return (files, others, beyond)
     }
     private func draws(_ image: URL) -> Bool {
-        if let known = drawable[image.path] { return known }
+        lock.lock()
+        let known = drawable[image.path]
+        lock.unlock()
+        if let known { return known }
         let found = Artwork.draws(image)
+        lock.lock()
         drawable[image.path] = found
+        lock.unlock()
         return found
     }
     /// Look at a pack's stored images again with the next look at the list, as when it is chosen.
     func recheck(_ id: String) {
         guard id.hasPrefix("User/") else { return }
         let folder = root.appendingPathComponent(String(id.dropFirst("User/".count))).path + "/"
+        lock.lock()
         drawable = drawable.filter { !$0.key.hasPrefix(folder) }
+        lock.unlock()
     }
     /// Delete the artwork that an edit or a removal left behind, as far as that is sure: of a pack of the list, each revision
     /// made before the one in use, and of a pack the user removed, every revision. Any other folder can be a lost pack's: it

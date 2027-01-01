@@ -2,6 +2,26 @@
 
 Each section tells of the version it names. What has been replaced since is in the newest one.
 
+## 1.46.0: icon changes beside the window, packs by creator - 2027-01-01
+
+**Changes queue up.** A chosen picture goes onto the tile first. `ChangeIcons` (`BetterIcon.Work.cs`) then works off what waits, in its order, with one pack revision and one worker for everything that waits together. Whatever else changes icons or packs waits for that first. Exit hides the window and ends after the last change. Shortcuts all users share wait until four seconds after the last choice, so Windows asks for permission once.
+
+**How long the window was held**, with 65 added apps and all packs on one PC:
+
+| | 1.45.1 | 1.46.0 |
+| --- | ---: | ---: |
+| Each of five icons chosen one after the other | 597 to 644 ms | 40 to 67 ms |
+| All five chosen and applied | 13 to 18 s | 6 to 11 s |
+| The end of **Look now** | 0.35 to 0.46 s | about 0.2 s |
+
+**Apps on other PCs.** **Add app...** no longer asks whether a folder or document on a network path is there, because it can't be an app. For programs on the network it asks each place once, on a thread of its own, and waits three seconds at most for all of them together. One shortcut to a PC that didn't answer held the list for more than 25 minutes before.
+
+**Checks** (`Test-Queue.cs`, `Test-PackMenu.cs`, `Test-Foot.cs`, `Test-Beyond.cs`): the order of changes and what happens when one fails or BetterIcon is closed meanwhile, apps moved in the Launcher before a change, the menus by mouse and keyboard, and every footer size from 70% to 160% in the smallest window. The numbers of the release's own run are in its pull request.
+
+**What can still go wrong.** If one of your own apps, or an icon file, is on a PC that doesn't answer, BetterIcon's window, **Look now** and **Apply icons...** can wait for it. An icon file that you put into a program's folder yourself within an hour of its update is taken for the update's, once.
+
+**Not checked:** Windows 10, and other builds of Windows 11.
+
 ## 1.45.1: app updates keep your icons - 2026-12-30
 
 **Who changed the shortcut.** Installers such as Inno Setup's and Squirrel's name the app's own icon when they write its shortcut again. BetterIcon 1.45.0 took that for somebody who had put that icon back by hand, forgot its own and left the app alone from then on. On one PC, 29 of 64 shortcuts, not counting taskbar pins, would have gone that way with the next update of their apps. The rest of the shortcut now tells:
@@ -14,7 +34,7 @@ Each section tells of the version it names. What has been replaced since is in t
 
 **Checks** (`Test-Windows.ps1`): each way an update writes a shortcut, and each way a person changes one. Beside them, probes of their own read copies of 490 shortcuts of one PC, went through Windows' own **Change Icon...** window in six situations, and compared the shortcuts before and after two real updates, BetterIcon 1.44.0 to 1.45.0 and Fireflies 2.1.2 to 2.1.3. Each got the answer it should.
 
-**Shortcuts all users share** wait for permission. If you gave one the app's own icon, that now also lasts through the app's next update, in each Windows account whose BetterIcon has seen it.
+**Shortcuts all users share** wait for permission. If you gave one the app's own icon, that now also lasts through the app's next update, as long as the BetterIcon of every Windows account has seen it by then. One that hasn't can put the pack's icon back, for everyone.
 
 **What can still go wrong.** An installer can open the old shortcut, save it again and copy a program that was built more than an hour before: the icon goes, and **Apply icons...** with its pack brings it back. An app can write the same shortcut a second time later on. And if you pick an app's own icon within an hour of an update that ran unseen, or while BetterIcon isn't running and the app is updated before it runs again, BetterIcon undoes that once. An update can also give its shortcut an icon file that is neither the program nor the one from before. BetterIcon takes that for your own choice, and so does **Apply icons...**. Choose the program's icon in Windows' **Change Icon...** window first, then click **Apply icons...**.
 

@@ -55,7 +55,7 @@ BetterIcon changes the icons of shortcuts: those on the Desktop and in the Start
 
 - **An app needs a shortcut** in one of those places to appear in BetterIcon.
 - **A shortcut belongs to an app by its name.** `PhotoCraft` and `PhotoCraft with custom launcher` are PhotoCraft's, and keep their options. Shortcuts for setup, help and uninstalling are left out.
-- **Shared shortcuts** need permission. Windows asks once for all of them, after your own have changed. If you answer no, your own stay changed.
+- **Shared shortcuts** need permission. Windows asks once for all of them, after your own have changed. If you answer no, your own stay changed. The same goes for icons you choose one after the other in the Launcher: Windows asks once, after the last of them.
 - **Taskbar pins** change when you apply or restore. Starting with 1.42.2, BetterIcon repairs blank pins left by older versions when it starts. If a pin has disappeared, pin the app again from Start.
 - **Open windows** of the app show your icon on the taskbar too while BetterIcon runs. Programs that run as an administrator, and some that set their own taskbar icon, can show another.
 - **Your apps are found by themselves.** If a new one takes too long, click **Settings → Look now**.
@@ -92,7 +92,7 @@ The same goes for a shortcut that an update gave another name. Nothing new chang
 
 ## Icons for files
 
-Windows shows one icon per file class. Formats that an app registers together, such as PNG and JPEG in PhotoCraft, change together. BetterIcon 1.45.1 includes 104 extensions. **Settings → Look now** checks the [published file list](ProjectFileTypes.json) for additions.
+Windows shows one icon per file class. Formats that an app registers together, such as PNG and JPEG in PhotoCraft, change together. BetterIcon 1.46.0 includes 104 extensions. **Settings → Look now** checks the [published file list](ProjectFileTypes.json) for additions.
 
 - **ArtCraft's own formats**, such as `.pcraft`, can get an icon even if no app opens them yet.
 - **Common formats**, such as PDF, change only while an ArtCraft app opens them by default. That includes an app you chose through **Open with**. Windows has one icon for that choice, so the app's entry in **Open with** menus can change too.
@@ -277,6 +277,12 @@ The tests use folders of their own, never your shortcuts, and print where they l
 The first build from the source gets SVG.NET's packages from NuGet, checks their hashes and keeps them in `%LOCALAPPDATA%\BetterIcon-Craft Apps\build-dependencies`. [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) has the licenses. Check the [signature of Inno Setup](https://jrsoftware.org/inno-setup/downloads/verify) before you install it. To sign Setup you need a certificate of your own.
 
 The window reads the shortcuts itself and has `BetterIcon.TrayWorker.ps1` change them, through JSON files with a fixed set of actions. `BetterIcon.Windows.psm1` writes the shortcuts and keeps the backups. It looks again before it applies what was agreed to, and stops if something changed since.
+
+Icons chosen in the Launcher wait in a queue (`BetterIcon.Work.cs`) while the window goes on. A copy of each chosen image is in the state folder's `chosen-icons` until the pack has it. One that is left over is removed at the next start. What waits together is saved in the pack as one new revision and written by one worker, whose request names the apps (`Applications`). `RestoreApplications` names apps that get their own icons back in the same run, so that Windows asks once for the shared shortcuts of both. If a step fails, each of its apps is tried once more by itself. Whatever else changes icons or packs waits for the queue (`IconsDone`), and so do the checks after app updates. **Exit BetterIcon** hides the window and ends after the queue. Setup's request to close is refused meanwhile. The shared shortcuts wait for a few seconds after the last choice, so that Windows asks once for several apps.
+
+The window takes its colors from BetterIcon's own icon. The bold, the Grayscale and the High contrast icons are made from the Slate artwork: change a bold color in `Assets\AppIcons\Make-DerivedAppIcons.ps1` and run it. A new color needs its name there, in `Build-Tray.ps1` and in `AppBranding` (`BetterIcon.Appearance.cs`). Build then, and run `Export-Themes.ps1 -Executable <the program>`, which writes `Shared\themes.json` for the Mac and Linux.
+
+The feet of the three pages get their size from `SizeFeet` in `BetterIcon.Foot.cs`. Whoever adds something to a foot names it there, in the call of `SetFoot`, and takes heights and fonts from the controls, never from a number of pixels.
 
 To try the window by itself, start `BetterIcon-Tray.exe` with `--config` and a JSON file that names `ShortcutDirectory` (a list of folders) and `StateDirectory`. It then uses only these folders and writes `tray-events.jsonl` there. `KeepOpenForAutomation: true` keeps the window open when it loses the focus. `--source-folder` says where the scripts are, for a program built somewhere else.
 

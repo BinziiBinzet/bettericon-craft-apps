@@ -526,7 +526,9 @@ namespace BetterIcon.Windows
         public static bool Under(string path, string[] folders)
         {
             if (String.IsNullOrEmpty(path) || path.IndexOfAny(Path.GetInvalidPathChars()) >= 0 || !Path.IsPathRooted(path)) return false;
-            string full = Full(path);
+            string full;
+            // A shortcut can name anything as its icon, "app.exe:icon" too.
+            try { full = Full(path); } catch (NotSupportedException) { return false; } catch (ArgumentException) { return false; } catch (PathTooLongException) { return false; }
             return Array.Exists(folders, folder => !String.IsNullOrEmpty(folder) && full.StartsWith(Full(folder).TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase));
         }
         // Follow no directory junctions or symbolic links during writes or discovery. A part of the path that isn't there is none.

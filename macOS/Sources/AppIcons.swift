@@ -429,7 +429,8 @@ struct Review {
     /// One location, or every location when nil.
     let scope: Scope?
     let restore: Bool
-    let only: String?
+    /// These apps alone, by their keys, or every app when nil.
+    let only: Set<String>?
     /// The places that did not answer when the apps were looked for. The rows have none of their apps.
     var left = [AppCatalog.Place]()
     /// What AppIcons.pictures gives for the rows.
@@ -938,9 +939,9 @@ final class AppIcons {
     }
     /// `left`: the places `apps` has nothing of, because they did not answer.
     func review(
-        apps: [AppEntry], pack: Pack, scope: Scope?, restore: Bool, only: String? = nil, left: [AppCatalog.Place] = []
+        apps: [AppEntry], pack: Pack, scope: Scope?, restore: Bool, only: Set<String>? = nil, left: [AppCatalog.Place] = []
     ) -> Review {
-        let rows = together(apps.filter { (scope == nil || $0.scope == scope) && (only == nil || $0.craft == only) }) { app -> ReviewRow in
+        let rows = together(apps.filter { (scope == nil || $0.scope == scope) && only?.contains($0.craft) != false }) { app -> ReviewRow in
             var row = ReviewRow(app: app, message: "")
             func stays(_ why: Stays, _ message: String) -> Problem {
                 row.stays = why
@@ -1076,9 +1077,9 @@ final class AppIcons {
         Dictionary(rows.filter { $0.change && $0.isNew }.map { row in (row.app.url.path, Later { try? self.picture(row.app) }) }) { first, _ in first }
     }
     /// Apply or restore what was reviewed. With `wait`, another operation that holds the lock, such as BetterIcon
-    /// putting an icon back after an update, may finish first.
-    func perform(_ plan: Review, apps: [AppEntry], pack: Pack, wait: TimeInterval = 0) throws -> IconResult {
-        try withOperationsLock(wait: wait) { try performLocked(plan, apps: apps, pack: pack) }
+    /// putting an icon back after an update, may finish first. `going` is asked before each app, and ends it by saying no.
+    func perform(_ plan: Review, apps: [AppEntry], pack: Pack, wait: TimeInterval = 0, going: () -> Bool = { true }) throws -> IconResult {
+        try withOperationsLock(wait: wait) { try performLocked(plan, apps: apps, pack: pack, going: going) }
     }
     /// Wait until no other BetterIcon operation holds the lock, for at most `timeout` seconds.
     func waitUntilIdle(timeout: TimeInterval) throws { try withOperationsLock(wait: timeout) {} }
@@ -1091,7 +1092,7 @@ final class AppIcons {
         }
     }
     private func performLocked(
-        _ plan: Review, apps: [AppEntry], pack: Pack, intent chosen: Intent? = nil
+        _ plan: Review, apps: [AppEntry], pack: Pack, intent chosen: Intent? = nil, going: () -> Bool = { true }
     ) throws -> IconResult {
         let fresh = review(apps: apps, pack: pack, scope: plan.scope, restore: plan.restore, only: plan.only)
         guard fresh.rows == plan.rows else { throw AppsChanged() }
@@ -1100,6 +1101,7 @@ final class AppIcons {
         var forgot = false
         var ahead = [Result<(icon: FinderIcon, picture: Data?), Error>?]()
         for (at, row) in plan.rows.enumerated() {
+            guard going() else { break }
             // Drawing takes nearly all of the time: it goes ahead for some apps at once.
             if at % 32 == 0 {
                 ahead = together(Array(plan.rows[at...].prefix(32))) { row in row.change && !plan.restore ? Result { try self.drawn(row, plan.pictures) } : nil }

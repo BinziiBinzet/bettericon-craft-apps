@@ -19,7 +19,7 @@ Open your apps from the **Launcher**. Give your apps and files a matching look i
 ## Quick start
 
 1. Open BetterIcon from the tray on Windows or Linux, or from the menu bar on a Mac.
-2. Click **Manage Icons** and open the list under **App icon pack**. Rest the pointer on a pack to see its icons, and click one to choose it.
+2. Click **Manage Icons** and open the list under **App icon pack**. Rest the pointer on a creator to see their packs. Rest it on a pack to see its icons, and click one to choose it.
 3. Click **Apply icons…**. A window says how many of your apps get the icons. Click **Apply** there.
 4. For your files, choose a **File type icon pack** and click **Apply file icons…**. You can leave either side alone.
 
@@ -106,9 +106,11 @@ Nightly builds from ArtCraft Launcher stand beside your other apps with a **dev*
 
 The two lists in **Manage Icons** are independent. **App icon pack** is for your apps. **File type icon pack** is for your files, such as PhotoCraft projects (`.pcraft`). A pack with both kinds of artwork is in both lists.
 
-Rest the pointer on a pack to see its icons and who made it. Click it, or press **Enter**, to choose it. In an open list, a letter takes you to the next pack that begins with it. A pack that isn't on your computer yet downloads first, and the Launcher goes on working meanwhile.
+Rest the pointer on a pack to see its icons and who made it. Click it, or press **Enter**, to choose it. In an open list, a letter takes you to the next name that begins with it. A pack that isn't on your computer yet downloads first, and the Launcher goes on working meanwhile.
 
-[![On Linux the list of app packs is open. Beside it are the icons of Cryogenn’s dark pack with the line Created by Cryogenn.](screenshots/help/preview-app-pack-linux.png)](screenshots/help/preview-app-pack-linux.png)
+**A list opens as a menu.** Your own packs come first, each name on a field of color. Below them are the creators. Rest the pointer on one, or press the right arrow key, to see their packs. The left arrow key goes back. Creators with a single pack are together under **More creators**. Beside a creator's name you see when one of their packs is in use, is new or has an update.
+
+[![On Linux the menu of app packs is open at the creator Cryogenn. Beside it are the icons of Cryogenn’s dark pack with the line Created by Cryogenn.](screenshots/help/preview-app-pack-linux.png)](screenshots/help/preview-app-pack-linux.png)
 
 *Rest the pointer on a pack to look at it. Click it to choose it.*
 
@@ -125,7 +127,7 @@ The line under a list says how much the pack covers, such as **Icons for 20 of y
 
 BetterIcon checks for new packs at startup and about every 30 minutes. A dot marks a list with something new. To check for installed apps, new packs and pack updates right away, go to **Settings → Look for new apps and packs → Look now**. This can also add newly supported apps and file types.
 
-For a matching set, try **Skewd on Squares** for apps and **Skewd** for files.
+For a matching set, try OmegaDarling's **Skewd on Squares** for apps and **Skewd** for files.
 
 ## Change app icons
 
@@ -148,6 +150,8 @@ Afterwards a line says how it went, such as **24 apps have Skewd's icons.** It a
 ### Change one icon
 
 Right-click the app's tile in the Launcher, choose **Change icon now…** and pick an image. The app gets it at once.
+
+You don't have to wait for one change before you make the next. Each icon is on its tile at once, and BetterIcon changes the apps in the background, in the order you chose. A thin bar at the bottom runs until all of them are done. If you exit BetterIcon before that, it finishes them first.
 
 BetterIcon saves the image in the pack that is in use. A pack of your own is changed. A published pack becomes a copy of your own. With the original icons in use, a new pack begins.
 
@@ -203,7 +207,7 @@ An added app is the one program you chose. Another program with the same name is
 | To | Do this |
 | --- | --- |
 | Give the app's files an icon | In your pack, choose an image on the row with the app's name and **files**. Select the pack under **File type icon pack** and click **Apply file icons…**. This covers eligible types outside the [file list](../Windows/ProjectFileTypes.json) that the added app opens by default. Scripts and installers are excluded. |
-| Put its own icon back | Right-click its tile and choose **Restore original icon…**. |
+| Put its own icon back | Right-click its tile and choose **Restore original icon**. |
 | Remove it from BetterIcon | Right-click its tile and choose **Remove from BetterIcon…**. All your added apps are in **Settings → Apps you added → Show**. |
 | Restore all added apps and their files | Turn off **Customize icons beyond ArtCraft?**. BetterIcon remembers the apps. When you turn it on again, reapply your pack to give them its icons. |
 
@@ -217,7 +221,7 @@ Removing an app restores its icon and its files' icons. The program stays instal
 
 | To put back | Do this |
 | --- | --- |
-| One app's icon | Right-click the app in the Launcher or the preview and choose **Restore ArtCraft default…**. For an app you added, it is **Restore original icon…**. |
+| One app's icon | Right-click the app in the Launcher or the preview and choose **Restore ArtCraft default**. For an app you added, it is **Restore original icon**. In the Launcher this happens at once, without a question. |
 | All app icons | Choose **Restore app defaults…** in the **•••** menu of the app packs. |
 | File icons | Choose **Restore file icons…** in the **•••** menu of the file type packs. On a Mac, pick the files or folders. |
 
@@ -284,7 +288,7 @@ Mixed/
 
 ### How file icons are matched
 
-BetterIcon 1.45.1 includes 104 [file extensions](../Windows/ProjectFileTypes.json). For a file such as `scene.fbx`, BetterIcon looks for these images in order.
+BetterIcon 1.46.0 includes 104 [file extensions](../Windows/ProjectFileTypes.json). For a file such as `scene.fbx`, BetterIcon looks for these images in order.
 
 | First available image | What it covers |
 | --- | --- |
@@ -342,7 +346,9 @@ These controls are in **Manage Icons**. They change BetterIcon only, not the ico
 - **Show names** shows or hides the names under the icons.
 - **Launcher icon size** is for both tabs. Drag the slider, or click the number and type a size. Or hold **Ctrl**, on a Mac also **Command**, and scroll. **Reset** goes back to 48 pixels, and **Esc** takes back the change you are making.
 - The **moon, sun or screen** at the lower right switches between **Dark**, **Light** and **System**, which follows your computer.
-- **BetterIcon's own icon** beside it, ![BetterIcon's icon in Sage](../Windows/Assets/AppIcons/32px/betterIcon_icon_sage_dark.png), has ten colors, each dark and light. The window takes its colors from the one you choose. **Match app theme** lets it follow Dark and Light again.
+- **BetterIcon's own icon** beside it, ![BetterIcon's icon in Sage](../Windows/Assets/AppIcons/32px/betterIcon_icon_sage_dark.png), has 16 colors, each dark and light. Six of them are bold: Cobalt, Crimson, Emerald, Fuchsia, Tangerine and Violet. The window takes its colors from the one you choose. **Match app theme** lets it follow Dark and Light again.
+
+**Settings → Footer size** makes the text and the buttons at the bottom of the window smaller or larger.
 
 ## Settings
 
@@ -353,10 +359,11 @@ Click the **gear** at the lower right. **Back** or **Esc** returns you to where 
 | **Open at login** | Starts BetterIcon in the tray or menu bar when you log in. |
 | **Launcher shortcut** | **Change…** sets the [keys that open the Launcher](#change-the-shortcut). |
 | **Check for updates** | Turn on updates to use **Check now**. When a newer version is available, **What's new…** shows the changes and offers the update. |
+| **Footer size** | Makes the text and the buttons at the bottom of the window smaller or larger, from 70% to 160%. In a small window they grow only as far as they fit. **Esc** takes back the change you are making. |
 | **Switch to apps that are already open** | A click brings an open app to the front instead of opening it again. |
 | **Show developer builds in the Launcher**, **Show dev tag on developer builds** | Show or hide the [nightly builds](#developer-builds) and their tag. |
 | **App order** | **Reset** returns the apps to their usual order. |
-| **Look for new apps and packs** | **Look now** checks for installed apps, new packs, pack updates and additions to the app and file lists. |
+| **Look for new apps and packs** | **Look now** checks for installed apps, new packs, pack updates and additions to the app and file lists. You can go on using BetterIcon while it looks. |
 | **Another apps folder**, on a Mac and Linux | **Add…** lets BetterIcon look for apps in one more folder. On Linux, choose the folder with their `.desktop` files. |
 | **Removed packs** | **Show again** brings back the published packs you removed. |
 | **Customize icons beyond ArtCraft?** | Lets you [add other apps](#add-other-apps) and lists the expanded packs. |

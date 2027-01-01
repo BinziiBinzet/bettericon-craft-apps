@@ -367,8 +367,8 @@ static class StartupTests
         ReapplyTests.WriteShortcut(vector, probe, "", null, null);
         Start(source, fixture, form => {
             Task asked = (Task)ReapplyTests.Call(form, "RefreshCatalog");
-            bool busy = Flag(form, "busy") && Tiles(form).SequenceEqual(one);
-            check(busy && ReapplyTests.WaitFor(() => asked.IsCompleted, 180) && !Flag(form, "catalogUnconfirmed") && Tiles(form).SequenceEqual(two)
+            bool free = !Flag(form, "busy") && !asked.IsCompleted && Tiles(form).SequenceEqual(one);
+            check(free && ReapplyTests.WaitFor(() => asked.IsCompleted, 180) && !Flag(form, "catalogUnconfirmed") && Tiles(form).SequenceEqual(two)
                 && ReapplyTests.WaitFor(() => !Confirming(form), 180) && events(Replaced) == 2 && events(Confirmed) == 1 && Tiles(form).SequenceEqual(two),
                 "A reading the user asks for meanwhile confirms the apps and packs, and the one in the background shows nothing more");
         });
@@ -524,16 +524,16 @@ static class SettingsTests
             check(!(bool)Call(form, "ManageIconSizeWheel", back.Handle, 120) && live.IconSize == size, "Ctrl and the mouse wheel change no icon size on the Settings page");
 
             // What the page offers follows what applies. These states are set by hand, and nothing runs while they are.
-            string[] always = { "LauncherShortcutSetting", "CheckForUpdatesSetting", "SwitchToOpenSetting", "LookAgainSetting" };
+            string[] always = { "LauncherShortcutSetting", "CheckForUpdatesSetting", "FooterSizeSetting", "SwitchToOpenSetting", "LookAgainSetting" };
             string[] sometimes = { "DeveloperBuildsSetting", "DevTagSetting", "AppOrderSetting", "RemovedPacksSetting", "SharedShortcutsSetting", "WebPSupportSetting", "SetupDownloadsSetting" };
             string[] every = always.Concat(sometimes).Concat(new[] { "OpenAtLoginSetting", "BeyondArtCraftSetting", "AddedAppsSetting", "AutomaticSharedSetting" }).ToArray();
             // What assistive technology says of each button: what it does. A switch has the name of its row.
-            Dictionary<string, string> spoken = new Dictionary<string, string> { { "LauncherShortcutSetting", "Change the Launcher shortcut" }, { "AppOrderSetting", "Reset the app order" }, { "LookAgainSetting", "Look for new apps and packs" }, { "RemovedPacksSetting", "Show the removed packs again" },
+            Dictionary<string, string> spoken = new Dictionary<string, string> { { "LauncherShortcutSetting", "Change the Launcher shortcut" }, { "FooterSizeSetting", "Footer size" }, { "AppOrderSetting", "Reset the app order" }, { "LookAgainSetting", "Look for new apps and packs" }, { "RemovedPacksSetting", "Show the removed packs again" },
                 { "AddedAppsSetting", "Add app..." }, { "SharedShortcutsSetting", "Apply your icons to shared shortcuts" }, { "WebPSupportSetting", "Install WebP support" }, { "SetupDownloadsSetting", "Download what you chose in Setup" } };
             // The rows as the page has them, from top to bottom, and no other.
             Func<Control, IEnumerable<Control>> inOrder = table => table.Controls.Cast<Control>().OrderBy(part => ((TableLayoutPanel)table).GetRow(part));
             string[] rows = inOrder(view.Controls.Find("AppSettingsContent", true).Single()).SelectMany(inOrder).Select(part => part.Name).Where(name => name.EndsWith("Setting", StringComparison.Ordinal)).ToArray();
-            check(rows.SequenceEqual(new[] { "OpenAtLoginSetting", "LauncherShortcutSetting", "CheckForUpdatesSetting", "SwitchToOpenSetting", "DeveloperBuildsSetting", "DevTagSetting", "AppOrderSetting", "LookAgainSetting", "RemovedPacksSetting",
+            check(rows.SequenceEqual(new[] { "OpenAtLoginSetting", "LauncherShortcutSetting", "CheckForUpdatesSetting", "FooterSizeSetting", "SwitchToOpenSetting", "DeveloperBuildsSetting", "DevTagSetting", "AppOrderSetting", "LookAgainSetting", "RemovedPacksSetting",
                 "BeyondArtCraftSetting", "AddedAppsSetting", "AutomaticSharedSetting", "SharedShortcutsSetting", "WebPSupportSetting", "SetupDownloadsSetting" }), "The page has one row for each thing to set: updates, looking for apps and packs, and the added apps are one row each (" + String.Join(", ", rows) + ")");
             Func<string, bool> shown = name => SettingsPage.Offered(form, name) && SettingsPage.Any(form, name).Panel.Visible;
             Func<string, bool> gone = name => !SettingsPage.Offered(form, name) && !SettingsPage.Any(form, name).Panel.Visible;
@@ -715,7 +715,7 @@ static class SettingsTests
             try {
                 Environment.SetEnvironmentVariable("HTTPS_PROXY", "http://127.0.0.1:9"); Environment.SetEnvironmentVariable("ALL_PROXY", "http://127.0.0.1:9"); Environment.SetEnvironmentVariable("NO_PROXY", null);
                 status.TextChanged += note; SettingsPage.Any(form, "LookAgainSetting").PerformClick();
-                bool reading = (bool)Field(form, "busy") && !SettingsPage.Any(form, "LookAgainSetting").Enabled;
+                bool reading = !(bool)Field(form, "busy") && !SettingsPage.Any(form, "LookAgainSetting").Enabled && SettingsPage.Any(form, "LauncherShortcutSetting").Enabled;
                 bool read = ReapplyTests.WaitFor(() => !(bool)Field(form, "busy") && status.Text.Contains("Couldn't look for icon packs"), 180);
                 int apps = steps.FindIndex(text => text == "Looking for your apps..."), packs = steps.FindIndex(text => text == "Looking for icon packs..."); string why = steps.LastOrDefault() ?? "";
                 check(reading && read && packs >= 0 && apps > packs && why.EndsWith("Couldn't look for icon packs: BetterIcon couldn't reach GitHub. Check your internet connection, then choose Look now again.", StringComparison.Ordinal) && !ReferenceEquals(Field(form, "catalog"), earlier) && SettingsPage.IsOpen(form) && view.Visible && SettingsPage.Any(form, "LookAgainSetting").Enabled,
@@ -891,17 +891,10 @@ static class LauncherChoiceTests
 // An open pack list: which row Enter takes.
 static class PackListTests
 {
-    [StructLayout(LayoutKind.Sequential)] struct Area { public int Left, Top, Right, Bottom; }
-    [StructLayout(LayoutKind.Sequential)] struct ComboInfo { public int Size; public Area Item, Button; public int ButtonState; public IntPtr Combo, Edit, List; }
-    [DllImport("user32.dll")] static extern bool GetComboBoxInfo(IntPtr combo, ref ComboInfo info);
-    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
-    [DllImport("user32.dll", EntryPoint = "SendMessageW")] static extern IntPtr RowArea(IntPtr window, int message, IntPtr row, ref Area area);
-    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window, ref Point point);
-
     public static void Run(string root, string source, Action<bool, string> check)
     {
         FixtureConfig fixture = AppUpdateTests.Fixture(root, "pack-list", null);
-        // Personal packs, at the end of the list, with room above and below: taking one downloads nothing.
+        // Personal packs, which stand in the list itself, more than there is room for: it scrolls. Taking one downloads nothing.
         PackLibrary library = new PackLibrary(Path.Combine(fixture.StateDirectory, "packs"));
         string art = Path.Combine(root, "pack-list.png"); using (Bitmap bitmap = new Bitmap(32, 32)) bitmap.Save(art, System.Drawing.Imaging.ImageFormat.Png);
         for (int number = 10; number < 70; number++) library.Save("Mine " + number, new Dictionary<string, string> { { "PhotoCraft", art } }, null, "zz");
@@ -910,38 +903,30 @@ static class PackListTests
             ComboBox picker = (ComboBox)AppUpdateTests.Field(form, "themes"); object hover = picker.GetType().GetField("hover", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(picker);
             Func<object> previewed = () => hover.GetType().GetField("current", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(hover);
             List<string> wrong = new List<string>(); bool goesOn = true;
-            // The wheel reaches the list under the pointer, or, as Windows can be set, the box that has the focus.
-            foreach (bool toList in new[] { true, false }) foreach (int notch in new[] { -120, 120 }) {
-                picker.Focus(); picker.DroppedDown = true; Application.DoEvents();
-                ComboInfo info = new ComboInfo { Size = Marshal.SizeOf(typeof(ComboInfo)) }; GetComboBoxInfo(picker.Handle, ref info); IntPtr list = info.List;
-                Func<int> current = () => SendMessage(list, 0x0188, IntPtr.Zero, IntPtr.Zero).ToInt32(); // LB_GETCURSEL
-                SendMessage(list, 0x0197, new IntPtr(picker.Items.Count - 45), IntPtr.Zero); // LB_SETTOPINDEX
-                int row = SendMessage(list, 0x018E, IntPtr.Zero, IntPtr.Zero).ToInt32() + 3; Area area = new Area(); RowArea(list, 0x0198, new IntPtr(row), ref area);
-                // Windows takes no notice of a pointer that is where it was when the list was last open.
-                Point middle = new Point((area.Left + area.Right) / 2 + (toList ? 0 : 40) + notch / 12, (area.Top + area.Bottom) / 2), screen = middle; ClientToScreen(list, ref screen);
-                IntPtr inside = new IntPtr((middle.Y << 16) | middle.X), onScreen = new IntPtr((screen.Y << 16) | (screen.X & 0xFFFF));
-                SendMessage(list, 0x0200, IntPtr.Zero, inside); int before = current();
-                SendMessage(toList ? list : picker.Handle, 0x020A, new IntPtr(notch << 16), onScreen);
-                int under = SendMessage(list, 0x01A9, IntPtr.Zero, inside).ToInt32() & 0xFFFF; // LB_ITEMFROMPOINT
-                object there = picker.Items[under]; bool shown = previewed() == there;
-                SendMessage(picker.Handle, 0x0100, new IntPtr((int)Keys.Down), IntPtr.Zero); goesOn &= current() == under + 1;
-                SendMessage(picker.Handle, 0x0100, new IntPtr((int)Keys.Up), IntPtr.Zero); goesOn &= current() == under;
-                SendMessage(picker.Handle, 0x0100, new IntPtr((int)Keys.Enter), IntPtr.Zero);
+            // From the row the list opens at some way down, where there are rows out of view on both sides.
+            Func<ToolStripDropDown, ToolStripMenuItem> halfway = menu => { ToolStripMenuItem at = OpenList.Rows(menu)[4]; OpenList.Key(picker, Keys.Home); OpenList.Point(at); for (int i = 0; i < 5; i++) at = OpenList.Wheel(picker, at, -120); return at; };
+            // The wheel reaches the menu under the pointer, or, as Windows can be set, the list that has the keys.
+            foreach (bool toMenu in new[] { true, false }) foreach (int notch in new[] { -120, 120 }) {
+                ToolStripDropDown menu = OpenList.Open(picker); List<ToolStripMenuItem> rows = OpenList.Rows(menu).ToList(); Func<int> current = () => rows.IndexOf(OpenList.Selected(menu));
+                ToolStripMenuItem at = halfway(menu); int row = rows.IndexOf(at); OpenList.Point(at); int before = current();
+                int under = rows.IndexOf(OpenList.Wheel(picker, at, notch, toMenu)); object there = OpenList.Entry(rows[under]); bool shown = previewed() == there && current() == under;
+                OpenList.Key(picker, Keys.Down); goesOn &= current() == under + 1;
+                OpenList.Key(picker, Keys.Up); goesOn &= current() == under;
+                OpenList.Key(picker, Keys.Enter);
                 await AppUpdateTests.Until(() => !picker.DroppedDown && ((Task)AppUpdateTests.Field(form, "packLoadTask")).IsCompleted && !(bool)AppUpdateTests.Field(form, "busy"), 30);
-                if (before != row || under == row || !shown || picker.SelectedItem != there) wrong.Add("pointer on " + row + ", current " + before + ", after the wheel on " + under + ", taken " + picker.SelectedIndex);
+                if (row < 10 || before != row || under == row || !shown || picker.SelectedItem != there) wrong.Add("pointer on " + row + ", current " + before + ", after the wheel on " + under + ", taken " + picker.SelectedIndex);
             }
             check(wrong.Count == 0, "After the wheel has moved an open pack list under a pointer that rests, Enter takes the row that is there now, whose preview shows (" + String.Join("; ", wrong) + ")");
             check(goesOn, "The arrow keys go on from that row");
             // A pack that Setup downloads arrives while the list is open and the pointer rests on a row.
-            picker.Focus(); picker.DroppedDown = true; Application.DoEvents();
-            ComboInfo open = new ComboInfo { Size = Marshal.SizeOf(typeof(ComboInfo)) }; GetComboBoxInfo(picker.Handle, ref open);
-            SendMessage(open.List, 0x0197, new IntPtr(4), IntPtr.Zero);
-            Func<int> top = () => SendMessage(open.List, 0x018E, IntPtr.Zero, IntPtr.Zero).ToInt32(); // LB_GETTOPINDEX
-            int first = top(), listed = picker.Items.Count; object chosenNow = picker.SelectedItem;
-            var refresh = picker.GetType().GetMethod("RefreshLabels"); refresh.Invoke(picker, null); Application.DoEvents();
-            int afterArrival = top(); bool stillOpen = picker.DroppedDown;
-            SendMessage(picker.Handle, 0x0100, new IntPtr((int)Keys.Escape), IntPtr.Zero); Application.DoEvents();
-            bool filled = !picker.DroppedDown && !(bool)picker.GetType().GetField("labelsWait", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(picker) && picker.Items.Count == listed;
+            ToolStripDropDown open = OpenList.Open(picker); ToolStripMenuItem rests = halfway(open); ThemeEntry comes = (ThemeEntry)OpenList.Entry(rests);
+            Func<int> top = () => -OpenList.Rows(open)[0].Bounds.Top; Func<string> label = () => picker.GetItemText(comes);
+            int first = top(), listed = picker.Items.Count; object chosenNow = picker.SelectedItem; string words = OpenList.Words(open), old = label();
+            var refresh = picker.GetType().GetMethod("RefreshLabels"); comes.UpdateAvailable = true; refresh.Invoke(picker, null); Application.DoEvents();
+            int afterArrival = top(); bool stillOpen = picker.DroppedDown && OpenList.Menu(picker) == open && OpenList.Words(open) == words && OpenList.Selected(open) == rests;
+            OpenList.Key(picker, Keys.Escape); Application.DoEvents();
+            bool filled = !picker.DroppedDown && picker.Items.Count == listed && !old.EndsWith("Update available", StringComparison.Ordinal) && label().EndsWith("Update available", StringComparison.Ordinal);
+            OpenList.Open(picker); filled &= OpenList.State(OpenList.RowOf(picker, comes)) == "Update available"; picker.DroppedDown = false; comes.UpdateAvailable = false; refresh.Invoke(picker, null);
             check(first > 0 && afterArrival == first && stillOpen && filled && picker.SelectedItem == chosenNow, "An open pack list stays where it was scrolled to when a pack arrives, and has the new labels once it closes (" + first + ", " + afterArrival + ", " + stillOpen + ", " + filled + ")");
             // Work takes the keys from the control that has them, and gives them back.
             MethodInfo busy = typeof(LauncherForm).GetMethod("SetBusy", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -950,8 +935,7 @@ static class PackListTests
             busy.Invoke(form, new object[] { false, null }); bool back = button.Focused;
             busy.Invoke(form, new object[] { true, "Working..." }); picker.Focus(); form.ActiveControl = link; busy.Invoke(form, new object[] { false, null }); bool elsewhere = form.ActiveControl == link;
             check(had && nothing && back && elsewhere, "Work takes the keys from a button without giving them to the link beside it, and gives them back unless somebody has gone on (" + had + ", " + nothing + ", " + back + ", " + elsewhere + ")");
-            picker.Focus(); picker.DroppedDown = true; Application.DoEvents();
-            SendMessage(picker.Handle, 0x0100, new IntPtr((int)Keys.Up), IntPtr.Zero); SendMessage(picker.Handle, 0x0100, new IntPtr((int)Keys.Enter), IntPtr.Zero);
+            OpenList.Open(picker); OpenList.Key(picker, Keys.Up); OpenList.Key(picker, Keys.Enter);
             await AppUpdateTests.Until(() => !picker.DroppedDown && ((Task)AppUpdateTests.Field(form, "packLoadTask")).IsCompleted && !(bool)AppUpdateTests.Field(form, "busy"), 30);
             check(picker.SelectedItem != chosenNow && picker.Focused, "After a pack was chosen with Enter the keys stay on the pack list");
             return false;
@@ -969,7 +953,7 @@ static class PackListTests
             const string original = "Original file icons"; string mine = "User/" + new string('a', 32) + "/";
             ThemeEntry first = new ThemeEntry { Id = ThemeEntry.DefaultThemeId, Name = "ArtCraft default", IsDefault = true }, here = pack("Here"), missing = pack("Missing"), update = pack("Update"), old = pack("Old"), own = pack("Own");
             here.Downloaded = update.Downloaded = old.Downloaded = missing.NeedsDownload = update.UpdateAvailable = old.Withdrawn = own.Managed = true; own.LibraryId = new string('a', 32); own.Id = mine + new string('b', 32);
-            list.Items.AddRange(new object[] { first, here, missing, update, old, own });
+            list.Items.AddRange(new object[] { first, own, here, missing, update, old });
             Action<string, string[]> describe = (applied, news) => type.GetMethod("Describe", any).Invoke(list, new object[] { applied, news });
             Func<object, bool, string> state = (item, open) => (string)type.GetMethod("ItemState", any).Invoke(list, new[] { item, (object)open });
             Func<string, string[], string> all = (applied, news) => { describe(applied, news); return String.Join(", ", new object[] { first, original, here, missing, update, old, own }.Select(item => state(item, false) + "/" + state(item, true))); };
@@ -981,16 +965,26 @@ static class PackListTests
                 "A list says In use of the pack last applied, closed and open, also of the original icons and of a personal pack that was edited since. An update and a pack no longer offered come first. Only the open list says Downloaded, and New of what has come (" + String.Join(" | ", said) + ")");
             describe(here.Id, new[] { missing.Id }); list.SelectedItem = here; string shown = (string)type.GetProperty("ShownText", any).GetValue(list, null), row = list.GetItemText(missing);
             Func<string[], bool> marked = news => { describe(here.Id, news); return (bool)type.GetProperty("Marked", any).GetValue(list, null); };
+            list.SelectedItem = own; string mineShown = (string)type.GetProperty("ShownText", any).GetValue(list, null), mineRow = list.GetItemText(own); list.SelectedItem = here;
             check(shown == "Here / Ann  \u00B7  In use" && row == "Missing / Ann  \u00B7  New" && marked(new[] { missing.Id }) && !marked(new[] { "Some/Elsewhere" }) && !marked(none),
                 "The words are in the texts that assistive technology reads, and the list has its dot only for news of its own (" + shown + ", " + row + ")");
+            check(mineShown == "Own / Ann  \u00B7  your own pack" && mineRow == mineShown, "They say of a pack of the user's own that it is one, which the others see by its color (" + mineShown + ", " + mineRow + ")");
             // The word stays whole at the right, whatever the length of the name: from the right, up to a gap wider than between words.
             AppearancePalette palette = AppAppearance.Resolve("Dark", style: "sage"); IntPtr made = host.Handle; made = list.Handle; AppAppearance.Apply(host, palette);
             here.Name = "A pack with a name that is much longer than there is room for in the list"; describe(here.Id, none);
+            // The open list's rows as its menu draws them, and it is too narrow for that name.
+            host.StartPosition = FormStartPosition.Manual; host.Location = Screen.PrimaryScreen.WorkingArea.Location; host.Show(); here.Name += new string('y', 90);
+            Func<object, Bitmap> openRow = item => {
+                OpenList.Open(list); ToolStripMenuItem drawn = OpenList.RowOf(list, item); OpenList.Point(drawn); OpenList.Leave(drawn.Owner); OpenList.Point(OpenList.Rows(drawn.Owner).First(other => other != drawn));
+                using (Bitmap menu = new Bitmap(drawn.Owner.Width, drawn.Owner.Height)) { drawn.Owner.DrawToBitmap(menu, new Rectangle(Point.Empty, menu.Size)); list.DroppedDown = false; return menu.Clone(new Rectangle(drawn.Bounds.Left + 3, drawn.Bounds.Top, drawn.Bounds.Width - 6, drawn.Bounds.Height), menu.PixelFormat); }
+            };
+            Func<object, Bitmap> closedRow = item => {
+                Bitmap image = new Bitmap(260, list.ItemHeight); using (Graphics canvas = Graphics.FromImage(image)) typeof(ComboBox).GetMethod("OnDrawItem", any).Invoke(list, new object[] { new DrawItemEventArgs(canvas, list.Font, new Rectangle(Point.Empty, image.Size), list.Items.IndexOf(item), DrawItemState.ComboBoxEdit) }); return image;
+            };
             Func<object, bool, int> cut = (item, open) => {
-                using (Bitmap image = new Bitmap(260, list.ItemHeight)) using (Graphics canvas = Graphics.FromImage(image)) {
+                using (Bitmap image = open ? openRow(item) : closedRow(item)) using (Graphics canvas = Graphics.FromImage(image)) {
                     Func<string, int> wide = text => TextRenderer.MeasureText(canvas, text, list.Font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width; int space = wide("a a") - wide("aa");
-                    DrawItemEventArgs args = new DrawItemEventArgs(canvas, list.Font, new Rectangle(Point.Empty, image.Size), list.Items.IndexOf(item), open ? DrawItemState.None : DrawItemState.ComboBoxEdit); typeof(ComboBox).GetMethod("OnDrawItem", any).Invoke(list, new object[] { args });
-                    Func<int, bool> ink = x => Enumerable.Range(0, image.Height).Any(y => image.GetPixel(x, y).ToArgb() != palette.Input.ToArgb());
+                    int back = (open ? palette.Surface : palette.Input).ToArgb(); Func<int, bool> ink = x => Enumerable.Range(0, image.Height).Any(y => image.GetPixel(x, y).ToArgb() != back);
                     int right = image.Width - 1; while (right > 0 && !ink(right)) right--;
                     int left = right, empty = 0; for (int x = right; x > 0 && empty <= space * 3 / 2; x--) if (ink(x)) { left = x; empty = 0; } else empty++;
                     return wide(state(item, open)) - (right - left + 1);
@@ -1086,6 +1080,15 @@ static class ManageIconsTests
         check(told.SequenceEqual(new[] { "6 runs, 4 here, done: Downloaded the 4 icon packs you chose in Setup.", "2 runs, 1 here, kept: 3 of the icon packs you chose in Setup weren't downloaded. Couldn't download New / RepairFixture: GitHub answered with HTTP 429. Choose the pack again to retry.",
             "1 runs, 0 here, kept: 4 of the icon packs you chose in Setup weren't downloaded. Couldn't download Later / RepairFixture: BetterIcon couldn't reach GitHub. Check your internet connection, then choose the pack again." }),
             "The packs that Setup handed over wait for a connection that goes for a moment. Without one, and while GitHub refuses, the others aren't asked for (" + String.Join(" | ", told) + ")");
+        // A reading of the apps that the user waits for goes before them, or it would begin again with each pack that comes.
+        FixtureConfig behind = begin("behind"); int early = 0, late = 0;
+        CurlStandIn.Use(curl);
+        AppUpdateTests.Session(source, behind, false, async form => {
+            await Page(form); CurlStandIn.Runs(curl); List<string> looks = (List<string>)Field(form, "looks"); looks.Add("Looking for your apps..."); SetupDownloadRequest.Merge(behind.StateDirectory, "app-packs"); Task come = (Task)Call(form, "ProcessSetupDownloads", false);
+            await Task.Delay(1500); early = CurlStandIn.Runs(curl).Length; looks.Clear(); await come; late = CurlStandIn.Runs(curl).Length; return false;
+        });
+        CurlStandIn.Use(null);
+        check(early == 0 && late == 4, "The packs that Setup handed over wait while the user waits for a reading of the apps (" + early + ", then " + late + " downloads)");
         // As it is left when BetterIcon ends, or the PC, while they come.
         FixtureConfig cut = begin("ended"); new SetupDownloadRequest { AppPacks = true, Attempts = 1 }.Write(cut.StateDirectory); string offers = null;
         AppUpdateTests.Session(source, cut, false, async form => { await Page(form); offers = ((Label)Field(form, "status")).Text + " " + String.Join(", ", ((Control)Field(form, "setupActions")).Controls.OfType<LinkLabel>().Where(link => link.Visible).Select(link => link.Text)); return false; });
@@ -1138,7 +1141,7 @@ static class ManageIconsTests
             string art = Path.Combine(root, "manage-first.png"); using (Bitmap bitmap = new Bitmap(32, 32)) bitmap.Save(art, System.Drawing.Imaging.ImageFormat.Png);
             PackLibrary library = (PackLibrary)Field(form, "library"); ThemeEntry own = library.Save("Own", new Dictionary<string, string> { { "PhotoCraft", art } }, null);
             Call(form, "RememberAppliedTheme", own); ThemeEntry edited = library.Save("Own", new Dictionary<string, string> { { "FilmCraft", art } }, own.LibraryId); Call(form, "ReloadLibrary", edited.Id); await SavedDataTests.Idle(form);
-            check(edited.Id != own.Id && Shown(form) == edited.DisplayName + InUse && !Accented(form, "apply"), "A personal pack that was edited since it was applied is still the one in use (" + Shown(form) + ")");
+            check(edited.Id != own.Id && Shown(form) == edited.FullTitle + "  \u00B7  your own pack" + InUse && !Accented(form, "apply"), "A personal pack that was edited since it was applied is still the one in use (" + Shown(form) + ")");
 
             // The number reads as text until the pointer or the keyboard is on it.
             TextBox number = (TextBox)Field(form, "iconSizeValue"); Control names = (Control)Field(form, "showAppNames"); Color input = ((AppearancePalette)Field(form, "appearancePalette")).Input;
@@ -1220,8 +1223,8 @@ static class ManageIconsTests
             form.Location = place;
             check(clicks.SequenceEqual(new[] { "True True True", "True False False" }), "With one list's menu open a click on the other list's button opens that one's at once, and a click on its own button closes it (" + String.Join(", ", clicks) + ")");
             // While a list is open the page stays about the pack that was chosen, whichever row the pointer or the arrow keys are on.
-            await SavedDataTests.Choose(form, Pop); string about = line.Text + " " + apply.Text + " " + Shown(form); list.Focus(); list.DroppedDown = true; Application.DoEvents(); SendMessage(list.Handle, 0x0100, new IntPtr((int)Keys.End), IntPtr.Zero); bool on = list.SelectedItem != SavedDataTests.Listed(form, Pop);
-            Call(form, "RenderSelection"); Call(form, "UpdatePackButtons"); string open2 = line.Text + " " + apply.Text + " " + Shown(form) + " " + ((ThemeEntry)Call(form, "get_SelectedTheme")).Id; SendMessage(list.Handle, 0x0100, new IntPtr((int)Keys.Escape), IntPtr.Zero); Application.DoEvents();
+            await SavedDataTests.Choose(form, Pop); string about = line.Text + " " + apply.Text + " " + Shown(form); ToolStripDropDown rows = OpenList.Open(list); ToolStripMenuItem at0 = OpenList.Selected(rows); OpenList.Key(list, Keys.End); bool on = at0 != null && OpenList.Selected(rows) != at0;
+            Call(form, "RenderSelection"); Call(form, "UpdatePackButtons"); string open2 = line.Text + " " + apply.Text + " " + Shown(form) + " " + ((ThemeEntry)Call(form, "get_SelectedTheme")).Id; OpenList.Key(list, Keys.Escape); Application.DoEvents();
             check(on && open2 == about + " " + Pop && line.Text + " " + apply.Text + " " + Shown(form) == about && about.StartsWith("Icons for all 3 of your apps", StringComparison.Ordinal), "An app that is found while a list is open changes the line for the pack that was chosen, not for the row under the pointer (" + on + ", " + about + " / " + open2 + ")");
             // Whoever put everything back finds the keys on the list: the button they pressed is gone.
             await First(form, false); record(manifest, new[] { photo }); Call(form, "UpdatePackButtons"); form.Activate(); apply.Focus(); bool pressed = apply.Focused; Call(form, "SetBusy", true, null); File.Delete(manifest); Call(form, "SetBusy", false, null);
@@ -1241,7 +1244,7 @@ static class ManageIconsTests
         return false;
     }
     // A worker in front of BetterIcon's own stands in for GitHub: what is published is the list beside it.
-    static readonly string[] StandIn = {
+    internal static readonly string[] StandIn = {
         "param([string]$RequestPath, [string]$ResponsePath)",
         "$request = [IO.File]::ReadAllText($RequestPath) | ConvertFrom-Json; $action = [string]$request.Action",
         "$list = Join-Path $request.StateDirectory 'pack-catalog\\latest.tsv'; $published = Join-Path $PSScriptRoot 'main\\published.tsv'",
@@ -1287,13 +1290,14 @@ static class ManageIconsTests
             File.WriteAllText(hold, ""); Task checking = (Task)Call(form, "CheckForPackUpdates"); bool asked = await AppUpdateTests.Until(() => File.Exists(Path.Combine(stand, "asked RefreshPackCatalog")), 60);
             bool free = !(bool)Field(form, "busy") && list.Enabled && ((Control)Field(form, "apply")).Enabled && !((Control)Field(form, "loadingPanel")).Visible;
             check(before && asked && free, "When the regular check finds something new, the new list is read in the background: nothing is disabled and no busy bar shows (" + before + ", " + asked + ", " + free + ")");
-            // It waits while a menu is open, and leaves what the user has chosen and what the status line says.
+            // It waits while a menu is open, or a list, whose rows stay as they are, and leaves what the user has chosen and what the status line says.
             Call(form, "ShowPackMenu", false, null, false); File.Delete(hold); await AppUpdateTests.Until(() => Field(form, "packRefresh") == null, 60); await Task.Delay(1500);
             Task quiet = (Task)Call(form, "QuietForUpdate", CancellationToken.None); bool goes = await AppUpdateTests.Until(() => quiet.IsCompleted, 10);
-            bool waits = menu.Visible && SavedDataTests.Listed(form, come) == null && !checking.IsCompleted; menu.Close(); await AppUpdateTests.Until(() => checking.IsCompleted, 30);
+            bool waits = menu.Visible && SavedDataTests.Listed(form, come) == null && !checking.IsCompleted; menu.Close(); ToolStripDropDown listed = OpenList.Open(list); string words = OpenList.Words(listed); await Task.Delay(700);
+            waits &= listed.Visible && OpenList.Menu(list) == listed && OpenList.Words(listed) == words && SavedDataTests.Listed(form, come) == null && !checking.IsCompleted; list.DroppedDown = false; await AppUpdateTests.Until(() => checking.IsCompleted, 30);
             ThemeEntry arrived = SavedDataTests.Listed(form, come), changed = SavedDataTests.Listed(form, worn); string[] saved = AppUpdateTests.Saved(fixture).FreshPacks;
             check(waits && arrived != null && arrived.NeedsDownload && changed.UpdateAvailable && list.SelectedItem == changed && status.Text == "Something was done." && downloads().SequenceEqual(here),
-                "It is taken in once the menu is closed. The chosen pack stays chosen, the status line keeps what it says, and nothing is downloaded (" + waits + ", " + (arrived != null) + ", " + status.Text + ")");
+                "It is taken in once the menu is closed, and the list that was open. The chosen pack stays chosen, the status line keeps what it says, and nothing is downloaded (" + waits + ", " + (arrived != null) + ", " + status.Text + ")");
             check(waits && goes, "An update of BetterIcon isn't held up by a new list that waits, which it would do as long as the update's own dialog is open (" + waits + ", " + goes + ")");
             Func<bool> keys = () => icons.Items.Count > 1 && icons.SelectedItems.Count == 1 && icons.SelectedItems[0].Text == on && icons.FocusedItem == icons.SelectedItems[0]; bool stays = icons.Items.Contains(last) && keys();
             // One of its images is another file now: the preview is drawn again.
@@ -1316,7 +1320,7 @@ static class ManageIconsTests
         AppUpdateTests.Session(stand, fixture, false, async form => {
             await Page(form); Label status = (Label)Field(form, "status"); ComboBox list = SavedDataTests.List(form, false);
             bool stays = Marked(form) && Marked(form, true) && Dot(form); list.Focus(); list.DroppedDown = true; Application.DoEvents();
-            string open = State(form, come, true) + " " + Marked(form) + " " + Marked(form, true) + " " + AppUpdateTests.Saved(fixture).FreshPacks.Length; list.DroppedDown = false; Application.DoEvents(); string closed = State(form, come, true) + " " + Dot(form);
+            string open = OpenList.State(OpenList.RowOf(list, SavedDataTests.Listed(form, come))) + " " + Marked(form) + " " + Marked(form, true) + " " + AppUpdateTests.Saved(fixture).FreshPacks.Length; list.DroppedDown = false; Application.DoEvents(); string closed = State(form, come, true) + " " + Dot(form);
             check(stays && open == "New False False 0" && closed == "Download False" && !list.AccessibleDescription.Contains("New or updated"), "A restart keeps the dot. Opening the list takes it away, from the other list too, and a new pack says New until the list is closed (" + stays + ", " + open + ", " + closed + ")");
             // Look now: apps and packs together, and one sentence. The pack that comes has no artwork for files.
             publish(rows.Concat(rows.Where(row => row.Contains("/New/") && !row.Contains("/FileTypes/")).Select(row => row.Replace("/New/", "/Extra/")))); File.Copy(Path.Combine(root, "PhotoCraft.lnk"), Path.Combine(fixture.ShortcutDirectory[0], "FigCraft.lnk"));
@@ -1327,7 +1331,7 @@ static class ManageIconsTests
             CurlStandIn.Use(null); string alone = await look(); by.Add(workers()); CurlStandIn.Use(curl);
             File.WriteAllText(Path.Combine(stand, "offline"), ""); publish(File.ReadAllLines(published)); string failed = await look(); by.Add(workers());
             check(found == "Found 1 new app and 1 new pack." && news && nothing == "No new apps or packs.No new apps or packs." && failed == "Couldn't look for icon packs: offline." && alone == "Couldn't look for icon packs: BetterIcon couldn't reach GitHub. Check your internet connection, then choose Look now again." && ((ThemeEntry)list.SelectedItem).Id == worn, "Look now looks for apps and packs and says in one sentence what it found, or why it couldn't look (" + String.Join(" | ", found, nothing, alone, failed) + ")");
-            check(by.SequenceEqual(new[] { "RefreshPackCatalog", "RefreshPackCatalog", "", "", "RefreshPackCatalog" }), "Look now asks one worker for the packs and the apps, and none once the packs are known to be as they were read, or while GitHub is out of reach (" + String.Join(", ", by) + ")");
+            check(by.SequenceEqual(new[] { "RefreshPackCatalog", "Catalog", "", "", "RefreshPackCatalog" }), "Look now asks one worker for the packs and the apps, and none once the packs are known to be as they were read, or while GitHub is out of reach (" + String.Join(", ", by) + ")");
             // A second app with the name of one that is here changes what the first one's tile goes by, and is still one new app.
             File.Delete(Path.Combine(stand, "offline")); string[] places = new[] { "One", "Two" }.Select(folder => Path.Combine(fixture.ShortcutDirectory[0], folder, "FilmCraft.lnk")).ToArray(); List<string> looks = new List<string>();
             foreach (string place in places) { string program = Path.Combine(root, "manage-news-apps", Path.GetFileName(Path.GetDirectoryName(place)), "filmcraft.exe"); foreach (string made in new[] { program, place }) Directory.CreateDirectory(Path.GetDirectoryName(made)); File.Copy(Path.Combine(root, "LaunchProbe.exe"), program); BetterIcon.Windows.ShellLink.Create(place, program, null); looks.Add(await look()); }

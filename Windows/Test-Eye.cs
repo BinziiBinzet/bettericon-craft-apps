@@ -831,7 +831,7 @@ static class LauncherEyeTests
                 outside = String.Join(", ", AllControls(asked).Where(control => control.Width < 1 || control.Height < 1 || !asked.ClientRectangle.Contains(asked.RectangleToClient(control.RectangleToScreen(control.ClientRectangle)))).Select(control => control.Name));
                 field.Text = "Something else"; await Key(field, Keys.Escape);
             });
-            check(offers == "Change icon now... | Restore ArtCraft default... | - | Rename... | Hide from Launcher" && window == "Rename WordCraft|WordCraft|WordCraft|True|60|Only BetterIcon shows this name. Leave it empty to go back to WordCraft." && outside == "",
+            check(offers == "Change icon now... | Restore ArtCraft default | - | Rename... | Hide from Launcher" && window == "Rename WordCraft|WordCraft|WordCraft|True|60|Only BetterIcon shows this name. Leave it empty to go back to WordCraft." && outside == "",
                 "Rename... in an app's menu opens a window with the name its tile has, ready to be typed over (" + offers + "; " + window + "; cut off: " + outside + ")");
             check(File.ReadAllBytes(saved).SequenceEqual(before) && Shown(form).SequenceEqual(Names) && status.Text == line, "Escape there changes nothing");
 

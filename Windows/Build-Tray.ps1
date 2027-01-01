@@ -25,16 +25,22 @@ $projectSources = @((Join-Path $PSScriptRoot 'BetterIcon.ProjectFiles.cs'),(Join
 foreach ($dependency in $svgDependencies) { $resources += "/resource:$($dependency.Path),BetterIcon.Dependencies.$($dependency.Name).dll" }
 $svgReference = ($svgDependencies | Where-Object Name -EQ 'Svg').Path
 $projectSources += (Join-Path $PSScriptRoot 'BetterIcon.PackPreviews.cs')
+# The two pack lists, and the menu each opens.
+$projectSources += (Join-Path $PSScriptRoot 'BetterIcon.PackMenu.cs')
 # WebP artwork through Windows' decoder or BetterIcon's libwebp, and the optional downloads that bring them.
 $projectSources += @((Join-Path $PSScriptRoot 'BetterIcon.WebP.cs'), (Join-Path $PSScriptRoot 'BetterIcon.Downloads.UI.cs'))
 # The developer builds ArtCraft Launcher installs, and the pill that marks them in the Launcher.
 $projectSources += (Join-Path $PSScriptRoot 'BetterIcon.DevBuilds.cs')
 # The Launcher's eye, which shows hidden apps in place, hiding, showing and arranging them, and the names the user gives them.
 $projectSources += @((Join-Path $PSScriptRoot 'BetterIcon.Eye.cs'), (Join-Path $PSScriptRoot 'BetterIcon.Names.cs'))
+# The size of the text and the buttons at the bottom of the window.
+$projectSources += (Join-Path $PSScriptRoot 'BetterIcon.Foot.cs')
 # Icons beyond ArtCraft's apps: the apps the user adds.
 $projectSources += @((Join-Path $PSScriptRoot 'BetterIcon.Beyond.cs'), (Join-Path $PSScriptRoot 'BetterIcon.StoreApps.cs'))
 # What the window reads of the shortcuts by itself.
 $projectSources += (Join-Path $PSScriptRoot 'BetterIcon.OwnReading.cs')
+# What goes on beside the window: the queue of icon changes, and the thin bar.
+$projectSources += (Join-Path $PSScriptRoot 'BetterIcon.Work.cs')
 # The icons ArtCraft Launcher shows for its apps.
 $projectSources += (Join-Path $PSScriptRoot 'BetterIcon.LauncherIcons.cs')
 # What the worker's module uses as well: the scaler of all artwork, the icons made with it, the readers of the shortcuts and of the
@@ -44,7 +50,7 @@ $resources += @('/reference:System.Xml.dll', '/reference:System.Xml.Linq.dll', '
 # BetterIcon's own updates: the release pages, what is new, and the update in place.
 $projectSources += @((Join-Path $PSScriptRoot 'BetterIcon.Updates.cs'), (Join-Path $PSScriptRoot 'BetterIcon.Updates.UI.cs'))
 $resources += '/reference:' + ($svgDependencies | Where-Object Name -EQ 'SixLabors.ImageSharp').Path
-foreach ($style in @('clay','copper','mauve','ochre','sage','slate','stone','teal','grayscale','contrast')) {
+foreach ($style in @('clay','copper','mauve','ochre','sage','slate','stone','teal','cobalt','crimson','emerald','fuchsia','tangerine','violet','grayscale','contrast')) {
     foreach ($mode in @('dark','light')) {
         $png = Join-Path $PSScriptRoot ('Assets\AppIcons\betterIcon_icon_' + $style + '_' + $mode + '.png')
         if (-not (Test-Path -LiteralPath $png -PathType Leaf)) { throw "Missing approved app icon: $png" }

@@ -123,14 +123,12 @@ $readRequest = {
         if (-not [IO.Path]::IsPathRooted([string]$request.PackFolder)) { throw 'Invalid pack folder.' }
         $themeOptions.PackFolder = [string]$request.PackFolder
     }
-    # A preview or an Apply of one app's shortcuts alone. The module checks the name.
-    $oneApp = @{}
-    if ($request.Action -in 'Preview','Apply' -and $request['Application']) { $oneApp.Application = [string]$request.Application }
-    # Old clients omit Application; null means all apps. Explicit empty
-    # or unknown names are passed to validation, never widened to all.
-    if ($request.Action -in 'RestorePreview','Restore' -and $null -ne $request['Application']) { $options.Application = [string]$request.Application }
+    # Which apps' shortcuts alone. Old clients omit Application; null means all apps. Explicit empty or unknown names are passed to
+    # the module's validation, never widened to all.
+    $someApps = @{}
+    if ($null -ne $request['Application']) { $someApps.Application = [string]$request.Application }
     # Several apps at once: Windows is then asked for permission once for all of them.
-    if ($request.Action -in 'RestorePreview','Restore' -and $null -ne $request['Applications']) { $options.Application = [string[]]@($request.Applications) }
+    if ($null -ne $request['Applications']) { $someApps.Application = [string[]]@($request.Applications) }
 }
 try {
     $module = Import-Module (Join-Path $PSScriptRoot 'BetterIcon.Windows.psm1') -Force -PassThru
@@ -140,8 +138,8 @@ try {
         # without the wait. Having done it once makes it quick, and the icons are made meanwhile. With the answer there, the rest of
         # getting ready would only take time.
         $answer = [IO.StreamReader]::new([Console]::OpenStandardInput()).ReadLineAsync()
-        $stages = if ($request.Action -eq 'Restore') { { Restore-BetterIcon @options -WhatIf } }
-            else { { Get-BetterIconPlan -Theme $request.Theme @options -ShortcutDirectory $directories @themeOptions @oneApp }, { & $module { param($Plan) Start-IconsAhead $Plan } @(Get-RequestList 'ExpectedPlan') } }
+        $stages = if ($request.Action -eq 'Restore') { { Restore-BetterIcon @options @someApps -WhatIf } }
+            else { { Get-BetterIconPlan -Theme $request.Theme @options -ShortcutDirectory $directories @themeOptions @someApps }, { & $module { param($Plan) Start-IconsAhead $Plan } @(Get-RequestList 'ExpectedPlan') } }
         # One that is there already takes a moment to arrive.
         $null = $answer.Wait(20)
         foreach ($stage in $stages) {
@@ -184,15 +182,15 @@ try {
                 Apps = @(Get-BetterIconApplication -ShortcutDirectory $directories -StateDirectory $state) }
         }
         'Preview' {
-            $reply.Plan = @(Get-BetterIconPlan -Theme $request.Theme @options -ShortcutDirectory $directories @themeOptions @oneApp)
+            $reply.Plan = @(Get-BetterIconPlan -Theme $request.Theme @options -ShortcutDirectory $directories @themeOptions @someApps)
             if ($both) {
                 $reply.Plan = @(Add-Scope 'CurrentUser' $reply.Plan)
                 $side = Get-SharedSide
                 if (-not $side.Named -or ($side.Links.Count -and $side.State)) {
-                    $reply.Plan += @(Add-Scope 'AllUsers' (Get-BetterIconPlan -Theme $request.Theme -Scope AllUsers -ShortcutDirectory $side.Links -StateDirectory $side.State @themeOptions @oneApp))
+                    $reply.Plan += @(Add-Scope 'AllUsers' (Get-BetterIconPlan -Theme $request.Theme -Scope AllUsers -ShortcutDirectory $side.Links -StateDirectory $side.State @themeOptions @someApps))
                 }
                 # Every app has the pack's icon already: then the tray asks nothing.
-                if (-not $oneApp.Count) { $reply.InPlace = [bool](& $module { param($Plan) Test-PlanInPlace $Plan } $reply.Plan) }
+                if (-not $someApps.Count) { $reply.InPlace = [bool](& $module { param($Plan) Test-PlanInPlace $Plan } $reply.Plan) }
             }
         }
         'ReapplyPreview' {
@@ -212,19 +210,28 @@ try {
             $reply.Results = @(Invoke-BetterIconReapply -Scope AllUsers @reapply)
         }
         'Apply' {
-            $reply.Results = @(Install-BetterIconTheme -Theme $request.Theme @options -ShortcutDirectory $directories -ExpectedPlan @(Get-RequestList 'ExpectedPlan') @themeOptions @oneApp -Confirm:$false)
+            # Apps that get their own icons back in the same run. The others change in any case then.
+            if ($null -ne $request['RestoreApplications']) {
+                if ([string]$request['ExpectedStateHash'] -cne (Get-RecordsHash $scope $state)) { throw 'Your apps changed while this window was open. No icons changed.' }
+                $reply.Results = @(Restore-BetterIcon @options -Application ([string[]]@($request.RestoreApplications)) -ExpectedStateHash $request.ExpectedStateHash -Confirm:$false)
+            }
+            $expected = @(Get-RequestList 'ExpectedPlan')
+            try { $reply.Results += @(Install-BetterIconTheme -Theme $request.Theme @options -ShortcutDirectory $directories -ExpectedPlan $expected @themeOptions @someApps -Confirm:$false) }
+            catch {
+                if (-not $reply.Results.Count) { throw }
+                $reply.Results += @(foreach ($item in $expected) { if ($item['Status'] -eq 'Ready') { @{ Shortcut = $item['Shortcut']; Status = 'Failed'; Message = $_.Exception.Message } } })
+            }
         }
         { $_ -in 'RestorePreview','Restore' } {
             $reply.StateHash = Get-RecordsHash $scope $state
             if ($request.Action -eq 'RestorePreview') {
-                if (-not $both) { $reply.Results = @(Restore-BetterIcon @options -WhatIf) }
+                if (-not $both) { $reply.Results = @(Restore-BetterIcon @options @someApps -WhatIf) }
                 else {
-                    $reply.Results = @(Add-Scope 'CurrentUser' (Get-RestoreRows $options))
+                    $reply.Results = @(Add-Scope 'CurrentUser' (Get-RestoreRows ($options + $someApps)))
                     $side = Get-SharedSide
                     if (-not $side.Named -or $side.State) {
-                        $sharedOptions = @{ Scope = 'AllUsers' }
+                        $sharedOptions = @{ Scope = 'AllUsers' } + $someApps
                         if ($side.State) { $sharedOptions.StateDirectory = $side.State }
-                        if ($options.ContainsKey('Application')) { $sharedOptions.Application = $options.Application }
                         # The shared records' own hash: the elevated Restore checks it as the personal one checks StateHash.
                         $reply.SharedStateHash = Get-RecordsHash 'AllUsers' $side.State
                         $reply.Results += @(Add-Scope 'AllUsers' (Get-RestoreRows $sharedOptions))
@@ -233,7 +240,7 @@ try {
             }
             else {
                 if ([string]$request['ExpectedStateHash'] -cne $reply.StateHash) { throw 'Your apps changed while this window was open. No icons changed.' }
-                $reply.Results = @(Restore-BetterIcon @options -ExpectedStateHash $request.ExpectedStateHash -Originals:($request['Originals'] -eq $true) -Confirm:$false)
+                $reply.Results = @(Restore-BetterIcon @options @someApps -ExpectedStateHash $request.ExpectedStateHash -Originals:($request['Originals'] -eq $true) -Confirm:$false)
             }
         }
         default { throw 'Unknown tray operation.' }
