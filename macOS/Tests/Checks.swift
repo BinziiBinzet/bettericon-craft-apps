@@ -778,7 +778,7 @@ import WebKit
                 const said = (id) => [el(id).classList.contains('fresh'), el(id).getAttribute('aria-describedby') === 'freshPacks'].join();
                 return page === 'manage' && !working && said('packs') === 'true,true' && said('filePacks') === 'true,true' &&
                     getComputedStyle(el('packs'), '::before').width === '7px' && el('freshPacks').textContent === 'New or updated packs are in the list.' &&
-                    model.packs.filter(p => p.fresh).map(p => p.name || p.title).sort().join() === 'Fresh / Checks,Standard / Komplett';
+                    model.packs.filter(p => p.fresh).map(p => p.title).sort().join() === 'Fresh / Checks,Standard / Komplett';
             })()
             """)
         let lineAfter = try await js("model.statusLine") as? String
@@ -790,10 +790,10 @@ import WebKit
         _ = try await js("el('packs').click(); true")
         try await until("!el('packOptions').hidden && !el('packs').classList.contains('fresh')")
         let newRow = try await js("""
-            [...el('packOptions').children].find(r => r.dataset.id === 'Craft-Icons-Checks/Fresh').lastElementChild.textContent + ' ' + el('filePacks').classList.contains('fresh')
+            \(packRow("Craft-Icons-Checks/Fresh")).lastElementChild.textContent + ' ' + el('filePacks').classList.contains('fresh')
             """) as? String ?? ""
         _ = try await js("closePackPicker(true); el('packs').click(); true")
-        let seenRow = try await js("[...el('packOptions').children].find(r => r.dataset.id === 'Craft-Icons-Checks/Fresh').lastElementChild.textContent") as? String ?? ""
+        let seenRow = try await js(packRow("Craft-Icons-Checks/Fresh") + ".lastElementChild.textContent") as? String ?? ""
         _ = try await js("closePackPicker(true); true")
         let seen = try saved(Preferences.self, at: install.state.appendingPathComponent("preferences.json"), fallback: Preferences()).seenPacks ?? [:]
         try check(
@@ -868,14 +868,14 @@ import WebKit
         try await until("!el('packOptions').hidden")
         let fileChoices = try await js("""
             (() => {
-              const rows = [...el('packOptions').children], ids = rows.map(r => r.dataset.id);
+              const rows = \(packRows), ids = rows.map(r => r.dataset.id);
               return rows[0].dataset.id === 'ArtCraft/Default' && rows[0].firstChild.textContent === 'Original file icons' &&
                 ids.includes('Craft-Icons-Komplett/Standard') && !ids.includes('Craft-Icons-Zach/Cardboard') &&
-                !ids.includes('\(flat)') && el('packOptions').getAttribute('aria-label') === 'File type icon packs';
+                !ids.includes('\(flat)') && el('packOptions').firstChild.getAttribute('aria-label') === 'File type icon packs';
             })()
             """)
         try check(fileChoices as? Bool == true, "the file type list offers the original file icons and file type packs, without app icon packs")
-        _ = try await js("el('packOptions').firstElementChild.click();true")
+        _ = try await js(packRows + "[0].click();true")
         try await until("model.filePack.default && !working")
         let originalFiles = try await js("""
             el('filePacks').textContent.startsWith('Original file icons') && el('filePacks').textContent.endsWith('In use') && el('filePreview').hidden &&
@@ -892,8 +892,7 @@ import WebKit
         // The preview a row of the open pack list shows: a strip 204 wide, or an app pack's square one 240 wide.
         func hoverStrip(_ pack: String, width: Int = 204) async throws -> String {
             _ = try await js("""
-              (()=>{clearPackHover();const row=[...el('packOptions').children].find(r=>r.dataset.id==='\(pack)');
-              row.scrollIntoView({block:'nearest'});const r=row.getBoundingClientRect();
+              (()=>{const row=\(packRow(pack));goToRow(row);clearPackHover();const r=row.getBoundingClientRect();
               row.dispatchEvent(new MouseEvent('pointerover',{bubbles:true,clientX:r.left+12,clientY:r.top+r.height/2}));return true})()
               """)
             try await until("!el('packHover').hidden && el('hoverPreview').naturalWidth===\(width)")
@@ -903,8 +902,7 @@ import WebKit
         let fileStrip = try await hoverStrip(both)
         _ = try await js("clearPackHover();true")
         let mouse = """
-          (()=>{const row=[...el('packOptions').children].find(r=>r.dataset.id==='Craft-Icons-Komplett/Standard');
-          row.scrollIntoView({block:'nearest'});const r=row.getBoundingClientRect();
+          (()=>{const row=\(packRow("Craft-Icons-Komplett/Standard"));goToRow(row);const r=row.getBoundingClientRect();
           row.dispatchEvent(new MouseEvent('pointerover',{bubbles:true,clientX:r.left+12,clientY:r.top+r.height/2}));return true})()
           """
         _ = try await js(mouse)
@@ -929,8 +927,8 @@ import WebKit
         try await until("!el('packOptions').hidden")
         let appChoices = try await js("""
             (() => {
-              const ids = [...el('packOptions').children].map(r => r.dataset.id);
-              return ids[0] === 'ArtCraft/Default' && el('packOptions').firstElementChild.firstChild.textContent === 'ArtCraft default' &&
+              const rows = \(packRows), ids = rows.map(r => r.dataset.id);
+              return ids[0] === 'ArtCraft/Default' && rows[0].firstChild.textContent === 'ArtCraft default' &&
                 ids.includes('Craft-Icons-Zach/Cardboard') && !ids.some(id => id.startsWith('Craft-Icons-Komplett/'));
             })()
             """)
@@ -977,7 +975,7 @@ import WebKit
             })()
             """)
         try check(stripBox as? Bool == true, "a strip shown after a square preview has the strip's box again")
-        _ = try await js("[...el('packOptions').children].find(r=>r.dataset.id==='Craft-Icons-Zach/Cardboard').click();true")
+        _ = try await js(packRow("Craft-Icons-Zach/Cardboard") + ".click();true")
         try await until("model.pack.id==='Craft-Icons-Zach/Cardboard' && !working")
         try await until("model.pack.status==='Downloaded'")
         // Choosing a pack previews it in Manage Icons. The Launcher keeps the last applied pack until Apply.
@@ -3618,6 +3616,9 @@ import WebKit
         }
         return false
     }
+    /// JavaScript: the packs of the open list, in its own menu and in those of the creators, whether or not these show. And the row of one.
+    static let packRows = "[...el('packOptions').querySelectorAll('[data-id]')]"
+    static func packRow(_ id: String) -> String { "el('packOptions').querySelector('[data-id=\"\(id)\"]')" }
     /// A pack's title, with a word for one of the user's own, which the lists show by a color. The same of a pack in the page's state.
     static func titled(_ pack: Pack) -> String { pack.title + (pack.personal ? " (personal)" : "") }
     static let titledPack = "((pack) => pack.title + (pack.personal ? ' (personal)' : ''))"
@@ -4751,8 +4752,8 @@ import WebKit
         let theirs = await menuOf("FilmCraft")
         _ = await js(host, "el('menu').hidden = true; true")
         try check(
-            mine == ["Change icon now…", "Restore original icon…", "Rename…", "Hide from Launcher", "Remove from BetterIcon…"]
-                && theirs == ["Change icon now…", "Restore ArtCraft default…", "Rename…", "Hide from Launcher"],
+            mine == ["Change icon now…", "Restore original icon", "Rename…", "Hide from Launcher", "Remove from BetterIcon…"]
+                && theirs == ["Change icon now…", "Restore ArtCraft default", "Rename…", "Hide from Launcher"],
             "an added app's tile offers its original icon and Remove from BetterIcon; an ArtCraft app's does not: \(mine) \(theirs)")
 
         // An icon chosen on the tile goes onto that app at once, and onto no other.
@@ -7743,7 +7744,7 @@ import WebKit
         let hidden = await tilesBecome(["FilmCraft", "GridCraft"])
         let hiddenStatus = await statusText(host)
         try check(
-            labels == ["Change icon now…", "Restore ArtCraft default…", "Rename…", "Hide from Launcher"] && hidden && storedPrefs(install)?.hiddenApps == ["PhotoCraft"]
+            labels == ["Change icon now…", "Restore ArtCraft default", "Rename…", "Hide from Launcher"] && hidden && storedPrefs(install)?.hiddenApps == ["PhotoCraft"]
                 && launchList() == ["FilmCraft", "GridCraft"] && hiddenStatus == "PhotoCraft is hidden from the Launcher. The eye beside Settings still shows it.",
             "Hide from Launcher in an app's menu takes it off the Launcher and the menu's launch list, and is saved: \(labels), \(launchList()), \(hiddenStatus)")
         _ = await js(host, "el('manageTab').click(); true")
@@ -7994,7 +7995,7 @@ import WebKit
         let byPointer = await menu()
         _ = await js(host, "closeMenu(); true")
         try check(
-            byKey == ["Change icon now…", "Restore ArtCraft default…", "Rename…", "Hide from Launcher"] && byPointer == byKey && back == "true|apps|ph",
+            byKey == ["Change icon now…", "Restore ArtCraft default", "Rename…", "Hide from Launcher"] && byPointer == byKey && back == "true|apps|ph",
             "the keyboard's menu on an app offers what a right-click offers, and Escape gives the keys back to the Launcher: \(byKey), \(byPointer), \(back)")
         // What macOS does for Control-Return, from macOS 15.
         try? await Task.sleep(nanoseconds: 600_000_000)
@@ -8151,11 +8152,11 @@ import WebKit
         _ = await js(host, "el('packs').focus(); asked.length = 0; true")
         await press(host, "\u{F701}", down, .function)
         let listed = await jsUntil(host, "!el('packOptions').hidden", 10)
-        _ = await js(host, "chooseRow(el('packOptions').firstElementChild); true")
+        _ = await js(host, "goToRow(menuRows(el('packOptions').firstChild)[0]); true")
         await press(host, "\u{F701}", down, .function)
-        let wanted = await text("el('packOptions').children[1].dataset.id")
-        let marked = await text("[...el('packOptions').querySelectorAll('.choice')].map((row) => row.dataset.id).join(',')")
-        let current = await text("document.getElementById(el('packOptions').getAttribute('aria-activedescendant')).dataset.id")
+        let wanted = await text("menuRows(el('packOptions').firstChild)[1].getAttribute('aria-label')")
+        let marked = await text("[...el('packOptions').querySelectorAll('.choice')].map((row) => row.getAttribute('aria-label')).join(',')")
+        let current = await text("document.activeElement.getAttribute('aria-label')")
         await press(host, "\u{1B}", escape)
         let shut = await text("[el('packOptions').hidden, document.activeElement.id].join('|')")
         try check(
@@ -8233,7 +8234,7 @@ import WebKit
             (() => { if (window.sent) return true;
               const handler = window.heldHandler = window.webkit.messageHandlers.betterIcon, real = handler.postMessage.bind(handler);
               window.sent = []; window.pageErrors = []; addEventListener('error', (e) => pageErrors.push(e.message));
-              Object.defineProperty(handler, 'postMessage', {value: (m) => { sent.push(m.action + (m.value === undefined ? '' : ' ' + m.value)); real(m); }});
+              Object.defineProperty(handler, 'postMessage', {configurable: true, value: (m) => { sent.push(m.action + (m.value === undefined ? '' : ' ' + m.value)); real(m); }});
               return true; })()
             """)
     }
@@ -8584,19 +8585,28 @@ import WebKit
             "the menu of BetterIcon's icon starts at the one in use, and Tab closes it and goes on from its button: \(button) \(menu) \(leaves)")
 
         // An open pack list says at once that a pack has arrived, and keeps its rows, the choice and its place.
+        await smallest(host, .manage)
         _ = await js(host, "el('packs').focus(); true")
         await press(host, "\u{F701}", 125, .function)
         _ = await jsUntil(host, "!el('packOptions').hidden", 10)
+        // The last of the packs of the creator who has the most.
+        _ = await js(host, """
+            (() => { const all = [...el('packOptions').querySelectorAll('[aria-haspopup]')]; window.maker = all.sort((one, other) => packsOf(other).children.length - packsOf(one).children.length)[0];
+              goToRow(maker); return true; })()
+            """)
+        await press(host, "\u{F703}", 124, .function)
         await press(host, "\u{F72B}", 119, .function)
-        let row = "[last.lastElementChild.textContent, last === el('packOptions').lastElementChild, last.classList.contains('choice'), el('packOptions').scrollTop > 0].join(' ')"
-        let waiting = await text(host, "window.last = el('packOptions').lastElementChild; " + row)
-        _ = await js(host, "update({...model, packs: model.packs.map((pack) => pack.default ? pack : {...pack, status: 'Downloaded'})}); true")
+        let row = "[last.lastElementChild.textContent, last === packsOf(maker).lastElementChild, last === document.activeElement && last.classList.contains('choice'), "
+            + "packsOf(maker).scrollTop > 0 && !packsOf(maker).hidden, maker.lastChild.textContent.replace(/[0-9]+/, 'so many')].join(' ')"
+        let waiting = await text(host, "window.last = packsOf(maker).lastElementChild; " + row)
+        _ = await js(host, "update({...model, packs: model.packs.map((pack) => pack.default ? pack : {...pack, status: 'Update available'})}); true")
         let here = await text(host, row)
-        await escape(host)
+        // The creator's packs close first, and then the list.
+        for _ in 0..<2 { await escape(host) }
         let shut = await text(host, "el('packOptions').hidden + ' ' + " + focused)
         try check(
-            waiting == "Download true true true" && here == "Downloaded true true true" && shut == "true packs",
-            "a pack that arrives while the pack list is open says so there, and the list stays as it is: \(waiting), \(here), \(shut)")
+            waiting == "Download true true true so many packs" && here == "Update available true true true Update available" && shut == "true packs",
+            "a pack that arrives while the pack list is open says so there, in its row and in its creator's, and the list stays as it is: \(waiting), \(here), \(shut)")
 
         // The rows of the added apps in Settings. The real app draws the page again, and then removes one.
         _ = await js(host, "showSettings('manage'); el('showAdded').click(); true")
@@ -8848,6 +8858,11 @@ import WebKit
             _ = await js(host, "el('busy').hidden = false; true")
             try await look("el('busy').querySelector('progress')", "the loading bar in \(scheme)", from: 0.375, to: 0.625, on: "surface", track: "control-face", part: "accent")
             _ = await js(host, "el('busy').hidden = true; true")
+            // The thin bar of what goes on beside the window, along the upper edge of the foot.
+            _ = await js(host, "update({...model, work: 'Looking…'}); true")
+            _ = await jsUntil(host, "!foot('manage').querySelector('.work').hidden", 5)
+            try await look("foot('manage').querySelector('.work')", "the thin bar in \(scheme)", from: 0.375, to: 0.625, on: "surface", track: "control-face", part: "accent")
+            _ = await js(host, "update({...model, work: ''}); true")
             // The size slider in the middle: its line is filled up to the thumb, which is as wide as it is high.
             _ = await js(host, "el('slider').value = (24 + model.maxSize) / 2; el('slider').style.setProperty('--fraction', '50%'); true")
             try await look("el('slider')", "the slider in \(scheme)", from: 0, to: 1, on: "surface", track: "slider-track", part: "accent")
@@ -8861,10 +8876,10 @@ import WebKit
         }
         let round = await texts(host, """
             [...document.querySelectorAll('progress')].map((bar) => { const look = getComputedStyle(bar);
-              return [bar.id || bar.parentElement.id, parseFloat(look.borderTopLeftRadius) * 2 >= parseFloat(look.height), look.overflowX].join(' '); })
+              return [bar.id || bar.className || bar.parentElement.id, parseFloat(look.borderTopLeftRadius) * 2 >= parseFloat(look.height), look.overflowX].join(' '); })
             """)
         try check(
-            wrong.isEmpty && looks == 10 && round == ["offerBar true hidden", "busy true hidden", "updateBar true hidden"],
+            wrong.isEmpty && looks == 12 && round == ["offerBar true hidden", "work true hidden", "work true hidden", "work true hidden", "busy true hidden", "updateBar true hidden"],
             "every progress bar is drawn with round ends, and so are the part of it that is filled or moves and the size slider: \(wrong) \(looks) \(round)")
     }
     /// What was begun on the Launcher ends there: its result is in the foot for nine seconds, or until something is typed. Other news
@@ -8934,24 +8949,25 @@ import WebKit
             filtered == "Apps matching ‘g’ · Escape shows all|true|" && over.foot == result("GridCraft now has the icon you chose.")
                 && further == "Apps matching ‘gr’ · Escape shows all|true|",
             "a result stands before letters that were typed, and the next letter takes it away: \(filtered) \(over) \(further)")
-        let back = "Restore ArtCraft default…", offers = "((one) => one.disabled ? 'off' : 'on')(" + item(back, of: "FilmCraft") + ")"
+        let back = "Restore ArtCraft default", offers = "((one) => one.disabled ? 'off' : 'on')(" + item(back, of: "FilmCraft") + ")", asked = ModalStub.alerts.count
         let offered = await text(host, offers), restored = await choose(back, of: "FilmCraft"), closed = await text(host, offers)
         _ = await js(host, "closeMenu(); true")
         try check(
-            offered == "on" && restored.foot == result("FilmCraft has its own icon back.") && closed == "off",
-            "an app's menu restores its icon while BetterIcon has changed it, and no longer: \(offered) \(restored) \(closed)")
-        // Two that were on their way as the app had its own icon back.
-        let asked = ModalStub.alerts.count
+            offered == "on" && restored.foot == result("FilmCraft has its own icon back.") && closed == "off" && ModalStub.alerts.count == asked,
+            "an app's menu puts its icon back while BetterIcon has changed it, at once and without a question, and no longer: \(offered) \(restored) \(closed)")
+        // Two that were on their way as the app had its own icon back, and two from the preview of a pack, where a window asks first.
         var again = [String]()
-        for _ in 0..<2 {
-            _ = await js(host, "forgetResult(); askLauncher('review', {restore: true, only: 'FilmCraft'}); true")
-            _ = await jsUntil(host, "!working && !!launcherResult", 20)
-            again.append(await text(host, foot))
+        for order in ["'restoreIcon', {craft: 'FilmCraft'}", "'review', {restore: true, only: 'FilmCraft'}"] {
+            for _ in 0..<2 {
+                _ = await js(host, "forgetResult(); askLauncher(\(order)); true")
+                _ = await jsUntil(host, "!working && !!launcherResult", 20)
+                again.append(await text(host, foot))
+            }
         }
         let grid = await choose(back, of: "GridCraft")
         try check(
-            again == Array(repeating: result("FilmCraft has its own icon already."), count: 2) && grid.foot == result("GridCraft has its own icon back.")
-                && ModalStub.alerts.count == asked + 1,
+            again == Array(repeating: result("FilmCraft has its own icon already."), count: 4) && grid.foot == result("GridCraft has its own icon back.")
+                && ModalStub.alerts.count == asked,
             "a second Restore of an app asks nothing and says that it has its own icon already, and a third one says so again: \(again) \(grid)")
         let began = Date(), left = await choose("Remove from BetterIcon…", of: "Blender")
         try check(
@@ -9068,7 +9084,7 @@ import WebKit
         let end = Date().addingTimeInterval(40)
         while seen.count < 3, Date() < end {
             let now = await text(loader, foot)
-            if seen.last != now { seen.append(now) }
+            if seen.last != now, !seen.isEmpty || now != shortcut { seen.append(now) }
             if seen.count == 2, lines.isEmpty { lines = await text(loader, "[model.statusLine, model.status].join('|')") }
             try await Task.sleep(nanoseconds: 50_000_000)
         }
@@ -9077,7 +9093,7 @@ import WebKit
         _ = await jsUntil(loader, "!!model.downloads && model.downloads.done", 20)
         let line = "FilmCraft now has the icon you chose."
         try check(
-            seen == [shortcut, result(line), shortcut] && loading && lines.hasPrefix(line + "|" + line + " Downloading icon pack "),
+            seen == [result("Changing the icon of FilmCraft…"), result(line), shortcut] && loading && lines.hasPrefix(line + "|" + line + " Downloading icon pack "),
             "icon packs that arrive meanwhile are no result, and neither keep one there nor stand beside it: \(seen) \(loading) \(lines)")
     }
     /// The words of an Apply and a Restore: for one app and for many, with copies, aliases and two programs of one name, and for what
@@ -9366,6 +9382,532 @@ import WebKit
             made == ["pdfcraft.png", "photocraft.png"] && sized && again == made && after == ["photocraft": "d"],
             "every kind of artwork makes a picture, all come again once the folder was emptied, and a damaged record is made again: \(made) \(sized) \(again) \(after)")
     }
+    // MARK: The pack menus, the menu of BetterIcon's own icons, the feet and the bars of the page
+
+    /// An app whose page has its states from a check: what the app tells it is kept out, and what it asks for is only noted (`sent`). A pack's
+    /// samples are plain pictures of the two sizes there are.
+    @MainActor static func pageAlone(_ host: Application, _ root: URL, _ tab: PopupTab = .manage) async throws {
+        func sample(_ width: Int, _ height: Int) throws -> String {
+            guard let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0), let png = rep.representation(using: .png, properties: [:])
+            else { throw Problem("Could not draw a sample.") }
+            let file = root.appendingPathComponent("sample \(width).png")
+            try png.write(to: file)
+            return host.scheme.link(file)
+        }
+        _ = await settled(host)
+        await smallest(host, tab)
+        let strip = try sample(204, 64), square = try sample(240, 240)
+        _ = await js(host, """
+            (() => { const handler = window.heldHandler = window.webkit.messageHandlers.betterIcon;
+              window.sent = []; window.pageErrors = []; addEventListener('error', (e) => pageErrors.push(e.message));
+              Object.defineProperty(handler, 'postMessage', {configurable: true, value: ({action, ...more}) => {
+                if (action === 'previewPack') setTimeout(() => packPreview(more.id, more.token, more.group === 'files' ? '\(strip)' : '\(square)'));
+                else sent.push([action, ...Object.values(more)].join(' ')); }});
+              // The window is kept off the screen, where no frames are drawn.
+              window.requestAnimationFrame = (then) => setTimeout(then);
+              window.real = model; betterIcon.update = betterIcon.busy = () => {}; return true; })()
+            """)
+    }
+    /// A page of the window in the smallest size it has.
+    @MainActor static func smallest(_ host: Application, _ tab: PopupTab, _ size: NSSize? = nil) async {
+        let size = size ?? tab.minimum, wanted = "'\(Int(size.width)) \(Int(size.height))'", now = "innerWidth + ' ' + innerHeight"
+        // The page may be the one that is there already. It is made ready all the same, a moment later.
+        _ = await js(host, "if (!window.sized) { addEventListener('resize', () => { window.sized = \(now); }); window.sized = \(now); } document.body.dataset.page = ''; true")
+        host.show(tab: tab)
+        _ = await jsUntil(host, "document.body.dataset.page === '\(tab.rawValue)'", 10)
+        host.window.setFrame(NSRect(origin: host.window.frame.origin, size: size), display: true)
+        // It hears of the new size, which closes what is open, as it is drawn again. A window that is kept off the screen can take long for that.
+        for _ in 0..<50 where await js(host, "\(now) === \(wanted) && sized === \(wanted)") as? Bool != true {
+            _ = try? await host.web.takeSnapshot(configuration: nil)
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+    }
+    /// Keys as AppKit delivers them, by the names the page has for them.
+    static let namedKeys: [String: (characters: String, code: UInt16)] = [
+        "Up": ("\u{F700}", 126), "Down": ("\u{F701}", 125), "Left": ("\u{F702}", 123), "Right": ("\u{F703}", 124), "Home": ("\u{F729}", 115), "End": ("\u{F72B}", 119),
+        "PageDown": ("\u{F72D}", 121), "Return": ("\r", 36), "Escape": ("\u{1B}", 53), "Space": (" ", 49), "Tab": ("\t", 48),
+    ]
+    @MainActor static func key(_ host: Application, _ name: String) async {
+        guard let key = namedKeys[name] else { return }
+        await press(host, key.characters, key.code, key.characters.unicodeScalars.contains { $0.value > 0xF000 } ? .function : [])
+    }
+    /// JavaScript: a made-up pack, by its creator, its name and what else is to be said of it. The page's state with these packs and nothing else in
+    /// the lists but the original icons.
+    static let madePacks = """
+        window.made = (author, name, status = 'Download', more = {}) => ({id: 'made/' + author + '/' + name, title: author ? name + ' / ' + author : name, name, author, status,
+          personal: false, default: false, expanded: false, canApps: true, canFiles: true, hasPreview: false, hasFilePreview: false, ...more});
+        window.withPacks = (packs, more = {}) => { closePackPicker(); update({...real, packs: [real.packs.find((one) => one.default), ...packs], ...more}); };
+        window.own = {status: 'Local', personal: true};
+        window.known = [made('Ann', 'One', 'Downloaded'), made('Ann', 'Two'), made('Bo', 'Beta', 'Update available', {fresh: true}), made('Bo', 'Alpha', 'Download', {fresh: true}),
+          made('Bo', 'Alpha Expanded', 'Download', {expanded: true}), made('Cy', 'Here', 'Downloaded'), made('cy', 'Gone', 'No longer offered'), made('Ann', 'Zebra', 'Local', own),
+          made('', 'apple', 'Local', own)];
+        window.single = [made('Dee', 'Walnut'), made('Eli', 'Eli', 'Download', {title: 'Eli'}), made('Fay', 'Birch'), made('Gus', 'R&D')];
+        window.creator = (name) => [...el('packOptions').querySelectorAll('[aria-haspopup]')].find((row) => row.firstChild.textContent === name);
+        window.choice = () => el('packOptions').querySelector('.choice');
+        // A list as it is read once it is open: the names of its menus with their rows, each with what it says, and | for a line.
+        window.menus = (button) => { closePackPicker(); el(button).click();
+          return [...el('packOptions').children].map((menu) => menu.getAttribute('aria-label') + ' = ' +
+            [...menu.children].map((one) => one.tagName === 'HR' ? '|' : [...one.children].map((part) => part.textContent).filter(Boolean).join(': ')).join(', ')); };
+        // The row the keys are at, after the creator whose packs it is among, or that the list is closed. What is wrong with it follows.
+        window.where = () => { const list = el('packOptions'), row = choice(); if (list.hidden) return 'closed';
+          const maker = creatorOf(row.parentElement), open = shownCreator(), box = row.getBoundingClientRect(), menu = row.parentElement.getBoundingClientRect();
+          return [(maker ? maker.firstChild.textContent + ': ' : '') + row.firstChild.textContent, list.querySelectorAll('.choice').length > 1 && 'two choices',
+            document.activeElement !== row && 'the keys are elsewhere', (box.top < menu.top || box.bottom > menu.bottom) && 'out of view',
+            [...list.children].filter((one) => !one.hidden).length !== (open ? 2 : 1) && 'a menu too many'].filter(Boolean).join(', '); };
+        true
+        """
+    /// The two pack lists: the original icons, the user's own packs on a field of the accent, and the creators, each with a menu of their packs. In
+    /// both the keys, the pointer and assistive technology find their way, and everything has room in the smallest window.
+    @MainActor static func packMenuChecks(resources: URL, root: URL) async throws {
+        let bench = try Bench(resources, root, "menus")
+        defer {
+            KeyWindow.set(nil)
+            retire([bench.host].compactMap { $0 })
+        }
+        try bench.app("Applications/PhotoCraft", "photo")
+        try await bench.start()
+        let host = bench.host!
+        try await pageAlone(host, root)
+        KeyWindow.set(host.window)
+        _ = await js(host, madePacks)
+        /// What a list says once it is open.
+        func menus(_ button: String) async -> [String] { await texts(host, "menus('\(button)')") }
+        _ = await js(host, "withPacks([...known, ...single], {pack: known[0], applied: {apps: known[0].id, files: known[0].id}}); true")
+        let seen = await menus("packs"), heard = await texts(host, "menuRows(el('packOptions').firstChild).map((row) => row.getAttribute('aria-label'))")
+        let fields = await texts(host, """
+            menuRows(el('packOptions')).filter((row) => getComputedStyle(row.firstChild).backgroundColor === getComputedStyle(el('saveKey')).backgroundColor).map((row) => row.firstChild.textContent)
+            """)
+        try check(
+            seen == [
+                "App icon packs = ArtCraft default, |, apple, Zebra / Ann, |, Ann: In use, Bo: New · Update available, Cy: 2 packs, More creators: 4 packs",
+                "Ann = One: In use, Two: Download", "Bo = Alpha: New, Beta: Update available, |, Alpha Expanded: Download", "Cy = Gone: No longer offered, Here: Downloaded",
+                "More creators = Birch / Fay: Download, Eli: Download, R&D / Gus: Download, Walnut / Dee: Download",
+            ] && heard == [
+                "ArtCraft default", "apple, your own pack", "Zebra / Ann, your own pack", "Ann, 2 packs, In use", "Bo, 3 packs, New · Update available", "Cy, 2 packs", "More creators, 4 packs",
+            ] && fields == ["apple", "Zebra / Ann"],
+            "a pack list has the original icons, the user's own packs on a field of color, and the creators, each with a menu of their packs. Those with one pack share the last menu: \(seen) \(heard) \(fields)")
+        _ = await js(host, "withPacks([...known.slice(0, 2), ...single.slice(1)], {applied: {apps: '', files: known[0].id}}); true")
+        let few = await menus("filePacks")
+        _ = await js(host, "withPacks([], {applied: {apps: null, files: null}}); true")
+        let alone = await menus("packs")
+        _ = await js(host, "closePackPicker(); update(real); true")
+        let once = await js(host, """
+            ['packs', 'filePacks'].every((button) => { closePackPicker(); el(button).click(); const listed = \(packRows).map((row) => row.dataset.id).sort(),
+              wanted = model.packs.filter((one) => (button === 'packs' ? one.canApps : one.canFiles)).map((one) => one.id).sort();
+              return listed.length > 20 && listed.join() === wanted.join(); })
+            """) as? Bool
+        try check(
+            few == [
+                "File type icon packs = Original file icons, |, Ann: In use, Birch / Fay: Download, Eli: Download, R&D / Gus: Download", "Ann = One: In use, Two: Download",
+            ] && alone == ["App icon packs = ArtCraft default"] && once == true,
+            "three creators with a single pack have it in the list itself, a list of nothing but the original icons has no line, and every published pack is in its list once: \(few) \(alone) \(once ?? false)")
+        _ = await js(host, "withPacks([...known, made('Bo', 'W'.repeat(60), 'Update available'), made('Ann', 'M'.repeat(60), 'Update available', own)]); menus('packs'); goToRow(creator('Bo')); true")
+        await key(host, "Right")
+        let cut = await texts(host, """
+            menuRows(el('packOptions')).filter((row) => row.getClientRects().length).map((row) => { const [name, state] = row.children, box = row.getBoundingClientRect(), end = state.getBoundingClientRect();
+              return [name.textContent.slice(0, 5), name.scrollWidth > name.clientWidth, row.title.replace(/(W|M)+/, '$1'), state.scrollWidth <= state.clientWidth && end.right < box.right && name.getBoundingClientRect().right <= end.left].join(' '); })
+            """)
+        try check(
+            cut.filter { !$0.contains(" false  ") } == [
+                "apple false apple  ·  your own pack true", "MMMMM true M / Ann  ·  your own pack true", "Zebra false Zebra / Ann  ·  your own pack true", "WWWWW true W true",
+            ] && cut.count > 8 && cut.allSatisfy { $0.hasSuffix(" true") },
+            "a name that has no room ends in an ellipsis beside its whole state and is a tooltip, and one of the user's own says so in words: \(cut)")
+
+        // The keys, with one of a creator's packs chosen in both lists. One of these opens the packs to the right, and the other one to the left.
+        _ = await js(host, "withPacks([...known, ...single], {pack: known[2], filePack: known[2]}); true")
+        let steps = ["Left", "Right", "Home", "Right", "End", "Down", "Up", "Left", "Return", "Escape", "Up", "Space", "Escape", "Home", "Right", "End", "Escape"]
+        var walks = [[String]]()
+        for button in ["packs", "filePacks"] {
+            _ = await js(host, "closePackPicker(); el('\(button)').focus(); true")
+            await key(host, "Down")
+            _ = await jsUntil(host, "!el('packOptions').hidden", 5)
+            var walk = [await text(host, "where()")]
+            for step in steps {
+                await key(host, step)
+                walk.append(await text(host, "where()"))
+            }
+            walks.append(walk + [await text(host, focused)])
+        }
+        // A list opens at the creator of the chosen pack, and the packs only once the keys go in.
+        let wanted = [("ArtCraft default", "packs"), ("Original file icons", "filePacks")].map { first, button in
+            ["Bo", "Bo", "Bo: Beta", "Bo: Alpha", "Bo: Alpha", "Bo: Alpha Expanded", "Bo: Alpha Expanded", "Bo: Beta", "Bo", "Bo: Beta", "Bo", "Ann", "Ann: One", "Ann", first, first,
+             "More creators", "closed", button]
+        }
+        _ = await js(host, "el('packs').click(); goToRow(firstRow(packsOf(creator('Bo')))); true")
+        let roles = await texts(host, """
+            (() => { const row = choice(), menu = row.parentElement, maker = creatorOf(menu), list = maker.parentElement, say = (one, ...names) => names.map((name) => String(one.getAttribute(name)));
+              return [...say(el('packs'), 'aria-haspopup', 'aria-expanded'), ...say(list, 'role', 'aria-label'), ...say(maker, 'role', 'aria-haspopup', 'aria-expanded', 'aria-checked'),
+                ...say(menu, 'role', 'aria-label'), ...say(row, 'role', 'aria-checked', 'aria-label')]; })()
+            """)
+        try check(
+            walks == wanted && roles == [
+                "menu", "true", "menu", "App icon packs", "menuitem", "menu", "true", "null", "menu", "Bo", "menuitemradio", "true", "Beta, Update available",
+            ],
+            "the keys go into a creator's packs, at the chosen one, and back again, in both lists alike. Escape closes these packs first and then the list, and assistive technology is told of the menus and where the keys are: \(walks) \(roles)")
+
+        // Letters, in the menu the keys are in.
+        _ = await js(host, "goToRow(creator('Bo')); true")
+        await typeKeys(host, "c")
+        let letter = await text(host, "where()")
+        await key(host, "Right")
+        await typeKeys(host, "h")
+        let inside = await text(host, "where()")
+        await key(host, "Return")
+        let taken = await texts(host, "sent.filter((order) => order.startsWith('select'))"), shut = await text(host, "where() + ' ' + " + focused)
+        try check(
+            letter == "Cy" && inside == "Cy: Here" && taken == ["select made/Cy/Here apps"] && shut == "closed packs",
+            "a letter goes to the next name in the menu the keys are in, and Return chooses the pack there: \(letter) \(inside) \(taken) \(shut)")
+
+        // The pointer rests on a creator for a moment, goes across the others to the packs, or somewhere else. A click opens the packs at once.
+        let early = await js(host, """
+            window.pointer = (x, y) => { const at = document.elementFromPoint(x, y); at.dispatchEvent(new PointerEvent('pointermove', {bubbles: true, clientX: x, clientY: y})); return at.closest('[role^=menuitem]'); };
+            window.middle = (row) => { const box = row.getBoundingClientRect(); return [box.left + box.width * .3, box.top + box.height / 2]; };
+            closePackPicker(); update(real); el('packs').click(); window.most = [...el('packOptions').querySelectorAll('[aria-haspopup]')].sort((one, other) => packsOf(other).children.length - packsOf(one).children.length)[0];
+            pointer(...middle(menuRows(el('packOptions').firstChild)[0])); pointer(...middle(most)); !shownCreator() && choice() === most
+            """) as? Bool
+        let rests = await jsUntil(host, "shownCreator() === most", 5), atMost = await js(host, "choice() === most") as? Bool
+        // Whether the pointer is over the creator, whether that is still the choice, and whether packs show: on its way across, in the packs, and
+        // on its way elsewhere.
+        let way = await texts(host, """
+            (() => { const [x, y] = middle(most), to = packsOf(most).getBoundingClientRect();
+              const go = (part, down) => { const over = pointer(x + (to.left + 20 - x) * part, y + down); return [over === most, choice() === most, Boolean(shownCreator())].join(' '); };
+              const across = [[0, 0], [.25, -22], [.4, -45], [.6, -70]].map((step) => go(...step)), there = go(1, -20), inside = choice().parentElement === packsOf(most);
+              goToRow(most); showPacks(most); return [...across, there + ' ' + inside, go(0, 0), go(.1, -30), go(.05, -55)]; })()
+            """)
+        await mouse(host, .leftMouseDown, "most", along: "0.3")
+        await mouse(host, .leftMouseUp, "most", along: "0.3")
+        let clicked = await js(host, "shownCreator() === most") as? Bool
+        // Where the pointer of AppKit's events rests from here on.
+        _ = await js(host, "pointerLast = middle(most).map(Math.round); true")
+        try check(
+            early == true && rests && atMost == true && clicked == true
+                && way == ["true true true", "false true true", "false true true", "false true true", "false false true true", "true true true", "false true true", "false false false"],
+            "a creator's packs open once the pointer rests on the name, or with a click. On its way to them the pointer crosses other names without a change, and it takes one where it goes another way: \(early ?? false) \(rests) \(atMost ?? false) \(way) \(clicked ?? false)")
+
+        // Where all of it stands, for the last of a creator's packs and for a pack of the user's own in the list itself, and how wide the samples are.
+        let whole = await texts(host, "['packs', 'filePacks'].map((button) => { closePackPicker(); el(button).click(); return [innerWidth, innerHeight, el('packOptions').firstChild.classList.contains('scrolls')].join(' '); })")
+        _ = await js(host, """
+            closePackPicker(); update({...real, packs: [...real.packs.map((one) => ({...one, hasPreview: true, hasFilePreview: true})), made('', 'Mine', 'Local', {...own, hasPreview: true, hasFilePreview: true})]});
+            window.stands = () => { const box = (one) => one.getBoundingClientRect(), menus = [...el('packOptions').children].filter((menu) => !menu.hidden).map(box), card = box(el('packHover')),
+              button = box(packAnchor), left = packAnchor.id === 'packs', all = [...menus, card], beside = (one, next) => left ? next.left - one.right : one.left - next.right;
+              return [menus.length, card.width, all.every((one) => one.left > 7 && one.top > 7 && one.right < innerWidth - 7 && one.bottom < innerHeight - 7),
+                Math.abs(left ? menus[0].left - button.left : menus[0].right - button.right) < 1 && menus[0].top >= button.bottom,
+                all.slice(1).every((one, n) => beside(all[n], one) >= -4 && beside(all[n], one) < 8)].join(' '); }; true
+            """)
+        var places = [String]()
+        for button in ["packs", "filePacks"] {
+            _ = await js(host, """
+                closePackPicker(); el('\(button)').click(); window.most = [...el('packOptions').querySelectorAll('[aria-haspopup]')].sort((one, other) => packsOf(other).children.length - packsOf(one).children.length)[0]; true
+                """)
+            for row in ["menuRows(packsOf(most)).at(-1)", packRow("made//Mine")] {
+                _ = await js(host, "goToRow(\(row)); requestPackPreview(\(row)); true")
+                _ = await jsUntil(host, "!el('packHover').hidden && hoverRow === choice()", 8)
+                places.append(await text(host, "stands()"))
+            }
+        }
+        try check(
+            places == ["2 250 true true true", "1 250 true true true", "2 214 true true true", "1 214 true true true"] && whole == ["790 570 false", "790 570 false"],
+            "in the smallest window both lists, a creator's packs and the sample icons stand inside it, one beside the other, and the published packs need no scrolling: \(places) \(whole)")
+
+        // The field of the user's own packs in every color scheme, on the button and in the list, and its round ends as they are drawn.
+        let schemes = try String(contentsOf: resources.appendingPathComponent("Catalog/themes.json"), encoding: .utf8)
+        let weak = await js(host, """
+            (() => { const light = (color) => color.match(/\\d+/g).slice(0, 3).map((part) => part / 255).map((v) => v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4)
+                .reduce((sum, v, i) => sum + v * [.2126, .7152, .0722][i], 0), ratio = (a, b) => (Math.max(light(a), light(b)) + .05) / (Math.min(light(a), light(b)) + .05);
+              setPackButtons({...model, pack: model.packs.at(-1)});
+              const names = [\(packRow("made//Mine")).firstChild, el('packs').firstChild], other = menuRows(el('packOptions').firstChild)[0].firstChild, seen = [];
+              for (const [name, looks] of Object.entries(\(schemes))) for (const [look, colors] of Object.entries(looks)) { applyTheme(colors);
+                const wrong = names.map((one) => getComputedStyle(one)).some((one) => one.backgroundColor !== getComputedStyle(el('saveKey')).backgroundColor || ratio(one.backgroundColor, one.color) < 4.5);
+                seen.push(wrong || getComputedStyle(other).backgroundColor !== 'rgba(0, 0, 0, 0)' ? name + ' ' + look : ''); }
+              applyTheme(model.theme); return [seen.length, seen.filter(Boolean).join()].join(' '); })()
+            """) as? String
+        let box = await js(host, "closePackPicker(); (() => { const box = el('packs').firstChild.getBoundingClientRect(); return [box.left, box.top, box.right, box.bottom]; })()") as? [Double] ?? [0, 0, 0, 0]
+        let points = try await drawing(host)
+        var ends = [String]()
+        for (x, y) in [
+            (box[0] + 0.25, box[1] + 0.25), (box[2] - 0.25, box[1] + 0.25), (box[0] + 0.25, box[3] - 0.25), (box[2] - 0.25, box[3] - 0.25), (box[0] + 2, (box[1] + box[3]) / 2), (box[2] - 2, (box[1] + box[3]) / 2),
+        ] { ends.append(await color(host, points(x, y), among: ["input", "accent"])) }
+        let errors = await texts(host, "pageErrors")
+        try check(
+            weak == "32 " && ends == ["input", "input", "input", "input", "accent", "accent"] && errors.isEmpty,
+            "in all 32 color schemes the name of a pack of the user's own reads on its field, which has the accent and round ends: \(weak ?? "") \(ends) \(errors)")
+    }
+    /// The menu of BetterIcon's own icons has two columns under Match app theme, dark and light, which the arrow keys go through in all four
+    /// directions, and room for all of them in the smallest window, also over the largest foot.
+    @MainActor static func iconMenuChecks(resources: URL, root: URL) async throws {
+        let bench = try Bench(resources, root, "icons")
+        defer {
+            KeyWindow.set(nil)
+            retire([bench.host].compactMap { $0 })
+        }
+        try bench.app("Applications/PhotoCraft", "photo")
+        try await bench.start()
+        let host = bench.host!
+        _ = await js(host, "send('brand', {color: 'contrast', variant: 'light'}); true")
+        _ = await jsUntil(host, "model.prefs.color === 'contrast' && !model.dark", 10)
+        try await pageAlone(host, root)
+        KeyWindow.set(host.window)
+        var looks = [String]()
+        for percent in [160, 100] {
+            _ = await js(host, "closeMenu(); update({...real, prefs: {...real.prefs, footerSize: \(percent)}}); el('brand').focus(); true")
+            await key(host, "Space")
+            _ = await jsUntil(host, "!el('menu').hidden", 5)
+            looks.append(await text(host, """
+                (() => { const menu = el('menu'), box = (one) => one.getBoundingClientRect(), [first, ...rest] = menu.children, [dark, light] = rest.map(box);
+                  return [foot('manage').dataset.size, menu.scrollHeight <= menu.clientHeight && box(menu).top >= 8 && box(menu).bottom <= box(el('brand')).top, rest.length,
+                    box(first).left === dark.left && box(first).right === light.right && dark.right <= light.left,
+                    rest.every((one, n) => box(one).left === (n % 2 ? light : dark).left && box(one).top === box(rest[n - n % 2]).top && one.querySelector('img') &&
+                      one.textContent === rest[n - n % 2].textContent.replace(/ Dark$/, n % 2 ? ' Light' : ' Dark')), document.activeElement.textContent].join('|'); })()
+                """))
+        }
+        var walk = [String]()
+        for step in ["Left", "Left", "Right", "Down", "Down", "Right", "Down", "Up", "Up", "Left", "Up", "End", "Home"] {
+            await key(host, step)
+            walk.append(await text(host, "document.activeElement.textContent"))
+        }
+        await key(host, "Down")
+        await key(host, "Right")
+        await key(host, "Return")
+        let chosen = await texts(host, "sent"), shut = await js(host, "el('menu').hidden") as? Bool
+        try check(
+            looks == [160, 100].map { "\($0)|true|32|true|true|High contrast Light" }
+                && walk == [
+                    "High contrast Dark", "High contrast Light", "High contrast Dark", "Match app theme", "Clay Dark", "Clay Light", "Copper Light", "Clay Light", "Match app theme", "Match app theme",
+                    "High contrast Dark", "High contrast Light", "Match app theme",
+                ] && chosen == ["brand clay light"] && shut == true,
+            "BetterIcon's own icons stand in two columns, dark and light, the smallest window has room for all of them, and the arrow keys go in all four directions: \(looks) \(walk) \(chosen)")
+    }
+    /// The feet of the three pages at every size: all they have has room in the smallest window, at 100% they are as they were, and they follow
+    /// the slider in Settings, which saves a size once.
+    @MainActor static func footChecks(resources: URL, root: URL) async throws {
+        let bench = try Bench(resources, root, "feet")
+        defer {
+            KeyWindow.set(nil)
+            retire([bench.host].compactMap { $0 })
+        }
+        try bench.app("Applications/PhotoCraft", "photo")
+        try await bench.start()
+        let host = bench.host!
+        // The slider first, with the app behind it.
+        host.show(tab: .manage)
+        _ = await jsUntil(host, "document.body.dataset.page === 'manage'", 10)
+        KeyWindow.set(host.window)
+        await listen(host)
+        _ = await js(host, "showSettings('manage'); el('footerRow').scrollIntoView({block: 'center'}); true")
+        let now = "[footSize, foot('settings').dataset.size, el('footerSize').value, el('footerSize').getAttribute('aria-valuetext'), el('footerHint').textContent.split(': ')[1], document.body.dataset.page].join(' ')"
+        func stands(_ percent: Int, _ page: String = "settings") async -> Bool { await jsUntil(host, now + " === '\(percent) \(percent) \(percent) \(percent)% \(percent)% \(page)'", 5) }
+        func saved() async -> [String] { await sent(host).filter { $0.hasPrefix("footerSize") } }
+        /// Where the thumb is at a size.
+        func thumb(_ percent: Int) -> String { "(7.5 + 165 * \(percent - 70) / 90) / 180" }
+        let row = await texts(host, """
+            (() => { const row = el('footerRow'), box = el('footerSize').getBoundingClientRect(), words = el('footerHint').getBoundingClientRect();
+              return [row.previousElementSibling.id, row.parentElement.id, row.title, el('footerSize').labels[0].firstChild.textContent, el('footerHint').textContent, String(box.left > words.right)]; })()
+            """)
+        await mouse(host, .leftMouseDown, "el('footerSize')", along: thumb(100))
+        for percent in [110, 120, 130] { await mouse(host, .leftMouseDragged, "el('footerSize')", along: thumb(percent)) }
+        let follows = await stands(130), unsaved = await saved(), before = host.prefs.footerSize
+        // The app still tells of the size from before.
+        _ = await js(host, "update({...model}); true")
+        let stays = await stands(130)
+        await mouse(host, .leftMouseUp, "el('footerSize')", along: thumb(130))
+        let once = await waitUntil(5) { storedPrefs(bench.install)?.footerSize == 130 }, first = await saved(), kept = await stands(130)
+        await escape(host)
+        let back = await stands(100), taken = await waitUntil(5) { storedPrefs(bench.install)?.footerSize == nil }, again = await saved()
+        await escape(host)
+        let leaves = await jsUntil(host, "document.body.dataset.page === 'manage'", 5)
+        try check(
+            row == [
+                "updatesRow", "generalSettings", "Make the text and the buttons at the bottom of the window smaller or larger.", "Footer size", "The text and buttons at the bottom of the window: 100%", "true",
+            ] && follows && unsaved.isEmpty && before == nil && stays && once && first == ["footerSize 130"] && kept && back && taken && again == ["footerSize 100"] && leaves,
+            "the feet follow the slider in Settings, a size is saved once when it is let go, and Escape takes it back before it leaves the page: \(row) \(follows) \(unsaved) \(stays) \(once) \(first) \(kept) \(back) \(taken) \(again) \(leaves)")
+        // By key, held down as well, and given up while the slider is held.
+        _ = await js(host, "showSettings('manage'); el('footerRow').scrollIntoView({block: 'center'}); el('footerSize').focus(); true")
+        await key(host, "Right")
+        let one = await stands(110), byKey = await saved()
+        await press(host, "\u{F703}", 124, .function, repeats: 4)
+        let held = await saved(), size = host.prefs.footerSize ?? 100
+        _ = await js(host, "send('footerSize', {value: 100}); true")
+        _ = await stands(100)
+        _ = await saved()
+        await mouse(host, .leftMouseDown, "el('footerSize')", along: thumb(100))
+        for percent in [110, 140] { await mouse(host, .leftMouseDragged, "el('footerSize')", along: thumb(percent)) }
+        await escape(host)
+        let dropped = await stands(100)
+        await mouse(host, .leftMouseDragged, "el('footerSize')", along: thumb(150))
+        await mouse(host, .leftMouseUp, "el('footerSize')", along: thumb(150))
+        try await Task.sleep(nanoseconds: 400_000_000)
+        let nothing = await saved(), still = await stands(100)
+        try check(
+            one && byKey == ["footerSize 110"] && held.count == 1 && size > 110 && held == ["footerSize \(size)"] && dropped && nothing.isEmpty && still,
+            "so it is with the keys, also one that is held, and a size that is given up while the slider is held is not saved: \(one) \(byKey) \(held) \(size) \(dropped) \(nothing) \(still)")
+
+        // Every size in every state, in the smallest windows.
+        try await pageAlone(host, root, .launcher)
+        _ = await js(host, """
+            window.feet = (sizes, states) => { const wrong = [], box = (one) => one.getBoundingClientRect();
+              for (const size of sizes) for (const {shortcut = real.shortcut, names = true, note = false, status = '', work = '', typed = '', result = ''} of states) {
+                update({...real, shortcut, status, work, appUpdate: {offered: note, tip: ''}, prefs: {...real.prefs, names, footerSize: size}});
+                prefix = typed; launcherResult = result; launcherFoot(); text('settingsStatus', status); fitFeet();
+                const shown = settingsFrom ? 'settings' : page, line = foot(shown), has = +line.dataset.size, around = box(line), parts = [...line.children].filter((one) => !one.matches('.work') && box(one).width > 0);
+                const say = (what) => wrong.push([shown, size, has, shortcut, names, note, status || work || typed || result, what].join(' '));
+                parts.forEach((one, n) => { const at = box(one);
+                  if (at.left < around.left - .6 || at.right > around.right + .6 || at.top < around.top - .6 || at.bottom > around.bottom + .6 || (n && at.left < box(parts[n - 1]).right - .6)) say(one.id + ' has no room');
+                  if (one.scrollWidth > one.clientWidth + 1) say(one.id + ' is cut');
+                  if (one.querySelector('svg, img') && (at.width !== footButton(has) || at.height !== at.width)) say(one.id + ' has another size'); });
+                if (around.bottom > innerHeight - 7) say('the foot is cut');
+                if (has > size || (has < size && has < 100)) say('smaller than it can be');
+                if (shown === 'launcher' && has > 100 && el('apps').clientHeight < (names ? 98 : 64)) say('no row of icons'); }
+              prefix = launcherResult = ''; update(real); return [String(sizes.length * states.length), ...wrong]; }; true
+            """)
+        let sizes = Array(stride(from: 70, through: 160, by: 10)), result = "24 apps have Satin’s icons. 2 apps are as they were, because their icons were changed outside BetterIcon."
+        var feet = [[String]]()
+        let launcher = "[...['Off', '⌃⌥A', 'Ctrl+Alt+Shift+Super+Space (unavailable)', '⌃⌥⇧⌘Space (unavailable)'].flatMap((shortcut) => [{shortcut}, {shortcut, names: false}]), "
+            + "{typed: 'ph'}, {result: '\(result)'}, {work: 'Changing the icon of PhotoCraft, then 3 more…'}]"
+        feet.append(await texts(host, "feet(\(sizes), \(launcher))"))
+        await smallest(host, .launcher, NSSize(width: 620, height: 260))
+        feet.append(await texts(host, "feet(\(sizes), \(launcher))"))
+        await smallest(host, .manage)
+        feet.append(await texts(host, "feet(\(sizes), [{}, {note: true}])"))
+        _ = await js(host, "showSettings('manage'); true")
+        feet.append(await texts(host, "feet(\(sizes), [false, true].flatMap((note) => ['', 'You have the latest version.', '\(result)'].map((status) => ({note, status}))))"))
+        try check(
+            feet == [["110"], ["110"], ["20"], ["60"]],
+            "at every size the feet show all they have in the smallest window: the longest shortcut, a long result, what was typed and the note that an update is available. A larger one leaves the Launcher a row of icons: \(feet)")
+        // What a foot measures at 100%, and which picture of BetterIcon's icon is in it at a size.
+        var measures = [String](), pictures = [String]()
+        for page in ["launcher", "manage", "settings"] {
+            if page == "settings" { _ = await js(host, "showSettings('manage'); true") } else { await smallest(host, page == "launcher" ? .launcher : .manage) }
+            _ = await js(host, "update({...real, appUpdate: {offered: true, tip: ''}, prefs: {...real.prefs, footerSize: undefined}}); true")
+            measures.append(await text(host, """
+                (() => { const line = foot(settingsFrom ? 'settings' : page), css = (name) => (one) => getComputedStyle(one)[name], all = (query, look) => [...new Set([...line.querySelectorAll(query)].filter((one) => one.getClientRects().length).map(look))].join(),
+                    size = (one) => { const box = one.getBoundingClientRect(); return box.width + 'x' + box.height; };
+                  return [line.offsetHeight, all('.gear, .help, #launcherEye, #appearance, #brand', size), all('svg', size), all('img', size), all('.footer-link', css('fontSize')), all('.update-tag', css('fontSize')),
+                    all('.update-tag', css('padding')), all('.update-tag', (one) => one.offsetHeight)].join('|'); })()
+                """))
+        }
+        await smallest(host, .manage)
+        let scale = Double(host.window.backingScaleFactor)
+        for percent in [70, 100, 160] {
+            _ = await js(host, "update({...real, prefs: {...real.prefs, footerSize: \(percent)}}); true")
+            _ = await jsUntil(host, "el('brand').firstChild.complete && el('brand').firstChild.naturalWidth > 0 && !el('brand').firstChild.dataset.next", 5)
+            pictures.append(await text(host, "(() => { const one = el('brand').firstChild; return [one.offsetWidth, one.naturalWidth >= Math.min(one.offsetWidth * \(scale), 512), one.src.startsWith(model.brand)].join(' '); })()"))
+        }
+        let errors = await texts(host, "pageErrors")
+        try check(
+            measures == ["46|40x40|26x26||14px|||", "58|40x40|26x26|28x28|14px|12px|2px 10px|22", "58|40x40|26x26||14px|12px|2px 10px|22"]
+                && pictures == [70, 100, 160].map { percent in
+                    let points = [70: 20, 100: 28, 160: 45][percent]!
+                    return "\(points) true \(Double(points) * scale > 32)"
+                } && errors.isEmpty,
+            "at 100% the feet are as they were, and at every size BetterIcon's icon in them has the pixels it needs: \(measures) \(pictures) \(errors)")
+    }
+    /// What goes on beside the window has a thin bar on the page that is open, and words, which come before or after the others there are.
+    @MainActor static func workBarChecks(resources: URL, root: URL) async throws {
+        let bench = try Bench(resources, root, "beside")
+        defer {
+            KeyWindow.set(nil)
+            retire([bench.host].compactMap { $0 })
+        }
+        for name in ["PhotoCraft", "FilmCraft"] { try bench.app("Applications/" + name, name.lowercased()) }
+        try await bench.start()
+        let host = bench.host!
+        try await pageAlone(host, root, .launcher)
+        KeyWindow.set(host.window)
+        let changing = "Changing the icon of PhotoCraft…"
+        _ = await js(host, """
+            window.thin = () => [...document.querySelectorAll('.work')].find((one) => one.getClientRects().length);
+            // Where everything on the page is but the words of the work, and how much of it can't be used.
+            window.places = () => [...document.querySelectorAll('nav button, .grid, .tile, .option, .actions, .sizing, footer, footer > :not(.work, #filter, #launcherShortcut, #settingsStatus)')]
+              .filter((one) => one.getClientRects().length).map((one) => { const box = one.getBoundingClientRect(); return [box.left, box.top, box.width, box.height].join(); }).join(' ')
+              + ' ' + document.querySelectorAll('[inert], :disabled').length;
+            window.tell = (more) => { window.now = {...real, ...window.now, ...more}; update({...now}); }; true
+            """)
+        var seen = [String]()
+        for (page, words) in [("launcher", "el('filter').textContent"), ("manage", "el('status').textContent"), ("settings", "el('settingsStatus').textContent")] {
+            if page == "settings" { _ = await js(host, "showSettings('manage'); true") } else { await smallest(host, page == "launcher" ? .launcher : .manage) }
+            _ = await js(host, "tell({status: '', statusLine: '', work: ''}); window.before = places(); tell({work: '\(changing)'}); true")
+            let shows = await jsUntil(host, "Boolean(thin())", 5)
+            let during = await text(host, """
+                (() => { const bar = thin(), line = bar.parentElement, at = bar.getBoundingClientRect(), box = line.getBoundingClientRect(), look = getComputedStyle(bar);
+                  return [places() === before, \(words), at.left === box.left && at.width === box.width && at.top === box.top, at.height, [...line.children].every((one) => one === bar || !one.getClientRects().length ||
+                    one.getBoundingClientRect().top >= at.bottom), bar.getAttribute('aria-hidden'), look.animationName === getComputedStyle(el('busy').querySelector('progress')).animationName].join('|'); })()
+                """)
+            _ = await js(host, "tell({work: ''}); true")
+            seen.append([page, String(shows), during, await text(host, "[places() === before, \(words), Boolean(thin())].join('|')")].joined(separator: "|"))
+        }
+        try check(
+            seen == ["launcher", "manage", "settings"].map { "\($0)|true|true|\(changing)|true|4|true|true|true|true||false" },
+            "what goes on beside the window is told on the status line, which Settings repeats, and at the Launcher's foot, and a thin bar runs along the foot of each page. Nothing moves for it, nothing is held, and both end with the work: \(seen)")
+
+        // What comes first: at the foot a result, what was typed, the work, the shortcut. On the status line the newest of result and work.
+        await smallest(host, .launcher)
+        let foot = "el('filter').textContent", line = "el('status').textContent"
+        _ = await js(host, "tell({work: '\(changing)'}); true")
+        var order = [await text(host, foot)]
+        await typeKeys(host, "ph")
+        order.append(await text(host, foot + ".split(' · ')[0]"))
+        _ = await js(host, "askLauncher('nothing'); tell({status: 'PhotoCraft has it.', statusLine: 'PhotoCraft has it.', statusCount: real.statusCount + 1}); true")
+        order += [await text(host, foot), await text(host, line)]
+        _ = await js(host, "tell({}); true")
+        order.append(await text(host, line))
+        _ = await js(host, "tell({work: 'Looking for icon packs…'}); true")
+        order += [await text(host, foot), await text(host, line)]
+        await escape(host)
+        order.append(await text(host, foot))
+        _ = await jsUntil(host, "Boolean(thin())", 5)
+        // The bar of what holds the window comes in the place of the thin one.
+        _ = await js(host, "busy('Applying…'); true")
+        let covers = await jsUntil(host, "!el('busy').hidden && !thin()", 5)
+        _ = await js(host, "busy(''); true")
+        let returns = await jsUntil(host, "el('busy').hidden && Boolean(thin())", 5)
+        _ = await js(host, "tell({work: ''}); true")
+        order += [await text(host, foot), await text(host, "String(el('launcherShortcut').hidden)"), await text(host, line)]
+        try check(
+            order == [
+                changing, "Apps matching ‘ph’", "PhotoCraft has it.", "PhotoCraft has it.", "PhotoCraft has it.", "PhotoCraft has it.", "Looking for icon packs…", "Looking for icon packs…", "", "false",
+                "PhotoCraft has it.",
+            ] && covers && returns,
+            "at the Launcher's foot a result comes before what was typed, that before the work and the work before the shortcut. The status line has the newest of result and work, and the thin bar waits while the bar of what holds the window shows: \(order) \(covers) \(returns)")
+
+        // Whatever is open stays as it is while the work gets other words.
+        func often(_ state: String) async -> String {
+            var all = Set<String>()
+            for number in 0..<4 {
+                _ = await js(host, "tell({work: 'Changing the icon of App \(number)…'}); true")
+                all.insert(await text(host, state))
+            }
+            return all.count == 1 ? all.first! : "changed: \(all.sorted())"
+        }
+        await typeKeys(host, "ph")
+        var stays = [await often("[prefix, document.activeElement.id, el('apps').children.length].join(' ')")]
+        await press(host, "\u{F70D}", 109, [.shift, .function])
+        stays.append(await often("[el('menu').children.length, document.activeElement.textContent].join(' ')"))
+        await escape(host)
+        await smallest(host, .manage)
+        _ = await js(host, "el('packs').click(); window.maker = el('packOptions').querySelector('[aria-haspopup]'); goToRow(menuRows(packsOf(maker))[1]); window.at = document.activeElement; true")
+        stays.append(await often("[document.activeElement === at, shownCreator() === maker, at.isConnected].join(' ')"))
+        _ = await js(host, "closePackPicker(); true")
+        await mouse(host, .leftMouseDown, "el('names')")
+        stays.append(await often("String(el('names').matches(':active'))"))
+        await mouse(host, .leftMouseUp, "el('names')")
+        stays.append(await text(host, "sent.at(-1)"))
+        // Look now is off meanwhile and has the keys again afterwards.
+        _ = await js(host, "showSettings('manage'); tell({work: ''}); el('lookAgain').focus(); true")
+        let look = "[el('lookAgain').textContent, document.activeElement.id, [...document.querySelectorAll('#popup button, #popup input')].filter((one) => one.disabled || one.closest('[inert]')).map((one) => one.id).join()].join('|')"
+        let idle = await text(host, look)
+        _ = await js(host, "tell({looking: true, work: 'Looking for your apps…'}); true")
+        let looking = await text(host, look)
+        _ = await js(host, "tell({looking: false, work: ''}); true")
+        let after = await text(host, look), errors = await texts(host, "pageErrors")
+        func off(_ line: String) -> Set<String> { Set((line.components(separatedBy: "|").last ?? "").components(separatedBy: ",")) }
+        let onlyIt = off(looking).subtracting(off(idle)) == ["lookAgain"]
+        try check(
+            stays == ["ph apps 1", "4 Change icon now…", "true true true", "true", "names false"] && idle == after && idle.hasPrefix("Look now|lookAgain|")
+                && looking.hasPrefix("Looking…|settingsBack|") && onlyIt && errors.isEmpty,
+            "an open menu, an open pack list, a typed letter and a button that is held stay as they are meanwhile, and while BetterIcon looks for apps and packs nothing is off but Look now: \(stays) \(idle) \(looking) \(after) \(errors)")
+    }
     // MARK: Icon changes that hold nothing, and Look now beside the window
 
     /// The order of the icon changes of the Launcher, which of them take the place of others, which go together, and the words, all without a
@@ -9598,11 +10140,13 @@ import WebKit
             if color != "own" { (ModalStub.urls, ModalStub.response) = ([images[color]!], .OK) }
             _ = await js(host, color == "own" ? "send('restoreIcon', {craft: '\(craft)'}); true" : "send('chooseIcon', {craft: '\(craft)', now: true}); true")
         }
-        /// What an app's tile shows, and what is on the app: the color of its image, or "own".
+        /// What an app's tile shows, and what is on the app: the color of its image, or "own". The picture before it stays on the tile until this
+        /// one can be painted.
         func tile(_ craft: String) async -> String {
             let link = await js(host, "model.apps.find((app) => app.craft === '\(craft)').image") as? String ?? ""
-            let drawn = await js(host, "document.querySelector('#apps .tile[data-craft=\"\(craft)\"] img').getAttribute('src')") as? String ?? ""
-            guard drawn.hasPrefix(link + "?"), let source = host.scheme.source(of: link) else { return "not drawn" }
+            guard await jsUntil(host, "document.querySelector('#apps .tile[data-craft=\"\(craft)\"] img').getAttribute('src').startsWith('\(link)?')", 5),
+                let source = host.scheme.source(of: link)
+            else { return "not drawn" }
             return source.app ? "own" : (try? Data(contentsOf: source.url)).map { names[digest($0)] ?? "own" } ?? "gone"
         }
         func tiles(_ crafts: [String]) async -> [String] {
@@ -9685,7 +10229,7 @@ import WebKit
         try check(
             one.gate.writes.map(\.app).first == "PhotoCraft" && saves.count == 4 && Set(saves.dropFirst()).count == 1 && saves[0] != saves[1],
             "what waited together is saved in the pack once: \(one.gate.writes)")
-        try check(nothingGiven.isEmpty && gave, "ArtCraft Launcher gets the icons once the apps have them: \(nothingGiven) \(given())")
+
 
         // The same app several times, also the one that is being written.
         one.gate.shut()
@@ -9694,6 +10238,11 @@ import WebKit
         _ = await one.held()
         for (craft, color) in [("FilmCraft", "red"), ("FilmCraft", "purple"), ("AniCraft", "teal"), ("FilmCraft", "orange")] { await one.choose(craft, color) }
         let last = await one.shows(["FilmCraft", "AniCraft"], ["orange", "teal"])
+        try await Task.sleep(nanoseconds: 2_600_000_000)
+        let stillGiven = given()
+        try check(
+            nothingGiven.isEmpty && gave && stillGiven.count == 4,
+            "ArtCraft Launcher gets the icons once the apps have them, and keeps those it has until then: \(nothingGiven) \(gave) \(stillGiven)")
         one.gate.shut(false)
         let twice = await one.over(), wrote = one.gate.writes.dropFirst(written).map(\.app)
         try check(
@@ -9860,6 +10409,38 @@ import WebKit
             quiet == 0 && message == [line] && line == "PhotoCraft now has the icon you chose. FilmCraft: \(reason) GridCraft: \(reason)",
             "while the window is closed only what went wrong is a message, and one for all of it: \(quiet) \(message)")
     }
+    /// A pack is downloaded for Manage Icons as an icon gets onto its app: what came of the icon is told once that is over.
+    @MainActor static func downloadDuringChangeChecks(resources: URL, root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let red = try paint(root.appendingPathComponent("red.png"), .systemRed), (install, slow, letGo) = try slowPack(resources, root, "beside", Data(contentsOf: red))
+        let app = try fixtureApp(root.appendingPathComponent("beside/Applications"), "PhotoCraft", id: "local.bettericon.beside", icon: resources.appendingPathComponent("BetterIcon.icns"))
+        let host = try startHost(install), gate = WriteGate(host.icons)
+        ModalStub.install()
+        defer {
+            gate.remove()
+            downloadsAsUsual()
+            ModalStub.remove()
+            ModalStub.response = .cancel
+            retire([host])
+        }
+        _ = await settled(host)
+        host.show()
+        gate.shut()
+        (ModalStub.urls, ModalStub.response) = ([red], .OK)
+        _ = await js(host, "send('chooseIcon', {craft: 'PhotoCraft', now: true}); true")
+        _ = await waitUntil(20) { gate.holds }
+        _ = await js(host, "send('select', {id: '\(slow)', group: 'apps'}); true")
+        let loads = await jsUntil(host, "working", 10), before = await js(host, "model.statusCount") as? Int ?? 0
+        gate.shut(false)
+        let on = await waitUntil(20) { !clean(app) }
+        try await Task.sleep(nanoseconds: 700_000_000)
+        let early = await js(host, "working && model.statusCount === \(before)") as? Bool
+        letGo()
+        let told = await statusUntil(host, "PhotoCraft now has the icon you chose.", 30), over = await jsUntil(host, "!working && !model.work", 10), chosen = host.prefs.selected
+        try check(
+            loads && on && early == true && told && over && chosen == slow && host.builtins.first { $0.id == slow }?.status == "Downloaded",
+            "an icon that gets onto its app while a pack is downloaded is told of after that, and the pack is the chosen one: \(loads) \(on) \(early ?? false) \(told) \(over) \(chosen)")
+    }
     /// BetterIcon's own update downloads while icons are on their way, and takes this version's place once they are on their apps.
     @MainActor static func updateAfterChangeChecks(resources: URL, root: URL) async throws {
         ModalStub.install()
@@ -9927,7 +10508,10 @@ import WebKit
         let one = try await begin("in-time"), asked = ModalStub.alerts.count
         var replies = [Bool]()
         one.host.terminateReply = { replies.append($0) }
-        let answer = one.host.applicationShouldTerminate(NSApp), hidden = !one.host.window.isVisible
+        let answer = one.host.applicationShouldTerminate(NSApp)
+        // Neither the shortcut nor another start brings it back.
+        one.host.show()
+        let hidden = !one.host.window.isVisible
         try await Task.sleep(nanoseconds: 700_000_000)
         let waited = replies.isEmpty
         one.gate.shut(false)
@@ -9935,7 +10519,7 @@ import WebKit
         try check(
             answer == .terminateLater && hidden && waited && ended && replies == [true] && has == ["red", "teal", "own"] && saved?.appliedArt?.keys.sorted() == ["FilmCraft", "PhotoCraft"]
                 && ModalStub.alerts.count == asked,
-            "a quit while icons are on their way closes the window and finishes them first: \(hidden) \(waited) \(replies) \(has) \(saved?.appliedArt?.keys.sorted() ?? [])")
+            "a quit while icons are on their way closes the window for good and finishes them first: \(hidden) \(waited) \(replies) \(has) \(saved?.appliedArt?.keys.sorted() ?? [])")
 
         // PhotoCraft's icon takes longer than a quit waits.
         Application.quitAfter = 2
@@ -9960,10 +10544,10 @@ import WebKit
         // Several apps in one go: it ends between two of them.
         let icons = late.host.icons, apps = late.host.search.result.apps, art = late.images["purple"]!, crafts = ["FilmCraft", "GridCraft", "WordCraft"]
         let pack = Pack(id: "Checks/Purple", name: "Purple", author: "Checks", icons: Dictionary(uniqueKeysWithValues: crafts.map { ($0, art) }))
-        var asked2 = 0
+        var turns = 0
         let result = try icons.perform(icons.review(apps: apps, pack: pack, scope: nil, restore: false, only: Set(crafts)), apps: apps, pack: pack, wait: 10) {
-            asked2 += 1
-            return asked2 < 3
+            turns += 1
+            return turns < 3
         }
         let records = crafts.map { record(late.bench.store, late.app($0).path) != nil }
         try check(
@@ -16904,11 +17488,16 @@ import WebKit
         try await part("icon queue") { try iconQueueChecks() }
         try await part("icons beside the window") { try await iconChangeChecks(resources: resources, root: out.appendingPathComponent("icon-changes")) }
         try await part("after icon changes") { try await afterChangeChecks(resources: resources, root: out.appendingPathComponent("after-changes")) }
+        try await part("download during icon changes") { try await downloadDuringChangeChecks(resources: resources, root: out.appendingPathComponent("download-during")) }
         try await part("update after icon changes") { try await updateAfterChangeChecks(resources: resources, root: out.appendingPathComponent("update-after")) }
         try await part("quit during icon changes") { try await quitChangeChecks(resources: resources, root: out.appendingPathComponent("quit-changes")) }
         try await part("look beside the window") { try await lookBesideChecks(resources: resources, root: out.appendingPathComponent("look-beside")) }
         try await part("chosen after a Restore") { try await chosenAfterRestoreChecks(resources: resources, root: out.appendingPathComponent("chosen-again")) }
         try await part("page state") { try await pageStateChecks(resources: resources, root: out.appendingPathComponent("page-state")) }
+        try await part("pack menus") { try await packMenuChecks(resources: resources, root: out.appendingPathComponent("pack-menus")) }
+        try await part("icon menu") { try await iconMenuChecks(resources: resources, root: out.appendingPathComponent("icon-menu")) }
+        try await part("footer size") { try await footChecks(resources: resources, root: out.appendingPathComponent("feet")) }
+        try await part("work beside the window") { try await workBarChecks(resources: resources, root: out.appendingPathComponent("work-bar")) }
         try await part("change words") { try changeWordChecks() }
         try await part("file words") { try fileWordChecks() }
         try await part("closed apps") { try closedAppChecks(resources: resources, root: out.appendingPathComponent("closed")) }
