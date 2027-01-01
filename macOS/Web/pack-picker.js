@@ -188,7 +188,7 @@ function placeList(menu, group) {
   const box = packAnchor.getBoundingClientRect(), below = innerHeight - box.bottom - menuSeam - menuEdge, above = box.top - menuSeam - menuEdge;
   opensRight = box.left + box.right < innerWidth;
   // The list goes by what the two menus have beside whole samples. The packs of a creator can take more in a small window: the names of
-  // many differ only at their end. In a narrow page, as with a system's large text, no samples show at all.
+  // many differ only at their end. In a narrow page, as with a system's large text, the samples give way first.
   const room = (opensRight ? innerWidth - box.left : box.right) - menuEdge, [whole, least] = sampleWide[group], wide = Math.max(room - whole - sampleGap, Math.min(room, 400));
   bothWide = Math.max(wide, Math.min(room - least - sampleGap, menusWide));
   // Under its button, or over it where not all rows have room below and there is more above.
