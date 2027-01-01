@@ -8492,11 +8492,12 @@ def page_session():
             def alike(button):
                 """The names of packs that read as another one of their creator does, and how many have no room for their end."""
                 open_list(button)
-                return js("""(() => { const range = document.createRange(), dots = measured('…', 14).width, same = [];
+                return js("""(() => { const same = [];
                     let cut = 0;
-                    const reads = (name) => { const text = name.firstChild; let end = text.length;
-                        if (name.scrollWidth > name.clientWidth) for (cut++, range.setStart(text, 0); end && (range.setEnd(text, end), range.getBoundingClientRect().width + dots > name.clientWidth); ) end--;
-                        return text.data.slice(0, end); };
+                    // WebKit tells the place of the letters that show and of no others, so they are measured apart from the row.
+                    const reads = (name) => { let text = name.textContent;
+                        if (name.scrollWidth > name.clientWidth) for (cut++; text && measured(text + '…', 14).width > name.clientWidth; ) text = text.slice(0, -1);
+                        return text; };
                     for (const menu of [...el('packOptions').children].slice(1)) { showPacks(creatorOf(menu));
                         const names = menuRows(menu).map((row) => reads(row.firstChild)); same.push(...names.filter((name, at) => names.indexOf(name) !== at)); }
                     return [same, cut]; })()""")
