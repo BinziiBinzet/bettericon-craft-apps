@@ -1261,8 +1261,8 @@ dialog p {
 .packs [aria-expanded=true] {background:var(--band)}
 .packs .choice {background:var(--selection)}
 .packs [aria-checked=true], .packs .chosen {box-shadow:inset 3px 0 0 var(--accent)}
-/* A strip of 204 by 64 inside a padding and a border, or an app pack's square preview of 240 by 240. In a narrow page they
-   are smaller. */
+/* A strip of 204 by 64 inside a padding and a border, or an app pack's square preview of 240 by 240. Beside long names in a small
+   window they are smaller. */
 #packHover {position:fixed; z-index:6; width:214px; margin:0; padding:4px; background:var(--surface); border:1px solid var(--border); border-radius:6px; box-shadow:0 4px 14px #0004; pointer-events:none}
 #hoverPreview {display:block; width:100%; height:auto; aspect-ratio:204/64; object-fit:contain}
 #packHover.square {width:250px}

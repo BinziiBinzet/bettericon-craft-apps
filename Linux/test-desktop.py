@@ -7709,9 +7709,10 @@ PAGE_TITLES = (
     "a creator's packs open once the pointer rests on the name. On its way to them it crosses other names without a change, and it takes one "
     "where it stops or goes another way",
     "a click on a creator opens the packs at once, also right after a key, and a click on one of them chooses it",
-    "in the smallest window both lists, a creator's packs and the sample icons in their whole size stand inside it, and the samples cover neither "
-    "menu",
+    "in the smallest window both lists, a creator's packs and the sample icons stand inside it, and the samples cover neither menu. They have their "
+    "whole size but beside long names",
     "with a system's large text both lists and a creator's packs are still inside the window, one beside the other",
+    "in the smallest window no two packs of a creator read the same where their names have no room for the end, in both lists",
     "after a pack was chosen by key the keys stay on the pack list's button",
     "the button that puts the original file icons back says so when the pointer rests on it",
     "a size chosen with the slider or with the wheel while the page is drawn again is saved as it was chosen",
@@ -8451,11 +8452,13 @@ def page_session():
             square, strip = sample(240, 240), sample(204, 64)
 
             def stands(button):
-                """How many menus show for one of a creator's packs, and for a pack in the list itself, and how wide the samples are. Then whether all
-                of it is inside the window, the list under its button and at the button's outer edge, and the rest beside it one after the other."""
+                """How many menus show for a pack of some creators, of whom the first has short names and the second long ones, and for a pack in the list
+                itself, and how wide the samples are. Then whether all of it is inside the window, the list under its button and at the button's outer
+                edge, and the rest beside it one after the other."""
                 open_list(button)
                 seen = []
-                for row in (f"menuRows(packsOf({creator(most if button == 'packs' else 'OmegaDarling')})).at(-1)", "menuRows(el('packOptions').firstChild)[1]"):
+                for row in (*(f"menuRows(packsOf({creator(name)})).at(-1)" for name in ("OmegaDarling", "Mike22", *([most] if button == "packs" else []))),
+                            "menuRows(el('packOptions').firstChild)[1]"):
                     js(f"goToRow({row}); requestPackPreview({row}); true")
                     # The samples stay away where the pack has none, or where they have no room.
                     wait(lambda: js(f"{row}.dataset.preview !== 'true' || (previewURLs.has(previewKey({row})) && el('hoverPreview').complete)"), 8)
@@ -8479,10 +8482,27 @@ def page_session():
                     larger = wait(lambda: js("innerWidth") < 540, 20) and {button: stands(button) for button in ("packs", "filePacks")}
                 finally:
                     settings.set_property("gtk-xft-dpi", dpi)
-            told(placed["packs"] == [[2, 250, True, True, True], [1, 250, True, True, True]] and placed["filePacks"][0] == [2, 214, True, True, True] and
-                 placed["filePacks"][1][2:] == [True] * 3 and small == [790, 570, False], placed, small)
-            told(wait(lambda: js("innerWidth") == 790, 20) and larger and all([[count, *rest] for count, _, *rest in rows] == [[2, True, True, True], [1, True, True, True]]
-                                                                               for rows in larger.values()), larger)
+            whole, beside_long = ({button: placed[button][at][1] for button in placed} for at in (0, 1))
+            right = {button: [*[[2, True, True, True]] * count, [1, True, True, True]] for button, count in (("packs", 3), ("filePacks", 2))}
+            told({button: [[count, *rest] for count, _, *rest in rows] for button, rows in placed.items()} == right and whole == dict(packs=250, filePacks=214) and
+                 placed["packs"][-1][1] == 250 and 180 <= beside_long["packs"] < 250 and 145 <= beside_long["filePacks"] < 214 and small == [790, 570, False], placed, small)
+            told(wait(lambda: js("innerWidth") == 790, 20) and larger and
+                 {button: [[count, *rest] for count, _, *rest in rows] for button, rows in larger.items()} == right, larger)
+
+            def alike(button):
+                """The names of packs that read as another one of their creator does, and how many have no room for their end."""
+                open_list(button)
+                return js("""(() => { const range = document.createRange(), dots = measured('…', 14).width, same = [];
+                    let cut = 0;
+                    const reads = (name) => { const text = name.firstChild; let end = text.length;
+                        if (name.scrollWidth > name.clientWidth) for (cut++, range.setStart(text, 0); end && (range.setEnd(text, end), range.getBoundingClientRect().width + dots > name.clientWidth); ) end--;
+                        return text.data.slice(0, end); };
+                    for (const menu of [...el('packOptions').children].slice(1)) { showPacks(creatorOf(menu));
+                        const names = menuRows(menu).map((row) => reads(row.firstChild)); same.push(...names.filter((name, at) => names.indexOf(name) !== at)); }
+                    return [same, cut]; })()""")
+            names_read = {button: alike(button) for button in ("packs", "filePacks")}
+            # Some are so long that they are cut all the same, so this has something to look at.
+            told(all(same == [] and cut for same, cut in names_read.values()), names_read)
 
             open_list()
             key("Home")
