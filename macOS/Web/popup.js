@@ -802,15 +802,6 @@ function size(value) {
   css.setProperty("--cell", (show ? Math.max(112, number + 24) : number + 24) + "px");
   css.setProperty("--row", number + 16 + (show ? 34 : 0) + "px");
 }
-// What an app that doesn't know them yet leaves out of its state.
-function completeState() {
-  model.work ||= "";
-  for (const pack of [...model.packs, model.pack, model.filePack]) {
-    if (pack.name !== undefined) continue;
-    if (pack.personal) pack.title = pack.title.replace(/ \(personal\)$/, "");
-    pack.name = pack.author ? pack.title.replace(" / " + pack.author, "") : pack.title;
-  }
-}
 const glyphs = {
   Dark: '<path d="M19 22A10 10 0 0 1 16 2a10.3 10.3 0 1 0 3 20Z"/>',
   Light:
@@ -821,7 +812,6 @@ function update(next) {
   const gen = ++viewGeneration,
     held = document.activeElement;
   model = next;
-  completeState();
   const p = model.prefs,
     pack = model.pack,
     files = model.filePack;
