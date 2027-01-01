@@ -298,7 +298,9 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private var packs: [Pack] { library.visible(builtins, expanded: beyondOn) }
     private var fallback: Pack { packs.first { $0.id == "Craft-Icons-Zach/Cardboard" && $0.status != "Download" } ?? .defaults }
     private var selected: Pack { packs.first { $0.id == prefs.selected && $0.status != "Download" && $0.canApps } ?? fallback }
-    private var apps = [AppEntry]()
+    private var apps = [AppEntry]() { didSet { launched = AppCatalog.launchEntries(apps) } }
+    /// Each of them once, as the Launcher has them.
+    private var launched = [AppEntry]()
     /// The developer builds ArtCraft Launcher has installed, and its list's stamp when they were read.
     private(set) var devBuilds = [DevBuild]()
     private var devStamp: String?
@@ -333,8 +335,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     /// The menu bar icon. The checks take the icons of the apps they start out of the menu bar once they are done.
     var menuBarItem: NSStatusItem? { item }
     private var ready = false, working = false, modal = false, nativePanel = false
-    /// The work under way only downloads something: meanwhile the Launcher can be reached, opens apps and closes, and a size that was on its
-    /// way is taken.
+    /// The work under way only downloads or looks for something: meanwhile the Launcher can be reached, opens apps and closes, and
+    /// a size that was on its way is taken.
     private var light = false
     /// Whether the window goes on, and is drawn anew as something changes. Work that changes icons holds it, and ends with a state of
     /// its own. Light work can take minutes, as a download does.
@@ -1126,7 +1128,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     }
     /// Every tile in the usual order, the hidden ones too.
     private func allLaunchTiles() -> [LaunchTile] {
-        var tiles = AppCatalog.launchEntries(apps).map { LaunchTile.app($0) }
+        var tiles = launched.map { LaunchTile.app($0) }
         func follows(_ name: String, _ other: String) -> Bool {
             name.localizedCaseInsensitiveCompare(other) == .orderedDescending
         }
@@ -1284,7 +1286,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     }
     private func render() {
         guard ready else { return }
-        let pack = selected
+        let packs = self.packs, pack = selected
         func original(_ app: AppEntry) -> String {
             if let saved = icons.defaultPreview(app) { return scheme.link(saved) }
             return scheme.link(app.url, system: true)
@@ -1303,10 +1305,12 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             shown[app.craft] = shown[app.craft] ?? art
             return scheme.link(art)
         }
+        // The apps' records are read side by side: with many apps that is most of the work here.
+        let given = Dictionary(zip(apps, together(apps, icons.launcherArt))) { first, _ in first }
         func current(_ app: AppEntry) -> String {
             // With no pack applied, as after the preferences were lost, an app can still carry the artwork it was given.
             if (appliedDefault && !icons.keepsIcon(app)) || prefs.defaultPaths.contains(app.url.path) { return original(app) }
-            switch icons.launcherArt(app) {
+            switch given[app] ?? nil {
             case .own?:
                 // A copy still waiting for its icon, because an update dropped it or macOS refused the change, shows the
                 // icon it has, and so does a copy that carries an icon of the user's own.
@@ -1418,7 +1422,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         // two developer build switches while a developer build is installed, and the row for another apps folder, which a
         // fixture installation leaves out.
         var page: [String: Any] = [
-            "apps": AppCatalog.launchEntries(apps).count, "packs": packs.filter { !$0.isDefault }.count,
+            "apps": launched.count, "packs": packs.filter { !$0.isDefault }.count,
             "removedPacks": library.removed(builtins, expanded: beyondOn),
         ]
         if !devBuilds.isEmpty { page["devBuilds"] = ["shown": devBuildsShown, "tag": devTagShown] }
@@ -1638,7 +1642,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             if folder != nil { refresh(asked: true) }
             return
         }
-        let shown = AppCatalog.launchEntries(apps).map(\.name)
+        let shown = launched.map(\.name)
         look = Look(
             apps: appsSearched ? shown + Self.newNames(knownApps, beside: shown) : nil, packs: folder == nil ? builtins : nil, folder: folder)
         refresh(asked: true)
@@ -1672,7 +1676,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     }
     private func tellLook() {
         guard var told = look else { return }
-        let now = search.result, came = told.apps.map { Self.newNames(AppCatalog.launchEntries(apps).map(\.name), beside: $0).count } ?? 0
+        let now = search.result, came = told.apps.map { Self.newNames(launched.map(\.name), beside: $0).count } ?? 0
         var found = came == 0 ? [] : [came == 1 ? "1 new app" : "\(came) new apps"]
         if let had = told.packs {
             let (new, updated) = news(since: had)
@@ -1738,7 +1742,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         if now.over {
             appsSearched = true
             if now.missing.isEmpty {
-                knownApps = AppCatalog.launchEntries(apps).map(\.name)
+                knownApps = launched.map(\.name)
                 resolveLocations()
                 other = noteAddedApps()
             }
@@ -3536,21 +3540,28 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             return
         }
         unfound = []
-        if let told { status = told }
         // An app that was chosen again where it was before may only just be back there.
         guard Craft.useKnown(state: install.state, catalog: install.artcraftCatalog) || adding else {
+            if let told { status = told }
             render()
             then?()
             return
         }
-        if let rows = try? published.list() { builtins = rows }
-        // Folders kept up to date follow at once: an app that left no longer gives its files its art.
-        keepFoldersUpToDate(rescan: .changed)
-        refresh()
-        // The choice shows at once, and the apps follow it.
-        render()
-        // Whoever added the app goes on meanwhile. The Apply that follows the apps it offered holds the window.
-        if let then { whenFound(holding: !adding, then) }
+        // The choice shows with the packs' art for these apps, and the apps follow it.
+        let published = self.published
+        DispatchQueue.global(qos: .userInitiated).async {
+            let rows = try? published.list()
+            DispatchQueue.main.async {
+                if let told { self.status = told }
+                if let rows { self.builtins = rows }
+                // Folders kept up to date follow at once: an app that left no longer gives its files its art.
+                self.keepFoldersUpToDate(rescan: .changed)
+                self.refresh()
+                self.render()
+                // Whoever added the app goes on meanwhile. The Apply that follows the apps it offered holds the window.
+                if let then { self.whenFound(holding: !adding, then) }
+            }
+        }
     }
     /// A search has seen every place. Where each added app is now and which file it is there is noted, by which BetterIcon knows
     /// the app again once it is renamed or moved. The names that an earlier version saved get their identity here, once each:
