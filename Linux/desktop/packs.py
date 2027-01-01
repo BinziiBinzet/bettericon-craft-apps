@@ -139,9 +139,8 @@ class Pack:
         if self.author and not self.rooted:
             title += " / " + self.author
         files = self.documents or self.app_files or self.unlisted or self.others(True)
-        return dict(id=self.id, title=title + (" (personal)" if self.personal else ""), author=self.author,
-                    personal=self.personal, default=self.id == DEFAULT_ID, status=self.status, canApps=self.can_apps,
-                    canFiles=self.can_files,
+        return dict(id=self.id, title=title, name=self.short, author=self.author, personal=self.personal, expanded=self.expanded,
+                    default=self.id == DEFAULT_ID, status=self.status, canApps=self.can_apps, canFiles=self.can_files,
                     hasPreview=bool(self.has_preview or self.icons or self.others() or files),
                     # How many apps that are not added here the pack has an icon for: the page counts them. A published pack
                     # names them before it is downloaded.
@@ -670,16 +669,17 @@ class Packs:
         self.rows = [fresh.pop(row["ID"], row) for row in self.rows] + list(fresh.values())
         self.builtin, self.all = {**self.builtin, **built}, {**self.all, **built}
 
-    def use_catalog(self, rows):
+    def use_catalog(self, rows, built=None):
         """The helper's pack list, with the file each item uses: the first of its files, best first, that can be used.
         A WebP counts as it was last judged (see webp.verdict), so a list taken again after verify on the worker
-        thread gives way to a PNG twin when a WebP fails its full decode."""
+        thread gives way to a PNG twin when a WebP fails its full decode. built: the packs of these rows, {ID: Pack}, where
+        a thread has made them already (build)."""
         self.rows = rows
         default = Pack(DEFAULT_ID, "ArtCraft default", "", status="Default", can_files=True)
         builtin = {DEFAULT_ID: default}
         self.previous_ids = {old: row["ID"] for row in rows for old in row.get("PreviousIDs", [])}
         for row in rows:
-            builtin[row["ID"]] = self.build(row)
+            builtin[row["ID"]] = built[row["ID"]] if built else self.build(row)
         self.builtin = builtin
         self.reload()
 
@@ -923,11 +923,11 @@ class Packs:
         """Where a personal pack is stored."""
         return self.store / (pack.id.split("/")[1] + ".json")
 
-    def checked(self, pack):
-        """A personal pack with every image read in full, so one that is damaged is left out before the pack is used.
-        Raises ValueError when its record can't be read any more."""
+    def checked(self, pack, full=True):
+        """A personal pack with every image read in full, so one that is damaged is left out before the pack is used. full: False
+        where only its record is asked about. Raises ValueError when that can't be read any more."""
         try:
-            return self.personal(self.record(pack), verify=True)
+            return self.personal(self.record(pack), verify=full)
         except (OSError, ValueError, RecursionError) as exc:
             log(f"BetterIcon: the personal pack {self.record(pack).name} can't be read:", reason(exc))
             raise ValueError(f"{pack.model()['title']} can’t be read. Its file is {short_path(self.record(pack))}.") from exc
@@ -1111,15 +1111,17 @@ class Packs:
     def clean(self, used):
         """Delete the images BetterIcon took out of use (_mark) that nothing refers to any more, and return how many went.
         The personal packs' records are read here, and whatever else lies beside them, as a record somebody set aside;
-        used is the text of everything else that can name an image. One also stays while an applied file icon is named by
-        it, which is made from it again when its copy is lost. Raises, with nothing deleted, when a record can't be read."""
+        used() gives the text of everything else that can name an image. It is asked while no pack can be saved, as an icon
+        chosen on the Launcher is beside all other work. An image also stays while an applied file icon is named by it, which
+        is made from it again when its copy is lost. Raises, with nothing deleted, when a record can't be read."""
         def refuse(exc):
             # A folder that can't be listed, which a glob would pass over.
             raise exc
         with self._changing:
-            unused, texts = self._unused(), list(used)
+            unused = self._unused()
             if not unused:
                 return 0
+            texts = list(used())
             for path in (Path(folder) / name for folder, _, names in os.walk(self.store, onerror=refuse) for name in names):
                 if path.parent == self.images or path.name.startswith(".") or not path.is_file():
                     continue

@@ -122,7 +122,8 @@ def stop():
     if not (BIN.is_file() and os.environ.get("DBUS_SESSION_BUS_ADDRESS") and running()):
         return
     try:
-        asked = subprocess.run([BIN, "--quit"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+        # It finishes its icon changes first, for ten seconds at most.
+        asked = subprocess.run([BIN, "--quit"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12)
         answered = asked.returncode == 0
     except subprocess.TimeoutExpired:
         answered = False

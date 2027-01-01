@@ -40,6 +40,7 @@ import bettericon as desktop
 from bettericon import BetterIcon, Gdk, Gio, GLib, Gtk
 from gi.repository import GdkPixbuf
 from catalog import CRAFT, DEFAULT_ID, DEFAULT_KEY, Catalog, DesktopIcons, frame_at, larger, tab_size
+from icon_queue import IconChange, IconQueue
 from packs import Packs, read_image
 from shortcuts import CUSTOM, OWN, GnomeShortcut, label
 import updates
@@ -173,6 +174,19 @@ def wait(condition, seconds=7):
             return True
         time.sleep(.015)
     return False
+
+
+def idle(app):
+    """Whether nothing goes on in BetterIcon: no work that the window waits for, and beside it no icon change and no look for apps and packs."""
+    return not (app.catalog_busy or app.queue or app.looks)
+
+
+def looked(app, act, *args):
+    """Do something after which BetterIcon looks for the apps and packs, and let that come to its end. Returns what it returned."""
+    result = act(*args)
+    if not wait(lambda: not app.looks, 40):
+        raise AssertionError("a look for apps and packs has no end")
+    return result
 
 
 def xdo(*args):
@@ -2691,7 +2705,7 @@ def status_notes(app, settle):
         submitted = wait(lambda: bool(calls), 15)
         settle()
         app.catalog_operation("Restoring file icons…", lambda: Result(), lambda result: app.finish_files(result, None, [".pcraft"]))
-        finished = wait(lambda: not app.catalog_busy, 30)
+        finished = wait(lambda: idle(app), 30)
         restored = app.status
         try:
             app.note_files("A file icon test note.")
@@ -3021,6 +3035,16 @@ def launcher_pictures(app, settle):
             (pictures[0] / "deckcraft.png").unlink()
             look()
             away = has(pictures[0])
+            # The Launcher changes the entry, and BetterIcon draws its tiles before a check has come.
+            with patch.object(app, "reconcile_files", lambda *_: None):
+                launcher_starts(pictures[0], apps)
+                looked(app, app.read)
+                wait(lambda: not app.giving_icons, 10)
+                app.worker.submit(lambda: None).result(30)
+                between = [has(pictures[0]) == away, str(pictures[0]) in entry_icon(word.read_bytes())]
+            app.reconcile_files("the checks", 0)
+            settle()
+            between.append(word.read_bytes() == themed)
             app.status = "Something was done."
             launcher_starts(pictures[0], apps)
             changed = entry_icon(word.read_bytes())
@@ -3085,6 +3109,8 @@ def launcher_pictures(app, settle):
     ok = changed.startswith(str(pictures[0])) and back and said == "Something was done." and another
     check(ok, "a menu entry that the Launcher gave its copy of BetterIcon's picture is as BetterIcon left it again, without a word, also right "
           "before another Apply" + ("" if ok else f"; {changed}, {back}, {said!r}, {another}"))
+    check(between == [True] * 3, "the Launcher keeps its picture of an app where BetterIcon draws its tiles before a check has come to that entry" +
+          ("" if between == [True] * 3 else f"; {between}"))
     ok = (plainly and one == {"deckcraft": "Q", "filmcraft": "own", "photocraft": "Q"} and restored and
           last == [{"filmcraft": "own"}, {"filmcraft": "own"}] and not any(kept.values()))
     check(ok, "an app that has its own icon back has no picture in the Launcher, and with the original icons only the user's own is left there" +
@@ -3579,7 +3605,7 @@ def developer_builds_check(app, settle):
                    len(app.dev_builds) == 3, 30) and nightly.name in app.catalog.entries,
               "opening the window reads the developer builds ArtCraft Launcher has now, and looks again for the menu "
               "entries of the ones that are packages")
-        app.refresh()
+        looked(app, app.read)
         entries = launch_entries(list(app.catalog.entries.values()))
         merged = [e.name for e in with_developer_builds(entries, app.dev_builds)]
         tiles = script(pop, "JSON.stringify(model.apps.map(a => [a.name, Boolean(a.dev), a.id, a.image, a.hint]))")
@@ -3596,6 +3622,19 @@ def developer_builds_check(app, settle):
               by_name["PhotoCraft Nightly"][4] == "PhotoCraft Nightly\nDeveloper build " + photo_v and
               by_name["FigCraft Nightly"][3] != by_name["PhotoCraft"][3],
               "a developer build shows the applied pack's artwork for its app, and its tile names its nightly version")
+        now, both = home / "dev-now.png", "['PhotoCraft', 'PhotoCraft Nightly'].map((name) => model.apps.find((one) => one.name === name).image)"
+        now.write_bytes(png_square(64, 0x20c0a0ff))
+        with catalog_module.locked(app.icons.file):
+            app.change_icon("PhotoCraft", now)
+            at_once = wait(lambda: script(pop, both) == [app.art(app.chosen_icons / (sha(now) + ".png"))] * 2, 5) and bool(app.queue)
+            app.change_icon("PhotoCraft")
+            back = wait(lambda: len(set(images := script(pop, both))) == 2 and app.art(app.chosen_icons / (sha(now) + ".png")) not in images, 5)
+        wait(lambda: idle(app), 20)
+        check(at_once and back, "a developer build's tile shows an icon that is chosen for its app as soon as the app's does, and its own picture as soon "
+              "as the app's own icon is asked back" + ("" if at_once and back else f"; {at_once}, {back}"))
+        now.unlink()
+        app.catalog.update(appliedPack=key, appliedArt=None, restored=[])
+        app.render()
         check(script(pop, """(() => {
             const tiles = [...el('apps').children];
             const dev = tiles.filter(t => t.classList.contains('dev'));
@@ -3812,7 +3851,7 @@ def arrival_status(app, settle):
         app.catalog.update(fileSelected=key)
         with patch.object(app, "confirm", lambda *_: True):
             app.review_files(False)
-        wait(lambda: not app.catalog_busy, 120)
+        wait(lambda: idle(app), 120)
         settle()
         before, recorded = list(app.projects.applied()), Catalog().prefs.get("fileApplied") == key
         pdf.write_text("[Desktop Entry]\nType=Application\nName=PdfCraft\nExec=/usr/bin/true %F\n"
@@ -3824,7 +3863,7 @@ def arrival_status(app, settle):
     finally:
         with patch.object(app, "confirm", lambda *_: True):
             app.review_files(True)
-        wait(lambda: not app.catalog_busy, 120)
+        wait(lambda: idle(app), 120)
         pdf.unlink(missing_ok=True)
         subprocess.run(["update-desktop-database", "-q", str(system)], check=True)
         sample.unlink()
@@ -3900,9 +3939,9 @@ def superseded_in_app(app, settle):
         try:
             # create: the code before this round has no prune, and the check then fails instead of stopping the run.
             with patch.object(app.packs, "acquire", lambda wanted: rows), patch.object(app.packs, "prune", prune, create=True):
-                wait(lambda: not app.catalog_busy, 30)
+                wait(lambda: idle(app), 30)
                 app.select_pack(key, "apps")
-                wait(lambda: bool(seen) and not app.catalog_busy, 20)
+                wait(lambda: bool(seen) and idle(app), 20)
                 settle()
         finally:
             app.packs.use_catalog(rows)
@@ -3931,7 +3970,7 @@ def superseded_in_app(app, settle):
     def sweep():
         asked.append(threading.current_thread() is threading.main_thread())
         return real()
-    wait(lambda: not app.catalog_busy and not app.downloading, 30)
+    wait(lambda: idle(app) and not app.downloading, 30)
     settle()
     timer = GLib.MainContext.default().find_source_by_id(app.sweep_timer) if app.sweep_timer else None
     waiting = timer is not None and not app.swept
@@ -4095,7 +4134,7 @@ def color_troubles(themes):
     faint = [f"{style} {mode}: {part} on {back}" for style, modes in themes.items() for mode, colors in modes.items()
              for part, least, backs in need for back in backs if contrast(colors[part], colors[back]) < least]
     return faint + [f"{mode}: {part} is shared" for mode in ("dark", "light") for part in ("ink", "muted", "accent", "selection", "band")
-                    if len({modes[mode][part] for modes in themes.values()}) != 10]
+                    if len({modes[mode][part] for modes in themes.values()}) != len(themes)]
 
 
 # A scroll bar's thumb in a color scheme: at rest, under the pointer and while it is dragged.
@@ -5913,7 +5952,7 @@ def webp_apply(app, js, answer_review, reviewed):
         app.render()
         with patch("webp.png", counted), patch.object(app, "confirm", confirm):
             app.select_pack(chosen["ID"], "apps")
-            wait(lambda: not app.catalog_busy, 60)
+            wait(lambda: idle(app), 60)
             picked, status = (list(converted), copies() - before), app.status
             converted.clear()
             # As the offer and the download at start leave a chosen pack: on the computer, never picked in the list.
@@ -5922,14 +5961,14 @@ def webp_apply(app, js, answer_review, reviewed):
             asked = len(reviewed)
             answer_review(Gtk.ResponseType.CANCEL)
             js("el('apply').click();true")
-            wait(lambda: len(reviewed) == asked + 1 and not app.popup.native and not app.catalog_busy, 60)
+            wait(lambda: len(reviewed) == asked + 1 and not app.popup.native and idle(app), 60)
             wait(lambda: len(converted) == 2, 5)
             first = (list(converted), copies() - before)
             converted.clear()
             question.clear()
             answer_review(Gtk.ResponseType.OK)
             js("el('apply').click();true")
-            wait(lambda: len(reviewed) == asked + 2 and not app.popup.native and not app.catalog_busy, 60)
+            wait(lambda: len(reviewed) == asked + 2 and not app.popup.native and idle(app), 60)
             second, applied = (list(converted), copies() - before), app.status
         app.catalog.discover()
         icons = {entry.craft: entry.info.get_string("Icon") for entry in app.catalog.entries.values()}
@@ -6014,20 +6053,20 @@ def unlisted_live(app, settle, js):
             return state["step"] not in ("done", "stopped")
         GLib.timeout_add(100, poll)
         js("el('applyFiles').click();true")
-        wait(lambda: state["step"] == "done" and not app.popup.native and not app.catalog_busy, 40)
+        wait(lambda: state["step"] == "done" and not app.popup.native and idle(app), 40)
         if state["step"] != "done":
             state["step"] = "stopped"
         race = (list(seen), kinds())
         with patch.object(app, "confirm", turns):
             app.review_files(False)
-            wait(lambda: len(asked) == 3 and not app.catalog_busy, 60)
+            wait(lambda: len(asked) == 3 and idle(app), 60)
         turned = len(asked), app.status, kinds()
         # Applied without a race; then another program moves the type's default away and back.
         Gio.AppInfo.reset_type_associations(other)
         types.defaults(types.viewer, [other])
         with patch.object(app, "confirm", lambda *_: True):
             app.review_files(False)
-        wait(lambda: not app.catalog_busy, 60)
+        wait(lambda: idle(app), 60)
         settle()
         applied = themed()
         app.last_check, app.status = time.monotonic(), ""
@@ -6042,7 +6081,7 @@ def unlisted_live(app, settle, js):
         state["step"] = "stopped" if state["step"] != "done" else "done"
         with patch.object(app, "confirm", lambda *_: True):
             app.review_files(True)
-        wait(lambda: not app.catalog_busy, 60)
+        wait(lambda: idle(app), 60)
         app.catalog.update(fileSelected=previous)
         if key in app.packs.all:
             app.packs.remove(app.packs.all[key])
@@ -6324,7 +6363,7 @@ def offer_session(scenario):
                 key = calls[0] if calls else None
                 began = time.monotonic()
                 app.look_again()
-                refreshed = wait(lambda: not app.catalog_busy, 15)
+                refreshed = wait(lambda: not app.looking, 15)
                 took = time.monotonic() - began
                 during = app.downloading and len(calls) == 1 and app.status == OFFLINE_REFRESH
                 app.select_pack(key, "files")
@@ -6799,7 +6838,7 @@ def import_refusals():
         check(texts == want, REFUSAL_TITLES[1] + ("" if texts == want else f"; {texts}"))
         # A good icon beside a bad one, and a save whose second image can't be written. The images of the packs that were
         # imported and removed above go first, as in the app.
-        getattr(packs, "clean", lambda used: 0)([])
+        getattr(packs, "clean", lambda used: 0)(list)
         partly = answer(made("Partly.zip", {"PhotoCraft.png": image, "FilmCraft.svg": broken}, described))
         real, calls = module.atomic, []
 
@@ -7085,7 +7124,8 @@ def lost_designs():
 
 
 SHOWN_TITLES = (
-    "a personal pack called Root is listed by that name, with and without an author, and a published one by its author",
+    "a personal pack called Root is listed by that name, with and without an author, and a published one by its author. The page is told apart "
+    "from it that a pack is the user's own or an expanded one, and its name without the author's",
     "messages and lists name an app as people do: ArtCraft Launcher and Craft Anything")
 
 
@@ -7099,9 +7139,11 @@ def shown_names():
     shared, own = png_square(64, 0x4060c0ff), png_square(64, 0xc0a040ff)
     try:
         roots = [packs.save("Root", author, {"PhotoCraft": own}) for author in ("", "Zach")]
-        titles = [packs.all[key].model()["title"] for key in roots]
-        titles.append(Pack("Craft-Icons-circleb/Root", "Root", "circleb").model()["title"])
-        ok = titles == ["Root (personal)", "Root / Zach (personal)", "circleb"]
+        published = Pack("Craft-Icons-circleb/Root", "Root", "circleb"), Pack("Craft-Icons-Bitest/Ink Expanded", "Ink Expanded", "Bitest", expanded=True)
+        titles = [[model[part] for part in ("title", "name", "personal", "expanded")]
+                  for model in (pack.model() for pack in (*(packs.all[key] for key in roots), *published))]
+        ok = titles == [["Root", "Root", True, False], ["Root / Zach", "Root", True, False], ["circleb", "circleb", False, False],
+                        ["Ink Expanded / Bitest", "Ink Expanded", False, True]]
         check(ok, SHOWN_TITLES[0] + ("" if ok else f"; {titles}"))
         key = packs.import_from(zipped(folder / "Apps.zip", {"FileTypes/ArtCraft Launcher-files.png": shared,
                                                              "FileTypes/craft_anything-files.png": own}))
@@ -7414,7 +7456,7 @@ def unused_artwork(formats):
 
     def clean(*more):
         try:
-            return packs.clean([*more, *backend.named([str(desktop_dir)]), project.named()])
+            return packs.clean(lambda: [*more, *backend.named([str(desktop_dir)]), project.named()])
         except (OSError, ValueError) as exc:
             return type(exc).__name__
 
@@ -7499,7 +7541,7 @@ def unused_artwork(formats):
         seen = [clean(), there() == sorted(art)]
         key = packs.save("Own", "Fixture", {"PhotoCraft": art["new"]})
         packs.remove(packs.all[key])
-        seen += [clean(), there() == sorted(set(art) - {"new"}), Packs(payload, data).clean([]), there() == sorted(set(art) - {"new"})]
+        seen += [clean(), there() == sorted(set(art) - {"new"}), Packs(payload, data).clean(list), there() == sorted(set(art) - {"new"})]
         ok = seen == [0, True, 1, True, 0, True]
         check(ok, UNUSED_TITLES[3] + ("" if ok else f"; {seen}, left {there()}"))
         import packs as module
@@ -7759,7 +7801,7 @@ PAGE_TITLES = (
     "what is done to an app that was found by typing is told in the place of the letters, until the next one is typed",
     "an action that fails, as with damaged backups, a damaged pack or a full disk, says why in the Launcher's foot",
     "while packs download the foot tells what an action came to without their progress and for nine seconds, a pack that arrives while a "
-    "file is chosen or an icon is saved is told as no result, and the status line goes on with the progress",
+    "file is chosen or an icon is saved is told as no result, and the status line goes on with the progress, but for the time the icon takes",
     "an open pack list tells a pack's new state in its row and in its creator's, with the rows, the choice and the place the menu is scrolled to "
     "kept",
     "on the Launcher an app's own icon is asked back at once, as its menu item says, also for an app the user added. In a pack's preview the item "
@@ -9202,7 +9244,7 @@ def page_session():
                 """Change icon now… on a tile, with a file for it. Returns what the chooser was, and what the foot says then."""
                 seen = use_chooser(art)
                 by_menu(name, "Change icon now…")
-                wait(lambda: seen["done"] and not pop.native and not app.catalog_busy, 30)
+                wait(lambda: seen["done"] and not pop.native and not app.queue, 30)
                 wait(lambda: js(foot)[0] == app.status, 5)
                 return [seen["title"], seen["late"], *js(foot)]
 
@@ -9220,17 +9262,11 @@ def page_session():
 
             has = "{} now has the icon you chose.".format
             again = [pick_icon("PhotoCraft")[1:], cleared(), pick_icon("PhotoCraft")[1:], pick_icon("FilmCraft")[1:]]
-            # What the app does for this order is checked elsewhere. Here it only says that it has.
-            notes_only.append(True)
-            for name in ("PhotoCraft", "FilmCraft", "FilmCraft"):
+            for name in ("PhotoCraft", "FilmCraft"):
                 by_menu(name, "Restore ArtCraft default")
-                again += [asked_for[-1], js(foot)]
-                app.status = "The icon is back."
-                app.render()
-                again.append(wait(lambda: js(foot) == ["The icon is back.", True], 5))
-            notes_only.clear()
+                again += [wait(lambda: js(foot) == [f"{name} has its own icon back.", True], 15), app.status]
             told(again == [[False, has("PhotoCraft"), True], True, [False, has("PhotoCraft"), True], [False, has("FilmCraft"), True],
-                           *[part for name in ("PhotoCraft", "FilmCraft", "FilmCraft") for part in (("restoreIcon", {"craft": name}), shortcut, True)]], again)
+                           True, "PhotoCraft has its own icon back.", True, "FilmCraft has its own icon back."], again)
 
             letters = "Apps matching ‘photo’ · Escape shows all"
             cleared()
@@ -9246,8 +9282,9 @@ def page_session():
             cleared()
             backups = app.icons.file.read_bytes()
             app.icons.file.write_text("{")
-            js("askLauncher('review', {restore: true, only: 'PhotoCraft'}); true")
-            failed = [wait(lambda: js(foot)[0].startswith("BetterIcon can’t read ~/.local/share/bettericon/desktop-backups.json, "), 5), js(foot)[0] == app.status]
+            by_menu("PhotoCraft", "Restore ArtCraft default")
+            failed = [wait(lambda: js(foot)[0].startswith("PhotoCraft: BetterIcon can’t read ~/.local/share/bettericon/desktop-backups.json, "), 5),
+                      js(foot)[0] == app.status]
             app.icons.file.write_bytes(backups)
             record, choosers = app.packs.record(app.packs.all[app.catalog.prefs["appliedPack"]]), []
 
@@ -9261,7 +9298,7 @@ def page_session():
             record.write_text("{")
             GLib.timeout_add(200, unasked)
             by_menu("PhotoCraft", "Change icon now…")
-            failed.append(wait(lambda: js(foot)[0].startswith("My icon pack (personal) can’t be read. Its file is ~/"), 5) and not choosers)
+            failed.append(wait(lambda: js(foot)[0].startswith("My icon pack can’t be read. Its file is ~/"), 5) and not choosers)
             record.write_bytes(whole)
 
             def full(**_):
@@ -9282,7 +9319,10 @@ def page_session():
             def save_late(*args, **more):
                 time.sleep(2.5)
                 return usual_save(*args, **more)
-            feet, lines = {}, {}
+            feet, lines, changing = {}, {}, "Changing the icon of PhotoCraft…"
+
+            def phase():
+                return "choosing" if pop.native else "saving" if app.queue else "free"
 
             def watch():
                 """Notes what the foot and the status line show, also while a dialog of GTK's is open, until the downloads are to end."""
@@ -9290,8 +9330,8 @@ def page_session():
                     return False
                 # A dialog that opens while this waits for the page holds it up. The next look goes on inside.
                 GLib.timeout_add(200, watch)
-                when = "choosing" if pop.native else "saving" if app.catalog_busy else "free"
-                for shows, seen in ((js(foot)[0], feet), (js("el('status').textContent"), lines)):
+                when, now = phase(), js("[el('filter').textContent, el('status').textContent]")
+                for shows, seen in zip(now, (feet, lines)) if when == phase() else ():
                     if shows not in seen.setdefault(when, []):
                         seen[when].append(shows)
                 return False
@@ -9309,7 +9349,7 @@ def page_session():
                 seen = []
                 GLib.timeout_add(4000, lambda: seen.append(use_chooser(art)) and False)
                 by_menu("PhotoCraft", "Change icon now…")
-                wait(lambda: bool(seen) and seen[0]["done"] and not pop.native and not app.catalog_busy, 30)
+                wait(lambda: bool(seen) and seen[0]["done"] and not pop.native and not app.queue, 30)
                 after = wait(lambda: js(foot) == [has("PhotoCraft"), True])
                 wait(lambda: False, .5)
                 going.clear()
@@ -9320,8 +9360,8 @@ def page_session():
             quiet = app.status_count == written
             app.show_app("FilmCraft")
             told(shown and gone and 7 <= took <= 11 and after and ended and quiet and
-                 feet == {"free": ["", hidden, has("PhotoCraft")], "choosing": [""], "saving": [""]} and
-                 all(len(lines.get(when, [])) >= least for when, least in (("free", 8), ("choosing", 2), ("saving", 2))) and
+                 feet == {"free": ["", hidden, has("PhotoCraft")], "choosing": [""], "saving": [changing]} and lines.pop("saving", []) == [changing] and
+                 all(len(lines.get(when, [])) >= least for when, least in (("free", 8), ("choosing", 2))) and
                  all("Downloading icon pack" in line for all_of in lines.values() for line in all_of),
                  shown, gone, round(took, 1), seen, after, ended, quiet, feet, {when: len(all_of) for when, all_of in lines.items()}, lines.get("saving"))
 
@@ -9919,7 +9959,7 @@ def pack_reading():
 
 WRITING_TITLES = (
     "Apply and Restore save BetterIcon's records twice, before and after the entries, however many entries change, and a run that is "
-    "stopped by one of them records those before it as changed and those after it as they were",
+    "stopped by one of them records those before it as changed, and that one and those after it as they were",
     "an image that turns out to be damaged while the question is open is found before anything is written, and the next review leaves it out",
     "GIO is asked for the default apps again only when something they rest on has changed, not for other icons and not after a restart",
     "file icons applied a second time are not drawn again, and are drawn several at a time where they are",
@@ -10003,7 +10043,7 @@ def icon_writing(photo, formats):
         at = next(place for place, craft in order if craft == third)
         ok = (counts == [(9, 2, counts[0][2], True), (9, 2, 0, True)] and stopped == f"bitest-{third}.desktop" and 0 < at < 8 and
               after == {craft: "first" if place < at else "second" for place, craft in order} and
-              told == {craft: ("first" if place <= at else "second", place == at) for place, craft in order} and back == (9, 2, {}, {None}))
+              told == {craft: ("first" if place < at else "second", False) for place, craft in order} and back == (9, 2, {}, {None}))
         check(ok, WRITING_TITLES[0] + ("" if ok else f"; {counts}, {stopped}, {after}, {told}, {back}"))
         damaged = big_webp(folder / "PhotoCraft.webp", 400)
         before, fails, real_png = sorted(apps.rglob("*")), [True], webp.png
@@ -10048,9 +10088,164 @@ def icon_writing(photo, formats):
         shutil.rmtree(folder)
 
 
+QUEUE_TITLES = (
+    "what waits is changed together: the first change begins at once, then all chosen icons are one step and all the apps' own ones another, "
+    "and the words name the first app and how many come after it",
+    "a newer change of an app takes the place of an older one that hasn't begun, once its image has been read. One that is under way is "
+    "followed by the newer one",
+    "an image that is still being read holds up what was chosen after it, and one that can't be used changes no tile, is no step, and leaves "
+    "the older change of its app in place",
+    "after trouble the changes of a step come once more, each by itself and before what waits, and what fails again is wrong. One that a newer "
+    "one of its app has followed doesn't come again",
+    "what came of several is told in one sentence for the chosen icons and one for the apps' own, that of one in words of its own, and apps "
+    "with the same trouble share its cause. Of an app the last word counts, and trouble undoes nothing")
+
+
+@group(*QUEUE_TITLES)
+def icon_queue_rules():
+    """The order of icon changes, which takes the place of which, and what is said of them. Without a window and without threads."""
+    def change(name, own=False, picture="there", **more):
+        return IconChange(name, name, own, None if own else picture, **more)
+
+    def names(changes):
+        return [one.name for one in changes]
+
+    def run(queue, *troubles):
+        """Every step to the end, each with its trouble. Returns the steps, by the names of their apps."""
+        steps, left = [], list(troubles)
+        while step := queue.step():
+            steps.append(names(step))
+            queue.ended(left.pop(0) if left else "")
+        return steps
+    queue, seen = IconQueue(), []
+    seen.append([bool(queue), queue.words()])
+    queue.add(change("One"))
+    seen.append([names(queue.step()), queue.words(), queue.step()])
+    for one in (change("Two"), change("Three", True), change("Four"), change("Five", True)):
+        queue.add(one)
+    seen.append([queue.words(), queue.step()])
+    queue.ended()
+    seen.append([queue.words(), run(queue), bool(queue), queue.words(), names(queue.over)])
+    first, more = "Changing the icon of One…", "Changing the icon of {}, then {} more…"
+    want = [[False, ""], [["One"], first, []], [more.format("One", 4), []],
+            [more.format("Two", 3), [["Two", "Four"], ["Three", "Five"]], False, "", ["One", "Two", "Four", "Three", "Five"]]]
+    check(seen == want, QUEUE_TITLES[0] + ("" if seen == want else f"; {seen}"))
+
+    queue, older, newer, last = IconQueue(), change("Two"), change("Two", picture=None), change("One", True)
+    queue.add(change("One"))
+    begun = queue.step()
+    for one in (older, change("Three"), newer, last):
+        queue.add(one)
+    seen = [queue.waiting.index(older), queue.shown("Two") is older, queue.shown("One") is last, queue.shown("Four")]
+    newer.picture = "read"
+    queue.place(newer)
+    seen += [queue.waiting[0] is newer, older in queue.waiting, queue.shown("Two") is newer, names(queue.waiting)]
+    queue.ended()
+    seen += [names(begun), run(queue)]
+    # Read only once it was too late: a newer one has taken its place since.
+    queue.place(older)
+    want = [0, True, True, None, True, False, True, ["Two", "Three", "One"], ["One"], [["Two", "Three"], ["One"]]]
+    ok = seen == want and not queue
+    check(ok, QUEUE_TITLES[1] + ("" if ok else f"; {seen}"))
+
+    queue, slow, older = IconQueue(), change("Slow", picture=None), change("Two")
+    broken = change("Two", picture=None)
+    for one in (slow, older, broken):
+        queue.add(one)
+    seen = [queue.step(), queue.shown("Slow"), queue.words()]
+    broken.trouble = "This is no picture."
+    queue.place(broken)
+    seen += [queue.shown("Two") is older, queue.step(), names(queue.waiting)]
+    slow.picture = "read"
+    seen += [names(queue.step())]
+    queue.ended()
+    seen += [queue.step(), bool(queue), [(one.name, one.trouble) for one in queue.over]]
+    want = [[], None, "Changing the icon of Slow, then 2 more…", True, [], ["Slow", "Two", "Two"], ["Slow", "Two"], [], False,
+            [("Slow", ""), ("Two", ""), ("Two", "This is no picture.")]]
+    check(seen == want, QUEUE_TITLES[2] + ("" if seen == want else f"; {seen}"))
+
+    queue = IconQueue()
+    for name in ("One", "Two", "Three"):
+        queue.add(change(name))
+    seen = [names(queue.step())]
+    for one in (change("Three", True), change("Four")):
+        queue.add(one)
+    # All three at once fail. Then One goes well, Two fails again, and Three's newer change is all that there is of it.
+    queue.ended("The disk is full.")
+    seen += [names(queue.waiting), run(queue, "", "The disk is full."), [(one.name, one.own, one.trouble) for one in queue.over]]
+    want = [["One", "Two", "Three"], ["One", "Two", "Three", "Four"], [["One"], ["Two"], ["Three"], ["Four"]],
+            [("One", False, ""), ("Two", False, "The disk is full."), ("Three", True, ""), ("Four", False, "")]]
+    check(seen == want, QUEUE_TITLES[3] + ("" if seen == want else f"; {seen}"))
+
+    def told(*changes):
+        queue = IconQueue()
+        for one in changes:
+            queue._end([one])
+        return [queue.said(), queue.wrong()]
+
+    def done(name, own=False):
+        return change(name, own, changed=True, said=f"{name} {'has its own icon back' if own else 'now has the icon you chose'}.")
+    disk, image = "The disk is full.", "This is no picture"
+    seen = [told(done("One")), told(done("One"), done("Two"), done("Three", True)),
+            told(done("One", True), done("Two", True), change("Three", trouble=disk), change("Four", trouble=image), change("Five", True, trouble=disk)),
+            told(done("One"), done("Two"), change("Three", said="Three has no menu entry.")), told(done("One"), done("One", True)),
+            told(done("One"), change("One", trouble=disk)), told(change("One", trouble=disk), change("One", trouble=image)),
+            told(change("One", trouble=disk), done("One"))]
+    want = [["One now has the icon you chose.", ""], ["2 apps now have the icons you chose. Three has its own icon back.", ""],
+            ["2 apps have their own icons back.", "Three, Five: The disk is full. Four: This is no picture."],
+            ["2 apps now have the icons you chose. Three has no menu entry.", ""], ["One has its own icon back.", ""],
+            ["One now has the icon you chose.", "One: The disk is full."], ["", "One: This is no picture."], ["One now has the icon you chose.", ""]]
+    check(seen == want, QUEUE_TITLES[4] + ("" if seen == want else f"; {seen}"))
+
+
+FOOT_TITLE = "the feet have the size that was saved for them, from 70 to 160 percent in tens, and 100 percent where none was or it is no such number"
+
+
+@group(FOOT_TITLE)
+def foot_sizes():
+    """The size of the text and the buttons at the bottom of the window."""
+    seen = [desktop.foot_size(value) for value in (None, 70, 130, 160, 94, 96, 12, 4000, -5, "130", True, 99.5, [])]
+    want = [100, 70, 130, 160, 90, 100, 70, 160, 70, 100, 100, 100, 100]
+    check(seen == want, FOOT_TITLE + ("" if seen == want else f"; {seen}"))
+
+
+SAVED_TITLE = ("what a thread and the window save of the preferences at the same time loses nothing of each other, whichever comes first, and the "
+               "window has both once it looks")
+
+
+@group(SAVED_TITLE)
+def saved_beside():
+    """The preferences, saved from two threads."""
+    with tempfile.TemporaryDirectory() as folder:
+        cat = Catalog()
+        cat.config = Path(folder) / "preferences.json"
+        cat.prefs = dict(cat.prefs, beside=0, window=0, restored=[])
+        rounds = 60
+
+        def beside():
+            for number in range(rounds):
+                cat.save(lambda p: dict(beside=p["beside"] + 1, restored=[*p["restored"], str(number)]))
+        thread = Thread(target=beside)
+        thread.start()
+        for number in range(rounds):
+            cat.update(window=cat.prefs["window"] + 1)
+        thread.join(60)
+        before = cat.config.stat().st_mtime_ns
+        # With nothing to save the file stays as it is.
+        cat.save(lambda p: {})
+        cat.update()
+        saved = json.loads(cat.config.read_text())
+        seen = [[one[name] for name in ("beside", "window", "restored")] for one in (saved, cat.prefs)] + [cat.config.stat().st_mtime_ns == before]
+        want = [[rounds, rounds, list(map(str, range(rounds)))]] * 2 + [True]
+        check(seen == want, SAVED_TITLE + ("" if seen == want else f"; {seen}"))
+
+
 def core():
     honest_reports()
     defined_once()
+    icon_queue_rules()
+    saved_beside()
+    foot_sizes()
     no_gone_controls()
     window_owners()
     photo, film = fixture()
@@ -10927,12 +11122,12 @@ def switching_in_app(app, js):
     try:
         entry(grid, "GridCraft", f"{tool('grid')} --one")
         app.catalog.update(hiddenApps=[], appOrder=[])
-        app.refresh()
+        looked(app, app.read)
         app.launch_context = lambda: (contexts.append(True), real_context())[1]
         opened()
         first = ["switchToOpen" in app.catalog.prefs, js("model.settings.switching"), js("model.apps.some((one) => 'switch' in one)"), held("GridCraft")]
         steps = [switch(False), switch(True)]
-        ok = (first == [False, True, False, ["Change icon now…", "Restore ArtCraft default…", "Rename…", "Hide from Launcher"]] and
+        ok = (first == [False, True, False, ["Change icon now…", "Restore ArtCraft default", "Rename…", "Hide from Launcher"]] and
               steps == [[False, [False, False, "The Launcher opens an app each time, also while it is open."]],
                         [True, [False, True, "The Launcher switches to apps that are already open."]]])
         check(ok, SWITCH_TITLES[0] + ("" if ok else f"; {first}, {steps}"))
@@ -10980,7 +11175,7 @@ def switching_in_app(app, js):
             named.pop().kill()
 
         entry(adrift, "FontCraft", tool("adrift"), f"Path={folder / 'no such folder'}\n")
-        app.refresh()
+        looked(app, app.read)
         seen = []
         for key, name in (("FontCraft", "FontCraft"), ("GridCraft", "GridCraft")):
             if key == "GridCraft":
@@ -11004,7 +11199,7 @@ def switching_in_app(app, js):
         for file in (grid, adrift):
             file.unlink(missing_ok=True)
         app.catalog.update(hiddenApps=before["hiddenApps"] or [], appOrder=before["appOrder"] or [], switchToOpen=True)
-        app.refresh()
+        looked(app, app.read)
         app.status = status
         app.render()
         pop.hide()
@@ -11022,7 +11217,7 @@ BEYOND_APP_TITLES = (
     "pack's preview Edit icon in pack and Restore original icon",
     "an icon chosen on a Launcher tile goes onto that app at once, with no review: with the original icons applied it "
     "starts a pack of the user's own, which the status line names and the Launcher then shows as applied",
-    "Restore original icon on an added app's tile shows its review and gives the app its own icon back, and an icon "
+    "Restore original icon on an added app's tile asks nothing and gives the app its own icon back, and an icon "
     "chosen for it afterwards goes onto it again",
     "the next icon chosen on a tile is saved in that pack, and one chosen while a published pack is applied in a "
     "personal copy of it, each onto its app alone",
@@ -11119,7 +11314,7 @@ def beyond_in_app(app, js, settle):
         seen = use_chooser(art)
         menu_of("apps", name)
         js("[...el('menu').querySelectorAll('button')].find((item) => item.textContent.trim() === 'Change icon now…').click(); true")
-        return wait(lambda: seen["done"] and not pop.native and not app.catalog_busy, 40) and not seen["late"]
+        return wait(lambda: seen["done"] and not pop.native and idle(app), 40) and not seen["late"]
 
     def use_list(typed=None):
         """Use the list of the apps to add as a person does: look at it and press Cancel, or type and press Add. Returns
@@ -11157,7 +11352,7 @@ def beyond_in_app(app, js, settle):
                             (extra if name == "Blender" else ""))
             plain[name] = file.read_bytes()
         app.catalog.update(appliedPack=DEFAULT_ID, appliedArt=None, restored=[], hiddenApps=[], appOrder=[])
-        app.refresh()
+        looked(app, app.read)
         settle()
         pop.open("launcher")
         opened = shown("launcher", launcher)
@@ -11172,7 +11367,7 @@ def beyond_in_app(app, js, settle):
         off_empty = empty_menus()
 
         js("el('beyond').click(); true")
-        turned = wait(lambda: app.catalog.prefs.get("beyondArtCraft") is True and js("!el('beyondSettings').hidden && el('beyond').checked"))
+        turned = wait(lambda: app.catalog.prefs.get("beyondArtCraft") is True and js("!el('beyondSettings').hidden && el('beyond').checked") and idle(app))
         on_empty = empty_menus()
         ok = turned and off_empty == [[], []] and on_empty == [["Add app…"], ["Add app…"]]
         check(ok, BEYOND_APP_TITLES[12] + ("" if ok else f"; {off_empty}, {on_empty}"))
@@ -11198,10 +11393,10 @@ def beyond_in_app(app, js, settle):
                       "model.pack.id, model.settings.packs]")
         shown_on, offered = lists(), [pack.id for pack in app.offered_packs() if pack.expanded]
         js("el('beyond').click(); true")
-        wait(lambda: app.catalog.prefs.get("beyondArtCraft") is False and js("!el('beyond').checked"))
+        wait(lambda: app.catalog.prefs.get("beyondArtCraft") is False and js("!el('beyond').checked") and idle(app))
         shown_off = lists()
         js("el('beyond').click(); true")
-        wait(lambda: app.catalog.prefs.get("beyondArtCraft") is True and js("el('beyond').checked"))
+        wait(lambda: app.catalog.prefs.get("beyondArtCraft") is True and js("el('beyond').checked") and idle(app))
         shown_again = lists()
         app.packs.run = native_run
         app.packs.use_catalog(known)
@@ -11218,7 +11413,7 @@ def beyond_in_app(app, js, settle):
         none = wait(lambda: cancelled["done"] and not pop.native, 20) and app.catalog.prefs.get("customApps") == []
         picked = use_list("blen")
         js("el('addApp').click(); true")
-        added = wait(lambda: picked["done"] and not pop.native and app.catalog.prefs.get("customApps") == ["Blender"], 20)
+        added = wait(lambda: picked["done"] and not pop.native and app.catalog.prefs.get("customApps") == ["Blender"] and idle(app), 20)
         listed = cancelled["listed"] or []
         ok = (turned and section == [texts.TURNED_ON, "None yet.", True, 0, about] and
               none and added and cancelled["title"] == picked["title"] == texts.ADD_TITLE and not cancelled["late"] and
@@ -11265,8 +11460,8 @@ def beyond_in_app(app, js, settle):
         marked = js("model.preview.map((one) => [one.craft, Boolean(one.added)])")
         js("closeMenu(); el('launcherTab').click(); true")
         ok = (at_launcher and at_manage and shown("launcher", launcher) and
-              on_tile == ["Change icon now…", "Restore original icon…", "Rename…", "Hide from Launcher", "Remove from BetterIcon…"] and
-              other == ["Change icon now…", "Restore ArtCraft default…", "Rename…", "Hide from Launcher"] and
+              on_tile == ["Change icon now…", "Restore original icon", "Rename…", "Hide from Launcher", "Remove from BetterIcon…"] and
+              other == ["Change icon now…", "Restore ArtCraft default", "Rename…", "Hide from Launcher"] and
               in_preview == ["Edit icon in pack…", "Restore original icon…"] and marked == [["GridCraft", False], ["blender", True]])
         check(ok, BEYOND_APP_TITLES[3] + ("" if ok else f"; {on_tile}, {other}, {in_preview}, {marked}"))
 
@@ -11278,7 +11473,7 @@ def beyond_in_app(app, js, settle):
         pack = app.packs.all.get(own)
         ok = (done and not asked and pack is not None and pack.personal and pack.name.startswith(texts.OWN_PACK) and pack.author == "" and
               sorted(pack.icons) == ["blender"] and pack.icons["blender"].read_bytes() == arts["first"].read_bytes() and
-              app.catalog.prefs["selected"] == own and icon_of("Blender") == arts["first"].read_bytes() and
+              app.catalog.prefs["selected"] == previewed and icon_of("Blender") == arts["first"].read_bytes() and
               app.status == texts.APPLIED.format("Blender") + texts.IN_NEW.format(pack.name) and
               tile("Blender") == app.art(pack.icons["blender"]) and
               tile("GridCraft") == beside and app.catalog.prefs.get("appliedArt") == {"blender": str(pack.icons["blender"])} and
@@ -11287,17 +11482,15 @@ def beyond_in_app(app, js, settle):
                                                          f"{app.catalog.prefs.get('appliedArt')}"))
         check(ok and fixtures["Blender"].read_text().endswith(extra), BEYOND_APP_TITLES[19])
 
-        restoring = answers("Restore")
+        questions = []
         menu_of("apps", "Blender")
-        js("[...el('menu').querySelectorAll('button')].find((item) => item.textContent.trim() === 'Restore original icon…').click(); true")
-        restored = wait(lambda: len(restoring) == 1 and not pop.native and fixtures["Blender"].read_bytes() == plain["Blender"], 20)
+        with patch.object(BetterIcon, "confirm", lambda *args, **more: questions.append(args[1:]) or False):
+            js("[...el('menu').querySelectorAll('button')].find((item) => item.textContent.trim() === 'Restore original icon').click(); true")
+            restored = wait(lambda: fixtures["Blender"].read_bytes() == plain["Blender"] and idle(app), 20)
         entry_id = next((name for name, entry in app.catalog.entries.items() if entry.craft == "blender"), None)
-        asked = restoring[0] if restoring else {}
-        own_again = [asked.get("title"), asked.get("text"), asked.get("apps"), app.status,
-                     entry_id in (app.catalog.prefs.get("restored") or []), tile("Blender") == own_icon]
+        own_again = [questions, app.status, entry_id in (app.catalog.prefs.get("restored") or []), tile("Blender") == own_icon]
         chosen = pick_icon("Blender", arts["first"])
-        ok = (restored and own_again == ["Restore Blender’s icon?", "Blender gets its own icon back.", ["Blender"],
-                                         "Blender has its own icon back.", True, True] and chosen and
+        ok = (restored and own_again == [[], "Blender has its own icon back.", True, True] and chosen and
               icon_of("Blender") == arts["first"].read_bytes() and entry_id not in (app.catalog.prefs.get("restored") or []) and
               app.catalog.prefs.get("appliedPack") == own and tile("Blender") == app.art(app.packs.all[own].icons["blender"]))
         check(ok, BEYOND_APP_TITLES[5] + ("" if ok else f"; {restored}, {own_again}, {chosen}, {app.status!r}"))
@@ -11337,7 +11530,7 @@ def beyond_in_app(app, js, settle):
                       set(published.icons) | {"GridCraft"} <= set(copy.icons) and
                       copy.icons["GridCraft"].read_bytes() == arts["third"].read_bytes() and
                       icon_of("GridCraft") == arts["third"].read_bytes() and icon_of("Blender") == arts["first"].read_bytes() and
-                      len(app.packs.all) == count + 1 and app.catalog.prefs["selected"] == copy.id and
+                      len(app.packs.all) == count + 1 and app.catalog.prefs["selected"] == previewed and
                       app.status == texts.APPLIED.format("GridCraft") + texts.IN_NEW.format(copy.name))
         ok = in_it and copied
         check(ok, BEYOND_APP_TITLES[6] + ("" if ok else f"; in the pack {in_it}, {pack and sorted(pack.icons)}; published "
@@ -11351,7 +11544,7 @@ def beyond_in_app(app, js, settle):
         js("send('editor', {mode: 'customize'}); true")
         wait(lambda: js("el('editor').open"))
         js("el('packName').value = 'Offer copy'; el('author').value = 'Fixture'; el('savePack').click(); true")
-        wait(lambda: not app.catalog_busy and not pop.modal and any(one.name == "Offer copy" for one in app.packs.all.values()), 20)
+        wait(lambda: idle(app) and not pop.modal and any(one.name == "Offer copy" for one in app.packs.all.values()), 20)
         copy = next((one for one in app.packs.all.values() if one.name == "Offer copy"), None)
         carried = (copy is not None and sorted(copy.icons) == ["GridCraft"] and
                    {name: art.read_bytes() for name, art in copy.beyond.items()} == {"gimp": arts["offered"].read_bytes()})
@@ -11401,7 +11594,7 @@ def beyond_in_app(app, js, settle):
         check(ok, BEYOND_APP_TITLES[8] + ("" if ok else f"; copy {copy and (sorted(copy.icons), sorted(copy.beyond))}, {for_files}, {taken}, "
                                                          f"{app.status!r}"))
         app.catalog.update(customApps=["Blender", "GIMP"], addedApps=two)
-        app.use_added()
+        looked(app, app.use_added)
         app.render()
 
         js("el('manageSettings').click(); true")
@@ -11415,7 +11608,7 @@ def beyond_in_app(app, js, settle):
         with patch.object(app.projects, "leave", lambda keys, themes=(): (left.append(list(keys)), real_leave(keys, themes))[1]):
             gone = answers(texts.REMOVE_YES)
             js(remove)
-            removed = wait(lambda: len(gone) == 1 and not pop.native and not app.catalog_busy and
+            removed = wait(lambda: len(gone) == 1 and not pop.native and idle(app) and
                            app.catalog.prefs["customApps"] == ["GIMP"], 40)
         asked = gone[0] if gone else {}
         ok = (same and removed and asked.get("title") == texts.REMOVE_TITLE.format("Blender") and
@@ -11444,13 +11637,13 @@ def beyond_in_app(app, js, settle):
         with patch.object(app.projects, "leave", lambda keys, themes=(): (left.append(list(keys)), real_leave(keys, themes))[1]):
             off = answers(texts.OFF_YES)
             js("el('beyond').click(); true")
-            turned_off = wait(lambda: len(off) == 1 and not pop.native and not app.catalog_busy and
+            turned_off = wait(lambda: len(off) == 1 and not pop.native and idle(app) and
                               app.catalog.prefs.get("beyondArtCraft") is False, 40)
         after_off = [app.status, app.catalog.prefs["customApps"], fixtures["GIMP"].read_bytes() == plain["GIMP"],
                      js("model.apps.some((one) => Boolean(one.added))"), js("[el('beyondSettings').hidden, el('beyond').checked]"),
                      dict(module.CUSTOM)]
         js("el('beyond').click(); true")
-        back = wait(lambda: app.catalog.prefs.get("beyondArtCraft") is True and tile("GIMP", "added") is True)
+        back = wait(lambda: app.catalog.prefs.get("beyondArtCraft") is True and tile("GIMP", "added") is True and idle(app))
         told = app.status
         # The check that the entry's return set off gives the app nothing: its entry was here all along.
         settle()
@@ -11496,7 +11689,7 @@ def beyond_in_app(app, js, settle):
             return seen, chooser
 
         tried, chooser = choose_program(tool)
-        by_file = wait(lambda: chooser["done"] and not pop.native and not app.catalog_busy and
+        by_file = wait(lambda: chooser["done"] and not pop.native and idle(app) and
                        "Tiny Tool" in app.catalog.prefs["customApps"], 30)
         text = made.read_text() if made.is_file() else ""
         info = module.Gio.DesktopAppInfo.new_from_filename(str(made)) if made.is_file() else None
@@ -11515,7 +11708,7 @@ def beyond_in_app(app, js, settle):
         # Blender's entry is the fixture's: it runs /usr/bin/true and nothing else, as GIMP's, GridCraft's and the
         # uninstaller's do. Blender is the one of them that can be added.
         tried, chooser = choose_program(Path("/usr/bin/true"))
-        by_entry = wait(lambda: chooser["done"] and not pop.native and not app.catalog_busy and
+        by_entry = wait(lambda: chooser["done"] and not pop.native and idle(app) and
                         "Blender" in app.catalog.prefs["customApps"], 30)
         ok = (by_entry and not chooser["late"] and app.catalog.prefs["customApps"] == ["GIMP", "Tiny Tool", "Blender"] and
               app.status == texts.ADDED.format("Blender") and written() == [made.name] and tile("Blender", "added") is True and
@@ -11560,7 +11753,7 @@ def beyond_in_app(app, js, settle):
             gone = answers(texts.REMOVE_YES)
             menu_of("apps", name)
             js("[...el('menu').querySelectorAll('button')].find((item) => item.textContent.trim() === 'Remove from BetterIcon…').click(); true")
-            wait(lambda: len(gone) == 1 and not pop.native and not app.catalog_busy and name not in app.catalog.prefs["customApps"], 40)
+            wait(lambda: len(gone) == 1 and not pop.native and idle(app) and name not in app.catalog.prefs["customApps"], 40)
             return (gone[0] if gone else {}), app.status
 
         tool_asked, tool_told = remove_on_tile("Tiny Tool")
@@ -11575,7 +11768,7 @@ def beyond_in_app(app, js, settle):
     finally:
         for dialog in shown_dialogs(Gtk.Dialog):
             dialog.response(Gtk.ResponseType.CANCEL)
-        wait(lambda: not pop.native and not app.catalog_busy, 40)
+        wait(lambda: not pop.native and idle(app), 40)
         # Each fixture entry as it was, while its app is still one of BetterIcon's.
         app.catalog.discover()
         for craft in ("GridCraft", "blender", "gimp"):
@@ -11587,12 +11780,12 @@ def beyond_in_app(app, js, settle):
             file.unlink(missing_ok=True)
         app.catalog.update(beyondArtCraft=False, customApps=[], addedApps=[], **before, **own_lists)
         app.declined.clear()
-        app.use_added()
+        looked(app, app.use_added)
         for made in set(app.packs.all) - packs_before:
             if app.packs.all[made].personal:
                 app.packs.remove(app.packs.all[made])
         app.status = status
-        app.refresh()
+        looked(app, app.read)
         pop.hide()
         wait(lambda: not pop.win.get_visible())
         settle()
@@ -11704,7 +11897,7 @@ def same_names_in_app(app, js, settle):
             return not seen["done"]
         GLib.timeout_add(40, step)
         js("el('addApp').click(); true")
-        wait(lambda: seen["done"] and not pop.native and not app.catalog_busy, 20)
+        wait(lambda: seen["done"] and not pop.native and idle(app), 20)
         return seen["rows"]
 
     def look_for(*searches):
@@ -11727,7 +11920,7 @@ def same_names_in_app(app, js, settle):
             return not state["done"]
         GLib.timeout_add(80, step)
         js("el('addApp').click(); true")
-        wait(lambda: state["done"] and not pop.native and not app.catalog_busy, 20)
+        wait(lambda: state["done"] and not pop.native and idle(app), 20)
         return said
 
     def walk(typed):
@@ -11753,7 +11946,7 @@ def same_names_in_app(app, js, settle):
             return not seen and time.monotonic() < until
         GLib.timeout_add(80, step)
         js("el('addApp').click(); true")
-        wait(lambda: seen and not pop.native and not app.catalog_busy, 20)
+        wait(lambda: seen and not pop.native and idle(app), 20)
         return seen
 
     def press_menu(name, item):
@@ -11770,7 +11963,7 @@ def same_names_in_app(app, js, settle):
     def pick_icon(name, art):
         seen = use_chooser(art)
         pressed = press_menu(name, "Change icon now…")
-        return pressed and wait(lambda: seen["done"] and not pop.native and not app.catalog_busy, 40) and not seen["late"]
+        return pressed and wait(lambda: seen["done"] and not pop.native and idle(app), 40) and not seen["late"]
 
     def which(button, *leave):
         """Answer the question which programs are meant: only the ones whose place doesn't start with one of leave stay
@@ -11809,7 +12002,7 @@ def same_names_in_app(app, js, settle):
         """Remove… on an app's row in Settings, accepted."""
         asked = answer_question(texts.REMOVE_YES)
         js(f"[...el('addedApps').children].find((row) => row.dataset.key === {json.dumps(key)}).querySelector('button').click(); true")
-        wait(lambda: bool(asked) and not pop.native and not app.catalog_busy and key not in module.CUSTOM, 40)
+        wait(lambda: bool(asked) and not pop.native and idle(app) and key not in module.CUSTOM, 40)
         settle()
         return app.status
 
@@ -11839,8 +12032,8 @@ def same_names_in_app(app, js, settle):
                 files[key].write_bytes(plain[key])
         app.catalog.update(appliedPack=DEFAULT_ID, appliedArt=None, restored=[], hiddenApps=[], appOrder=[], beyondArtCraft=True,
                            customApps=[], addedApps=[])
-        app.use_added()
-        app.refresh()
+        looked(app, app.use_added)
+        looked(app, app.read)
         settle()
         pop.open("launcher")
         shown("launcher", launcher)
@@ -11903,10 +12096,10 @@ def same_names_in_app(app, js, settle):
         apart = app.catalog.prefs["appOrder"][:2]
         app.hide_app(own_keys["flat"])
         files["deb"].unlink()
-        app.refresh()
+        looked(app, app.read)
         alone = [tiles(), js("model.apps[0].key"), app.app_title("Bitest Twin")]
         files["deb"].write_bytes(plain["deb"])
-        app.refresh()
+        looked(app, app.read)
         again = [hidden(), js("model.apps.map((one) => one.key)")[:2]]
         ok = (by_name == [own_keys["deb"], own_keys["flat"], "FilmCraft"] and apart == [own_keys["flat"], own_keys["deb"]] and
               alone == [[["Bitest Twin", "Bitest Twin", "", True, str(files["flat"])]], "Bitest Twin", "Bitest Twin"] and
@@ -11947,11 +12140,11 @@ def same_names_in_app(app, js, settle):
         files["plus"].unlink()
         there += look_for("note++")
         files["plus"].write_bytes(plain["plus"])
-        app.refresh()
+        looked(app, app.read)
         # Many of the computer's own apps have a t in their names.
         walked, odd = walk("t"), folder / "Bitest Setup"
         shutil.copy("/usr/bin/true", odd)
-        twice = [app.add_program(odd), look_for("bitest setup"), app.add_program(odd), removed("bitestsetup")]
+        twice = [looked(app, app.add_program, odd), look_for("bitest setup"), app.add_program(odd), removed("bitestsetup")]
         itself = next(one for one in module._offered(user, ()) if one.name == "Bitest Note++")
         problem, _ = app.add_problem("Bitest Note++", itself), removed("bitestnote")
         off = [app.catalog.prefs["hiddenApps"], tiles("Bitest Note++")]
@@ -11971,7 +12164,7 @@ def same_names_in_app(app, js, settle):
         shown("launcher", launcher)
         chosen = pick_icon("Bitest Note", arts["first"])
         one_icon = [icon_of("plain") == arts["first"].read_bytes(), files["plus"].read_bytes() == plain["plus"], app.status]
-        in_new = texts.IN_NEW.format(app.pack.name)
+        in_new = texts.IN_NEW.format(app.packs.all[app.catalog.prefs["appliedPack"]].name)
         chosen = pick_icon("Bitest Note++", arts["second"]) and chosen
         both_icons = [icon_of("plain") == arts["first"].read_bytes(), icon_of("plus") == arts["second"].read_bytes()]
         js("el('launcherSettings').click(); true")
@@ -11988,7 +12181,7 @@ def same_names_in_app(app, js, settle):
 
         # As 1.39 to 1.41 left it: a name, and the icon chosen for it on every program of that name.
         app.catalog.update(customApps=["Bitest Twin"], addedApps=[], appliedPack=DEFAULT_ID, appliedArt=None)
-        app.use_added()
+        looked(app, app.use_added)
         settled = records().get("bitesttwin", {})
         app.icons.apply(app.icons.review(app.catalog.entries, {"bitesttwin": arts["first"]}))
         taken = [icon_of(key) == arts["first"].read_bytes() for key in ("deb", "flat")]
@@ -12013,7 +12206,8 @@ def same_names_in_app(app, js, settle):
         settle()
         answered = records()["bitesttwin"]
         again = pick_icon("Bitest Twin", arts["third"])
-        ok = (asked.get("title") and chosen and at_once == texts.APPLIED.format("Bitest Twin") + texts.IN_NEW.format(app.pack.name) and
+        own_pack = app.packs.all[app.catalog.prefs["appliedPack"]].name
+        ok = (asked.get("title") and chosen and at_once == texts.APPLIED.format("Bitest Twin") + texts.IN_NEW.format(own_pack) and
               files["flat"].read_bytes() == plain["flat"] and
               answered == dict(key="bitesttwin", name="Bitest Twin", ids=[files["deb"].name], commands=[["/usr/bin/true", "--deb"]],
                                others=[[f"{folder.resolve()}/flatpak", "run", "--command=x", "org.bitest.Twin"]]) and
@@ -12023,11 +12217,11 @@ def same_names_in_app(app, js, settle):
 
         # Notes had the icon of Note++, whose letters it has.
         app.catalog.update(customApps=["Bitest Note"], addedApps=[])
-        app.use_added()
+        looked(app, app.use_added)
         app.icons.apply(app.icons.review(app.catalog.entries, {"bitestnote": arts["first"]}))
         wrong = icon_of("plain") == arts["first"].read_bytes()
         app.catalog.update(customApps=["Bitest Note++"], addedApps=[])
-        app.use_added()
+        looked(app, app.use_added)
         app.reconcile_files("the checks")
         settle()
         ok = (wrong and files["plain"].read_bytes() == plain["plain"] and tiles("Bitest Note") == [
@@ -12040,12 +12234,12 @@ def same_names_in_app(app, js, settle):
             path.parent.mkdir()
         old.write_text("#!/bin/sh\nexit 0\n")
         old.chmod(0o755)
-        added, made = app.add_program(old), user / "bettericon-added-bitesttool.desktop"
+        added, made = looked(app, app.add_program, old), user / "bettericon-added-bitesttool.desktop"
         app.icons.apply(app.icons.review(app.catalog.entries, {"bitesttool": arts["second"]}))
         app.catalog.update(appliedPack=app.packs.save("Bitest tools", "Fixture", {"bitesttool": arts["second"]}))
         themed = Path(module.entry_icon(made.read_bytes())).read_bytes() == arts["second"].read_bytes()
         old.rename(new)
-        back = app.add_program(new)
+        back = looked(app, app.add_program, new)
         told = app.status
         settle()
         info = module.Gio.DesktopAppInfo.new_from_filename(str(made))
@@ -12063,16 +12257,16 @@ def same_names_in_app(app, js, settle):
         files["tool"].write_bytes(plain["tool"])
         entry_bytes = made.read_bytes()
         app.catalog.update(customApps=[], addedApps=[], appliedPack=DEFAULT_ID, appliedArt=None)
-        app.use_added()
+        looked(app, app.use_added)
         tools = {one.name + " " + one.command[-1]: one for one in module.other_apps(user, []) if one.name == "Bitest Tool"}
-        app.add_app(tools["Bitest Tool --tool"])
-        app.add_app(next(one for key, one in tools.items() if not key.endswith("--tool")))
+        looked(app, app.add_app, tools["Bitest Tool --tool"])
+        looked(app, app.add_app, next(one for key, one in tools.items() if not key.endswith("--tool")))
         two_tools = {key: one["ids"] for key, one in records().items()}
         js("el('launcherSettings').click(); true")
         shown("settings", manage)
         asked = answers_of(texts.REMOVE_YES)
         js("[...el('addedApps').children].find((row) => row.dataset.key === 'bitesttool').querySelector('button').click(); true")
-        wait(lambda: bool(asked) and not pop.native and not app.catalog_busy and "bitesttool" not in module.CUSTOM, 40)
+        wait(lambda: bool(asked) and not pop.native and idle(app) and "bitesttool" not in module.CUSTOM, 40)
         after = [asked.get("text") == texts.REMOVE_QUESTION.format(asked.get("name")), made.read_bytes() == entry_bytes, app.status]
         further = folder / "further/Bitest Tool.AppImage"
         further.parent.mkdir()
@@ -12085,13 +12279,14 @@ def same_names_in_app(app, js, settle):
         check(ok, SAME_NAME_TITLES[9] + ("" if ok else f"; {two_tools}, {asked}, {after}, {taken!r}, {app.catalog.prefs['customApps']}"))
 
         app.catalog.update(customApps=[], addedApps=[], hiddenApps=["Bitest Twin", "Gone app"])
-        app.use_added()
+        looked(app, app.use_added)
         app.declined.clear()
         offers = app.packs.save("Bitest offers", "Fixture", {"bitesttwin": arts["first"], "bitestnote": arts["second"]})
-        questions = []
+        questions, told = [], []
         with patch.object(BetterIcon, "ask", lambda self, *args: questions.append(args) or 0):
-            added = app.offer_added(app.packs.all[offers])
-            nothing = app.offer_added(app.packs.all[offers])
+            for _ in range(2):
+                looked(app, app.offer_added, app.packs.all[offers], False, told.append)
+        added, nothing = told
         ok = (added and not nothing and [args[1] for args in questions] == [texts.OFFER_ONE.format("Bitest offers", "Bitest Twin")] and
               app.catalog.prefs["customApps"] == ["Bitest Twin"] and records()["bitesttwin"].get("ask") is True and
               sorted(records()["bitesttwin"]["ids"]) == sorted([files["deb"].name, files["flat"].name]) and
@@ -12104,8 +12299,8 @@ def same_names_in_app(app, js, settle):
             return [one for one in module.other_apps(user, []) if one.name == "Bitest Late"]
         app.catalog.update(customApps=[], addedApps=[])
         files["late"].write_bytes(plain["late"])
-        app.use_added()
-        added = app.add_app(offered()[0])
+        looked(app, app.use_added)
+        added = looked(app, app.add_app, offered()[0])
         icons = {"bitestlate": arts["first"]}
         app.icons.apply(app.icons.review(app.catalog.entries, icons))
         key = app.packs.save("Bitest late", "Fixture", icons)
@@ -12124,22 +12319,23 @@ def same_names_in_app(app, js, settle):
 
         # The place it takes counts already, so there is room for it where there is none for a further app.
         with patch.object(desktop, "MORE_CUSTOM", 1):
-            steps = [app.add_app(offered()[0])]
+            steps = [looked(app, app.add_app, offered()[0])]
         steps += [app.status, js("model.settings.beyond.apps"), tiles("Bitest Late"), records()["bitestlate"]["ids"]]
         settle()
         steps += [icon_of("beside") == arts["first"].read_bytes(), app.status]
         files["late"].write_bytes(plain["late"])
-        app.refresh()
-        asked = which("Cancel")
-        steps += [app.ask_which("bitestlate"), asked.get("title"), asked.get("rows")]
+        looked(app, app.read)
+        asked, chosen = which("Cancel"), []
+        app.ask_which("bitestlate", lambda: chosen.append(True))
+        steps += [chosen, asked.get("title"), asked.get("rows")]
         # No check has seen the new entry yet.
         app.icons.apply(app.icons.review(app.catalog.entries, {}, True, "bitestlate"))
         app.catalog.update(addedApps=[dict(key="bitestlate", name="Bitest Late", ids=[files["late"].name], commands=[["/usr/bin/true", "--late"]],
                                            others=[["/usr/bin/true", "--beside"]])])
-        app.use_added()
+        looked(app, app.use_added)
         files["late"].unlink()
         files["moved"].write_bytes(plain["moved"])
-        app.add_app(offered()[0])
+        looked(app, app.add_app, offered()[0])
         steps.append({key: one["ids"] for key, one in records().items()})
         # A program that is another app already takes no place.
         files["moved"].unlink()
@@ -12147,14 +12343,14 @@ def same_names_in_app(app, js, settle):
         want = [None, texts.ADDED.format("Bitest Late"), [dict(key="bitestlate", name="Bitest Late")],
                 [["Bitest Late", "Bitest Late", "", False, str(files["beside"])]], [files["beside"].name, files["late"].name],
                 True, "Bitest Late is new. BetterIcon gave it your pack’s icon.",
-                False, texts.WHICH_TITLE.format("Bitest Late"), [["Bitest Late", "/usr/bin/true --beside"], ["Bitest Late", "/usr/bin/true --late"]],
+                [], texts.WHICH_TITLE.format("Bitest Late"), [["Bitest Late", "/usr/bin/true --beside"], ["Bitest Late", "/usr/bin/true --late"]],
                 {"bitestlate": [files["moved"].name, files["late"].name], "bitestlatealso2": [files["beside"].name]},
                 texts.ALREADY_ADDED.format("Bitest Late (/usr/bin/true --beside)")]
         check(steps == want, SAME_NAME_TITLES[12] + ("" if steps == want else f"; {steps}"))
     finally:
         for dialog in shown_dialogs(Gtk.Dialog):
             dialog.response(Gtk.ResponseType.CANCEL)
-        wait(lambda: not pop.native and not app.catalog_busy, 40)
+        wait(lambda: not pop.native and idle(app), 40)
         app.catalog.discover()
         for craft in ("GridCraft", *module.CUSTOM):
             try:
@@ -12165,12 +12361,12 @@ def same_names_in_app(app, js, settle):
             file.unlink(missing_ok=True)
         app.catalog.update(beyondArtCraft=False, customApps=[], addedApps=[], **before, **own_lists)
         app.declined.clear()
-        app.use_added()
+        looked(app, app.use_added)
         for made in set(app.packs.all) - packs_before:
             if app.packs.all[made].personal:
                 app.packs.remove(app.packs.all[made])
         app.status = status
-        app.refresh()
+        looked(app, app.read)
         pop.hide()
         wait(lambda: not pop.win.get_visible())
         settle()
@@ -12212,7 +12408,7 @@ def others_in_app(app, js, settle):
         """Import a ZIP by the page's menu and GTK's file chooser. Returns the status and the packs that are new."""
         there, seen = set(app.packs.all), use_chooser(source)
         js(menu_item("Import…", "From ZIP…"))
-        wait(lambda: seen["done"] and not pop.native and not app.catalog_busy and js("!working"), 30)
+        wait(lambda: seen["done"] and not pop.native and idle(app) and js("!working"), 30)
         return js("el('status').textContent"), [app.packs.all[key] for key in set(app.packs.all) - there]
 
     def choice():
@@ -12225,7 +12421,7 @@ def others_in_app(app, js, settle):
         app.render()
         js(pick(key, group))
         wait(lambda: app.catalog_busy, 2)
-        wait(lambda: not app.catalog_busy and js("!working"), 30)
+        wait(lambda: idle(app) and js("!working"), 30)
 
     def shown():
         """What Manage Icons shows of the chosen app pack: its note, whether the grid and Apply icons are there, its tiles
@@ -12236,7 +12432,7 @@ def others_in_app(app, js, settle):
     def turn(on, added=()):
         """The switch and the added apps, as Settings saves them."""
         app.catalog.update(beyondArtCraft=on, customApps=list(added), addedApps=[])
-        app.use_added()
+        looked(app, app.use_added)
         app.render()
     try:
         for name, file in fixtures.items():
@@ -12345,7 +12541,7 @@ def others_in_app(app, js, settle):
             asked, reviews = answers(texts.OFFER_YES_ONE), []
             with patch.object(BetterIcon, "confirm", lambda *args, **more: reviews.append(args[1]) or False):
                 js(f"el('{button}').click(); true")
-                wait(lambda: len(asked) == 1 and not pop.native and not app.reviewing, 20)
+                wait(lambda: len(asked) == 1 and not pop.native and not app.reviewing and idle(app), 20)
             seen.append([[one["title"] for one in asked], reviews, app.catalog.prefs["customApps"], js("el('status').textContent")])
             if button == "applyFiles":
                 entry.rename(linked)
@@ -12400,17 +12596,17 @@ def others_in_app(app, js, settle):
     finally:
         for dialog in shown_dialogs(Gtk.Dialog):
             dialog.response(Gtk.ResponseType.CANCEL)
-        wait(lambda: not pop.native and not app.catalog_busy, 40)
+        wait(lambda: not pop.native and idle(app), 40)
         for file in fixtures.values():
             file.unlink(missing_ok=True)
         app.catalog.update(beyondArtCraft=False, customApps=[], addedApps=[], **before)
         app.declined.clear()
-        app.use_added()
+        looked(app, app.use_added)
         for key in set(app.packs.all) - packs_before:
             if app.packs.all[key].personal:
                 app.packs.remove(app.packs.all[key])
         app.status = status
-        app.refresh()
+        looked(app, app.read)
         pop.hide()
         wait(lambda: not pop.win.get_visible())
         settle()
@@ -12485,13 +12681,13 @@ def offers_in_app(app, js, settle):
     def apply(button="apply"):
         js(f"el('{button}').click(); true")
         wait(lambda: app.reviewing or pop.native, 5)
-        wait(lambda: not pop.native and not app.reviewing and not app.catalog_busy, 20)
+        wait(lambda: not pop.native and not app.reviewing and idle(app), 20)
         wait(lambda: False, .3)
 
     def chosen(key, apps=(), files=False):
         """Choose a pack, with only these apps added."""
         app.catalog.update(beyondArtCraft=True, customApps=list(apps), addedApps=[], **{"fileSelected" if files else "selected": key})
-        app.use_added()
+        looked(app, app.use_added)
         app.declined.clear()
         app.render()
         return wait(lambda: js(f"model.{'filePack' if files else 'pack'}.id") == key and js("!working"))
@@ -12567,17 +12763,17 @@ def offers_in_app(app, js, settle):
         asking[:] = [None]
         for dialog in shown_dialogs(Gtk.Dialog):
             dialog.response(Gtk.ResponseType.CANCEL)
-        wait(lambda: not pop.native and not app.catalog_busy, 40)
+        wait(lambda: not pop.native and idle(app), 40)
         for file in fixtures.values():
             file.unlink(missing_ok=True)
         app.catalog.update(beyondArtCraft=False, customApps=[], addedApps=[], **before)
         app.declined.clear()
-        app.use_added()
+        looked(app, app.use_added)
         for key in set(app.packs.all) - packs_before:
             if app.packs.all[key].personal:
                 app.packs.remove(app.packs.all[key])
         app.status = status
-        app.refresh()
+        looked(app, app.read)
         pop.hide()
         wait(lambda: not pop.win.get_visible())
         settle()
@@ -12621,7 +12817,7 @@ def review_names(app, js, settle):
         """Set off a review and answer it. Returns its title, its text, its apps, and the status line afterwards."""
         seen = answer_question(button)
         js(start)
-        wait(lambda: bool(seen) and not pop.native and not app.reviewing and not app.catalog_busy, 20)
+        wait(lambda: bool(seen) and not pop.native and not app.reviewing and idle(app), 20)
         settle()
         buttons.append([seen.get("buttons"), seen.get("default")])
         return [seen.get(part) for part in ("title", "text", "rows")] + [app.status]
@@ -12642,7 +12838,7 @@ def review_names(app, js, settle):
                                           for name, crafts in (("Shelf", art), ("Deck", ["DeckCraft"]), ("Grids", ["GridCraft"])))
         elsewhere = app.packs.save("Elsewhere", "Fixture", {"FigCraft": png_square(64, 0x20a040ff)})
         app.catalog.update(selected=named, appliedPack=DEFAULT_ID, appliedArt=None, restored=[], folders=[str(shelf), str(drive)])
-        app.refresh()
+        looked(app, app.read)
         settle()
         # The user gives DeckCraft's menu entry an icon by hand after BetterIcon did, and the pack loses CADCraft's.
         app.icons.apply([item for item in app.icons.review(app.catalog.entries, {"DeckCraft": app.packs.all[named].icons["DeckCraft"]})
@@ -12651,7 +12847,7 @@ def review_names(app, js, settle):
         files["deck"].write_bytes(themed.replace(entry_icon(themed).encode(), b"accessories-text-editor"))
         app.packs.all[named].icons["CADCraft"].unlink()
         app.packs.reload()
-        app.refresh()
+        looked(app, app.read)
         settle()
         pop.open("manage")
         wait(lambda: pop.win.get_visible() and js("document.body.dataset.page") == "manage" and js("model.pack.id") == named, 15)
@@ -12675,7 +12871,7 @@ def review_names(app, js, settle):
         ok = whole == [*applied[:3], alone[3]] and files["grid"].read_bytes() == plain["grid"]
         check(ok, REVIEWED_TITLES[7] + ("" if ok else f"; {whole}"))
         drive.rename(away)
-        app.refresh()
+        looked(app, app.read)
         settle()
         every = asked("Restore", menu_item("Restore app defaults…"))
         ok = (alone == ["Restore GridCraft’s icon?", "GridCraft gets its own icon back.", [row("GridCraft", "grid", "copy")],
@@ -12691,7 +12887,7 @@ def review_names(app, js, settle):
 
         questions, quiet, in_use = [], [], []
         files.pop("beside").unlink()
-        app.refresh()
+        looked(app, app.read)
         app.icons.apply(app.icons.review(app.catalog.entries, {"GridCraft": app.packs.all[applied_already].icons["GridCraft"]}))
         with patch.object(BetterIcon, "confirm", lambda *args, **more: questions.append(args[1:]) or False):
             # Where nothing can be put back the page doesn't offer to restore. The app says why all the same.
@@ -12724,12 +12920,12 @@ def review_names(app, js, settle):
                 tool.write_text("#!/bin/sh\n")
                 tool.chmod(0o755)
                 files[key].write_bytes(plain[key].replace(b"Exec=/usr/bin/true", b"Exec=" + os.fsencode(tool)))
-            app.refresh()
+            looked(app, app.read)
             app.icons.apply(app.icons.review(app.catalog.entries, dict.fromkeys(("SoundCraft", *crafts), picture)))
             for key in ("one", "two"):
                 (home / f"bitest-names-{key}").unlink()
             app.catalog.update(appliedPack=applied_already)
-            app.refresh()
+            looked(app, app.read)
             settle()
             return have(), [entry.craft for entry in app.catalog.entries.values()].count("SoundCraft")
 
@@ -12766,7 +12962,7 @@ def review_names(app, js, settle):
         def both():
             return [b"/applied/" in files[key].read_bytes() for key in ("grid", "copy")]
         app.catalog.update(selected=applied_already)
-        app.refresh()
+        looked(app, app.read)
         with patch.object(BetterIcon, "confirm", another):
             app.action("review", dict(restore=False))
             quiet = [app.status, both()]
@@ -12780,7 +12976,7 @@ def review_names(app, js, settle):
         app.icons.apply(app.icons.review(app.catalog.entries, {}, True, "GridCraft"))
         for key in [key for key in files if key.startswith("more ")]:
             files.pop(key).unlink()
-        app.refresh()
+        looked(app, app.read)
 
         # The second of these entries is written again, as by an update, while BetterIcon writes the first.
         real, updated, counted = module.atomic, plain["copy"] + b"Comment=As of the update\n", []
@@ -12811,7 +13007,7 @@ def review_names(app, js, settle):
     finally:
         for dialog in shown_dialogs(Gtk.Dialog):
             dialog.response(Gtk.ResponseType.CANCEL)
-        wait(lambda: not pop.native and not app.catalog_busy, 20)
+        wait(lambda: not pop.native and idle(app), 20)
         if away.is_dir():
             away.rename(drive)
         if "deck" in files and b"accessories-text-editor" in files["deck"].read_bytes():
@@ -12827,7 +13023,578 @@ def review_names(app, js, settle):
         for key in set(app.packs.all) - packs_before:
             app.packs.remove(app.packs.all[key])
         app.status = status
-        app.refresh()
+        looked(app, app.read)
+        pop.hide()
+        wait(lambda: not pop.win.get_visible())
+        settle()
+
+
+QUEUE_APP_TITLES = (
+    "an icon chosen on a tile shows there at once, while the app's menu entry is as it was. Nothing waits for that: another tile's menu opens, "
+    "the tabs change and an app opens. Nor does it wait for other work, such as a download. The Launcher's foot tells what goes on, and then what "
+    "came of it",
+    "what is chosen while a change is under way waits for its turn: the tiles show it at once, it goes into the pack in one save and onto the "
+    "apps in one go, also from a file that is gone by then, and one sentence tells of all of them. Of two images for one app the last one "
+    "counts, and the other is never made",
+    "an image that can't be used changes no tile. The others are made, and the line names its app and says why",
+    "an app gets its own icon back at once and nobody is asked, on its menu entry and the copy of it. Of what is chosen and restored for one app "
+    "in turn the last counts, no check gives a restored one the pack's icon again, and the line counts both",
+    "Apply icons, chosen while changes wait, comes after them: the window says that it finishes them, and the question comes once they are done. "
+    "So does everything else that changes icons, packs or the added apps",
+    "the pack that is looked at in Manage Icons stays chosen, and where it was the one in use the pack that has the icons now is chosen",
+    "a menu entry that somebody changed outside BetterIcon keeps its icon, and its tile shows that, while another program of the app gets the "
+    "chosen one, and the line says so",
+    "an icon chosen after Restore ArtCraft defaults is there again after the app's next update, on an entry of the user's own and on BetterIcon's "
+    "copy of the system's",
+    "where one of several can't be changed the others are, and the line names that one and why. Its tile shows what is true. So it is where they "
+    "get their own icons back",
+    "a check for app updates waits until the changes are done, and one that was under way takes nothing back. ArtCraft Launcher gets its icons "
+    "after them",
+    "what goes wrong while the window is closed, or before something that waited, is told in a message, and what goes well is not")
+
+
+@group(*QUEUE_APP_TITLES)
+def queue_in_app(app, js, settle):
+    """Icons chosen on the Launcher's tiles one after the other. Where a check has to look at what waits, somebody else has the lock of the records:
+    no menu entry changes then. With fixture entries of its own. The window is closed when this starts, and closed again when it ends."""
+    import catalog as module
+    pop, texts = app.popup, desktop.BT
+    system, user = Path(os.environ["XDG_DATA_DIRS"].split(":")[0]) / "applications", Path(os.environ["XDG_DATA_HOME"]) / "applications"
+    folder, shelf, sealed = (home / name for name in ("queue", "queue shelf", "queue sealed"))
+    before = {name: app.catalog.prefs.get(name) for name in ("selected", "appliedPack", "appliedArt", "restored", "folders")}
+    packs_before, status = set(app.packs.all), app.status
+    photo, files = system / "org.artcraft.PhotoCraft.desktop", {}
+    photo_plain, photo_copy = photo.read_bytes(), user / photo.name
+    colors = dict(red=0xc81414ff, green=0x14a014ff, blue=0x1414c8ff, gold=0xd2aa00ff, violet=0x9600aaff)
+    save, write, download = app.packs.save, app.icons.apply, Event()
+    for path in (folder, shelf, sealed):
+        path.mkdir()
+    arts = {name: folder / f"{name}.png" for name in colors}
+    for name, file in arts.items():
+        file.write_bytes(png_square(256, colors[name]))
+    inks, broken = {file.read_bytes(): name for name, file in arts.items()}, folder / "broken.png"
+    broken.write_text("This is no picture.")
+
+    def ink(path):
+        """The color of an image, or 'own' for one that is none of these."""
+        return inks.get(Path(path).read_bytes(), "own") if path and Path(path).is_file() else "own"
+
+    def has(*keys):
+        """The colors of the icons that menu entries have."""
+        return [ink(module.entry_icon(files[key].read_bytes())) for key in keys]
+
+    def tiles(craft):
+        """What an app's tiles show, by their keys, as the page draws them."""
+        shown = js(f"""[...el('apps').children].map((tile, place) => [model.apps.find((one) => one.key === tile.dataset.name), tile.querySelector('img')])
+            .filter(([one]) => one?.craft === {json.dumps(craft)}).map(([one, image]) => [one.key, image.getAttribute('src').split('?')[0], one.image])""")
+        return {key: ink(pop.assets.get(drawn.rsplit("/", 1)[-1])) if drawn == told else "not drawn yet" for key, drawn, told in shown}
+
+    def show(**wanted):
+        """Whether each of these apps' tiles, one for each app, shows its color a moment later."""
+        return wait(lambda: all(list(tiles(craft).values()) == [color] for craft, color in wanted.items()), 5)
+
+    def choose(craft, art):
+        """Change icon now… on a tile, without GTK's file chooser."""
+        with patch.object(app, "choose_image", lambda title: arts.get(art, art)):
+            app.action("chooseIcon", dict(craft=craft, now=True))
+
+    def restore(craft):
+        app.action("restoreIcon", dict(craft=craft))
+
+    def begun():
+        return wait(lambda: bool(app.queue.now), 5)
+
+    def done():
+        return wait(lambda: idle(app), 30)
+
+    def menu_of(name, item=None):
+        """Right-click a tile. Returns the labels of its menu, or chooses one of them."""
+        return js(f"""(() => {{ const at = [...el('apps').children].find((one) => one.getAttribute('aria-label') === {json.dumps(name)}),
+            box = at.getBoundingClientRect();
+            closeMenu();
+            at.dispatchEvent(new MouseEvent('contextmenu', {{bubbles: true, cancelable: true, clientX: box.left + 8, clientY: box.top + 8}}));
+            const items = [...el('menu').querySelectorAll('button')], labels = items.map((one) => one.textContent.trim());
+            items[labels.indexOf({json.dumps(item)})]?.click();
+            return labels; }})()""")
+
+    def page(tab):
+        js(f"el('{tab}Tab').click(); true")
+        return wait(lambda: js("page") == tab == pop.tab, 5)
+    messages, questions, heard, listening = [], [], [], dict(on=True, questions=False)
+
+    def listen():
+        """Note the messages with one button, and press it. Where questions are listened for they are noted too, and cancelled."""
+        for dialog in shown_dialogs(Gtk.MessageDialog):
+            one = len(dialog.get_action_area().get_children()) == 1
+            if dialog not in heard and (one or listening["questions"]):
+                heard.append(dialog)
+                (messages if one else questions).append([dialog.get_property("text"), dialog.get_property("secondary-text")])
+                press(dialog, Gtk.ResponseType.OK if one else Gtk.ResponseType.CANCEL)
+        return listening["on"]
+    GLib.timeout_add(40, listen)
+    try:
+        for key, place, name in (("grid", user, "GridCraft"), ("sound", user, "SoundCraft"), ("copy", shelf, "SoundCraft"), ("vector", user, "VectorCraft"),
+                                 ("deck", user, "DeckCraft"), ("fig", sealed, "FigCraft")):
+            files[key] = place / f"bitest-queue-{key}.desktop"
+            files[key].write_text(f"[Desktop Entry]\nType=Application\nName={name}\nExec=/usr/bin/true --{name}\nIcon=applications-graphics\n")
+        plain = {key: file.read_bytes() for key, file in files.items()}
+        app.catalog.update(selected=DEFAULT_ID, appliedPack=DEFAULT_ID, appliedArt=None, restored=[], folders=[str(shelf), str(sealed)])
+        looked(app, app.read)
+        settle()
+        pop.open("launcher")
+        wait(lambda: pop.win.get_visible() and js("page") == "launcher", 15)
+
+        app.status, opened, waits = "", [], "[working, ...['#launcher', 'nav', '#manage'].map((part) => document.querySelector(part).inert)]"
+        at_foot = "[el('filter').textContent, document.querySelector('#launcher .work').hidden]"
+        app.render()
+        app.worker.submit(download.wait, 60)
+        with module.locked(app.icons.file):
+            chooser = use_chooser(arts["red"])
+            menu_of("SoundCraft", "Change icon now…")
+            picked = wait(lambda: chooser["done"] and not pop.native, 15) and not chooser["late"]
+            seen = [show(SoundCraft="red") and begun(), js(waits), js("[model.work, model.status]"), "SoundCraft" in js("model.canRestore.crafts"),
+                    "Change icon now…" in menu_of("GridCraft"), page("manage"), js(waits), page("launcher")]
+            with patch.object(app, "switch_to", lambda entry: opened.append(entry.craft) or True):
+                js("closeMenu(); [...el('apps').children].find((one) => one.getAttribute('aria-label') === 'GridCraft').click(); true")
+                wait(lambda: bool(opened), 5)
+            wait(lambda: False, .5)
+            seen += [opened, files["sound"].read_bytes() == plain["sound"], bool(app.queue), list(tiles("SoundCraft").values()), js(at_foot)]
+        ended, own = done(), app.packs.all.get(app.catalog.prefs["appliedPack"])
+        download.set()
+        line = texts.APPLIED.format("SoundCraft") + texts.IN_NEW.format(own.name)
+        seen.append(wait(lambda: js(at_foot) == [line, True], 5))
+        want = [True, [False] * 4, ["Changing the icon of SoundCraft…", ""], True, True, True, [False] * 4, True, ["GridCraft"], True, True, ["red"],
+                ["Changing the icon of SoundCraft…", False], True]
+        ok = (picked and seen == want and ended and has("sound", "copy") == ["red"] * 2 and show(SoundCraft="red") and own.personal and
+              sorted(own.icons) == ["SoundCraft"] and app.status == line and js("model.work") == "")
+        check(ok, QUEUE_APP_TITLES[0] + ("" if ok else f"; {picked}, {seen}, {ended}, {has('sound', 'copy')}, {own.name}, {app.status!r}, {js('model.work')!r}"))
+
+        saves, writes, passing = [], [], folder / "passing.png"
+        passing.write_bytes(arts["blue"].read_bytes())
+
+        def counted(calls, act, note):
+            return lambda *args, **more: calls.append(note(args)) or act(*args, **more)
+        with patch.object(app.packs, "save", counted(saves, save, lambda args: sorted(args[2]))), \
+                patch.object(app.icons, "apply", counted(writes, write, lambda args: True)):
+            with module.locked(app.icons.file):
+                choose("GridCraft", "green")
+                begun()
+                for craft, art in (("VectorCraft", "gold"), ("DeckCraft", passing), ("VectorCraft", "violet")):
+                    choose(craft, art)
+                seen = [show(GridCraft="green", VectorCraft="violet", DeckCraft="blue"), js("model.work"), len(app.queue.waiting), js(waits)]
+                passing.unlink()
+            ended = done()
+        kept = {name: (app.packs.images / (sha(arts[name]) + ".png")).is_file() for name in ("violet", "gold")}
+        ok = (seen == [True, "Changing the icon of GridCraft, then 2 more…", 2, [False] * 4] and ended and
+              has("grid", "vector", "deck") == ["green", "violet", "blue"] and saves == [["GridCraft", "SoundCraft"],
+                                                                                        ["DeckCraft", "GridCraft", "SoundCraft", "VectorCraft"]] and
+              writes == [True] * 2 and app.status == "3 apps now have the icons you chose." and kept == dict(violet=True, gold=False) and
+              app.catalog.prefs["appliedPack"] == own.id and {craft: ink(art) for craft, art in app.catalog.prefs["appliedArt"].items()} ==
+              dict(SoundCraft="red", GridCraft="green", VectorCraft="violet", DeckCraft="blue"))
+        check(ok, QUEUE_APP_TITLES[1] + ("" if ok else f"; {seen}, {ended}, {has('grid', 'vector', 'deck')}, {saves}, {len(writes)} writes, {app.status!r}, "
+                                                       f"{kept}, {app.catalog.prefs['appliedArt']}"))
+
+        with module.locked(app.icons.file):
+            for craft, art in (("GridCraft", "red"), ("DeckCraft", broken), ("VectorCraft", "blue")):
+                choose(craft, art)
+            seen = [show(GridCraft="red", VectorCraft="blue", DeckCraft="blue"), js("model.work")]
+        ended = done()
+        ok = (seen == [True, "Changing the icon of GridCraft, then 2 more…"] and ended and has("grid", "vector", "deck") == ["red", "blue", "blue"] and
+              app.status == "2 apps now have the icons you chose. DeckCraft: The image could not be opened." and show(DeckCraft="blue") and not messages)
+        check(ok, QUEUE_APP_TITLES[2] + ("" if ok else f"; {seen}, {ended}, {has('grid', 'vector', 'deck')}, {app.status!r}, {messages}"))
+
+        with module.locked(app.icons.file):
+            choose("GridCraft", "gold")
+            begun()
+            offered = menu_of("SoundCraft", "Restore ArtCraft default")
+            choose("VectorCraft", "green")
+            restore("VectorCraft")
+            restore("DeckCraft")
+            choose("DeckCraft", "red")
+            seen = [show(GridCraft="gold", SoundCraft="own", VectorCraft="own", DeckCraft="red"), js("model.work"), js("model.canRestore.crafts"),
+                    files["sound"].read_bytes() == plain["sound"]]
+        ended, ids = done(), {key: next(name for name, entry in app.catalog.entries.items() if entry.target == files[key]) for key in files}
+        restored = [ids[key] in app.catalog.prefs["restored"] for key in ("sound", "copy", "vector", "deck", "grid")]
+        counts = app.status
+        restore("SoundCraft")
+        done()
+        ok = ("Restore ArtCraft default" in offered and
+              seen == [True, "Changing the icon of GridCraft, then 3 more…", ["DeckCraft", "GridCraft"], False] and ended and
+              all(files[key].read_bytes() == plain[key] for key in ("sound", "copy", "vector")) and has("grid", "deck") == ["gold", "red"] and
+              restored == [True] * 3 + [False] * 2 and counts == "2 apps now have the icons you chose. 2 apps have their own icons back." and
+              app.status == desktop.RT.HAS_ALREADY.format("SoundCraft") and not (app.packs.images / (sha(arts["green"]) + ".png")).is_file() and
+              not shown_dialogs(Gtk.MessageDialog) and not messages)
+        check(ok, QUEUE_APP_TITLES[3] + ("" if ok else f"; {seen}, {ended}, {has('grid', 'sound', 'copy', 'vector', 'deck')}, {restored}, {counts!r}, "
+                                                       f"{app.status!r}, {messages}"))
+
+        shelved = app.packs.save("Queue shelf", "Fixture", {"GridCraft": arts["violet"], "SoundCraft": arts["violet"]})
+        app.catalog.update(selected=shelved)
+        app.render()
+        page("manage")
+        told, began, forward, review = [], [], pop.js, app.review
+        pop.js = lambda method, *args: (told.append(args[0]) if method == "busy" else None, forward(method, *args))[1]
+        # A question that comes too early is cancelled.
+        listening["questions"] = True
+        try:
+            with patch.object(app, "review", lambda *args: began.append([bool(app.queue), *has("grid")]) or review(*args)):
+                with module.locked(app.icons.file):
+                    choose("GridCraft", "blue")
+                    js("el('apply').click(); true")
+                    waited = wait(lambda: js("working"), 5)
+                    wait(lambda: False, .4)
+                    seen = [waited, js(waits), list(told), list(began), list(questions)]
+                    # The window waits for this one. Nothing else is taken meanwhile.
+                    js("send('restoreIcon', {craft: 'DeckCraft'}); true")
+                    wait(lambda: False, .2)
+                    seen.append(len(app.queue.now + app.queue.waiting))
+                    listening["questions"] = False
+                    asked = answer_question("Cancel")
+                wait(lambda: bool(asked) and not pop.native and not app.reviewing and done(), 20)
+        finally:
+            pop.js, listening["questions"] = forward, False
+        # What each of the others would begin with.
+        doors = ("review", "review_files", "editor", "catalog_operation", "choose_file", "remove_pack", "add_from_list", "remove_added", "set_beyond")
+        app.queue.now.append(IconChange("GridCraft", "GridCraft", True))
+        others, entered = {}, []
+        with patch.multiple(app, **{door: lambda *args, **more: entered.append(True) for door in doors}):
+            for name, data in (("review", {"restore": True}), ("reviewFiles", {}), ("editor", {"mode": "new"}), ("savePack", {"name": "", "author": ""}),
+                               ("import", {"zip": True}), ("export", {}), ("remove", {}), ("addApp", {}), ("removeApp", {}), ("beyond", {"value": True}),
+                               ("chooseIcon", {"craft": "GridCraft"})):
+                app.action(name, data)
+                others[name], app.after = app.after is not None and app.catalog_busy and not entered, None
+                entered.clear()
+                app.window_goes_on()
+        app.queue.clear()
+        app.render()
+        ok = (seen == [True, [True] * 4, ["Finishing your icon changes…"], [], [], 1] and began == [[False, "blue"]] and
+              asked.get("title") == "Apply Queue shelf?" and [row[1] for row in asked.get("rows", ())] == ["GridCraft", "SoundCraft"] and
+              told == ["Finishing your icon changes…", ""] and has("grid", "sound", "vector") == ["blue", "own", "own"] and all(others.values()))
+        check(ok, QUEUE_APP_TITLES[4] + ("" if ok else f"; {seen}, {began}, {asked}, {told}, {has('grid', 'sound', 'vector')}, {others}"))
+        page("launcher")
+
+        published = next(pack for pack in sorted(app.packs.all.values(), key=lambda pack: pack.order)
+                         if not pack.personal and pack.id != DEFAULT_ID and pack.status != "Download" and pack.icons)
+        seen = []
+        for looks_at, uses in ((shelved, own.id), (shelved, published.id), (published.id, published.id), (DEFAULT_ID, DEFAULT_ID)):
+            app.catalog.update(selected=looks_at, appliedPack=uses)
+            app.render()
+            choose("GridCraft", "red" if len(seen) % 2 else "green")
+            done()
+            now, pack = app.catalog.prefs["selected"], app.packs.all[app.catalog.prefs["appliedPack"]]
+            seen.append([now == looks_at, now == pack.id, pack.id == own.id, pack.personal, pack.name.endswith("custom")])
+            if pack.id != own.id:
+                app.catalog.update(selected=shelved, appliedPack=own.id)
+                app.packs.remove(pack)
+        want = [[True, False, True, True, False], [True, False, False, True, True], [False, True, False, True, True], [False, True, False, True, False]]
+        check(seen == want, QUEUE_APP_TITLES[5] + ("" if seen == want else f"; {seen}"))
+
+        files["other"] = user / "bitest-queue-other.desktop"
+        files["other"].write_bytes(plain["deck"].replace(b"--DeckCraft", b"--other"))
+        looked(app, app.read)
+        choose("DeckCraft", "gold")
+        done()
+        both, theirs = has("deck", "other"), files["other"].read_bytes()
+        theirs = theirs.replace(module.entry_icon(theirs).encode(), b"accessories-text-editor")
+        files["other"].write_bytes(theirs)
+        looked(app, app.read)
+        with module.locked(app.icons.file):
+            choose("DeckCraft", "green")
+            begun()
+            first, second = ("id:" + files[key].name for key in ("deck", "other"))
+            seen = [wait(lambda: tiles("DeckCraft") == {first: "green", second: "own"}, 5)]
+        done()
+        seen += [has("deck"), files["other"].read_bytes() == theirs, tiles("DeckCraft") == {first: "green", second: "own"}, app.status]
+        want = [True, ["green"], True, True, "DeckCraft now has the icon you chose. 1 app was left as it is: DeckCraft (changed outside BetterIcon)."]
+        ok = both == ["gold"] * 2 and seen == want
+        check(ok, QUEUE_APP_TITLES[6] + ("" if ok else f"; {both}, {seen}, {tiles('DeckCraft')}"))
+        files.pop("other").unlink()
+
+        with patch.object(BetterIcon, "confirm", lambda *args, **more: True):
+            app.action("review", dict(restore=False))
+            app.action("review", dict(restore=True))
+        cleared = [app.catalog.prefs[name] for name in ("appliedPack", "restored")] == [DEFAULT_ID, []] and has("sound", "grid") == ["own"] * 2
+        for craft in ("SoundCraft", "PhotoCraft"):
+            choose(craft, "gold")
+        done()
+        settle()
+        files["photo"], comment = photo_copy, b"Comment=As of the update\n"
+        chosen = has("sound", "photo")
+        files["sound"].write_bytes(plain["sound"] + comment)
+        photo.write_bytes(photo_plain + comment)
+        app.reconcile_files("the checks", 0)
+        settle()
+        updated = [file.read_bytes().endswith(comment) for file in (files["sound"], photo_copy)]
+        ok = cleared and chosen == has("sound", "photo") == ["gold"] * 2 and updated == [True] * 2 and show(SoundCraft="gold", PhotoCraft="gold")
+        check(ok, QUEUE_APP_TITLES[7] + ("" if ok else f"; {cleared}, {chosen}, {has('sound', 'photo')}, {updated}, {app.status!r}"))
+        files.pop("photo")
+
+        seen = []
+        for turn in (lambda craft: choose(craft, "red"), restore):
+            with module.locked(app.icons.file):
+                choose("GridCraft", "blue")
+                begun()
+                for craft in ("FigCraft", "VectorCraft", "DeckCraft"):
+                    turn(craft)
+                at_once = wait(lambda: len(app.queue.waiting) == 3 and all(one.ready for one in app.queue.waiting), 5)
+                sealed.chmod(0o555)
+            seen.append([at_once, done(), has("vector", "deck", "fig"), list(tiles("FigCraft").values()), app.status])
+            sealed.chmod(0o755)
+            choose("FigCraft", "red")
+            done()
+        denied = f" FigCraft: Permission denied: {sealed}."
+        want = [[True, True, ["red", "red", "own"], ["own"], "3 apps now have the icons you chose." + denied],
+                [True, True, ["own", "own", "red"], ["red"], "GridCraft now has the icon you chose. 2 apps have their own icons back." + denied]]
+        check(seen == want, QUEUE_APP_TITLES[8] + ("" if seen == want else f"; {seen}"))
+
+        checked, real = [], app.projects.reconcile
+        settle()
+        with patch.object(app.projects, "reconcile", lambda *args: checked.append(bool(app.queue)) or real(*args)):
+            with module.locked(app.icons.file):
+                choose("GridCraft", "violet")
+                begun()
+                app.reconcile_files("the checks", 0)
+                wait(lambda: False, .5)
+                seen = [list(checked), app.reconcile_timer != 0, app.giving_icons]
+            done()
+            seen += [wait(lambda: checked == [False], 10), app.giving_icons != 0]
+            settle()
+            checked.clear()
+            # This one has begun, and is at the lock, as the icon is chosen.
+            with module.locked(app.icons.file):
+                app.reconcile_files("the checks", 0)
+                wait(lambda: not app.reconcile_timer, 5)
+                choose("GridCraft", "red")
+                seen.append(show(GridCraft="red") and begun())
+            done()
+            settle()
+        seen += [has("grid"), list(tiles("GridCraft").values()), len(checked)]
+        want = [[], True, 0, True, True, True, ["red"], ["red"], 1]
+        check(seen == want, QUEUE_APP_TITLES[9] + ("" if seen == want else f"; {seen}"))
+
+        messages.clear()
+        line = "GridCraft now has the icon you chose. DeckCraft: The image could not be opened."
+        page("launcher")
+        pop.hide()
+        wait(lambda: not pop.win.get_visible())
+        choose("GridCraft", "green")
+        done()
+        wait(lambda: False, .4)
+        seen = [list(messages), app.status]
+        with module.locked(app.icons.file):
+            choose("GridCraft", "blue")
+            choose("DeckCraft", broken)
+        wait(lambda: bool(messages) and idle(app) and not pop.native, 10)
+        seen += [list(messages), app.status]
+        pop.open("manage")
+        wait(lambda: pop.win.get_visible() and js("page") == "manage", 10)
+        messages.clear()
+        questions.clear()
+        listening["questions"] = True
+        with module.locked(app.icons.file):
+            choose("GridCraft", "red")
+            choose("DeckCraft", broken)
+            app.action("review", {})
+        wait(lambda: bool(messages and questions) and not pop.native and not app.reviewing, 15)
+        seen += [list(messages), [title for title, _ in questions]]
+        want = [[], "GridCraft now has the icon you chose.", [["BetterIcon", line]], line, [["BetterIcon", line]], ["Apply Queue shelf?"]]
+        check(seen == want, QUEUE_APP_TITLES[10] + ("" if seen == want else f"; {seen}"))
+    finally:
+        listening["on"] = False
+        download.set()
+        sealed.chmod(0o755)
+        for dialog in shown_dialogs(Gtk.Dialog):
+            dialog.response(Gtk.ResponseType.CANCEL)
+        wait(lambda: not pop.native and idle(app), 40)
+        photo.write_bytes(photo_plain)
+        app.catalog.discover()
+        for craft in ("GridCraft", "SoundCraft", "VectorCraft", "DeckCraft", "FigCraft", "PhotoCraft"):
+            app.icons.apply(app.icons.review(app.catalog.entries, {}, True, craft))
+        for file in files.values():
+            if file != photo_copy:
+                file.unlink(missing_ok=True)
+        app.catalog.update(**before)
+        for key in set(app.packs.all) - packs_before:
+            app.packs.remove(app.packs.all[key])
+        app.status = status
+        looked(app, app.read)
+        pop.hide()
+        wait(lambda: not pop.win.get_visible())
+        settle()
+        for path in (folder, shelf, sealed):
+            shutil.rmtree(path, ignore_errors=True)
+
+
+LOOK_TITLES = (
+    "while Look now asks GitHub nothing is held but its own button, and nothing waits for it. A second press asks nothing more, and an icon chosen "
+    "meanwhile is on its app before the answer comes, which the line says in front of what was found",
+    "a pack list that is open as the answer comes stays as it is, and has the new pack once it has been closed",
+    "an app that went while the apps were looked for isn't back with what had been read before that",
+    "a look that goes wrong at its very end is over all the same: the line says so, and Look now can be pressed again",
+    "the window goes on, and says that it looks for the apps, while they and the packs are read after icons beyond ArtCraft were turned on and "
+    "after an app was added or removed")
+
+
+@group(*LOOK_TITLES)
+def look_now_in_app(app, js, settle):
+    """What goes on while BetterIcon looks for apps and packs. With fixture entries of its own, and with answers of the helper that come when the
+    checks let them. The window is closed when this starts, and closed again when it ends."""
+    import catalog as module
+    pop, texts, user = app.popup, desktop.BT, Path(os.environ["XDG_DATA_HOME"]) / "applications"
+    before = {name: app.catalog.prefs.get(name) for name in ("selected", "appliedPack", "appliedArt", "restored", "beyondArtCraft", "customApps", "addedApps")}
+    packs_before, status, known, native_run = set(app.packs.all), app.status, list(app.packs.rows), app.packs.run
+    entries, art = {name: user / f"bitest-now-{number}.desktop" for number, name in enumerate(("SoundCraft", "VectorCraft", "Bitest Now", "Bitest Also"))}, home / "now.png"
+    gate, asked, held, came, calls, forward = Event(), [], [], [], [], pop.js
+
+    def run(action, *args):
+        asked.append(action)
+        if action in held:
+            gate.wait(30)
+        if action == "refresh":
+            came[:], action = [fixture_pack("Now")], "list"
+        rows = native_run(action, *args)
+        return [*came, *rows] if isinstance(rows, list) else rows
+
+    def noted(method, *args):
+        if method == "busy":
+            calls.append(args[0])
+        return forward(method, *args)
+
+    def install(name):
+        entries[name].write_text(f"[Desktop Entry]\nType=Application\nName={name}\nExec=/usr/bin/true --{entries[name].stem}\nIcon=applications-graphics\n")
+
+    def there(name):
+        return js(f"model.apps.some((one) => one.name === {json.dumps(name)})")
+
+    def goes_on():
+        """While the packs are being listed: what the window says goes on, whether it waits for that, and what it has waited for until then."""
+        began, words = wait(lambda: asked == ["list"] and not app.catalog_busy, 10), js("[model.work, working]")
+        return [began, *words, [one for one in calls if one]]
+    try:
+        art.write_bytes(png_square(64, 0x40c080ff))
+        for name in ("SoundCraft", "VectorCraft", "Bitest Now"):
+            install(name)
+        app.catalog.update(selected=DEFAULT_ID, appliedPack=DEFAULT_ID, appliedArt=None, restored=[], beyondArtCraft=False, customApps=["Bitest Now"], addedApps=[])
+        looked(app, app.use_added)
+        settle()
+        app.packs.run, pop.js = run, noted
+        pop.open("manage")
+        wait(lambda: pop.win.get_visible() and js("page") == "manage", 15)
+        js("betterIcon.settings('manage'); true")
+        wait(lambda: js("document.body.dataset.page") == "settings", 5)
+
+        held.append("refresh")
+        button = "[el('lookAgain').disabled, el('lookAgain').textContent]"
+        off = "[...el('settings').querySelectorAll('button, input')].filter((one) => one.disabled && one.getClientRects().length).map((one) => one.id)"
+        before_it = js(off)
+        js("el('lookAgain').click(); el('lookAgain').click(); true")
+        began = wait(lambda: asked == ["refresh"], 10)
+        js("send('lookAgain'); true")
+        wait(lambda: False, .3)
+        seen = [began, list(asked), js("[model.looking, model.work, working]"), list(calls), js(button), sorted(set(js(off)) ^ set(before_it))]
+        with patch.object(app, "choose_image", lambda title: art):
+            js("send('chooseIcon', {craft: 'SoundCraft', now: true}); true")
+            wait(lambda: bool(app.queue), 5)
+        wait(lambda: not app.queue, 20)
+        own = app.packs.all[app.catalog.prefs["appliedPack"]].name
+        chosen = texts.APPLIED.format("SoundCraft") + texts.IN_NEW.format(own)
+        icon = Path(module.entry_icon(entries["SoundCraft"].read_bytes()))
+        seen += [icon.is_file() and icon.read_bytes() == art.read_bytes(), app.status == chosen, js("[model.looking, model.work, working]"), list(calls)]
+        js("el('settingsBack').click(); true")
+        wait(lambda: js("page") == "manage" and js("document.body.dataset.page") == "manage", 5)
+        rows = "[el('packOptions').hidden, [...el('packOptions').querySelectorAll('[data-id]')].map((one) => one.dataset.id)]"
+        js("el('packs').click(); true")
+        first = js(rows)
+        gate.set()
+        wait(lambda: False, .8)
+        while_open = [js(rows) == first, first[0], app.looking, "Craft-Icons-Bitest/Now" in app.packs.all]
+        js("closePackPicker(); true")
+        closed = wait(lambda: not app.looking and idle(app), 10)
+        after = [closed, js("model.packs.some((one) => one.id === 'Craft-Icons-Bitest/Now')"), js("[model.looking, model.work]"), asked.count("refresh")]
+        want = [True, ["refresh"], [True, "Looking for icon packs…", False], [], [True, "Looking…"], ["lookAgain"], True, True,
+                [True, "Looking for icon packs…", False], []]
+        ok = seen == want and app.status == chosen + " Found 1 new pack." and js(button) == [False, "Look now"]
+        check(ok, LOOK_TITLES[0] + ("" if ok else f"; {seen}, {app.status!r}"))
+        ok = while_open == [True, False, True, False] and after == [True, True, [False, ""], 1]
+        check(ok, LOOK_TITLES[1] + ("" if ok else f"; {while_open}, {after}"))
+        held.clear()
+
+        real, read, hold = module.discover, [], Event()
+
+        def slow(*args):
+            found = real(*args)
+            if not read:
+                read.append("VectorCraft" in {entry.name for entry in found.values()})
+                hold.wait(20)
+            return found
+        with patch.object(desktop, "discover", slow):
+            app.read()
+            wait(lambda: bool(read), 10)
+            entries["VectorCraft"].unlink()
+            # As a check does it, or whatever else brings the apps up to date.
+            app.catalog.discover()
+            app.render()
+            seen = [there("VectorCraft")]
+            hold.set()
+            wait(lambda: not app.looks, 20)
+        seen += [read, there("VectorCraft"), there("SoundCraft")]
+        check(seen == [False, [True], False, True], LOOK_TITLES[2] + ("" if seen == [False, [True], False, True] else f"; {seen}"))
+
+        seen = []
+        with patch.object(app, "take_list", side_effect=OSError("The disk is full.")):
+            for look in (app.look_again, app.look_for_packs):
+                # Another list, so that there is something to take in.
+                app.packs.rows = []
+                look()
+                seen.append([wait(lambda: idle(app) and not app.looking and not app.pack_check_active, 10), js("[model.looking, model.work]")])
+        app.packs.rows = known
+        want = [[True, [False, ""]]] * 2
+        ok = seen == want and "the disk is full." in app.status
+        check(ok, LOOK_TITLES[3] + ("" if ok else f"; {seen}, {app.status!r}"))
+        app.looks.clear()
+        app.looking = app.pack_check_active = False
+
+        settle()
+        seen = []
+        held.append("list")
+        install("Bitest Also")
+        also = next(one for one in module.other_apps(user, []) if one.name == "Bitest Also")
+        for act in (lambda: js("send('beyond', {value: true}); true"), lambda: app.add_app(also), lambda: js("send('removeApp', {key: 'bitestalso'}); true")):
+            asked.clear()
+            calls.clear()
+            gate.clear()
+            question = answer_question(texts.REMOVE_YES)
+            told = app.status
+            act()
+            seen.append([goes_on(), app.status == told, there("Bitest Now"), there("Bitest Also")])
+            gate.set()
+            wait(lambda: idle(app) and js("!working"), 20)
+            seen[-1] += [app.status, there("Bitest Now"), there("Bitest Also")]
+        looks = "Looking for your apps…"
+        want = [[[True, looks, False, []], True, False, False, texts.TURNED_ON_WITH, True, False],
+                [[True, looks, False, []], True, True, False, texts.ADDED.format("Bitest Also"), True, True],
+                [[True, looks, False, [texts.REMOVING.format("Bitest Also")] * 2], False, True, False, texts.REMOVED.format("Bitest Also"), True, False]]
+        ok = seen == want and question.get("title") == texts.REMOVE_TITLE.format("Bitest Also")
+        check(ok, LOOK_TITLES[4] + ("" if ok else f"; {seen}, {question}"))
+    finally:
+        gate.set()
+        held.clear()
+        app.packs.run, pop.js = native_run, forward
+        for dialog in shown_dialogs(Gtk.Dialog):
+            dialog.response(Gtk.ResponseType.CANCEL)
+        js("closePackPicker(); true")
+        wait(lambda: not pop.native and idle(app), 40)
+        app.catalog.discover()
+        app.icons.apply(app.icons.review(app.catalog.entries, {}, True, "SoundCraft"))
+        for file in entries.values():
+            file.unlink(missing_ok=True)
+        app.packs.use_catalog(known)
+        app.catalog.update(**{**before, "customApps": before["customApps"] or [], "addedApps": before["addedApps"] or [], "freshPacks": []})
+        looked(app, app.use_added)
+        for key in set(app.packs.all) - packs_before:
+            app.packs.remove(app.packs.all[key])
+        app.status = status
+        app.render()
+        art.unlink()
         pop.hide()
         wait(lambda: not pop.win.get_visible())
         settle()
@@ -12905,7 +13672,7 @@ def window_stays(app, js, settle):
         return write_files(*args, **more)
     try:
         app.catalog.update(selected=key, fileSelected=key, appliedPack=DEFAULT_ID, appliedArt=None, restored=[])
-        app.refresh()
+        looked(app, app.read)
         settle()
         seen, closes = [], [left()]
         front()
@@ -12925,7 +13692,7 @@ def window_stays(app, js, settle):
             wait(lambda: False, .5)
             during = pop.win.get_visible()
             gate.set()
-            wait(lambda: not app.catalog_busy, 30)
+            wait(lambda: idle(app), 30)
         seen += [(went, during), told()]
         closes.append(left())
         ok = (seen == [(True, False, "PhotoCraft has Stays’ icon."), (True, True), (True, False, app.status)] and
@@ -12951,16 +13718,16 @@ def window_stays(app, js, settle):
     finally:
         gate.set()
         other.kill()
-        wait(lambda: not app.catalog_busy, 30)
+        wait(lambda: idle(app), 30)
         js("window.usual && (setTimeout = usual); true")
         with patch.object(app, "confirm", lambda *_: True):
             app.review(True, None)
             app.review_files(True)
-        wait(lambda: not app.catalog_busy, 60)
+        wait(lambda: idle(app), 60)
         app.catalog.update(**before)
         app.packs.remove(app.packs.all[key])
         app.status = status
-        app.refresh()
+        looked(app, app.read)
         pop.hide()
         wait(lambda: not pop.win.get_visible())
         settle()
@@ -13504,15 +14271,23 @@ def settings_page(app, js):
         app.render()
 
     def look():
-        """Click Look now. Returns what the window says while it works and what the status line says then."""
+        """Click Look now. Returns what the window says goes on beside it, each of it once, what holds it, which is nothing, and what the
+        status line says then."""
         told, forward = [], pop.js
-        pop.js = lambda method, *args: (told.extend(args[:1] if method == "busy" else ()), forward(method, *args))[1]
+
+        def noted(method, *args):
+            words = args[0]["work"] if method == "update" else f"The window waits: {args[0]}" if method == "busy" else ""
+            if words and words not in told:
+                told.append(words)
+            return forward(method, *args)
+        pop.js = noted
         try:
             js("el('lookAgain').click(); true")
-            wait(lambda: told[-1:] == [""] and js("!working") and js("el('settingsStatus').textContent") == app.status, 40)
+            wait(lambda: app.looking, 5)
+            wait(lambda: idle(app) and js("el('settingsStatus').textContent") == app.status, 40)
         finally:
             pop.js = forward
-        return [*filter(None, told), app.status]
+        return [*told, app.status]
 
     extra = home / "more-applications"
     extra.mkdir(exist_ok=True)
@@ -13531,10 +14306,10 @@ def settings_page(app, js):
         if isinstance(offered[-1], Exception):
             raise offered[-1]
         return offered[-1]
-    looking = "Looking for icon packs…"
+    looking = "Looking for your apps…", "Looking for icon packs…"
     app.packs.run = answer
     try:
-        app.refresh()
+        looked(app, app.read)
         offered.append(known)
         nothing = look()
         # Two apps and a pack that nobody had, and one with an update: the apps are there before the packs are asked for.
@@ -13547,17 +14322,17 @@ def settings_page(app, js):
         listed = [len(js("model.apps.filter((one) => !one.dev)")), js("model.packs.length") - 1]
         fresh = sorted(app.catalog.prefs["freshPacks"]) == sorted([one["ID"], "Craft-Icons-Bitest/New"])
         nothing_more = look()
-        ok = (nothing == nothing_more == [looking, "No new apps or packs."] and both == [looking, "Found 2 new apps, 1 new pack and an update for 1 pack."] and
+        ok = (nothing == nothing_more == [*looking, "No new apps or packs."] and both == [*looking, "Found 2 new apps, 1 new pack and an update for 1 pack."] and
               {"DeckCraft", "FontCraft"} <= asked[1] and not {"DeckCraft", "FontCraft"} & asked[0] and fresh and
               counted == [*listed, f"{listed[0]} apps and {listed[1]} packs. BetterIcon also looks by itself."] and page() == "settings")
         check(ok, SETTINGS_TITLES[8] + ("" if ok else f"; {nothing}, {both}, {nothing_more}, {counted}, {listed}, {fresh}, {asked}"))
         found[1].unlink()
-        app.refresh()
+        looked(app, app.read)
         install(found[1], "FontCraft")
         offered.append(ValueError(NO_HOST))
         away = "Couldn’t look for icon packs: BetterIcon couldn’t reach GitHub. Check your internet connection, then choose Look now again."
         with_app, without = look(), look()
-        ok = (with_app == [looking, "Found 1 new app. " + away] and without == [looking, away] and
+        ok = (with_app == [*looking, "Found 1 new app. " + away] and without == [*looking, away] and
               js("model.packs.some((one) => one.id === 'Craft-Icons-Bitest/New')"))
         check(ok, SETTINGS_TITLES[9] + ("" if ok else f"; {with_app}, {without}"))
     finally:
@@ -13566,7 +14341,7 @@ def settings_page(app, js):
             file.unlink(missing_ok=True)
         app.packs.use_catalog(known)
         app.catalog.update(freshPacks=[])
-        app.refresh()
+        looked(app, app.read)
     install(extra / "bitest-look-Deck.desktop", "DeckCraft")
     status = app.status
     cancelled = use_chooser()
@@ -13574,13 +14349,13 @@ def settings_page(app, js):
     kept = wait(lambda: cancelled["done"] and not pop.native, 15) and app.catalog.prefs["folders"] == folders and app.status == status
     picked = use_chooser(extra)
     js("el('addFolder').click(); true")
-    added = wait(lambda: picked["done"] and not pop.native and str(extra) in app.catalog.prefs["folders"], 15)
+    added = wait(lambda: picked["done"] and not pop.native and str(extra) in app.catalog.prefs["folders"] and idle(app), 15)
     named = js("""!el('folderRow').hidden && el('folderName').textContent === 'Another apps folder' &&
         el('addFolder').textContent === 'Add…' && el('folderHint').textContent === 'Also look for apps in a folder you choose.'""")
     said = [app.status, js("el('settingsStatus').textContent")]
     app.catalog.update(folders=folders)
     (extra / "bitest-look-Deck.desktop").unlink()
-    app.refresh()
+    looked(app, app.read)
     again = use_chooser(extra)
     js("el('addFolder').click(); true")
     wait(lambda: again["done"] and not pop.native and app.status != said[0], 15)
@@ -13590,7 +14365,7 @@ def settings_page(app, js):
           said == ["Found 1 new app.", "Found 1 new app.", "No new apps in that folder."] and page() == "settings" and pop.win.get_visible())
     check(ok, SETTINGS_TITLES[10] + ("" if ok else f"; cancelled {cancelled}, kept {kept}, chosen {picked}, added {added}, {named}, {said}"))
     app.catalog.update(folders=folders)
-    app.refresh()
+    looked(app, app.read)
     extra.rmdir()
     hidden = list(app.catalog.prefs["hidden"])
     kept = (app.catalog.prefs["selected"], app.catalog.prefs.get("fileSelected"), app.catalog.prefs.get("appliedPack"))
@@ -13654,7 +14429,8 @@ FRESH_TITLES = (
     "stay, nothing is downloaded, and both lists have a dot",
     "the open list says New beside a pack that has come, and opening it takes its dot away for good, while a list with another new pack "
     "keeps its dot until it is opened",
-    "a new list waits while a menu, a pack list, a dialog, the editor, a message, work or downloads are under way, and comes once that is over",
+    "a new list waits while a menu, a pack list, a dialog, the editor, a message, work, icon changes or downloads are under way, and comes once "
+    "that is over",
     "packs the user took off the lists and expanded ones without their switch don't count as new, also once they are in the lists, and "
     "neither do those of the first list there is",
     "a pack that has a new ID stays chosen and applied on both sides and is not new again",
@@ -13681,7 +14457,7 @@ def fresh_lists(app, js):
     def look(seconds=10):
         """One regular check. Returns whether what it found has been taken in."""
         app.look_for_packs()
-        return wait(lambda: not app.pack_check_active, 10) and wait(lambda: app.new_list is None, seconds)
+        return wait(lambda: not app.pack_check_active, seconds)
 
     def fresh():
         return Catalog().prefs.get("freshPacks")
@@ -13691,7 +14467,7 @@ def fresh_lists(app, js):
 
     def row(pack):
         """What stands at the end of a pack's row in the open list."""
-        return js(f"[...el('packOptions').children].find((one) => one.dataset.id === {json.dumps(pack)})?.lastElementChild.textContent.trim() || null")
+        return js(f"el('packOptions').querySelector('[data-id={json.dumps(pack)}]')?.lastElementChild.textContent.trim() || null")
     both, files, updated = "Craft-Icons-Bitest/Both", "Craft-Icons-Bitest/Files", next(
         pack.id for pack in app.packs.all.values() if pack.status == "Downloaded" and pack.can_apps and not pack.can_files)
     gate, widget = Event(), Path(os.environ["XDG_DATA_HOME"]) / "applications/bitest-widget.desktop"
@@ -13739,6 +14515,7 @@ def fresh_lists(app, js):
             "shortcut": (lambda: app.action("changeHotkey", {}), lambda: js("el('hotkey').close(); true")),
             "editor": (lambda: js(menu_item("New pack…")), lambda: js("el('editor').close(); true")),
             "message": flag(pop, "native"), "review": flag(app, "reviewing"), "downloads": flag(app, "downloading"),
+            "icons": (lambda: app.queue.now.append(IconChange("PhotoCraft", "PhotoCraft", True)), app.queue.clear),
             "work": (lambda: (gate.clear(), app.catalog_operation("A check…", gate.wait, lambda _: None)), gate.set),
             # The window closes as the tray's menu opens.
             "tray": (lambda: app.menu(app.tray, 3, Gtk.get_current_event_time()), lambda: app.tray_menu.popdown())}
@@ -13747,12 +14524,14 @@ def fresh_lists(app, js):
             news[:] = [fixture_pack("Held " + name)]
             begin()
             wait(lambda: False, .2)
+            prior = len(asked)
             app.look_for_packs()
-            came = wait(lambda: app.new_list is not None, 10)
+            came = wait(lambda: asked[prior:] == ["refresh"], 10)
             wait(lambda: False, .7)
-            waits = app.new_list is not None and "Craft-Icons-Bitest/Held " + name not in app.packs.all
+            waits = app.pack_check_active and "Craft-Icons-Bitest/Held " + name not in app.packs.all
             end()
-            seen[name] = [came, waits, wait(lambda: app.new_list is None and js(f"model.packs.some((one) => one.id === 'Craft-Icons-Bitest/Held {name}')"), 4)]
+            seen[name] = [came, waits, wait(lambda: not app.pack_check_active and
+                                            js(f"model.packs.some((one) => one.id === 'Craft-Icons-Bitest/Held {name}')"), 4)]
         ok = all(one == [True] * 3 for one in seen.values())
         check(ok, FRESH_TITLES[2] + ("" if ok else f"; {seen}"))
         pop.open("manage")
@@ -13785,7 +14564,7 @@ def fresh_lists(app, js):
 
         news.clear()
         widget.write_text("[Desktop Entry]\nType=Application\nName=WidgetCraft\nExec=/usr/bin/true\nIcon=applications-graphics\n")
-        app.refresh()
+        looked(app, app.read)
         none = js("model.apps.some((one) => one.craft === 'WidgetCraft')")
         listed.parent.mkdir(parents=True, exist_ok=True)
         listed.write_text(json.dumps([*json.loads(lists or b"[]"), {"Name": "WidgetCraft"}]))
@@ -13794,8 +14573,7 @@ def fresh_lists(app, js):
         check(taken and not none and shown, FRESH_TITLES[5] + ("" if taken and not none and shown else f"; {taken}, {none}, {shown}"))
 
         news[:] = [fixture_pack("Beside")]
-        app.relist()
-        app.render()
+        looked(app, app.read, None, "list")
         ok = fresh() == ["Craft-Icons-Bitest/Beside"] and dots() == [True, True]
         check(ok, FRESH_TITLES[6] + ("" if ok else f"; {fresh()}, {dots()}"))
 
@@ -13812,7 +14590,7 @@ def fresh_lists(app, js):
         with patch.object(app.packs, "acquire", lambda key: [fixture_pack("Again", "Downloaded"), *native_run("list")]), \
                 patch.object(app.packs, "verify", lambda rows: None):
             app.select_pack(name, "files")
-            wait(lambda: not app.catalog_busy, 20)
+            wait(lambda: idle(app), 20)
         seen += [app.packs.all[name].status, fresh()]
         look()
         seen.append(fresh())
@@ -13822,7 +14600,7 @@ def fresh_lists(app, js):
     finally:
         pop.js, pop.native, app.reviewing, app.downloading = forward, False, False, False
         gate.set()
-        wait(lambda: not app.catalog_busy, 10)
+        wait(lambda: idle(app), 10)
         app.packs.run = native_run
         widget.unlink(missing_ok=True)
         if lists is None:
@@ -13832,7 +14610,7 @@ def fresh_lists(app, js):
         app.catalog.update(**{**prefs, "hidden": prefs["hidden"] or [], "freshPacks": []})
         app.packs.use_catalog(app.packs.run("list"))
         app.status = status
-        app.refresh()
+        looked(app, app.read)
 
 
 @group("the web UI loads WebP")
@@ -13881,13 +14659,13 @@ def webp_main_loop(app):
         return True
 
     def timed(start):
-        wait(lambda: not app.catalog_busy, 60)
+        wait(lambda: idle(app), 60)
         ticks[:] = [time.monotonic()]
         source = GLib.timeout_add(10, tick)
         began = time.monotonic()
         start()
         busy = app.catalog_busy
-        done = wait(lambda: not app.catalog_busy, 120)
+        done = wait(lambda: idle(app), 120)
         GLib.source_remove(source)
         ticks.append(time.monotonic())
         results.append((busy, done, time.monotonic() - began, max(b - a for a, b in zip(ticks, ticks[1:]))))
@@ -13914,8 +14692,8 @@ def webp_main_loop(app):
 LIGHT_TITLES = (
     "the page is told the sizes there are pictures in and asks for the next larger one: up to 256 pixels the small copy is what it gets, and "
     "above that the file itself",
-    "while a pack downloads the Launcher goes on: a tile opens its app, letters find one, the tabs lead there, a new size is kept and the "
-    "window closes, and everything else waits",
+    "while a pack downloads the Launcher goes on: a tile opens its app, letters find one, the tabs lead there, a new size of the icons and one of "
+    "the window's feet are kept and the window closes, and everything else waits",
     "while icons change all of it waits, the Launcher too",
     "Look now and the regular check make no pack anew where nothing is new, and a start only the chosen ones, but every one is after an "
     "app was added",
@@ -13931,7 +14709,7 @@ def light_work(app, js, settle):
     """What goes on while BetterIcon works, and what it does not do twice."""
     pop, folder = app.popup, home / "light work"
     folder.mkdir()
-    prefs = {name: app.catalog.prefs.get(name) for name in ("selected", "appliedPack", "size")}
+    prefs = {name: app.catalog.prefs.get(name) for name in ("selected", "appliedPack", "size", "footerSize")}
     away = next(pack.id for pack in app.packs.all.values() if pack.status == "Download" and pack.can_apps and not pack.expanded)
     key = app.packs.save("Large", "", {"PhotoCraft": png_square(300)})
     given, answer, gate = [], pop.answer, Event()
@@ -13977,14 +14755,14 @@ def light_work(app, js, settle):
             wait(lambda: bool(opened), 5)
             js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'P', bubbles: true})); true")
             seen += [js("prefix"), len(opened)]
-            js("send('review', {}); send('size', {value: 57}); send('names', {value: false}); "
+            js("send('review', {}); send('size', {value: 57}); send('footerSize', {value: 130}); send('names', {value: false}); "
                "document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); true")
             wait(lambda: js("prefix") == "", 5)
-            seen += [wait(lambda: app.catalog.prefs["size"] == 57, 5), app.catalog.prefs["names"]]
+            seen += [wait(lambda: app.catalog.prefs["size"] == 57 and app.catalog.prefs.get("footerSize") == 130, 5), app.catalog.prefs["names"]]
             js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); true")
             seen += [wait(lambda: not pop.win.get_visible(), 5), app.catalog_busy, list(reviews)]
             gate.set()
-            wait(lambda: not app.catalog_busy, 10)
+            wait(lambda: idle(app), 10)
             ok = seen == [[True, False, False, True], True, True, "P", 1, True, True, True, True, []] and first is not None
             check(ok, LIGHT_TITLES[1] + ("" if ok else f"; {seen}, {opened}"))
             gate.clear()
@@ -13998,7 +14776,7 @@ def light_work(app, js, settle):
             wait(lambda: False, .4)
             seen += [list(opened), pop.tab, pop.win.get_visible()]
             gate.set()
-            wait(lambda: not app.catalog_busy, 10)
+            wait(lambda: idle(app), 10)
             ok = seen == [[True] * 4, [], "launcher", True]
             check(ok, LIGHT_TITLES[2] + ("" if ok else f"; {seen}"))
         settle()
@@ -14008,11 +14786,11 @@ def light_work(app, js, settle):
         with patch.object(app.packs, "build", lambda row: built.append(row["ID"]) or build(row)), \
                 patch.object(app.packs, "run", lambda action, *args, run=app.packs.run: run("list" if action == "refresh" else action, *args)):
             app.look_again()
-            wait(lambda: not app.catalog_busy, 20)
+            wait(lambda: idle(app), 20)
             app.look_for_packs()
-            wait(lambda: not app.pack_check_active and app.new_list is None, 20)
+            wait(lambda: not app.pack_check_active, 20)
             seen = [list(built)]
-            app.relist()
+            looked(app, app.read, None, "list")
             seen.append(sorted(built) == sorted(row["ID"] for row in known))
             app.packs.use_catalog([*known, *here])
             built.clear()
@@ -14030,7 +14808,7 @@ def light_work(app, js, settle):
         with patch.object(app, "choose_file", lambda *args, **more: folder / "Large.zip"), patch.object(
                 app.packs, "export", lambda *args: threads.append(threading.current_thread() is threading.main_thread()) or export(*args)):
             app.action("export", {"group": "apps"})
-            wait(lambda: not app.catalog_busy, 20)
+            wait(lambda: idle(app), 20)
         ok = threads == [False] and app.status == "Exported Large.zip." and zipfile.is_zipfile(folder / "Large.zip")
         check(ok, LIGHT_TITLES[4] + ("" if ok else f"; {threads}, {app.status!r}"))
         # The command as it is installed, with something in Python's place that notes its arguments.
@@ -14078,7 +14856,7 @@ def light_work(app, js, settle):
     finally:
         pop.answer = answer
         gate.set()
-        wait(lambda: not app.catalog_busy, 10)
+        wait(lambda: idle(app), 10)
         app.catalog.update(**prefs)
         if key in app.packs.all:
             app.packs.remove(app.packs.all[key])
@@ -14109,7 +14887,7 @@ def unlisted_review(app, settle, js, answer_review, reviewed, texts, lists):
             text, rows = texts[-1], [row[1] for row in lists[-1]]
         app.editor("edit", app.packs.all[key], "files")
         app.action("savePack", dict(name="Explicit edited", author="Fixture"))
-        wait(lambda: not app.catalog_busy and not app.popup.modal, 60)
+        wait(lambda: idle(app) and not app.popup.modal, 60)
         edited = app.packs.all.get(key)
         kept = bool(edited and edited.name == "Explicit edited" and edited.unlisted.get("TextureCraft"))
     finally:
@@ -14189,9 +14967,12 @@ def scroll_bars(pop, js, choose_icon):
           {entry[0] for entry in faint_thumbs(themes, webkit_shades) if entry[2] == "scrollTrack"} == set(colored))
     check(ok, SCROLL_TITLES[0] + ("" if ok else f"; too faint: {faint[:6]}"))
     clay = themes["clay"]["light"]
-    js("el('packs').click();true")
+    # The packs of the creator who has the most: more than the window has room for.
+    open_list = """el('packs').click(); showPacks([...el('packOptions').querySelectorAll('[aria-controls]')]
+        .reduce((most, one) => (menuRows(packsOf(one)).length > menuRows(packsOf(most)).length ? one : most))); true"""
+    js(open_list)
     bar = js("""(() => {
-        const list = el('packOptions'), box = list.getBoundingClientRect(), root = getComputedStyle(document.documentElement);
+        const list = packsOf(shownCreator()), box = list.getBoundingClientRect(), root = getComputedStyle(document.documentElement);
         const hex = color => '#' + color.match(/\\d+/g).slice(0, 3).map(v => Number(v).toString(16).padStart(2, '0')).join('');
         return {x: Math.round(box.right) - 7, top: Math.round(box.top) + 2, bottom: Math.round(box.bottom) - 2,
             gtk: document.documentElement.dataset.gtk, color: root.scrollbarColor || 'auto',
@@ -14208,16 +14989,15 @@ def scroll_bars(pop, js, choose_icon):
         shot = Gdk.pixbuf_get_from_window(pop.win.get_window(), 0, 0, *pop.win.get_size())
         return [rgba(shot, *pixel)[:3] for pixel in beyond_corners(*bar["edge"])]
     _, x, y = pop.web.get_window().get_origin()
-    # A place in the window where the pointer changes nothing: the empty middle of the foot, between the version at its
-    # left and the three buttons at its right.
-    aside = (x + pop.win.get_size()[0] // 2, y + pop.win.get_size()[1] - 40)
+    # A place in the window where the pointer changes nothing: in the foot, between the menus at its left and the four buttons at its right.
+    aside = (x + pop.win.get_size()[0] * 7 // 10, y + pop.win.get_size()[1] - 40)
     xdo("mousemove", *aside)
     rest = wait(lambda: thumb(clay["scrollThumb"])) and thumb(clay["scrollThumb"])
     ok = ((bar["gtk"], bar["color"], bar["wide"], bar["beside"]) == ("true", "auto", "12px", 12) and
           bar["shades"] == [clay[state] for state in THUMB_STATES] + [clay["scrollTrack"]] and
           bar["thumb"] == clay["scrollThumb"] and rest and rest[0] == clay["surface"])
     check(ok, SCROLL_TITLES[1] + ("" if ok else f"; {bar}, {rest}"))
-    start = js("el('packOptions').scrollTop")
+    start = js("packsOf(shownCreator()).scrollTop")
     xdo("mousemove", x + bar["x"], y + rest[1] + rest[2] // 2)
     hot = wait(lambda: thumb(clay["scrollThumbHot"])) and thumb(clay["scrollThumbHot"])
     check(hot and hot[0] == clay["scrollTrack"], SCROLL_TITLES[2])
@@ -14227,11 +15007,11 @@ def scroll_bars(pop, js, choose_icon):
         held = wait(lambda: thumb(clay["scrollThumbPressed"])) and thumb(clay["scrollThumbPressed"])
         xdo("mousemove", x + bar["x"], y + rest[1] + rest[2] // 2 + 25)
         check(held and wait(lambda: (thumb(clay["scrollThumbPressed"]) or held)[1] > held[1] and
-                            js("el('packOptions').scrollTop") > start), SCROLL_TITLES[3])
+                            js("packsOf(shownCreator()).scrollTop") > start), SCROLL_TITLES[3])
     finally:
         xdo("mouseup", 1)
     xdo("mousemove", *aside)
-    check(wait(lambda: thumb(clay["scrollThumb"])) and js("!el('packOptions').hidden && el('packHover').hidden"),
+    check(wait(lambda: thumb(clay["scrollThumb"])) and js("Boolean(shownCreator()) && el('packHover').hidden"),
           SCROLL_TITLES[4])
     # WebKit paints a bar over its scroller's rounded corners. The track's color, which the bar shows under the
     # pointer, must leave the pixels there as they are without it.
@@ -14251,7 +15031,7 @@ def scroll_bars(pop, js, choose_icon):
         rows = []
         for button in ("packs", "filePacks"):
             js(f"closePackPicker();el('{button}').click();true")
-            rows.append(js("[...el('packOptions').children].map(row => row.offsetHeight)"))
+            rows.append(js("menuRows(el('packOptions').firstChild).map(row => [row.offsetWidth, row.offsetHeight])"))
         js("closePackPicker();el('brand').click();true")
         rows.append(js("[...el('menu').children].map(row => [row.offsetWidth, row.offsetHeight])"))
         js("closeMenu();true")
@@ -14262,7 +15042,7 @@ def scroll_bars(pop, js, choose_icon):
         again = looks(True)
     room = {"preview": 12, "filePreview": 12, "settings": -12}
     moved = [(mine, theirs) for mine, theirs in zip(own[0], overlay[0]) if mine != theirs]
-    ok = (own == again and len(own[0]) == len(overlay[0]) > 60 and own[1] == overlay[1] and len(own[1][2]) == 21 and
+    ok = (own == again and len(own[0]) == len(overlay[0]) > 60 and own[1] == overlay[1] and len(own[1][2]) == 33 and
           sorted(mine[0] for mine, _ in moved) == sorted(room) and
           all(mine[:3] + mine[4:] == theirs[:3] + theirs[4:] and mine[3] == theirs[3] + room[mine[0]]
               for mine, theirs in moved))
@@ -14271,7 +15051,7 @@ def scroll_bars(pop, js, choose_icon):
     night = themes["clay"]["dark"]
     choose_icon("Clay Dark")
     wait(lambda: js("model.prefs.color==='clay' && model.prefs.variant==='dark' && model.dark===true"))
-    js("el('packs').click();true")
+    js(open_list)
     rest = hot = wait(lambda: thumb(night["scrollThumb"])) and thumb(night["scrollThumb"])
     if rest:
         xdo("mousemove", x + bar["x"], y + rest[1] + rest[2] // 2)
@@ -14471,7 +15251,7 @@ def file_routes(app, js):
         """Set a route off in the page and use the chooser it opens."""
         seen = use_chooser(path, replace)
         js(start)
-        return seen if wait(lambda: seen["done"] and not pop.native and not app.catalog_busy, 30) else dict(seen, late=True)
+        return seen if wait(lambda: seen["done"] and not pop.native and idle(app), 30) else dict(seen, late=True)
 
     def item(label):
         return f"[...el('menu').querySelectorAll('button')].find(b => b.textContent.trim() === '{label}').click(); true"
@@ -14507,8 +15287,8 @@ def file_routes(app, js):
             key = app.catalog.prefs["selected"]
             seen.append((cancelled["title"], cancelled["kind"], cancelled["late"] or picked["late"], same, len(set(app.packs.all) - packs),
                          app.packs.all[key].name, js("model.pack.title"), js("model.status")))
-        want = [("Import icon pack", "open", False, True, 1, "Shared pack", "Shared pack / Somebody (personal)", "Icon pack imported."),
-                ("Import icon folder", "select-folder", False, True, 1, "Unpacked pack", "Unpacked pack (personal)", "Icon pack imported.")]
+        want = [("Import icon pack", "open", False, True, 1, "Shared pack", "Shared pack / Somebody", "Icon pack imported."),
+                ("Import icon folder", "select-folder", False, True, 1, "Unpacked pack", "Unpacked pack", "Icon pack imported.")]
         check(seen == want, ROUTE_TITLES[0] + ("" if seen == want else f"; {seen}"))
         imported = app.catalog.prefs["selected"]
         number = zipped(folder / "Number.zip", {"PhotoCraft.png": drawing.read_bytes(),
@@ -14545,12 +15325,12 @@ def file_routes(app, js):
         third = route(choose("FilmCraft"), broken)
         errors.append(js("el('editorError').textContent"))
         js("el('packName').value = 'Route pack'; el('author').value = 'Fixture'; el('savePack').click(); true")
-        wait(lambda: not app.catalog_busy and js("el('editorError').textContent") != "", 15)
+        wait(lambda: idle(app) and js("el('editorError').textContent") != "", 15)
         errors += [js("el('editorError').textContent"), js("el('editor').open"), js("el('status').textContent")]
         fourth = route(choose("FilmCraft"), another)
         errors.append(js("el('editorError').textContent"))
         js("el('savePack').click(); true")
-        saved = wait(lambda: not app.catalog_busy and js("!el('editor').open && model.pack.title === 'Route pack / Fixture (personal)'"), 15)
+        saved = wait(lambda: idle(app) and js("!el('editor').open && model.pack.title === 'Route pack / Fixture'"), 15)
         pack = app.packs.all[app.catalog.prefs["selected"]]
         ok = (not first["late"] and not second["late"] and first["title"] == "Choose artwork for PhotoCraft" and first["kind"] == "open" and
               first["files"] == "Icon artwork" and
@@ -14634,12 +15414,12 @@ def file_routes(app, js):
         wait(lambda: js("el('editor').open"))
         seen = [route(choose("PhotoCraft"), old)["late"], row("PhotoCraft")]
         js("el('packName').value = 'Old names'; el('savePack').click(); true")
-        seen.append(wait(lambda: not app.catalog_busy and js("!el('editor').open && model.pack.title === 'Old names (personal)'"), 10) or
+        seen.append(wait(lambda: idle(app) and js("!el('editor').open && model.pack.title === 'Old names'"), 10) or
                     js("el('editorError').textContent"))
         if pop.modal:
             close_editor()
         seen += [route(menu_item("Import…", "From folder…", files=True), old.parent)["late"], js("el('status').textContent"), js("model.pack.title")]
-        want = [False, "PhotoCraft Entw\ufffdrfe.png", True, False, "Icon pack imported.", "Entw\ufffdrfe (personal)"]
+        want = [False, "PhotoCraft Entw\ufffdrfe.png", True, False, "Icon pack imported.", "Entw\ufffdrfe"]
         check(seen == want, ROUTE_TITLES[7] + ("" if seen == want else f"; {seen}"))
     finally:
         if pop.modal:
@@ -14800,7 +15580,7 @@ def long_reviews(app, js, settle):
         js(menu_item("Restore app defaults…"))
     try:
         app.catalog.update(selected=key, fileSelected=key, folders=[str(folder)])
-        app.refresh()
+        looked(app, app.read)
         settle()
         before = entries()
         first = look_at_review(apply, last, every=True)
@@ -14815,7 +15595,7 @@ def long_reviews(app, js, settle):
         ok = escaped and app.catalog.prefs.get("appliedPack") == previous["appliedPack"]
         check(ok, REVIEW_TITLES[2] + ("" if ok else f"; {escaped}, {app.catalog.prefs.get('appliedPack')}"))
         accepted = look_at_review(apply, last, "Return")
-        wait(lambda: not pop.native and not app.catalog_busy, 20)
+        wait(lambda: not pop.native and idle(app), 20)
         settle()
         applied, themed = entries(), app.status
         third = look_at_review(restore, last)
@@ -14826,7 +15606,7 @@ def long_reviews(app, js, settle):
         ok = scrolls(third) and kept and all(map(scrolls, files)) and [seen["text"] for seen in files] == FILE_REVIEW_TEXTS and untouched
         check(ok, REVIEW_TITLES[3] + ("" if ok else f"; {third}, kept {kept}, {files}, untouched {untouched}"))
         restored = look_at_review(restore, last, "Return")
-        wait(lambda: not pop.native and not app.catalog_busy, 20)
+        wait(lambda: not pop.native and idle(app), 20)
         settle()
         themed_all = sum(b"/applied/" in data for data in applied[0].values()) == count
         ok = (scrolls(accepted) and scrolls(restored) and themed_all and themed == f"{count + 1} apps have Long review’s icons." and
@@ -14863,8 +15643,7 @@ def without_network():
 
 def pick(pack, group):
     """What clicks a pack in its list, also the one that is chosen already."""
-    return (f"el('{'filePacks' if group == 'files' else 'packs'}').click(); [...el('packOptions').children].find("
-            f"row => row.dataset.id === {json.dumps(pack)}).click(); true")
+    return f"el('{'filePacks' if group == 'files' else 'packs'}').click(); el('packOptions').querySelector('[data-id={json.dumps(pack)}]').click(); true"
 
 
 PLAIN_TITLES = (
@@ -14888,7 +15667,7 @@ def plain_failures(app, js):
         app.render()
         js(start)
         wait(lambda: app.catalog_busy, 2)
-        ended = wait(lambda: not app.catalog_busy and js("!working"), 60)
+        ended = wait(lambda: idle(app) and js("!working"), 60)
         return ended, js("el('status').textContent"), js("el('settingsStatus').textContent") == js("el('status').textContent"), \
             {name: app.catalog.prefs.get(name) for name in previous} == previous
 
@@ -14954,7 +15733,7 @@ def mended_packs(app, js):
         app.render()
         js(pick(pack, group))
         wait(lambda: app.catalog_busy, 2)
-        wait(lambda: not app.catalog_busy and js("!working"), 60)
+        wait(lambda: idle(app) and js("!working"), 60)
         return js("el('status').textContent")
 
     def drawn(grid):
@@ -15016,7 +15795,7 @@ def mended_packs(app, js):
         wait(lambda: seen["done"] and not app.popup.native, 15)
         told += js("[el('editorError').textContent, el('file-ArtCraftLauncher').textContent]")
         js("el('savePack').click(); true")
-        wait(lambda: not app.catalog_busy and js("!el('editor').open"), 15)
+        wait(lambda: idle(app) and js("!el('editor').open"), 15)
         pack = app.packs.all[made]
         ok = (told == ["Left out: ArtCraft Launcher. The saved artwork is missing or damaged. Choose new artwork.", "Missing or damaged",
                        "Saved artwork", "", "New launcher.png"] and pack.left_out["apps"] == {} and sorted(pack.icons) == ["ArtCraftLauncher", "PhotoCraft"] and
@@ -15063,14 +15842,14 @@ def lost_items(app, js, settle):
     def choose(group):
         js(pick(key, group))
         wait(lambda: app.catalog_busy, 2)
-        wait(lambda: not app.catalog_busy and js("!working"), 30)
+        wait(lambda: idle(app) and js("!working"), 30)
         return js("el('status').textContent")
 
     def apply_files():
         """Apply file icons from the window, accepted. Returns what its review said and the types applied then."""
         question = answer_question("Apply")
         js("el('applyFiles').click(); true")
-        wait(lambda: bool(question) and not pop.native and not app.catalog_busy, 60)
+        wait(lambda: bool(question) and not pop.native and idle(app), 60)
         settle()
         types = json.loads(app.projects.record.read_text())["types"]
         return [row[:2] for row in question.get("rows", [])], {row["key"]: row["icon"] for row in types.values()}, gio_info(sample)
@@ -15089,7 +15868,7 @@ def lost_items(app, js, settle):
 
     def save():
         js("el('savePack').click(); true")
-        wait(lambda: not app.catalog_busy and js("!el('editor').open") and not pop.modal, 20)
+        wait(lambda: idle(app) and js("!el('editor').open") and not pop.modal, 20)
         return js("model.status"), json.loads(app.packs.record(app.packs.all[key]).read_text())
     key = app.packs.save("Lost items", "Fixture", {item: data for item, data in art.items() if item != "TextureCraft"},
                          unlisted={"TextureCraft": art["TextureCraft"]})
@@ -15221,7 +16000,7 @@ def unused_in_app(app, js, settle):
         record.write_text(text)
         app.files["PhotoCraft"] = drawing
         js("el('savePack').click(); true")
-        wait(lambda: not app.catalog_busy and js("!el('editor').open") and not pop.modal, 15)
+        wait(lambda: idle(app) and js("!el('editor').open") and not pop.modal, 15)
         edited = there()
         ok = held == ["film", "photo"] and edited == ["film", "new"]
         check(ok, UNUSED_APP_TITLES[1] + ("" if ok else f"; in the editor {held}, after saving {edited}"))
@@ -15285,7 +16064,12 @@ START_TITLES = (
     "both are remembered, with the question which are meant",
     "a new version of BetterIcon can have a pack list of its own that is older than the last one: the packs and updates that were seen "
     "are not new again once they come back, and what has come with the version is new from its first start",
-    "what was not opened yet stays new in the new version")
+    "what was not opened yet stays new in the new version",
+    "BetterIcon waits ten seconds at most for icon changes as it ends. What it has begun then is done all the same, with the preferences that go "
+    "with it, what it hasn't stays as it was, and the next start clears away what they left",
+    "ended while icon changes wait BetterIcon finishes them first, and its window and the tray's icon are gone at once: by Exit in the tray's menu, "
+    "by --quit, which ends only after them, and by the installer, which goes on only after them",
+    "opened again meanwhile BetterIcon stays, and the changes go on")
 
 
 def next_message(answer):
@@ -15415,7 +16199,10 @@ def by_keys(start, *steps):
             dialog.response(Gtk.ResponseType.CANCEL)
         return False
     GLib.timeout_add(60, turn)
-    return start(), seen
+    result = start()
+    # The next one can come a moment later, where BetterIcon reads the apps and packs again in between.
+    wait(lambda: not left, 15)
+    return result, seen
 
 
 def press_keys(*names, note=lambda dialog: None):
@@ -15595,7 +16382,7 @@ def start_session(scenario):
             return seen, ended(program(entry, "--quit"))
         seen, code = run(job, "--manage")
         status = seen[0][0] if isinstance(seen, tuple) else ""
-        ok = (isinstance(seen, tuple) and seen[0][1:] == ["Good / Fixture (personal)", 1, True, True] and seen[1] == 0 and code == 0 and
+        ok = (isinstance(seen, tuple) and seen[0][1:] == ["Good / Fixture", 1, True, True] and seen[1] == 0 and code == 0 and
               status.startswith("2 personal icon packs can’t be read, so they are left out: ") and "“Cut” (" in status and
               all(records[name].name in status for name in ("Cut", "Empty")) and
               {name: path.read_bytes() for name, path in records.items()} == before)
@@ -15723,7 +16510,7 @@ def start_session(scenario):
         seen, code = run(job, "--manage")
         start, copy = seen if isinstance(seen, tuple) else (seen, seen)
         gone = "The saved artwork is missing or damaged. Edit the pack to choose new artwork."
-        ok = start == [True, f"Chosen / Fixture (personal): Left out: PhotoCraft, .pcraft. {gone}", True,
+        ok = start == [True, f"Chosen / Fixture: Left out: PhotoCraft, .pcraft. {gone}", True,
                        [("", "FilmCraft"), ("Left as they are (the pack’s artwork can’t be used):", "PhotoCraft")],
                        "FilmCraft has Chosen’s icon. 2 apps were left as they are: PhotoCraft and PhotoCraft (the pack’s artwork can’t be used).",
                        True] and code == 0
@@ -15830,7 +16617,7 @@ def start_session(scenario):
                     return "no window"
                 seen = [look()]
                 looks.set()
-                wait(lambda: own == then and not app.pack_check_active and app.new_list is None, 20)
+                wait(lambda: own == then and not app.pack_check_active, 20)
                 wait(lambda: False, .3)
                 seen.append(look())
                 for picker in ("packs", "filePacks") if opens else ():
@@ -15857,6 +16644,119 @@ def start_session(scenario):
         check(ok, START_TITLES[15] + ("" if ok else f"; {first}, {later}"))
         ok = again == [none, *[(["Waits"], dot)] * 2] and last[0] == (["Waits"], [False, False]) and last[1:] == [(["Waits"], dot)] * 2
         check(ok, START_TITLES[16] + ("" if ok else f"; {again}, {last}"))
+    elif scenario == "leaving":
+        from catalog import entry_icon, locked
+        user, records, leftover = Path(os.environ["XDG_DATA_HOME"]) / "applications", cat.data / "desktop-backups.json", cat.data / "chosen-icons"
+        user.mkdir(parents=True, exist_ok=True)
+        files = {name: user / f"bitest-leaving-{name}.desktop" for name in ("GridCraft", "SoundCraft", "VectorCraft")}
+        for name, file in files.items():
+            file.write_text(f"[Desktop Entry]\nType=Application\nName={name}\nExec=/usr/bin/true --{name}\nIcon=applications-graphics\n")
+        plain = {name: file.read_bytes() for name, file in files.items()}
+        arts, every = {name: home / f"leaving-{name}.png" for name in files}, list(files)
+        # What the installer asks for, as it is run beside BetterIcon.
+        command, installer = home / "bettericon", home / "installer.py"
+        command.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{entry}" "$@"\n')
+        command.chmod(0o755)
+        installer.write_text("import importlib.util, sys\nfrom pathlib import Path\nspec = importlib.util.spec_from_file_location('setup', sys.argv[1])\n"
+                             "setup = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(setup)\nsetup.BIN = Path(sys.argv[2])\nsetup.stop()\n")
+
+        def have():
+            """The apps whose menu entries have the icon that was chosen last."""
+            return [name for name, file in files.items() if Path(entry_icon(file.read_bytes()) or "").name == sha(arts[name]) + ".png"]
+
+        def leave(shade, ask, meanwhile=None):
+            """A start that is asked to end while three icon changes wait. Somebody has the lock of the records until the window is gone, or
+            with meanwhile until that says so. Returns what was seen on the way, and the thread that holds the lock."""
+            for number, art in enumerate(arts.values()):
+                art.write_bytes(png_square(64, (shade + number * 0x203000) * 256 + 255))
+            app, seen, taken, free = BetterIcon(), dict(left=leftover.exists()), Event(), Event()
+            last = app.icons_done
+
+            def done():
+                last()
+                # Opened between the last change and the exit, the window would wait for what is never told.
+                seen["ends"] = app.leaving is None
+            app.icons_done = done
+
+            def hold():
+                with locked(records):
+                    taken.set()
+                    free.wait(60)
+            holder = Thread(target=hold, daemon=True)
+
+            def step():
+                seen["window"] = window(app)
+                seen["cleared"] = not leftover.exists()
+                holder.start()
+                taken.wait(10)
+                for name, art in arts.items():
+                    app.change_icon(name, art)
+                    wait(lambda: bool(app.queue.now), 10)
+                seen["waits"] = wait(lambda: len(app.queue.now) == 1 and [one.ready for one in app.queue.waiting] == [True] * 2, 10)
+                process = ask(app)
+                seen["gone"] = wait(lambda: not app.popup.win.get_visible() and not app.tray.get_visible(), 10)
+                if process:
+                    def watch():
+                        seen["asked"] = [process.wait(), have()]
+                    seen["watch"] = Thread(target=watch)
+                    seen["watch"].start()
+                wait(lambda: False, .5)
+                seen["during"] = [have(), process is None or process.poll() is None]
+                if meanwhile:
+                    meanwhile(app, seen, free)
+                else:
+                    free.set()
+                return False
+
+            def give_up():
+                seen["given up"] = True
+                app.quit()
+                return False
+            GLib.timeout_add(50, step)
+            late = GLib.timeout_add(30000, give_up)
+            seen["code"] = app.run(["bettericon", "--launcher"])
+            if "given up" not in seen:
+                GLib.source_remove(late)
+            seen["then"] = have()
+            # Its page would go on asking for pictures in the next start here.
+            app.popup.win.destroy()
+            if "watch" in seen:
+                seen.pop("watch").join(20)
+            return seen, free
+
+        def saved():
+            art = Catalog().prefs.get("appliedArt") or {}
+            return sorted(name for name in art if art[name] and Path(art[name]).name == sha(arts[name]) + ".png")
+        begins = dict(window=True, cleared=True, waits=True, gone=True, during=[[], True], code=0)
+        with patch.object(desktop, "LEAVE_WAIT", 1):
+            seen, free = leave(0x902020, lambda app: app.safe_quit(), lambda app, seen, free: None)
+        free.set()
+        end = time.monotonic() + 15
+        # Without the main loop, which has ended for good.
+        while time.monotonic() < end and saved() != ["GridCraft"]:
+            time.sleep(.05)
+        time.sleep(.5)
+        noted = json.loads(records.read_text())
+        after = [have(), saved(), [files[name].read_bytes() == plain[name] for name in every], [Path(path).name for path in noted],
+                 [sorted({"pending", "restoring"} & set(record)) for record in noted.values()], leftover.exists()]
+        ok = (desktop.LEAVE_WAIT == 10 and seen == dict(begins, left=False, then=[]) and
+              after == [["GridCraft"], ["GridCraft"], [False, True, True], [files["GridCraft"].name], [[]], True])
+        check(ok, START_TITLES[17] + ("" if ok else f"; {seen}, {after}"))
+        runs = [leave(0x209020, lambda app: app.safe_quit())[0], leave(0x202090, lambda app: program(entry, "--quit"))[0],
+                leave(0x909020, lambda app: program(installer, str(Path(__file__).with_name("setup-desktop.py")), str(command)))[0]]
+        want = [dict(begins, left=True, then=every, ends=True, **asked) for asked in ({}, *[dict(asked=[0, every])] * 2)]
+        ok = runs == want and saved() == every
+        check(ok, START_TITLES[18] + ("" if ok else f"; {runs}, {saved()}"))
+
+        def again(app, seen, free):
+            app.popup.open("launcher")
+            seen["stays"] = [window(app), app.leaving, app.tray.get_visible()]
+            free.set()
+            seen["done"] = [wait(lambda: idle(app), 20), have(), app.popup.win.get_visible()]
+            app.safe_quit()
+        seen = leave(0x208080, lambda app: app.safe_quit(), again)[0]
+        want = dict(begins, left=True, stays=[True, None, True], done=[True, every, True], then=every, ends=True)
+        check(seen == want, START_TITLES[19] + ("" if seen == want else f"; {seen}"))
     elif scenario == "message":
         def job(app, js):
             quits, quit = [], app.quit
@@ -16059,7 +16959,9 @@ def start_session(scenario):
             escaped = by_keys(app.add_from_list, press_keys("=app 13", "Escape"))[1]
             before = list(app.catalog.prefs["customApps"])
             typed = by_keys(app.add_from_list, press_keys("=app 13", "Return"))[1]
+            wait(lambda: idle(app), 20)
             clicked = by_keys(app.add_from_list, click_on(Gtk.ResponseType.OK, "=app 1"))[1]
+            wait(lambda: idle(app), 20)
             after = list(app.catalog.prefs["customApps"])
             seen.append([escaped == typed == clicked == [[True, []]] and before == added and after == [*added, names[12], names[0]],
                          escaped, typed, clicked, before, after])
@@ -16319,7 +17221,7 @@ def start_checks():
     root = home.parent / "start-homes"
     plan = [("packs", START_TITLES[:1]), ("settings", START_TITLES[1:4]), ("message", START_TITLES[4:5]), ("backups", START_TITLES[5:6]),
             ("failure", START_TITLES[6:9]), ("locked", START_TITLES[10:11]), ("lost", START_TITLES[11:13]), ("added", START_TITLES[13:14]),
-            ("stale", START_TITLES[14:15]), ("lists", START_TITLES[15:]), ("small", (), "1280x800", "1"),
+            ("stale", START_TITLES[14:15]), ("lists", START_TITLES[15:17]), ("leaving", START_TITLES[17:]), ("small", (), "1280x800", "1"),
             ("small", START_TITLES[9:10], "1366x768", "2")]
     fits = []
     try:
@@ -16571,15 +17473,15 @@ def gui():
     app = BetterIcon()
     with patch.object(Packs, "run", pack_fixture):
         app.register(None)
-        check(wait(lambda: refreshed and not app.pack_check_active) and len(refreshed) == 1, "tray startup checks for pack changes, with one question")
+        check(wait(lambda: bool(refreshed)) and len(refreshed) == 1, "tray startup checks for pack changes, with one question")
         # The saved choice is an earlier name of Modern Flat, which is not on the computer. It is fetched again.
-        check(wait(lambda: not app.catalog_busy and app.pack.id == flat, 90),
+        check(wait(lambda: idle(app) and app.pack.id == flat, 90),
               "startup downloads the chosen app pack again when it is not on the computer")
         fetched = set(cache_snapshot()) - set(prior_cache)
         check({p.parts[0] for p in fetched} <= {"acquired", "downloads"} and
               sum(p.parts[0] == "acquired" for p in fetched) == 1,
               f"nothing but the chosen pack was downloaded at startup; new files {sorted(str(p) for p in fetched)[:6]}")
-        arrived = wait(lambda: "Craft-Icons-Bitest/Fresh" in app.packs.all, 10)
+        arrived = wait(lambda: "Craft-Icons-Bitest/Fresh" in app.packs.all and not app.pack_check_active, 10) and len(refreshed) == 1
         check(arrived and Catalog().prefs["freshPacks"] == ["Craft-Icons-Bitest/Fresh"] and app.pack.id == flat,
               "a pack that has come is in the list a moment after the start, and is saved as new"
               f"; {arrived}, {Catalog().prefs.get('freshPacks')}")
@@ -16718,7 +17620,7 @@ def gui():
     prior_prefs = Catalog().prefs
     prior_cache, asked = cache_snapshot(), len(refreshed)
     run_scheduled_check()
-    ended = wait(lambda: not app.pack_check_active and app.new_list is None)
+    ended = wait(lambda: not app.pack_check_active)
     wait(lambda: False, .3)
     check(ended and len(refreshed) == asked + 1 and cache_snapshot() == prior_cache and
           Catalog().prefs == prior_prefs and js("window.beforePackCheck === model && document.activeElement === el('packs')"),
@@ -16742,15 +17644,15 @@ def gui():
     _, x, y = pop.web.get_window().get_origin()
     xdo("mousemove", x + int(center[0]), y + int(center[1]), "click", 1)
     try:
-        waited = wait(lambda: js("working"), 5)
-        check(wait(lambda: js("!working") and re.fullmatch(r"(Found .+|No new apps or packs)\.", app.status or "") is not None, 40) and waited and
+        waited = wait(lambda: js("model.looking"), 5)
+        check(wait(lambda: not app.looking and js("!working") and re.fullmatch(r"(Found .+|No new apps or packs)\.", app.status or "") is not None, 40) and waited and
               set(base.glob("*")) == prior and js("document.body.dataset.page === 'settings' && el('settingsStatus').textContent === model.status") and
               pop.win.get_visible() and pop.bounds() == initial_bounds,
               f"Look now reads the published list alone and tells on the page what it found, and the window stays as it is: {app.status}")
     finally:
         released.set()
-    looked, ask_github = [row["ID"] for row in app.packs.rows], False
-    check(wait(lambda: not app.pack_check_active and app.new_list is None) and [row["ID"] for row in app.packs.rows] == looked,
+    brought, ask_github = [row["ID"] for row in app.packs.rows], False
+    check(wait(lambda: not app.pack_check_active) and [row["ID"] for row in app.packs.rows] == brought,
           "a background check that began before Look now takes nothing back that it brought")
     # The pointer is not to rest where the pack lists open.
     xdo("mousemove", 1, 1)
@@ -16772,16 +17674,16 @@ def gui():
     fresh_lists(app, js)
     js("el('filePacks').click();true")
     check(js("""(() => {
-        const rows = [...el('packOptions').children], ids = rows.map(r => r.dataset.id);
+        const rows = [...el('packOptions').querySelectorAll('[data-id]')], ids = rows.map(r => r.dataset.id);
         return rows[0].dataset.id === 'ArtCraft/Default' && rows[0].firstChild.textContent === 'Original file icons' &&
             ids.includes('Craft-Icons-Komplett/Standard') && !ids.includes('Craft-Icons-Zach/Cardboard') &&
-            !ids.includes('""" + flat + """') && el('packOptions').getAttribute('aria-label') === 'File type icon packs';
+            !ids.includes('""" + flat + """') && el('packOptions').firstChild.getAttribute('aria-label') === 'File type icon packs';
     })()"""), "the file type list offers the original file icons and file type packs, without app icon packs")
     def hover_strip(pack, width=204):
         """Roll over one row of the open pack list and return the address of the preview it shows: a strip 204 wide, or
         an app pack's square one 240 wide."""
-        js("""(()=>{clearPackHover();const row=[...el('packOptions').children].find(r=>r.dataset.id==='""" + pack + """');
-              row.scrollIntoView({block:'nearest'});const r=row.getBoundingClientRect();row.dispatchEvent(
+        js("""(()=>{clearPackHover();const row=el('packOptions').querySelector('[data-id="' + '""" + pack + """' + '"]');
+              goToRow(row);const r=row.getBoundingClientRect();row.dispatchEvent(
               new MouseEvent('pointerover',{bubbles:true,clientX:r.left+12,clientY:r.top+r.height/2}));return true})()""")
         if not wait(lambda: js("!el('packHover').hidden && el('hoverPreview').naturalWidth===" + str(width)), 35):
             raise AssertionError("no hover preview for " + pack)
@@ -16789,8 +17691,8 @@ def gui():
     both = "Craft-Icons-Mike22/CraftApps AIO November - Dark"
     file_strip = hover_strip(both)
     js("clearPackHover();true")
-    js("""(()=>{const row=[...el('packOptions').children].find(r=>r.dataset.id==='Craft-Icons-Komplett/Standard');
-              row.scrollIntoView({block:'nearest'});const r=row.getBoundingClientRect();row.dispatchEvent(
+    js("""(()=>{const row=el('packOptions').querySelector('[data-id="Craft-Icons-Komplett/Standard"]');
+              goToRow(row);const r=row.getBoundingClientRect();row.dispatchEvent(
               new MouseEvent('pointerover',{bubbles:true,clientX:r.left+12,clientY:r.top+r.height/2}));return true})()""")
     check(wait(lambda: js("!el('packHover').hidden && el('hoverPreview').naturalWidth===204"), 35) and
           set(base.glob("*")) == prior, "hover renders one verified WebP without acquiring a pack")
@@ -16808,8 +17710,8 @@ def gui():
           "Komplett's document artwork previews as file type icons for the apps it draws")
     js("el('packs').click();true")
     check(js("""(() => {
-        const ids = [...el('packOptions').children].map(r => r.dataset.id);
-        return ids[0] === 'ArtCraft/Default' && el('packOptions').firstElementChild.firstChild.textContent === 'ArtCraft default' &&
+        const rows = [...el('packOptions').querySelectorAll('[data-id]')], ids = rows.map(r => r.dataset.id);
+        return ids[0] === 'ArtCraft/Default' && rows[0].firstChild.textContent === 'ArtCraft default' &&
             ids.includes('Craft-Icons-Zach/Cardboard') && !ids.some(id => id.startsWith('Craft-Icons-Komplett/'));
     })()"""), "the app icon list leaves out packs that only draw file types")
     named = js("model.packs.filter((pack) => pack.id.includes('_filetypes')).map((pack) => pack.title)")
@@ -16820,13 +17722,17 @@ def gui():
     check(file_strip != app_strip and file_strip == app.art(file_art) and file_art.name.endswith("-FileTypes.webp") and
           app_strip == app.art(app_art), "a pack with app icons and file artwork previews each in its own list")
     # In the app list a published pack shows its whole set in a square, as on Windows. The box takes the square's size,
-    # stays inside the window and leaves the hovered row in view.
+    # stays inside the window and leaves the hovered row in view. In a window as small as this one that is so beside short names
+    # (page_session has the long ones).
+    short = "Craft-Icons-Zach/Cardboard"
+    hover_strip(short, 240)
+    app_art = Path(app.packs.preview(app.packs.all[short], False))
     # The app takes a newer picture from GitHub for the one it came with, as soon as there is one.
     check(app_art.parent.name in ("LargeApps", "previews") and js("""(() => {
         const card = el('packHover'), image = el('hoverPreview').getBoundingClientRect(), credit = el('hoverCredit').getBoundingClientRect(),
           box = card.getBoundingClientRect(), row = hoverRow.getBoundingClientRect();
         return el('hoverPreview').naturalHeight === 240 && card.classList.contains('square') && image.width === 240 && image.height === 240 &&
-          Math.round(box.width) === 250 && el('hoverCredit').textContent === 'Created by Mike22' && credit.top >= image.bottom && credit.bottom <= box.bottom &&
+          Math.round(box.width) === 250 && el('hoverCredit').textContent === 'Created by OmegaDarling' && credit.top >= image.bottom && credit.bottom <= box.bottom &&
             box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight &&
             (box.left >= row.right || box.right <= row.left || box.top >= row.bottom || box.bottom <= row.top);
     })()"""), "an app pack's square preview is shown whole, 240 by 240, with who made the pack under it, inside the window and clear of its row")
@@ -16835,7 +17741,7 @@ def gui():
     check(wait(lambda: js("!el('packHover').hidden && el('hoverPreview').naturalWidth===204"), 35) and js("""(() => {
         const card = el('packHover'), image = el('hoverPreview').getBoundingClientRect(), box = card.getBoundingClientRect();
         return !card.classList.contains('square') && image.width === 204 && image.height === 64 && Math.round(box.width) === 214 &&
-          el('hoverCredit').textContent === 'Created by Mike22' &&
+          el('hoverCredit').textContent === 'Created by OmegaDarling' &&
             box.right <= innerWidth && box.bottom <= innerHeight;
     })()"""), "a strip shown after a square preview has the strip's box again")
     js("closePackPicker();true")
@@ -16863,6 +17769,15 @@ def gui():
           "the app icon menu lists all 32 variants plus match, including Grayscale and High contrast")
     js("closeMenu();true")
     choose_icon("High contrast Dark")
+    marks_of = [js("[model.prefs.footerSize, model.brand]")]
+    js("send('footerSize', {value: 120}); true")
+    kept = wait(lambda: js("model.prefs.footerSize") == 120, 5) and Catalog().prefs["footerSize"] == 120
+    app.catalog.update(footerSize=None)
+    app.render()
+    marks_of.append(js("[model.prefs.footerSize, model.brand]"))
+    check(kept and marks_of == [[100, app.art(payload / "Brand" / f"betterIcon_icon_{name}.png")] for name in ("contrast_dark",) * 2],
+          "the page is told the size of the window's feet, 100 percent where none was chosen, and keeps a new one, and has the large picture of the "
+          "icon in use for them" + f"; {kept}, {marks_of}")
     check(wait(lambda: js("model.prefs.color==='contrast' && model.prefs.variant==='dark' && model.prefs.theme==='Dark' && model.dark===true")) and
           js(scheme) == ["#000000", "#000000", True, True, "true"], "High contrast Dark draws the app in white on black")
     choose_icon("Clay Light")
@@ -17077,7 +17992,7 @@ def gui():
         app.catalog.update(fileApplied=None)
         app.render()
         js("el('applyFiles').click();true")
-        wait(lambda: app.status != "" and not app.catalog_busy and js("!working"), 60)
+        wait(lambda: app.status != "" and idle(app) and js("!working"), 60)
         again.append([app.status.startswith(themed()), len(reviewed) - asked, app.catalog.prefs["fileApplied"], {path: path.read_bytes() for path in files} == files,
                       json.loads(app.projects.record.read_text())["types"] == record["types"]])
         if len(again) == 1:
@@ -17088,9 +18003,9 @@ def gui():
     icons, log = app.projects.base, Tee(sys.stderr)
 
     def settle():
-        """Wait until no file icon check is due, running or finishing."""
+        """Wait until no file icon check is due, running or finishing, and nothing goes on beside the window."""
         for _ in range(3):
-            wait(lambda: not app.reconcile_timer, 10)
+            wait(lambda: not app.reconcile_timer and idle(app), 10)
             app.worker.submit(lambda: None).result(60)
             wait(lambda: False, .3)
 
@@ -17167,7 +18082,7 @@ def gui():
         shutil.rmtree(link)
         link.symlink_to(locked)
         js("el('applyFiles').click();true")
-        applied = wait(lambda: not app.catalog_busy and app.status.endswith(" " + note) and js("model.status") == app.status, 60)
+        applied = wait(lambda: idle(app) and app.status.endswith(" " + note) and js("model.status") == app.status, 60)
         status = app.status
         link.unlink()
         app.reconcile_files("a test")
@@ -17352,6 +18267,8 @@ def gui():
     others_in_app(app, js, settle)
     offers_in_app(app, js, settle)
     review_names(app, js, settle)
+    queue_in_app(app, js, settle)
+    look_now_in_app(app, js, settle)
     window_stays(app, js, settle)
     app_updates(app, js)
     entry_watch(app, settle)
