@@ -1211,7 +1211,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         if ready { call("settings", ["from": origin.rawValue]) } else { settingsOrigin = origin }
     }
     func show(atCursor: Bool = false, tab: PopupTab = .launcher) {
-        guard window != nil else { return }
+        guard window != nil, quitting == nil else { return }
         // The login item can be changed in System Settings while BetterIcon runs.
         followLoginItem()
         showCurrentDevBuilds()
