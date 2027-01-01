@@ -73,6 +73,7 @@ function keepFocus(...wanted) {
 function showSettings(from) {
   endSize();
   settingsFrom = from === "manage" ? "manage" : "launcher";
+  lookedFrom = false;
   document.body.dataset.page = "settings";
   el("manage").hidden = true;
   el("settings").hidden = false;
@@ -120,26 +121,21 @@ function iconURL(base, size) {
   return base + "?size=" + (model.iconSteps?.find((step) => step >= pixels) || pixels);
 }
 // The picture of a tile. A grid is built again whenever something in it changes, as after a new icon size, and a new
-// picture shows nothing until its artwork has loaded. So a tile whose artwork is the same file takes the picture it
-// showed before (kept, by artwork). The artwork at the new size loads apart from the page and takes that picture's
-// place once it is ready to paint.
-function picture(kept, base) {
+// picture shows nothing until its artwork has loaded. So a tile takes the picture it showed before (kept, by tile). The next
+// one, at another size or of other artwork, loads apart from the page and takes that picture's place once it is ready to paint.
+function picture(kept, key, base) {
   const url = iconURL(base, model.prefs.size),
-    old = (kept.get(base) || []).shift(),
-    img = old && old.complete && old.naturalWidth ? old : blankPicture(base);
+    old = kept.get(key),
+    img = old && old.complete && old.naturalWidth ? old : blankPicture();
+  kept.delete(key);
   if (img !== old) firstPicture(img, url);
-  else if (img.getAttribute("src") === url) delete img.dataset.next;
-  else if (img.dataset.next !== url) {
-    img.dataset.next = url;
-    nextPicture(img, url, true);
-  }
+  else changePicture(img, url);
   return img;
 }
-function blankPicture(base) {
+function blankPicture() {
   const img = make("img");
   img.alt = "";
   img.draggable = false;
-  img.dataset.base = base;
   return img;
 }
 // Artwork can fail to load once and be there a moment later. It is asked for a second time, and a tile that still has no
@@ -163,31 +159,37 @@ function firstPicture(img, url) {
   // WebKitGTK never paints a WebP that it began to draw while too little of the file was there.
   if (document.documentElement.dataset.gtk && !img.complete) img.style.visibility = "hidden";
 }
-// The picture a tile has stays until the next one can be painted. One that never loads leaves it there: the next state of
-// the app asks again.
+// The picture there is stays until the next one can be painted.
+function changePicture(img, url) {
+  if (img.getAttribute("src") === url) delete img.dataset.next;
+  else if (img.dataset.next !== url) {
+    img.dataset.next = url;
+    nextPicture(img, url, true);
+  }
+}
+// One that never loads leaves it there, and a tile the empty frame where it was of other artwork: the next state of the app asks
+// again.
 function nextPicture(img, url, again) {
-  const next = blankPicture(img.dataset.base),
+  const next = blankPicture(),
+    artwork = (address) => address.split("?")[0],
     // A later size, or a grid without this tile, leaves the kept picture to them.
     wanted = () => img.dataset.next === url && img.isConnected,
     settled = () => {
       if (!wanted()) return;
+      const tile = img.closest(".tile");
       if (next.naturalWidth) img.replaceWith(next);
       else if (again) setTimeout(() => wanted() && nextPicture(img, url, false), pictureAgain);
-      else delete img.dataset.next;
+      else if (!tile || artwork(img.src) === artwork(url)) delete img.dataset.next;
+      else {
+        img.replaceWith(next);
+        tile.classList.add("noArt");
+      }
     };
   next.src = url;
   (next.decode ? next.decode() : new Promise((done, failed) => ((next.onload = done), (next.onerror = failed)))).then(settled, settled);
 }
-// The pictures a grid shows now, by artwork, in the order of their tiles. Two tiles can show the same artwork.
-function pictures(area) {
-  const kept = new Map();
-  for (const img of area.querySelectorAll("img")) {
-    if (!img.dataset.base) continue;
-    if (!kept.has(img.dataset.base)) kept.set(img.dataset.base, []);
-    kept.get(img.dataset.base).push(img);
-  }
-  return kept;
-}
+// The pictures a grid shows now, by tile.
+const pictures = (area) => new Map([...area.children].map((tile) => [tile.dataset.key, tile.firstElementChild]));
 // The menu at the end of a pack list: what can be done with the pack it shows, then what brings another one. An item that
 // does not apply is left out.
 function packActions(group = "apps") {
@@ -234,6 +236,8 @@ const menuTips = {
   "New pack…": "Make your own icon pack from your own artwork.",
   "Import…": "Add an icon pack from a ZIP file or a folder of artwork.",
   "Add app…": "Choose an app for BetterIcon to give an icon to.",
+  "Restore ArtCraft default": "Put this app's original icon back. It changes at once.",
+  "Restore original icon": "Put this app's original icon back. It changes at once.",
   "Restore ArtCraft default…": "Put this app's original icon back. You see the change before it happens.",
   "Restore original icon…": "Put this app's own icon back. You see the change before it happens.",
   "Remove from BetterIcon…": "BetterIcon leaves this app alone again and gives it its own icon back. Nothing is uninstalled.",
@@ -242,12 +246,15 @@ const menuTips = {
   "Match app theme": "Use the dark or light BetterIcon icon to match the window's appearance.",
 };
 // An item is its label, what it does, whether it can be chosen, which an app's icon can't while there is nothing to put back,
-// its picture, and whether it is the one in use among several, as a color is. An empty one is a line.
-function menu(items, x, y, above = false, right = false) {
+// its picture, and whether it is the one in use among several, as a color is. An empty one is a line. pairs: the first item has a row
+// of its own, and the others stand in two columns.
+function menu(items, x, y, above = false, right = false, pairs = false) {
   if (working) return;
   const node = el("menu");
   if (node.hidden) menuFrom = document.activeElement;
   node.replaceChildren();
+  node.classList.toggle("pairs", pairs);
+  node.classList.remove("scrolls");
   node.hidden = false;
   for (const [label, action, enabled = true, icon, checked] of items) {
     if (!label) {
@@ -275,34 +282,39 @@ function menu(items, x, y, above = false, right = false) {
     node.append(b);
   }
   node.style.maxHeight = (above ? Math.max(95, y - 12) : innerHeight - 24) + "px";
+  // Only a menu that is too long to show whole keeps room for a scroll bar.
+  node.classList.toggle("scrolls", node.scrollHeight > node.clientHeight);
   const w = node.offsetWidth,
     h = node.offsetHeight;
   node.style.left = Math.max(9, Math.min(right ? x - w : x, innerWidth - w - 9)) + "px";
   node.style.top = Math.max(8, Math.min(above ? y - h : y, innerHeight - h - 9)) + "px";
-  const first = node.querySelector("button.chosen") || node.querySelector("button:enabled");
-  focusItem(first);
   // The one in use stands in the middle of a menu that is too long to show whole.
-  if (first) node.scrollTop = first.offsetTop - (node.clientHeight - first.offsetHeight) / 2;
+  focusItem(node.querySelector("button.chosen") || node.querySelector("button:enabled"), true);
 }
-// A menu item with the focus is always in view. Only the menu scrolls for it, never the page.
-function focusItem(item) {
+// A menu item with the focus is always in view.
+function focusItem(item, middle = false) {
   if (!item) return;
-  const node = el("menu");
   item.focus({ preventScroll: true });
-  if (item.offsetTop < node.scrollTop) node.scrollTop = item.offsetTop;
-  else if (item.offsetTop + item.offsetHeight > node.scrollTop + node.clientHeight) node.scrollTop = item.offsetTop + item.offsetHeight - node.clientHeight;
+  showItem(item, middle);
 }
-function atButton(id, items, above = false) {
-  const r = el(id).getBoundingClientRect();
-  menu(items, above ? r.right : r.left, above ? r.top - 3 : r.bottom + 2, above, above);
+// Only the menu scrolls for its item, never the page, and to its very ends.
+function showItem(item, middle) {
+  const node = item.parentElement,
+    top = item.offsetTop - 5,
+    bottom = item.offsetTop + item.offsetHeight + 5 - node.clientHeight;
+  if (middle) node.scrollTop = (top + bottom) / 2;
+  else if (top < node.scrollTop) node.scrollTop = top;
+  else if (bottom > node.scrollTop) node.scrollTop = bottom;
 }
 // Under a button at the end of a row: the menu ends where the button does.
 function atEnd(id, items) {
   const r = el(id).getBoundingClientRect();
   menu(items, r.right, r.bottom + 2, false, true);
 }
+// BetterIcon's own icons, over their button: under Match app theme a row for each color, dark at the left and light at the right.
 function colorMenu() {
   const p = model.prefs,
+    r = el("brand").getBoundingClientRect(),
     resolved = model.dark ? "dark" : "light";
   const items = [
     [
@@ -323,19 +335,21 @@ function colorMenu() {
         p.color === color && p.variant === variant,
       ]);
     }
-  atButton("brand", items, true);
+  menu(items, r.right, r.top - 3, true, true, true);
 }
 // A developer build has no icon of its own to choose or restore: its tile follows its app's, and can only be renamed and hidden.
 // A name and hiding are the Launcher's: a pack's preview shows artwork, not the apps to launch.
-// An icon chosen on a Launcher tile goes onto that app at once (now); one chosen in a pack's preview is saved in that pack.
-// The two items say so. An app the user added, beyond ArtCraft's, has no ArtCraft default, and can leave BetterIcon again.
+// An icon chosen on a Launcher tile goes onto that app at once (now), and so does the app's own one that is asked back there. One
+// chosen in a pack's preview is saved in that pack, and to restore there asks first. The items say so. An app the user added, beyond
+// ArtCraft's, has no ArtCraft default, and can leave BetterIcon again.
 function tileMenu(item, x, y, launcher) {
   const act = launcher ? askLauncher : send,
+    own = item.added ? "Restore original icon" : "Restore ArtCraft default",
     items = item.dev
       ? []
       : [
           [launcher ? "Change icon now…" : "Edit icon in pack…", () => act("chooseIcon", { craft: item.craft, now: Boolean(launcher) })],
-          [item.added ? "Restore original icon…" : "Restore ArtCraft default…", () => act("review", { restore: true, only: item.craft }), canRestoreApp(item.craft)],
+          [launcher ? own : own + "…", () => (launcher ? act("restoreIcon", { craft: item.craft }) : act("review", { restore: true, only: item.craft })), canRestoreApp(item.craft)],
         ];
 
   if (launcher) items.push(["Rename…", () => askLauncher("renameApp", { key: item.key })]);
@@ -509,7 +523,9 @@ function grid(id, items) {
   const area = el(id);
   if (shows(area, items)) return tellSelected(id);
   const previous = area.scrollTop,
-    kept = pictures(area);
+    kept = pictures(area),
+    framed = [...area.querySelectorAll(".noArt")].map((tile) => tile.dataset.key),
+    lit = id === "apps" && hoveredApp;
   if (id === "apps") {
     highlightHoveredApp(null);
     pressApp(null);
@@ -528,6 +544,8 @@ function grid(id, items) {
     if (item.key) b.dataset.name = item.key;
     const faint = id === "apps" && Boolean(item.hidden);
     b.classList.toggle("faint", faint);
+    // A tile without a picture keeps its frame until it has one: it is asked for again each time.
+    b.classList.toggle("noArt", framed.includes(item.id));
     b.title = (item.hint || item.name) + "\n" + (faint
       ? "Click to open. Hidden from the Launcher: right-click and choose Show in Launcher."
       : item.dev
@@ -538,8 +556,7 @@ function grid(id, items) {
     b.setAttribute("role", "option");
     // Two apps can have one name: where each is tells them apart.
     b.setAttribute("aria-label", item.name + (item.where ? ", " + item.where : "") + (faint ? ", hidden" : ""));
-    const img = picture(kept, item.image);
-    b.append(img, make("span", item.name));
+    b.append(picture(kept, item.id, item.image), make("span", item.name));
     // A developer build carries a small pill over the lower right corner of its icon (body.noDevTag hides it).
     if (item.dev) {
       const pill = make("i", "dev");
@@ -570,6 +587,8 @@ function grid(id, items) {
   area.replaceChildren(...nodes);
   area.scrollTop = previous;
   tellSelected(id);
+  // A pointer that rests tells nothing: the app that is under it now is lit, as the one before was.
+  if (lit && pointerLast) highlightHoveredApp(document.elementFromPoint(...pointerLast)?.closest("#apps .tile") || null);
 }
 // The apps with what was typed anywhere in their names. Those whose name begins with it come first, then those with a word
 // that does, then the others, each in the Launcher's order: Return opens the first.
@@ -617,10 +636,10 @@ function fileTiles() {
   const tiles = files.map((file) => {
     const tile = make("div");
     tile.className = "tile";
+    tile.dataset.key = file.name;
     tile.setAttribute("role", "listitem");
     tile.title = file.hint || file.name;
-    const img = picture(kept, file.image);
-    tile.append(img, make("span", file.name));
+    tile.append(picture(kept, file.name, file.image), make("span", file.name));
     return tile;
   });
   area.replaceChildren(...tiles);
@@ -656,7 +675,8 @@ function grids() {
 // What was begun on the Launcher ends there: its result stands in the shortcut's place at the foot for a while. The status
 // line is in Manage Icons. The app counts how often it writes that line (statusCount), and sends what it wrote without the
 // progress of downloads (statusLine): the same words can be a result twice, and a pack that arrives is none. launcherAsked
-// is the count from when the Launcher last asked the app for something.
+// is the count from when the Launcher last asked the app for something, or from when work began beside the window: its words
+// stand there too, wherever it was begun.
 let launcherAsked = null,
   launcherResult = "",
   resultTimer = 0;
@@ -668,7 +688,8 @@ function askLauncher(action, data = {}) {
 }
 function forgetResult() {
   clearTimeout(resultTimer);
-  launcherAsked = null;
+  // While work goes on beside the window its result is still to come.
+  if (!model?.work) launcherAsked = null;
   if (!launcherResult) return;
   launcherResult = "";
   if (model) launcherFoot();
@@ -689,14 +710,17 @@ function endResult() {
   if (document.hasFocus()) forgetResult();
   else addEventListener("focus", keepResult, { once: true });
 }
-// The Launcher's foot: such a result, else what was typed, else the shortcut. A letter that is typed forgets the result.
+// The Launcher's foot: such a result, else what was typed, else what goes on beside the window, else the shortcut. A letter
+// that is typed forgets the result.
 function launcherFoot() {
   const line = el("filter"),
     way = make("span", " · Escape shows all"),
-    parts = launcherResult ? [launcherResult] : prefix ? ["Apps matching ‘" + prefix + "’", way] : [];
+    told = launcherResult || (!prefix && model.work) || "",
+    parts = told ? [told] : prefix ? ["Apps matching ‘" + prefix + "’", way] : [];
   way.className = "spare";
   el("launcherShortcut").hidden = parts.length > 0;
-  line.title = launcherResult;
+  line.title = told;
+  line.classList.toggle("told", Boolean(told));
   line.classList.toggle("result", Boolean(launcherResult));
   // It is read out when it changes, and not each time the page is drawn again.
   if (line.textContent !== parts.map((part) => part.textContent ?? part).join("")) line.replaceChildren(...parts);
@@ -778,6 +802,15 @@ function size(value) {
   css.setProperty("--cell", (show ? Math.max(112, number + 24) : number + 24) + "px");
   css.setProperty("--row", number + 16 + (show ? 34 : 0) + "px");
 }
+// What an app that doesn't know them yet leaves out of its state.
+function completeState() {
+  model.work ||= "";
+  for (const pack of [...model.packs, model.pack, model.filePack]) {
+    if (pack.name !== undefined) continue;
+    if (pack.personal) pack.title = pack.title.replace(/ \(personal\)$/, "");
+    pack.name = pack.author ? pack.title.replace(" / " + pack.author, "") : pack.title;
+  }
+}
 const glyphs = {
   Dark: '<path d="M19 22A10 10 0 0 1 16 2a10.3 10.3 0 1 0 3 20Z"/>',
   Light:
@@ -788,6 +821,7 @@ function update(next) {
   const gen = ++viewGeneration,
     held = document.activeElement;
   model = next;
+  completeState();
   const p = model.prefs,
     pack = model.pack,
     files = model.filePack;
@@ -839,12 +873,8 @@ function update(next) {
   el("apply").title = pack.default
     ? "Put every app's original icon back. You see the list before anything changes."
     : "Give your apps the chosen pack's icons. You see the list before anything changes.";
-  text("version", "Better Icon for ArtCraft version " + model.version);
   el("version").href = model.projectURL;
   showShortcut(model.shortcut);
-  const variant = p.variant === "auto" ? (model.dark ? "dark" : "light") : p.variant;
-  const brand = model.brands[p.color + "_" + variant];
-  if (el("brand").firstElementChild.getAttribute("src") !== brand) el("brand").firstElementChild.src = brand;
   el("brand").title = "Choose BetterIcon's own icon and colors.";
   if (el("appearance").dataset.shown !== p.theme) {
     el("appearance").dataset.shown = p.theme;
@@ -858,11 +888,16 @@ function update(next) {
   loginItem(model.loginItem);
   searchNotice(model.search);
   settings(model.settings || {});
+  lookRow(Boolean(model.looking));
   offer(model.downloadOffer, model.downloads);
+  takeFootSize(p.footerSize || usualFoot);
+  showWork();
+  if (model.work) launcherAsked ??= model.statusCount || 0;
   if (launcherAsked !== null && launcherAsked !== (model.statusCount || 0)) {
     launcherAsked = model.statusCount || 0;
     tellResult(model.statusLine);
   }
+  launcherFoot();
   if (pressedAt) tilesWait = true;
   else grids();
   // Last: the pictures of the Launcher are asked for before these.
@@ -870,12 +905,49 @@ function update(next) {
   if (gen === viewGeneration) {
     // It is empty until something has happened. After work the line is written also when it says the same as before, so it
     // is announced.
-    if (worked) el("status").textContent = model.status || "";
-    else text("status", model.status || "");
+    if (worked) el("status").textContent = statusWords();
+    else text("status", statusWords());
     worked = false;
   }
   // What had the focus can be gone now, as the button that removed a pack is.
   if (held && held !== document.body && !working) keepFocus();
+}
+// The status line of Manage Icons has the newest of two: what goes on beside the window, and what came of something. A result
+// stays until the work has other words, and with the work its own words go. The app counts its results (statusCount).
+let workSaid = "",
+  resultsSeen = 0,
+  workNewest = false;
+function statusWords() {
+  const results = model.statusCount || 0;
+  if (model.work !== workSaid) workNewest = Boolean(model.work);
+  if (results !== resultsSeen && model.statusLine) workNewest = false;
+  workSaid = model.work;
+  resultsSeen = results;
+  return workNewest ? model.work : model.status || "";
+}
+// While it goes on a thin bar runs along the foot of the page that is open. It comes as late as the bar of what holds the
+// window (busy), and not while that one shows.
+let workTimer = 0,
+  workShown = false;
+function showWork() {
+  if (!model.work) {
+    clearTimeout(workTimer);
+    workTimer = 0;
+    workShown = false;
+  } else workTimer ||= setTimeout(() => { workShown = true; showWork(); }, 150);
+  for (const bar of document.querySelectorAll(".work")) bar.hidden = !workShown || !el("busy").hidden;
+}
+// Look now is off while BetterIcon looks, and has the keys again afterwards where it had them: they are at Back meanwhile.
+let lookedFrom = false;
+function lookRow(looking) {
+  const button = el("lookAgain"),
+    had = document.activeElement === button;
+  text("lookAgain", looking ? "Looking…" : "Look now");
+  if (button.disabled === looking) return;
+  button.disabled = looking;
+  if (looking && had) keepFocus();
+  if (!looking && lookedFrom) document.activeElement === el("settingsBack") ? button.focus({ preventScroll: true }) : keepFocus(button);
+  lookedFrom = looking && had;
 }
 // What the Settings page shows of the app's state: how many apps and packs it knows, and the rows that apply. The two
 // developer build switches are there while a developer build is installed, and the row for another apps folder where
@@ -990,16 +1062,12 @@ function nameRow(row, title) {
 }
 // BetterIcon's own updates: Update available beside the version while a newer release is offered.
 function updateOffer(offer) {
-  const shown = Boolean(offer && offer.offered),
-    full = "Better Icon for ArtCraft version " + model.version,
-    brief = "BetterIcon " + model.version;
+  const shown = Boolean(offer && offer.offered);
   for (const id of ["updateNote", "settingsUpdateNote"]) {
     el(id).hidden = !shown;
     if (shown && el(id).title !== offer.tip) el(id).title = offer.tip;
   }
   el("manage").querySelector("footer").classList.toggle("update", shown);
-  fitVersion();
-  text("settingsVersion", shown ? brief : full);
 }
 // Their row in Settings: the switch, how things stand, and the button for the next step. Check now works while the checks
 // are on. While a question is under way it says so, and another press adds none.
@@ -1014,14 +1082,104 @@ function updateRow(u) {
   text("checkNow", u.checking ? "Checking…" : "Check now");
   el("checkNow").disabled = working || !u.on || !u.checkable;
 }
-// The version takes its short form beside the note where the whole one leaves too little room, as on a small window.
-function fitVersion() {
-  if (!model) return;
-  const foot = el("manage").querySelector("footer");
-  text("version", "Better Icon for ArtCraft version " + model.version);
-  if (!el("updateNote").hidden && foot.scrollWidth > foot.clientWidth) text("version", "BetterIcon " + model.version);
+// ---- The feet ----
+// The text and the buttons at the bottom of the window have one size for all three pages, in percent (Settings, Footer size).
+// Where a window is too small for that they are as large as it allows, and no smaller than usual: the version takes its short
+// form then, and the shortcut wraps.
+const usualFoot = 100,
+  foot = (page) => el(page).querySelector("footer"),
+  versionText = (short) => (short ? "BetterIcon " : "Better Icon for ArtCraft version ") + model.version;
+// A button is 40 pixels at 100%, with BetterIcon's icon of 28 in it or a drawing of 26. They lie in its middle on whole pixels
+// at every size.
+const footPicture = (percent) => Math.round((28 * percent) / 100);
+const footButton = (percent) => footPicture(percent) + 2 * Math.round((6 * percent) / 100);
+function sizeFoot(page, percent) {
+  const { style, dataset } = foot(page),
+    button = footButton(percent);
+  if (dataset.size === String(percent)) return;
+  dataset.size = percent;
+  style.setProperty("--foot", percent / 100);
+  style.setProperty("--button", button + "px");
+  style.setProperty("--picture", footPicture(percent) + "px");
+  style.setProperty("--glyph", button - 2 * Math.round((7 * percent) / 100) + "px");
 }
-new ResizeObserver(fitVersion).observe(el("manage").querySelector("footer"));
+// How wide words are at a size of the foot, and how high in so much room: measured apart from the page, since a foot that
+// doesn't show has no size of its own.
+const ruler = make("span");
+ruler.id = "ruler";
+ruler.setAttribute("aria-hidden", "true");
+document.body.append(ruler);
+function measured(words, pixels, room) {
+  Object.assign(ruler.style, { fontSize: pixels + "px", maxWidth: room ? room + "px" : "none", whiteSpace: room ? "normal" : "nowrap" });
+  text("ruler", words);
+  return { width: ruler.scrollWidth, height: ruler.offsetHeight };
+}
+function fitFeet() {
+  if (!model) return;
+  fitLauncherFoot();
+  fitManageFoot();
+}
+// The Launcher's foot has the chosen size where the shortcut stands whole beside the eye and the gear, in two lines at most,
+// where there is room for a word or two of a result, and where a row of icons of the usual size stays above it.
+function fitLauncherFoot() {
+  const page = el("launcher"),
+    { paddingTop, paddingBottom } = getComputedStyle(page),
+    row = usualSize + 16 + (model.prefs.names ? 34 : 0),
+    high = page.clientHeight - parseFloat(paddingTop) - parseFloat(paddingBottom) - row - 6,
+    // Help steps aside in the narrowest Launcher, so the shortcut keeps room beside the eye and the gear. It is still in Manage
+    // Icons and on the Settings page.
+    narrow = (percent) => innerWidth <= 3.8 * percent;
+  if (!page.clientWidth) return;
+  let percent = footSize;
+  for (; percent > usualFoot; percent -= 10) {
+    const button = footButton(percent),
+      room = page.clientWidth - 36 - 6 - (narrow(percent) ? 2 : 3) * (button + 8),
+      pixels = (14 * percent) / 100,
+      shortcut = measured(el("launcherShortcut").textContent, pixels, room);
+    if (shortcut.width <= room && Math.max(button, shortcut.height) <= high && shortcut.height < 3.5 * pixels && measured("Launcher shortcut", pixels).width <= room) break;
+  }
+  sizeFoot("launcher", percent);
+  foot("launcher").classList.toggle("narrow", narrow(percent));
+}
+// The foot of Manage Icons has it where the version fits beside the note and the four buttons, in its short form if the whole
+// one doesn't. Settings, which is shown over Manage Icons, has the same size.
+function fitManageFoot() {
+  const note = !el("updateNote").hidden,
+    fits = (short, percent) => {
+      const part = percent / 100,
+        beside = 4 * (footButton(percent) + 8) + (note ? measured(el("updateNote").textContent, 12 * part).width + 20 * part + 8 : 0);
+      return measured(versionText(short), 14 * part).width + beside < el("popup").clientWidth - 16 - 48;
+    };
+  let percent = footSize;
+  while (percent > usualFoot && !fits(true, percent)) percent -= 10;
+  for (const page of ["manage", "settings"]) sizeFoot(page, percent);
+  text("version", versionText(!fits(false, percent)));
+  showBrand(footPicture(percent));
+  fitSettingsFoot(percent, note);
+}
+// The words of the status line come first in the foot of Settings. In a larger one the version makes room for them, so that
+// they stand in two lines at most, and for what stands beside it.
+function fitSettingsFoot(percent, note) {
+  const line = foot("settings"),
+    version = el("settingsVersion"),
+    fits = () => el("settingsStatus").offsetHeight < (3 * 14 * percent) / 100 && line.scrollWidth <= line.clientWidth;
+  version.hidden = false;
+  text("settingsVersion", versionText(note));
+  if (percent <= usualFoot) return;
+  if (!fits()) text("settingsVersion", versionText(true));
+  if (!fits()) version.hidden = true;
+}
+// BetterIcon's own icon, in the pixels it has: the small one there is of each color, and where that is too small the large one
+// that is in use (brand).
+function showBrand(pixels) {
+  const { color, variant } = model.prefs,
+    small = model.brands[color + "_" + (variant === "auto" ? (model.dark ? "dark" : "light") : variant)],
+    address = model.brand && pixels * devicePixelRatio > 32 ? iconURL(model.brand, pixels) : small,
+    img = el("brand").firstElementChild;
+  if (img.naturalWidth) changePicture(img, address);
+  else if (img.getAttribute("src") !== address) img.src = address;
+}
+for (const page of ["launcher", "manage", "settings"]) new ResizeObserver(fitFeet).observe(el(page));
 // What is new since this version, the choices, and how the update goes. The app writes every line; null closes it.
 let updateState = null;
 function updateDialog(s) {
@@ -1205,9 +1363,8 @@ let busyTimer = 0,
 // tabs, Back and Escape lead there. All else waits, as everything does while icons change.
 function busy(message, light) {
   if (message && !working) {
-    const list = el("packOptions");
     closeMenu();
-    closePackPicker(list === document.activeElement);
+    closePackPicker();
     worked = true;
   }
   // Light work can become other work, while the user types.
@@ -1218,8 +1375,8 @@ function busy(message, light) {
   clearTimeout(busyTimer);
   if (working) {
     el("busy").firstElementChild.textContent = message;
-    if (el("busy").hidden) busyTimer = setTimeout(() => { if (working) el("busy").hidden = false; }, 150);
-  } else requestAnimationFrame(() => { if (!working) el("busy").hidden = true; });
+    if (el("busy").hidden) busyTimer = setTimeout(() => showBusy(true), 150);
+  } else requestAnimationFrame(() => showBusy(false));
   for (const way of [el("launcher"), document.querySelector("nav"), el("settings")]) way.inert = blocked;
   for (const section of [...document.querySelectorAll("#launcher footer button, #settings > :not(header)"), el("manage"), el("offer"), el("loginNotice")])
     section.inert = working;
@@ -1233,6 +1390,11 @@ function busy(message, light) {
   const from = busyFrom;
   busyFrom = null;
   if (from) keepFocus(from, from.closest("dialog") ? dialogFrom : null);
+}
+function showBusy(shown) {
+  if (shown !== working) return;
+  el("busy").hidden = !shown;
+  if (model) showWork();
 }
 // What had the focus before a dialog opened. It is given back when work that began in the dialog has closed it.
 let dialogFrom = null;
@@ -1450,7 +1612,10 @@ el("addApp").onclick = () => send("addApp");
 el("resetOrder").onclick = () => send("resetOrder");
 el("devTag").onchange = () => send("devTag", { value: el("devTag").checked });
 // The page repeats the status line of Manage Icons, which it covers.
-new MutationObserver(() => text("settingsStatus", el("status").textContent)).observe(el("status"), { childList: true, characterData: true, subtree: true });
+new MutationObserver(() => {
+  text("settingsStatus", el("status").textContent);
+  fitFeet();
+}).observe(el("status"), { childList: true, characterData: true, subtree: true });
 text("settingsStatus", el("status").textContent);
 el("packs").onclick = () => openPackPicker("apps");
 el("packMenu").onclick = () => atEnd("packMenu", packActions());
@@ -1519,6 +1684,82 @@ for (const released of ["pointerup", "pointercancel", "blur"])
 // The change is made for good once anything beside the size row is used.
 for (const elsewhere of ["pointerdown", "focusin"])
   document.addEventListener(elsewhere, (e) => { if (!el("slider").parentElement.contains(e.target)) endSize(); }, true);
+// ---- Footer size, on the Settings page ----
+// The size that is shown, the one that was saved last, and whether the app has yet to tell of that: its states until then are
+// from before.
+let footSize = usualFoot,
+  footSaved = usualFoot,
+  footSent = false,
+  // As with the icon size: the size from before the change that is being made, which Escape goes back to, and the one the
+  // slider was taken at while it is held. 0 while there is none. footDropped: Escape has given that drag up. footKey: a key is
+  // held that changes the size.
+  footBefore = 0,
+  footHeld = 0,
+  footDropped = false,
+  footKey = false;
+function takeFootSize(told) {
+  if (told === footSaved) footSent = false;
+  else if (!footSent && footSize === footSaved) footSize = footSaved = told;
+  showFootSize();
+}
+function showFootSize() {
+  const slider = el("footerSize"),
+    words = footSize + "%";
+  if (+slider.value !== footSize) slider.value = footSize;
+  slider.style.setProperty("--fraction", (footSize - slider.min) / (slider.max - slider.min) * 100 + "%");
+  slider.setAttribute("aria-valuetext", words);
+  text("footerHint", "The text and buttons at the bottom of the window: " + words);
+  fitFeet();
+}
+// It is saved once: when the slider is let go, or the key.
+function saveFootSize() {
+  if (footHeld || footKey || footSize === footSaved) return;
+  footSaved = footSize;
+  footSent = true;
+  send("footerSize", { value: footSize });
+}
+// Escape, as giveUpSize.
+function giveUpFootSize() {
+  const before = footHeld || footBefore;
+  if (!before || (!footHeld && before === footSize)) return false;
+  if (before === footBefore) footBefore = 0;
+  footDropped = Boolean(footHeld);
+  footSize = before;
+  showFootSize();
+  saveFootSize();
+  return true;
+}
+el("footerSize").onpointerdown = () => {
+  footBefore ||= footSize;
+  footHeld = footSize;
+  footDropped = false;
+};
+el("footerSize").onkeydown = (e) => {
+  if (e.key === "Escape" || e.key === "Tab") return;
+  footBefore ||= footSize;
+  footKey = true;
+};
+el("footerSize").oninput = () => {
+  if (!footDropped) footSize = +el("footerSize").value;
+  showFootSize();
+};
+// Assistive technology changes it with neither.
+el("footerSize").onchange = saveFootSize;
+el("footerSize").onkeyup = el("footerSize").onblur = () => {
+  footKey = false;
+  saveFootSize();
+};
+// What the slider comes to when it is let go comes after the button.
+for (const released of ["pointerup", "pointercancel", "blur"])
+  window.addEventListener(released, () =>
+    setTimeout(() => {
+      footHeld = 0;
+      footDropped = false;
+      saveFootSize();
+    }),
+  );
+for (const elsewhere of ["pointerdown", "focusin"])
+  document.addEventListener(elsewhere, (e) => { if (e.target !== el("footerSize")) footBefore = 0; }, true);
 el("exact").onfocus = () => el("exact").select();
 el("exact").onblur = () => {
   if (!model || el("exact").value === String(model.prefs.size)) return;
@@ -1586,6 +1827,16 @@ document.addEventListener("keydown", (e) => {
     e.stopPropagation();
   }
 }, true);
+// Where a key leads in an open menu, by the places of its items: the one it is at, how many there are, and whether all but the first
+// stand in pairs. Up and Down then stay in their column, and go round by way of the first item. Left and Right lead across.
+function menuPlace(key, at, count, pairs) {
+  if (key === "Home") return 0;
+  if (key === "End") return count - 1;
+  const step = pairs && at > 0 ? 2 : 1;
+  if (key === "ArrowDown") return at + step < count ? at + step : 0;
+  if (key === "ArrowUp") return at === 0 ? count - (pairs ? 2 : 1) : at < 0 ? count - 1 : Math.max(at - step, 0);
+  if (pairs && at > 0 && (key === "ArrowLeft" || key === "ArrowRight")) return at % 2 ? at + 1 : at - 1;
+}
 document.addEventListener("keydown", (e) => {
   if (activeDialog() || blocked || !model || !el("packOptions").hidden) return;
   if (!el("menu").hidden) {
@@ -1595,17 +1846,16 @@ document.addEventListener("keydown", (e) => {
     }
     // Tab leaves the menu, and goes on from the button it was opened with. WebKitGTK has no name for Tab with Shift.
     if (e.code === "Tab") closeMenu();
-    if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
-      const choices = [...el("menu").querySelectorAll("button:enabled")];
-      const i = choices.indexOf(document.activeElement);
-      focusItem(e.key === "Home" ? choices[0] : e.key === "End" ? choices[choices.length - 1]
-        : choices[(i + (e.key === "ArrowDown" ? 1 : -1) + choices.length) % choices.length]);
+    const choices = [...el("menu").querySelectorAll("button:enabled")],
+      next = choices[menuPlace(e.key, choices.indexOf(document.activeElement), choices.length, el("menu").classList.contains("pairs"))];
+    if (next) {
+      focusItem(next);
       e.preventDefault();
     }
     return;
   }
   // Escape takes back the size that is being chosen, and leaves everything else to the next press.
-  if (e.key === "Escape" && giveUpSize()) {
+  if (e.key === "Escape" && (giveUpSize() || giveUpFootSize())) {
     e.preventDefault();
     return;
   }
@@ -1736,6 +1986,7 @@ window.betterIcon = {
   keyStatus: (message, shortcut) => {
     text("keyStatus", message);
     showShortcut(shortcut);
+    fitFeet();
   },
   doneDialog,
   updateDialog,

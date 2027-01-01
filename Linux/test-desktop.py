@@ -7695,9 +7695,25 @@ PAGE_TITLES = (
     "a pointer that rests on the open pack list does not take the choice back from the keys",
     "the wheel gives the choice to the pack it brings under the pointer, also after a key",
     "a pack list that a key opens under a resting pointer keeps the pack in use as its choice",
-    "one row of the pack list is filled, the one Return takes, and Page Down moves it by a screen",
-    "a letter typed in an open pack list goes to the next pack that begins with it, and round to the first again. Letters typed quickly are "
-    "the beginning of one name, and a later one begins anew",
+    "one row of the pack list is filled, the one Return takes, and lightly that of the creator whose packs show. Page Down moves the choice by "
+    "a screen",
+    "a letter typed in an open pack list goes to the next name in its menu that begins with it, and round to the first again. Letters typed "
+    "quickly are the beginning of one name, and a later one begins anew",
+    "the open pack list has the original icons, the user's own packs on their field of color, and the creators, each with a menu of their packs "
+    "and with how many they are or what there is to know of them. Creators with a single pack share the last menu",
+    "three creators with a single pack have it in the list itself, a list of nothing but the original icons has no line, and every published pack "
+    "is in its list once",
+    "a name that has no room ends in an ellipsis beside its whole state and is a tooltip, and one of the user's own says so in words",
+    "the keys go into a creator's packs, at the chosen one, and back again, in both lists alike, and a key that is held chooses nothing there. "
+    "Escape closes these packs first and then the list, and assistive technology is told of the menus and where the keys are",
+    "a creator's packs open once the pointer rests on the name. On its way to them it crosses other names without a change, and it takes one "
+    "where it stops or goes another way",
+    "a click on a creator opens the packs at once, also right after a key, and a click on one of them chooses it",
+    "in the smallest window both lists, a creator's packs and the sample icons stand inside it, and the samples cover neither menu. They have their "
+    "whole size but beside long names",
+    "with a system's large text both lists and a creator's packs are still inside the window, one beside the other",
+    "where the packs of a creator have no room for the end of their names no two of them read the same, in the smallest window and in one of the usual "
+    "size, which has room for the samples in their whole size",
     "after a pack was chosen by key the keys stay on the pack list's button",
     "the button that puts the original file icons back says so when the pointer rests on it",
     "a size chosen with the slider or with the wheel while the page is drawn again is saved as it was chosen",
@@ -7744,8 +7760,59 @@ PAGE_TITLES = (
     "an action that fails, as with damaged backups, a damaged pack or a full disk, says why in the Launcher's foot",
     "while packs download the foot tells what an action came to without their progress and for nine seconds, a pack that arrives while a "
     "file is chosen or an icon is saved is told as no result, and the status line goes on with the progress",
-    "an open pack list tells a pack's new state in its row, with the choice and the place it is scrolled to kept",
+    "an open pack list tells a pack's new state in its row and in its creator's, with the rows, the choice and the place the menu is scrolled to "
+    "kept",
+    "on the Launcher an app's own icon is asked back at once, as its menu item says, also for an app the user added. In a pack's preview the item "
+    "leads to a review first",
+    "BetterIcon's own icons stand in two columns, dark and light, the smallest window has room for all of them, also with the largest foot, and "
+    "the arrow keys go in all four directions",
+    "in all 32 color schemes the name of a pack of the user's own reads on its field, which has the accent, in the open list and on its button, and "
+    "the field is drawn with round ends. The button is as high with it as the other one",
+    "what goes on beside the window is told on the status line, which Settings repeats, and at the Launcher's foot, and a thin bar runs along the "
+    "foot of each page. Nothing moves for it, nothing is held, and both end with the work",
+    "at the Launcher's foot a result comes before what was typed, that before the work and the work before the shortcut. The status line has the "
+    "newest of result and work, and the thin bar waits while the bar of what holds the window shows",
+    "while the page is drawn again and again an open menu, an open pack list, an open dialog, a typed letter and a button that is held stay as they are",
+    "a tile whose picture changes keeps the old one until the new one can be painted, also when the page is drawn again meanwhile, and gets the "
+    "empty frame where the new one can't be read, which stays while it is asked for again",
+    "the app under a pointer that rests stays lit while another one's picture changes, and where the apps change places it is the one that is there then",
+    "while BetterIcon looks for apps and packs nothing is off but Look now, which says so, and it has the keys again afterwards",
+    "what comes of a look that was begun in Settings is told at the Launcher's foot too, where its words stood. News that no work brought is not",
+    "at every size the feet show all they have in the smallest window, also with a system's large text: the longest shortcut, a long result, what "
+    "was typed and the note that an update is available. A larger one leaves the Launcher a row of icons",
+    "at 100% the feet are as they were, and at every size BetterIcon's icon in them comes in the pixels it has",
+    "the feet follow the slider in Settings, a size is sent once when the slider or the key is let go, and Escape takes it back before it leaves "
+    "the page",
 )
+
+
+# JavaScript: gives the foot of the page that is open each of these sizes in each of these states of the app. Returns how many it looked at, and
+# what was wrong.
+FEET = """((sizes, states) => {
+    const real = model, shown = settingsFrom ? 'settings' : page, line = foot(shown), box = (one) => one.getBoundingClientRect(), wrong = [];
+    for (const size of sizes) for (const {shortcut = real.shortcut, names = true, note = false, status = '', work = '', typed = '', result = ''} of states) {
+        update({...real, shortcut, status, work, appUpdate: {offered: note, tip: ''}, prefs: {...real.prefs, names, footerSize: size}});
+        prefix = typed;
+        launcherResult = result;
+        launcherFoot();
+        text('settingsStatus', status);
+        fitFeet();
+        const has = +line.dataset.size, around = box(line), parts = [...line.children].filter((one) => !one.matches('.work') && box(one).width > 0);
+        const say = (what) => wrong.push([size, has, shortcut, names, note, status || work || typed || result, what].join(' '));
+        parts.forEach((one, n) => {
+            const at = box(one);
+            if (at.left < around.left - .6 || at.right > around.right + .6 || at.top < around.top - .6 || at.bottom > around.bottom + .6 || (n && at.left < box(parts[n - 1]).right - .6)) say(one.id + ' has no room');
+            if (one.scrollWidth > one.clientWidth + 1) say(one.id + ' is cut');
+            if (one.querySelector('svg, img') && (at.width !== footButton(has) || at.height !== at.width)) say(one.id + ' has another size');
+        });
+        if (around.bottom > innerHeight - 7) say('the foot is cut');
+        if (has > size || (has < size && has < 100)) say('smaller than it can be');
+        if (shown === 'launcher' && has > 100 && el('apps').clientHeight < (names ? 98 : 64)) say('no row of icons');
+    }
+    prefix = launcherResult = '';
+    update(real);
+    return [sizes.length * states.length, wrong];
+})"""
 
 
 def window_part(pop, left, top, width, height):
@@ -7788,6 +7855,13 @@ def page_session():
 
     # While this holds something, what the page asks for is only noted.
     notes_only = []
+    # What a check has the app tell the page besides, or in place of what it tells: a value, or a function that makes one of the app's.
+    told_too, native_js = {}, desktop.Popup.js
+
+    def with_more(self, method, *args):
+        if method == "update":
+            args = ({**args[0], **{name: value(args[0].get(name)) if callable(value) else value for name, value in told_too.items()}},)
+        return native_js(self, method, *args)
 
     def noted(self, name, v):
         actions.append(name)
@@ -7801,7 +7875,8 @@ def page_session():
     art = home / "PhotoCraft art.png"
     art.write_bytes(png_square(64))
     titles = iter(PAGE_TITLES)
-    with patch.object(Packs, "run", fixture_run), patch.object(BetterIcon, "action", noted), patch.object(desktop.Popup, "art", served):
+    with patch.object(Packs, "run", fixture_run), patch.object(BetterIcon, "action", noted), patch.object(desktop.Popup, "art", served), \
+            patch.object(desktop.Popup, "js", with_more):
         app = BetterIcon()
         app.register(None)
         pop = app.popup
@@ -7935,7 +8010,7 @@ def page_session():
             key("shift+F10")
             nightly = wait(labels) and labels()
             js("closeMenu(); true")
-            told(by_key == ["Change icon now…", "Restore ArtCraft default…", "Rename…", "Hide from Launcher"] and held and back and
+            told(by_key == ["Change icon now…", "Restore ArtCraft default", "Rename…", "Hide from Launcher"] and held and back and
                  by_pointer == by_key and nightly == ["Rename…", "Hide from Launcher"], by_key, held, back, by_pointer, nightly)
             app.render()
             js("el('manageTab').click(); true")
@@ -8139,104 +8214,307 @@ def page_session():
             # ---- Words in Manage Icons.
             count = js("[el('detail').textContent, el('detail').title]")
             told(count == ["An icon for 1 of your 2 apps", "The pack has 1 icon for ArtCraft's apps."], count)
-            named = js("""(() => { const real = model, id = real.pack.id, title = 'A very long name for an icon pack that nobody would choose / Somebody (personal)';
+            named = js("""(() => { const real = model, id = real.pack.id, title = 'A very long name for an icon pack that nobody would choose / Somebody';
                 setPackButtons({...real, packs: real.packs.map((p) => p.id === id ? {...p, title, status: 'Update available'} : p)});
                 const b = el('packs'), [name, status] = b.children, box = b.getBoundingClientRect(), s = status.getBoundingClientRect();
                 const seen = [b.textContent, name.scrollWidth > name.clientWidth, status.scrollWidth <= status.clientWidth && s.width > 40 && s.right < box.right - 8];
                 setPackButtons(real); return seen; })()""")
-            told(named == ["A very long name for an icon pack that nobody would choose / Somebody (personal)  ·  Update available", True, True], named)
+            told(named == ["A very long name for an icon pack that nobody would choose / Somebody  ·  Update available", True, True], named)
 
-            # ---- One choice in an open pack list.
-            rows, choice = "[...el('packOptions').children]", "el('packOptions').getAttribute('aria-activedescendant')"
-            js("el('packs').focus(); true")
-            key("Down")
-            wait(lambda: js("!el('packOptions').hidden"))
-            key("Home", "Down", "Down")
-            by_key = wait(lambda: js(rows + "[2].classList.contains('choice')")) and js(f"{choice} === {rows}[2].id")
+            # ---- One choice in an open pack list, whose menus are those of the published packs, and one of the user's own is chosen.
+            choice = "el('packOptions').querySelector('.choice')"
+            # The rows of the menu the keys are in, and the place of the choice among them.
+            rows, at = f"menuRows({choice}.parentElement)", f"menuRows({choice}.parentElement).indexOf({choice})"
+
+            def creator(name):
+                return f"[...el('packOptions').querySelectorAll('[aria-haspopup]')].find((row) => row.firstChild.textContent === {json.dumps(name)})"
+
+            def open_list(name="packs"):
+                """Open a pack list by key."""
+                js(f"closePackPicker(); el('{name}').focus(); true")
+                key("Down")
+                return wait(lambda: js(f"!el('packOptions').hidden && packAnchor.id === '{name}'"))
+
+            def where():
+                """The row the keys are at, after the creator whose packs it is among, or 'closed'. What is wrong with that follows."""
+                return js(f"""(() => {{ const list = el('packOptions'), row = {choice}; if (list.hidden) return 'closed';
+                    const creator = creatorOf(row.parentElement), open = shownCreator(), box = row.getBoundingClientRect(), menu = row.parentElement.getBoundingClientRect();
+                    return [(creator ? creator.firstChild.textContent + ': ' : '') + row.firstChild.textContent, list.querySelectorAll('.choice').length > 1 && 'two choices',
+                        document.activeElement !== row && 'the keys are elsewhere', (box.top < menu.top || box.bottom > menu.bottom) && 'out of view',
+                        [...list.children].filter((one) => !one.hidden).length !== (open ? 2 : 1) && 'a menu too many'].filter(Boolean).join(', '); }})()""")
+
+            def by_keys(*names):
+                """Press these keys one after the other. Returns where each led."""
+                return [key(name) or wait(lambda: False, .12) or where() for name in names]
+            names = js("model.packs.filter((one) => one.canApps && !one.personal && !one.default).map((one) => one.author)")
+            # The creator who has the most app packs: more than the window has room for.
+            most = max(names, key=names.count)
+
+            def open_packs(name=most):
+                """Open the app list and go into the packs of a creator by key."""
+                open_list()
+                js(f"goToRow({creator(name)}); true")
+                return by_keys("Right")[0].startswith(name + ": ")
+
+            def chosen_by(act):
+                """The app packs that are chosen with this, without their being loaded."""
+                sent = []
+                with patch.object(app, "select_pack", lambda key, group: sent.append(key if group == "apps" else (key, group))):
+                    act()
+                    wait(lambda: bool(sent), 4)
+                return sent
+            open_list()
+            by_key = by_keys("Home", "Down", "Down")[-1]
             wait(lambda: False, .35)
-            point(rows + "[4]")
-            by_pointer = wait(lambda: js(f"{choice} === {rows}[4].id")) and js(f"{rows}.filter((row) => row.classList.contains('choice')).length === 1 && {rows}[4].classList.contains('choice')")
-            wanted, before = js(rows + "[4].dataset.id"), len(actions)
-            sent = []
-            with patch.object(app, "select_pack", lambda key, group: sent.append((key, group))):
-                key("Return")
-                wait(lambda: bool(sent))
-            told(by_key and by_pointer and sent == [(wanted, "apps")], by_key, by_pointer, sent, wanted)
-            js("el('packs').focus(); true")
-            key("Down")
-            wait(lambda: js("!el('packOptions').hidden"))
-            point("el('packOptions')", .5, .5)
+            point(rows + "[1]")
+            by_pointer = wait(lambda: js(at) == 1) and where()
+            taken = chosen_by(lambda: key("Return"))
+            told(by_key == js(rows + "[2].firstChild.textContent") and by_pointer == "Saved by Return / Somebody" and taken == [pack.id], by_key, by_pointer, taken)
+            opened = open_packs()
+            point(choice + ".parentElement", .5, .5)
             wait(lambda: False, .3)
             key("End", "Up")
             wait(lambda: False, .8)
-            last = js(f"{rows}.at(-2).dataset.id")
-            sent = []
-            with patch.object(app, "select_pack", lambda key, group: sent.append((key, group))):
-                key("Return")
-                wait(lambda: bool(sent))
-            told(sent == [(last, "apps")], sent, last)
-
-            def chosen_by_return():
-                sent = []
-                with patch.object(app, "select_pack", lambda key, group: sent.append((key, group))):
-                    key("Return")
-                    wait(lambda: bool(sent))
-                return [row[0] for row in sent]
-            js("el('packs').focus(); true")
-            key("Down")
-            wait(lambda: js("!el('packOptions').hidden"))
+            last = js(rows + ".at(-2).dataset.id")
+            taken = chosen_by(lambda: key("Return"))
+            told(opened and taken == [last], opened, taken, last)
+            open_packs()
             key("Home")
-            point("el('packOptions')", .5, .4)
+            point(choice + ".parentElement", .5, .4)
             wait(lambda: False, .2)
             key("Down")
             wait(lambda: False, .2)
             xdo("click", "--repeat", 4, "--delay", 60, 5)
             wait(lambda: False, .6)
-            lit = js("""(() => { const box = el('packOptions').getBoundingClientRect(), row = document.elementFromPoint(box.left + box.width * .5, box.top + box.height * .4).closest('[role=option]');
-                return [row.dataset.id, row.classList.contains('choice'), el('packOptions').scrollTop > 20]; })()""")
-            taken = chosen_by_return()
-            told(lit and lit[1:] == [True, True] and taken == [lit[0]], lit, taken)
+            lit = js(f"""(() => {{ const menu = {choice}.parentElement, box = menu.getBoundingClientRect(), row = document.elementFromPoint(box.left + box.width * .5, box.top + box.height * .4).closest('[data-id]');
+                return [row.dataset.id, row === {choice}, menu.scrollTop > 20]; }})()""")
+            taken = chosen_by(lambda: key("Return"))
+            told(lit[1:] == [True, True] and taken == lit[:1], lit, taken)
             # The pointer rests where the list is about to open.
             js("closePackPicker(); true")
             point("el('packs')", .5, 2.6)
             wait(lambda: False, .3)
-            js("el('packs').focus(); true")
-            key("Down")
-            wait(lambda: js("!el('packOptions').hidden"))
+            open_list()
             wait(lambda: False, .6)
-            kept = js("[model.pack.id, el('packOptions').querySelector('.choice').dataset.id]")
-            taken = chosen_by_return()
-            told(kept and kept[0] == kept[1] and taken == kept[:1], kept, taken)
-            js("el('packs').focus(); true")
-            key("Down")
-            wait(lambda: js("!el('packOptions').hidden"))
-            key("Home")
-            wait(lambda: False, .2)
-            key("Next")
+            kept = js(f"[model.pack.id, {choice}.dataset.id]")
+            taken = chosen_by(lambda: key("Return"))
+            told(kept[0] == kept[1] and taken == kept[:1], kept, taken)
+            open_packs()
+            key("Home", "Next")
             wait(lambda: False, .3)
-            paged = js(f"""(() => {{ const all = {rows}, at = all.findIndex((row) => row.classList.contains('choice')), list = el('packOptions').getBoundingClientRect(), box = all[at].getBoundingClientRect();
-                const clear = getComputedStyle(el('detail')).backgroundColor;
-                return [at > 2, box.top >= list.top - 1 && box.bottom <= list.bottom + 1, all.filter((row) => getComputedStyle(row).backgroundColor !== clear).length, {choice} === all[at].id]; }})()""")
-            told(paged == [True, True, 1, True], paged)
-            names, lit = js(rows + ".map((row) => row.firstChild.data.toLowerCase())"), f"{rows}.findIndex((row) => row.classList.contains('choice'))"
-            letter = next(name[0] for name in names[1:] if name[0].isalpha() and sum(other[0] == name[0] for other in names[1:]) > 1)
+            filled = js(f"""(() => {{ const color = (row) => getComputedStyle(row).backgroundColor, clear = color(el('packOptions').firstChild.firstChild),
+                    lit = menuRows(el('packOptions')).filter((row) => row.getClientRects().length && color(row) !== clear);
+                return [{at} > 2, lit.length, lit[0] === {creator(most)}, lit[1] === {choice}, new Set(lit.map(color)).size]; }})()""")
+            told(filled == [True, 2, True, True, 2] and re.fullmatch(re.escape(most) + ": [^,]+", where()), filled, where())
+            open_packs("OmegaDarling")
+            names = js(rows + ".map((row) => row.firstChild.textContent.toLowerCase())")
+            letter = next(name[0] for name in names if name[0].isalpha() and name[0] != names[0][0] and sum(other[0] == name[0] for other in names) > 1)
             # The beginning of one name alone, behind another one with its first letter.
-            two = next(name[:2] for at, name in enumerate(names) if name[:2].isalpha() and sum(other.startswith(name[:2]) for other in names) == 1 and
-                       any(other[0] == name[0] for other in names[1:at]))
-            there, steps = [at for at, name in enumerate(names) if at and name[0] == letter], []
+            begin, begins = next((name[:size], place) for size in range(2, 12) for place, name in enumerate(names) if name[:size].isalpha() and
+                                 sum(other.startswith(name[:size]) for other in names) == 1 and any(other[0] == name[0] for other in names[1:place]))
+            there, steps = [place for place, name in enumerate(names) if name[0] == letter], []
             key("Home")
-            for _ in there:
+            for _ in range(len(there) + 1):
                 xdo("key", letter)
                 wait(lambda: False, .15)
-                steps.append(js(lit))
-            for text in (two, letter):
+                steps.append(js(at))
+            for letters in (begin, letter):
                 # Longer than letters wait for each other.
                 wait(lambda: False, 1.2)
-                xdo("key", "Home", "type", "--delay", 20, text)
-                wait(lambda: False, .2)
-                steps.append(js(lit))
-            told(steps == [*there, next(at for at, name in enumerate(names) if name.startswith(two)), there[0]] and js("!el('packOptions').hidden"),
-                 steps, there, letter, two, names)
+                xdo("key", "Home", "type", "--delay", 20, letters)
+                wait(lambda: False, .3)
+                steps.append(js(at))
+            told(steps == [*there, there[0], begins, there[0]] and where().startswith("OmegaDarling: "), steps, there, letter, begin, names)
+
+            # ---- What stands in the open lists: made-up packs, until the app draws the page again.
+            def made(author, name, status="Download", **more):
+                return {**dict(id=f"made/{author}/{name}", title=f"{name} / {author}" if author else name, name=name, author=author, status=status, personal=False, default=False,
+                               expanded=False, canApps=True, canFiles=True, hasPreview=False, hasFilePreview=False), **more}
+
+            def with_packs(*packs, **more):
+                js(f"closePackPicker(); update({{...model, packs: [model.packs.find((one) => one.default), ...{json.dumps(packs)}], ...{json.dumps(more)}}}); true")
+
+            def menus(button="packs"):
+                """A list as it is read once it is open: each menu's name, its rows with what they say, and | for a line."""
+                return js(f"""(() => {{ closePackPicker(); el('{button}').click(); return Object.fromEntries([...el('packOptions').children].map((menu) => [menu.getAttribute('aria-label'),
+                    [...menu.children].map((one) => one.tagName === 'HR' ? '|' : [...one.children].map((part) => part.textContent).filter(Boolean).join(': '))])); }})()""")
+            used, own = made("Ann", "One", "Downloaded"), dict(status="Local", personal=True)
+            known = [used, made("Ann", "Two"), made("Bo", "Beta", "Update available", fresh=True), made("Bo", "Alpha", fresh=True), made("Bo", "Alpha Expanded", expanded=True),
+                     made("Cy", "Here", "Downloaded"), made("cy", "Gone", "No longer offered"), made("Ann", "Zebra", **own), made("", "apple", **own)]
+            # A creator's folder that is a pack itself goes by the creator.
+            single = [made("Dee", "Walnut"), made("Eli", "Eli", title="Eli"), made("Fay", "Birch"), made("Gus", "R&D")]
+            with_packs(*known, *single, pack=used, applied=dict(apps=used["id"], files=used["id"]))
+            seen = menus()
+            heard = js("menuRows(el('packOptions').firstChild).map((row) => row.getAttribute('aria-label'))")
+            # The button Save has the accent too.
+            field = js("""menuRows(el('packOptions')).filter((row) => getComputedStyle(row.firstChild).backgroundColor === getComputedStyle(el('saveKey')).backgroundColor)
+                .map((row) => row.firstChild.textContent)""")
+            told(seen == {"App icon packs": ["ArtCraft default", "|", "apple", "Zebra / Ann", "|", "Ann: In use", "Bo: New · Update available", "Cy: 2 packs", "More creators: 4 packs"],
+                          "Ann": ["One: In use", "Two: Download"], "Bo": ["Alpha: New", "Beta: Update available", "|", "Alpha Expanded: Download"],
+                          "Cy": ["Gone: No longer offered", "Here: Downloaded"],
+                          "More creators": ["Birch / Fay: Download", "Eli: Download", "R&D / Gus: Download", "Walnut / Dee: Download"]} and
+                 heard == ["ArtCraft default", "apple, your own pack", "Zebra / Ann, your own pack", "Ann, 2 packs, In use", "Bo, 3 packs, New · Update available", "Cy, 2 packs",
+                           "More creators, 4 packs"] and field == ["apple", "Zebra / Ann"], seen, heard, field)
+            with_packs(*known[:2], *single[1:])
+            few = menus("filePacks")
+            with_packs()
+            alone = menus()
+            app.render()
+            wait(lambda: js("model.packs.length") > 60)
+            once = js("""['packs', 'filePacks'].map((button) => { closePackPicker(); el(button).click(); const listed = [...el('packOptions').querySelectorAll('[data-id]')].map((row) => row.dataset.id).sort(),
+                    wanted = model.packs.filter((one) => (button === 'packs' ? one.canApps : one.canFiles)).map((one) => one.id).sort();
+                return listed.length > 20 && listed.join() === wanted.join(); })""")
+            told(few == {"File type icon packs": ["Original file icons", "|", "Ann: In use", "Birch / Fay: Download", "Eli: Download", "R&D / Gus: Download"],
+                         "Ann": ["One: In use", "Two: Download"]} and alone == {"App icon packs": ["ArtCraft default"]} and once == [True, True], few, alone, once)
+            with_packs(*known, made("Bo", "W" * 60, "Update available"), made("Ann", "M" * 60, "Update available", personal=True))
+            menus()
+            js(f"goToRow({creator('Bo')}); true")
+            by_keys("Right")
+            cut = js("""menuRows(el('packOptions')).filter((row) => row.getClientRects().length).map((row) => [row.firstChild, row.lastChild, row.title, row.getBoundingClientRect()])
+                .map(([name, state, tip, box]) => [name.textContent.slice(0, 5), name.scrollWidth > name.clientWidth, tip.replace(/(W|M)+/, '$1'),
+                    state.scrollWidth <= state.clientWidth && state.getBoundingClientRect().right < box.right && name.getBoundingClientRect().right <= state.getBoundingClientRect().left])""")
+            told([row for row in cut if row[1] or row[2]] == [["apple", False, "apple  ·  your own pack", True], ["MMMMM", True, "M / Ann  ·  your own pack", True],
+                                                              ["Zebra", False, "Zebra / Ann  ·  your own pack", True], ["WWWWW", True, "W", True]] and all(row[3] for row in cut), cut)
+
+            # The keys, with one of a creator's packs chosen in both lists, of which one opens these packs to the right and one to the left.
+            beta = known[2]
+            with_packs(*known, *single, pack=beta, filePack=beta)
+            walks = {}
+            for button in ("packs", "filePacks"):
+                open_list(button)
+                walks[button] = [where(), *by_keys("Left", "Right", "Home", "Right", "End", "Down", "Up", "Left", "Return", "Escape", "Up", "space", "Escape", "Home", "Right", "End", "Escape")]
+            walk = ["Bo", "Bo", "Bo: Beta", "Bo: Alpha", "Bo: Alpha", "Bo: Alpha Expanded", "Bo: Alpha Expanded", "Bo: Beta", "Bo", "Bo: Beta", "Bo", "Ann", "Ann: One", "Ann",
+                    None, None, "More creators", "closed"]
+            back = js("document.activeElement.id")
+            open_list()
+            by_keys("Right")
+            roles = js(f"""(() => {{ const row = {choice}, menu = row.parentElement, creator = creatorOf(menu), list = creator.parentElement, say = (one, ...names) => names.map((name) => one.getAttribute(name));
+                return [...say(el('packs'), 'aria-haspopup', 'aria-expanded'), ...say(list, 'role', 'aria-label'), ...say(creator, 'role', 'aria-haspopup', 'aria-expanded', 'aria-checked'),
+                    ...say(menu, 'role', 'aria-label'), ...say(row, 'role', 'aria-checked', 'aria-label'), menuRows(list).filter((one) => one.getAttribute('aria-expanded') === 'true').length]; }})()""")
+            by_keys("Left", "Up")
+            xdo("keydown", "space")
+            wait(lambda: False, .9)
+            xdo("keyup", "space")
+            held = where()
+            told(walks == {button: [first if step is None else step for step in walk] for button, first in (("packs", "ArtCraft default"), ("filePacks", "Original file icons"))} and
+                 back == "filePacks" and held == "Ann: One" and roles == ["menu", "true", "menu", "App icon packs", "menuitem", "menu", "true", None, "menu", "Bo", "menuitemradio", "true",
+                                                   "Beta, Update available", 1], walks, back, held, roles)
+
+            # The pointer. Its way is events of a script, all in one moment: a real pointer can come to a stop between two steps, and then it takes the
+            # row it is at.
+            app.render()
+            wait(lambda: js("model.packs.length") > 60)
+            js("closePackPicker(); true")
+            open_list()
+            wait(lambda: False, .3)
+            point(creator(most), .3)
+            rests = [wait(lambda: where() == most), wait(lambda: js(f"shownCreator() === {creator(most)}"), 3), where()]
+            x, y, there = js(f"""(() => {{ const from = {creator(most)}.getBoundingClientRect(), to = packsOf({creator(most)}).getBoundingClientRect();
+                return [from.left + from.width * .3, from.top + 12, to.left + 20]; }})()""")
+
+            def go(*steps):
+                """Move the pointer from the creator's row, by the part of the way across to the packs and by pixels down. Returns for each step the row
+                it is over, the choice, and whether a creator's packs show."""
+                return js(f"""{json.dumps([[x + (there - x) * part, y + down] for part, down in steps])}.map(([clientX, clientY]) => {{ const under = document.elementFromPoint(clientX, clientY);
+                    under.dispatchEvent(new PointerEvent('pointermove', {{bubbles: true, clientX, clientY}}));
+                    return [under.closest('[role^=menuitem]')?.firstChild.textContent, {choice}.firstChild.textContent, Boolean(shownCreator())]; }})""")
+            to_packs = go([0, 0], [.1, 4], [.25, 22], [.4, 45], [.6, 70], [.8, 92], [1, 110])
+            other_way = go([0, 0], [.1, 4], [.1, 30], [.05, 55])
+            wait(lambda: js(f"shownCreator() === {creator(other_way[-1][0])}"), 3)
+            js(f"goToRow({creator(most)}); showPacks({creator(most)}); true")
+            again = go([0, 0], [.25, 22], [.4, 45])
+            stops = wait(lambda: js(choice + ".firstChild.textContent") == again[-1][0], 3)
+            told(rests == [True, True, most] and all(row[1:] == [most, True] for row in to_packs[:-1]) and len({row[0] for row in to_packs[:-1]}) > 3 and
+                 to_packs[-1][0] == to_packs[-1][1] != most and [row[1:] for row in other_way[1:]] == [[most, True], [other_way[2][0], False], [other_way[3][0], False]] and
+                 other_way[3][0] != most and [row[1] for row in again] == [most] * 3 and again[-1][0] != most and stops, rests, to_packs, other_way, again, stops)
+            js("closePackPicker(); true")
+            open_list()
+            wait(lambda: False, .3)
+            point(creator(most), .3)
+            wait(lambda: where() == most)
+            # Nothing that comes later opens them meanwhile.
+            js("window.later = setTimeout; setTimeout = () => 0; true")
+            xdo("key", "Home", "click", 1)
+            at_once = wait(lambda: js(f"shownCreator() === {creator(most)}"), 2) and where()
+            js("setTimeout = later; true")
+            wanted = js(f"menuRows(packsOf({creator(most)}))[1].dataset.id")
+            wait(lambda: False, .3)
+            point(f"menuRows(packsOf({creator(most)}))[1]", .3)
+            wait(lambda: js(choice + ".dataset.id || ''") == wanted)
+            taken = chosen_by(lambda: xdo("click", 1))
+            told(at_once == most and taken == [wanted] and where() == "closed" and js("document.activeElement.id") == "packs", at_once, taken, wanted, where())
+
+            # Where all of it stands.
+            def sample(width, height):
+                file, image = home / f"sample {width}.png", GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, width, height)
+                image.fill(0xc0603aff)
+                image.savev(str(file), "png", [], [])
+                return file
+            square, strip = sample(240, 240), sample(204, 64)
+
+            def stands(button):
+                """How many menus show for a pack of some creators, of whom the first has short names and the second long ones, and for a pack in the list
+                itself, and how wide the samples are. Then whether all of it is inside the window, the list under its button and at the button's outer
+                edge, and the rest beside it one after the other."""
+                open_list(button)
+                seen = []
+                for row in (*(f"menuRows(packsOf({creator(name)})).at(-1)" for name in ("OmegaDarling", "Mike22", *([most] if button == "packs" else []))),
+                            "menuRows(el('packOptions').firstChild)[1]"):
+                    js(f"goToRow({row}); requestPackPreview({row}); true")
+                    # The samples stay away where the pack has none, or where they have no room.
+                    wait(lambda: js(f"{row}.dataset.preview !== 'true' || (previewURLs.has(previewKey({row})) && el('hoverPreview').complete)"), 8)
+                    wait(lambda: False, .1)
+                    seen.append(js(f"""(() => {{ const box = (one) => one.getBoundingClientRect(), menus = [...el('packOptions').children].filter((menu) => !menu.hidden).map(box), card = box(el('packHover')),
+                            button = box(packAnchor), inner = menus.at(-1), left = packAnchor.id === 'packs', all = [...menus, ...(card.width ? [card] : [])];
+                        const beside = (one, next) => (left ? next.left - one.right : one.left - next.right);
+                        return [menus.length, card.width, all.every((one) => one.left > 7 && one.top > 7 && one.right < innerWidth - 7 && one.bottom < innerHeight - 7),
+                            Math.abs(left ? menus[0].left - button.left : menus[0].right - button.right) < 1 && menus[0].top >= button.bottom,
+                            all.slice(1).every((one, n) => beside(all[n], one) >= -4 && beside(all[n], one) < 8)]; }})()"""))
+                return seen
+            settings = Gtk.Settings.get_default()
+            dpi = settings.get_property("gtk-xft-dpi")
+            with patch.object(app, "load_preview", lambda key, display, file_list=False: display(strip if file_list else square)):
+                # The pointer still rests where a creator's packs come and go again. The samples are those of the row the keys are at.
+                placed = {button: stands(button) for button in ("packs", "filePacks")}
+                open_list()
+                small = js("[innerWidth, innerHeight, el('packOptions').firstChild.classList.contains('scrolls')]")
+                settings.set_property("gtk-xft-dpi", 144 * 1024)
+                try:
+                    larger = wait(lambda: js("innerWidth") < 540, 20) and {button: stands(button) for button in ("packs", "filePacks")}
+                finally:
+                    settings.set_property("gtk-xft-dpi", dpi)
+            whole, beside_long = ({button: placed[button][at][1] for button in placed} for at in (0, 1))
+            right = {button: [*[[2, True, True, True]] * count, [1, True, True, True]] for button, count in (("packs", 3), ("filePacks", 2))}
+            told({button: [[count, *rest] for count, _, *rest in rows] for button, rows in placed.items()} == right and whole == dict(packs=250, filePacks=214) and
+                 placed["packs"][-1][1] == 250 and 180 <= beside_long["packs"] < 250 and 145 <= beside_long["filePacks"] < 214 and small == [790, 570, False], placed, small)
+            told(wait(lambda: js("innerWidth") == 790, 20) and larger and
+                 {button: [[count, *rest] for count, _, *rest in rows] for button, rows in larger.items()} == right, larger)
+
+            def alike(button):
+                """The names of packs that read as another one of their creator does, and how many have no room for their end."""
+                open_list(button)
+                return js("""(() => { const same = [];
+                    let cut = 0;
+                    // WebKit tells the place of the letters that show and of no others, so they are measured apart from the row.
+                    const reads = (name) => { let text = name.textContent;
+                        if (name.scrollWidth > name.clientWidth) for (cut++; text && measured(text + '…', 14).width > name.clientWidth; ) text = text.slice(0, -1);
+                        return text; };
+                    for (const menu of [...el('packOptions').children].slice(1)) { showPacks(creatorOf(menu));
+                        const names = menuRows(menu).map((row) => reads(row.firstChild)); same.push(...names.filter((name, at) => names.indexOf(name) !== at)); }
+                    return [same, cut]; })()""")
+            names_read, samples = [], {}
+            for size in ((790, 570), (900, 818)):
+                open_at("manage", manage=size)
+                # A long name of the user's own makes the list wider.
+                js(f"update({{...model, packs: [...model.packs, {json.dumps(made('OmegaDarling', 'Ink Expanded copy', **own))}]}}); true")
+                names_read += [[size[0], button, *alike(button)] for button in ("packs", "filePacks")]
+            with patch.object(app, "load_preview", lambda key, display, file_list=False: display(strip if file_list else square)):
+                samples = {button: [row[1] for row in stands(button)[:2]] for button in ("packs", "filePacks")}
+            # Some are so long that they are cut all the same, so this has something to look at.
+            told(all(same == [] and cut for *_, same, cut in names_read) and samples == dict(packs=[250, 250], filePacks=[214, 214]), names_read, samples)
+            open_at("manage")
+
+            open_list()
             key("Home")
             wait(lambda: False, .2)
             key("Return")
@@ -8333,23 +8611,20 @@ def page_session():
 
             # ---- The open pack list: Page Up, a pointer that stirs, and Shift+Tab.
             open_at("manage")
-            at = f"{rows}.findIndex((row) => row.classList.contains('choice'))"
-            js("el('packs').focus(); true")
-            key("Down")
-            wait(lambda: js("!el('packOptions').hidden"))
+            open_packs()
             key("End")
             wait(lambda: False, .2)
             bottom = js(at)
             key("Prior")
             wait(lambda: False, .3)
-            up = js(f"[{bottom} - {at} > 2, {rows}[{at}].getBoundingClientRect().top >= el('packOptions').getBoundingClientRect().top - 1]")
-            point("el('packOptions')", .5, .5)
+            up = bottom - js(at), where()
+            point(choice + ".parentElement", .5, .5)
             wait(lambda: False, .4)
             # xdotool sends both within a few milliseconds of each other.
             xdo("key", "Home", "mousemove_relative", 1, 0)
             wait(lambda: False, .5)
             stirred = js(at)
-            told(up == [True, True] and stirred == 0, bottom, up, stirred)
+            told(up[0] > 2 and "," not in up[1] and stirred == 0, bottom, up, stirred)
             key("shift+Tab")
             closed = wait(lambda: js("el('packOptions').hidden"), 5)
             somewhere = js("document.activeElement.id")
@@ -8399,7 +8674,7 @@ def page_session():
                 js("el('packs').focus(); true")
                 key("Down")
                 wait(lambda: js("!el('packOptions').hidden"))
-                js(f"chooseRow({rows}.find((row) => row.dataset.id === {json.dumps(personal()['Second'].id)})); true")
+                js(f"goToRow(el('packOptions').querySelector('[data-id={json.dumps(personal()['Second'].id)}]')); true")
                 key("Return")
                 wait(lambda: js("working"))
                 pop.open("launcher")
@@ -8501,6 +8776,8 @@ def page_session():
 
             open_at("launcher")
             js("el('launcherSettings').focus(); true")
+            # A window that has just opened can still be without the keys.
+            wait(lambda: js("document.hasFocus()"))
             before = len(actions)
             key("Right")
             lit = wait(lambda: js("[document.activeElement.id, selected.apps !== '']") == ["apps", True])
@@ -8721,7 +8998,7 @@ def page_session():
                 wait(lambda: js("!el('menu').hidden"))
                 seen.append(js("""(() => { const menu = el('menu'), item = document.activeElement;
                     const list = menu.getBoundingClientRect(), one = item.getBoundingClientRect();
-                    return [item.textContent, item.getAttribute('role'), item.getAttribute('aria-checked'), menu.scrollHeight > menu.clientHeight + 100,
+                    return [item.textContent, item.getAttribute('role'), item.getAttribute('aria-checked'), item.classList.contains('chosen'),
                         one.top >= list.top && one.bottom <= list.bottom, menu.querySelectorAll('[aria-checked=true]').length]; })()"""))
                 key(leave)
                 seen.append(wait(lambda: js("[el('menu').hidden, document.activeElement.id]") == [True, there]))
@@ -8740,7 +9017,8 @@ def page_session():
             # How wide the tile's picture is and the size it was asked for, and whether the tile has the empty frame.
             picture = (f"[{tile}.firstChild.complete && {tile}.firstChild.naturalWidth, +{tile}.firstChild.src.split('size=')[1], "
                        f"{tile}.classList.contains('noArt')]")
-            wait(lambda: js("model.pack.id") == pictured and js(picture) == [64, 64, False])
+            # The tile has the picture of the pack before until this one is there.
+            wait(lambda: js(f"{tile}.firstChild.src.split('?')[0]") == app.art(image) and js(picture) == [64, 64, False])
 
             def asked_at(number):
                 return sum(app.art(image).rsplit("/", 1)[1] in uri and uri.endswith(f"?size={number}") for uri in pictures)
@@ -8942,13 +9220,17 @@ def page_session():
 
             has = "{} now has the icon you chose.".format
             again = [pick_icon("PhotoCraft")[1:], cleared(), pick_icon("PhotoCraft")[1:], pick_icon("FilmCraft")[1:]]
-            for name in ("PhotoCraft", "FilmCraft"):
-                question = answer_question("Restore")
-                by_menu(name, "Restore ArtCraft default…")
-                wait(lambda: bool(question) and not pop.native, 15)
-                again += [wait(lambda: js(foot) == [f"{name} has its own icon back.", True]), app.status]
+            # What the app does for this order is checked elsewhere. Here it only says that it has.
+            notes_only.append(True)
+            for name in ("PhotoCraft", "FilmCraft", "FilmCraft"):
+                by_menu(name, "Restore ArtCraft default")
+                again += [asked_for[-1], js(foot)]
+                app.status = "The icon is back."
+                app.render()
+                again.append(wait(lambda: js(foot) == ["The icon is back.", True], 5))
+            notes_only.clear()
             told(again == [[False, has("PhotoCraft"), True], True, [False, has("PhotoCraft"), True], [False, has("FilmCraft"), True],
-                           True, "PhotoCraft has its own icon back.", True, "FilmCraft has its own icon back."], again)
+                           *[part for name in ("PhotoCraft", "FilmCraft", "FilmCraft") for part in (("restoreIcon", {"craft": name}), shortcut, True)]], again)
 
             letters = "Apps matching ‘photo’ · Escape shows all"
             cleared()
@@ -8964,7 +9246,7 @@ def page_session():
             cleared()
             backups = app.icons.file.read_bytes()
             app.icons.file.write_text("{")
-            by_menu("PhotoCraft", "Restore ArtCraft default…")
+            js("askLauncher('review', {restore: true, only: 'PhotoCraft'}); true")
             failed = [wait(lambda: js(foot)[0].startswith("BetterIcon can’t read ~/.local/share/bettericon/desktop-backups.json, "), 5), js(foot)[0] == app.status]
             app.icons.file.write_bytes(backups)
             record, choosers = app.packs.record(app.packs.all[app.catalog.prefs["appliedPack"]]), []
@@ -9045,25 +9327,378 @@ def page_session():
 
             # ---- An open pack list follows the app.
             open_at("manage")
-            js("el('packs').focus(); true")
-            key("Down")
-            wait(lambda: js("!el('packOptions').hidden"))
-            row = """(() => { const list = el('packOptions'), row = list.querySelector('.choice');
-                return [row.dataset.id, row.lastElementChild.textContent, Math.round(list.scrollTop), document.activeElement === list]; })()"""
-            key("End")
-            wait(lambda: js(row)[2] > 0)
-            last = js(row)[0]
-            key("Up")
-            wait(lambda: js(row)[0] != last)
+            open_packs()
+            row = f"""(() => {{ const row = {choice}, menu = row.parentElement, creator = creatorOf(menu) || row;
+                return [row.dataset.id, row.lastChild.textContent, creator.lastChild.textContent, creator.getAttribute('aria-label'), Math.round(menu.scrollTop), document.activeElement === row,
+                    window.kept === row]; }})()"""
+            by_keys("End", "Up")
+            js(f"window.kept = {choice}; true")
             before = js(row)
-            chosen = app.packs.all[before[0]]
-            state = "Update available" if chosen.status == "Downloaded" else "Downloaded"
-            app.packs.use_pack(replace(chosen, status=state))
+            chosen, count = app.packs.all[before[0]], before[2]
+            app.packs.use_pack(replace(chosen, status="Update available"))
             redraw()
             after = js(row)
             app.packs.use_pack(chosen)
+            js("closePackPicker(); true")
+            told(before[1] == chosen.status and re.fullmatch(r"\d+ packs", count) and before[3:] == [f"{most}, {count}", before[4], True, True] and before[4] > 0 and
+                 after == [before[0], "Update available", "Update available", f"{most}, {count}, Update available", *before[4:]], before, after)
+
+            # ---- An app's own icon back.
+            def shows(tab, **more):
+                """Open a page while the app tells it this besides."""
+                told_too.clear()
+                told_too.update(more)
+                open_at("manage" if tab == "settings" else tab)
+                redraw()
+                if tab == "settings":
+                    js("showSettings('manage'); true")
+
+            def restore(craft, grid="apps"):
+                """The restore item of an app's menu: its words, its tooltip, whether it is off, and what the page asks for once it is clicked."""
+                item = "[...el('menu').children].find((one) => one.textContent.startsWith('Restore'))"
+                js(f"""(() => {{ const tile = [...el('{grid}').children].find((one) => one.dataset.craft === '{craft}'), {{left, top}} = tile.getBoundingClientRect();
+                    tile.dispatchEvent(new MouseEvent('contextmenu', {{bubbles: true, cancelable: true, clientX: left + 9, clientY: top + 9}})); return true; }})()""")
+                said, before = js(f"[{item}.textContent, {item}.title, {item}.disabled]"), len(asked_for)
+                notes_only.append(True)
+                js(item + ".click(); true")
+                wait(lambda: len(asked_for) > before)
+                notes_only.clear()
+                return [*said, *asked_for[before:]]
+            back = dict(apps=True, files=False, crafts=["PhotoCraft", "FilmCraft"])
+            shows("launcher", canRestore=back, apps=lambda apps: [dict(one, added=one["craft"] == "FilmCraft") for one in apps])
+            asked = [restore("PhotoCraft"), restore("FilmCraft")]
+            shows("manage", canRestore=back, previewNote=None, preview=[dict(id="PhotoCraft", name="PhotoCraft", craft="PhotoCraft", image="none")])
+            asked.append(restore("PhotoCraft", "preview"))
+            at_once = "Put this app's original icon back. It changes at once."
+            told(asked == [["Restore ArtCraft default", at_once, False, ("restoreIcon", {"craft": "PhotoCraft"})], ["Restore original icon", at_once, False, ("restoreIcon", {"craft": "FilmCraft"})],
+                           ["Restore ArtCraft default…", "Put this app's original icon back. You see the change before it happens.", False, ("review", {"restore": True, "only": "PhotoCraft"})]], asked)
+
+            # ---- BetterIcon's own icons, in two columns.
+            def sized(percent):
+                return lambda prefs: {**prefs, "footerSize": percent}
+            item, columns = "document.activeElement.textContent", {}
+            scheme("contrast", "light")
+            for percent in (160, 100):
+                shows("manage", prefs=sized(percent))
+                js("el('brand').focus(); true")
+                key("Return")
+                wait(lambda: js(item) == "High contrast Light")
+                columns[percent] = js("""(() => { const menu = el('menu'), box = (one) => one.getBoundingClientRect(), [first, ...rest] = menu.children, [dark, light] = rest.map(box);
+                    return [foot('manage').dataset.size, menu.scrollHeight <= menu.clientHeight && box(menu).top >= 8 && box(menu).bottom <= box(el('brand')).top,
+                        rest.length, box(first).left === dark.left && box(first).right === light.right && dark.right <= light.left,
+                        rest.every((one, n) => box(one).left === (n % 2 ? light : dark).left && box(one).top === box(rest[n - n % 2]).top &&
+                            one.textContent === rest[n - n % 2].textContent.replace(/ Dark$/, n % 2 ? ' Light' : ' Dark'))]; })()""")
+            walk = [key(name) or wait(lambda: False, .1) or js(item) for name in ("Left", "Left", "Right", "Down", "Down", "Right", "Down", "Up", "Up", "Left", "Up", "End", "Home")]
+            js("closeMenu(); true")
+            told(columns == {percent: [str(percent), True, 32, True, True] for percent in (160, 100)} and
+                 walk == ["High contrast Dark", "High contrast Light", "High contrast Dark", "Match app theme", "Clay Dark", "Clay Light", "Copper Light", "Clay Light",
+                          "Match app theme", "Match app theme", "High contrast Dark", "High contrast Light", "Match app theme"], columns, walk)
+            scheme("sage", "light")
+
+            # ---- The field of the user's own packs.
+            app.catalog.update(selected=pictured)
+            shows("manage")
+            left, top, width, height = js("(() => { const box = el('packs').firstChild.getBoundingClientRect(); return [box.left, box.top, box.width, box.height].map(Math.round); })()")
+            level = js("new Set(['packs', 'filePacks'].map((id) => el(id).getBoundingClientRect().height)).size") == 1
+            accent, under = theme("accent", "input")
+
+            def ends():
+                """The corners of the field on the button, and the middle of its left and its right end."""
+                part = window_part(pop, left, top, width, height)
+                return [nearest(part[y][x], [accent, under]) for y, x in ((0, 0), (0, -1), (-1, 0), (-1, -1), (height // 2, 1), (height // 2, -2))]
+            drawn = wait(lambda: ends() == [under] * 4 + [accent] * 2, 3)
+            open_list()
+            schemes = json.loads((payload / "Catalog/themes.json").read_text(encoding="utf8"))
+            fields = js(f"""(() => {{ const names = [`[data-id="{pictured}"]`, '[data-id]'].map((row) => el('packOptions').querySelector(row).firstChild), hex = (color) => '#' + color.match(/\\d+/g).slice(0, 3)
+                    .map((part) => Number(part).toString(16).padStart(2, '0')).join('');
+                const seen = Object.entries({json.dumps(schemes)}).flatMap(([name, looks]) => Object.entries(looks).map(([look, colors]) => {{ applyTheme(colors);
+                    const [own, other, button] = [...names, el('packs').firstChild].map((one) => getComputedStyle(one));
+                    return [name, look, hex(own.backgroundColor), hex(own.color), hex(button.backgroundColor), hex(button.color), other.backgroundColor]; }}));
+                applyTheme(model.theme); return seen; }})()""")
+            weak = [row for row in fields if not row[2] == row[4] == schemes[row[0]][row[1]]["accent"] or min(contrast(row[2], row[3]), contrast(row[4], row[5])) < 4.5 or row[6] != "rgba(0, 0, 0, 0)"]
+            told(drawn and len(fields) == 32 and not weak and level, drawn, ends(), len(fields), weak[:3], level)
+
+            # ---- What goes on beside the window.
+            changing, thin = "Changing the icon of PhotoCraft…", "[...document.querySelectorAll('.work')].find((one) => one.getClientRects().length)"
+            line, status = "el('filter').textContent", "el('status').textContent"
+            # Where everything on the page is but the words of the work, and how much of it can't be used.
+            stands = """[[...document.querySelectorAll('nav button, .grid, .tile, .option, .actions, .sizing, footer, footer > :not(.work, #filter, #launcherShortcut, #settingsStatus)')]
+                .filter((one) => one.getClientRects().length).map((one) => { const box = one.getBoundingClientRect(); return [box.left, box.top, box.width, box.height]; }),
+                document.querySelectorAll('[inert], :disabled').length]"""
+            seen = {}
+            for tab, words in (("launcher", line), ("manage", status), ("settings", "el('settingsStatus').textContent")):
+                app.status = ""
+                shows(tab)
+                before = [js(stands), js(words), js(f"Boolean({thin})")]
+                told_too["work"] = changing
+                redraw()
+                during = [wait(lambda: js(f"Boolean({thin})"), 3), js(stands), js(words)]
+                place = during[0] and js(f"""(() => {{ const bar = {thin}, foot = bar.parentElement, at = bar.getBoundingClientRect(), box = foot.getBoundingClientRect();
+                    return [at.left === box.left && at.width === box.width && at.top === box.top, at.height, [...foot.children].every((one) => one === bar || !one.getClientRects().length ||
+                        one.getBoundingClientRect().top >= at.bottom), bar.getAttribute('aria-hidden'), getComputedStyle(bar).animationName]; }})()""")
+                ends = during[0] and [js(f"{still}({thin})"), *bar(thin)][1:]
+                told_too.clear()
+                redraw()
+                after = [js(stands), js(words), js(f"Boolean({thin})")]
+                seen[tab] = [before == after and after[1:] == ["", False], during == [True, before[0], changing], place, ends]
+            told(seen == {tab: [True, True, [True, 4, True, "true", "loading"], [True, True]] for tab in ("launcher", "manage", "settings")}, seen)
+
+            shows("launcher", work=changing)
+            order = [js(line)]
+            # Something is begun there, and its result comes after more was typed.
+            js("askLauncher('nothing'); el('apps').focus(); true")
+            typed("ph")
+            order.append(js(line).split(" · ")[0])
+            app.status = "PhotoCraft has it."
+            redraw()
+            order += [js(line), js(status)]
+            # The work goes on, then it has other words.
+            redraw()
+            order.append(js(status))
+            told_too["work"] = "Looking for icon packs…"
+            redraw()
+            order += [js(line), js(status)]
             key("Escape")
-            told(before[1] == chosen.status and before[2] > 0 and before[3] and after == [before[0], state, *before[2:]], before, after)
+            wait(lambda: js("prefix") == "")
+            order.append(js(line))
+            wait(lambda: js(f"Boolean({thin})"), 3)
+            js("busy('Applying…'); true")
+            bars = [wait(lambda: js("!el('busy').hidden"), 3) and js(f"Boolean({thin})")]
+            js("busy(''); true")
+            bars.append(wait(lambda: js("el('busy').hidden"), 3) and js(f"Boolean({thin})"))
+            told_too.clear()
+            redraw()
+            order += [js(line), js("el('launcherShortcut').hidden"), js(status)]
+            told(order == [changing, "Apps matching ‘ph’", "PhotoCraft has it.", "PhotoCraft has it.", "PhotoCraft has it.", "PhotoCraft has it.", "Looking for icon packs…",
+                           "Looking for icon packs…", "", False, "PhotoCraft has it."] and bars == [False, True], order, bars)
+
+            def often(state):
+                """What this is while the page is drawn again five times with other words of the work, or a list of what it was where that changed."""
+                seen = []
+                for number in range(5):
+                    told_too["work"] = f"Changing the icon of App {number}…"
+                    redraw()
+                    seen.append(js(state))
+                return seen[0] if seen == [seen[0]] * 5 else ["changed", *seen]
+            shows("launcher")
+            js("el('apps').focus(); true")
+            typed("ph")
+            stays = [often("[prefix, document.activeElement.id, el('apps').children.length]")]
+            key("shift+F10")
+            wait(labels)
+            stays.append(often("[el('menu').children.length, document.activeElement.textContent]"))
+            shows("manage")
+            open_packs()
+            here = where()
+            stays.append(often("[" + choice + ".firstChild.textContent, document.activeElement === " + choice + ", shownCreator().firstChild.textContent]") == [here.split(": ")[1], True, most])
+            js("closePackPicker(); true")
+            js(menu_item("New pack…"))
+            wait(lambda: js("el('editor').open && document.activeElement === el('packName')"))
+            xdo("type", "--delay", 30, "Half a na")
+            wait(lambda: js("el('packName').value") == "Half a na")
+            stays.append(often("[el('editor').open, el('packName').value, document.activeElement.id]"))
+            key("Escape")
+            wait(lambda: js("!el('editor').open") and not pop.modal)
+            point("el('names')")
+            before = len(actions)
+            xdo("mousedown", 1)
+            wait(lambda: False, .05)
+            stays.append(often("el('names').matches(':active')"))
+            xdo("mouseup", 1)
+            stays.append(wait(lambda: "names" in actions[before:], 3))
+            told(stays == [["ph", "apps", 1], [4, "Change icon now…"], True, [True, "Half a na", "packName"], True, True], stays, here)
+            app.catalog.update(names=True)
+
+            # ---- A tile whose picture changes.
+            blue, broken, held, native_answer = home / "blue.png", home / "broken.png", [], pop.answer
+            blue.write_bytes(png_square(64, 0x2060c0ff))
+            broken.write_bytes(png_square(64))
+            photo_tile = "[...el('apps').children].find((one) => one.dataset.craft === 'PhotoCraft')"
+
+            def has_picture(file):
+                """The app shows this file on PhotoCraft's tile."""
+                return lambda apps: [dict(one, image=app.art(file)) if one["craft"] == "PhotoCraft" else one for one in apps]
+
+            def painted_now():
+                """The color in the middle of its tile as it is on the screen, the picture's address and its width."""
+                x, y, *picture = js(f"""(() => {{ const image = {photo_tile}.firstChild, box = image.getBoundingClientRect();
+                    return [Math.round(box.left + box.width / 2), Math.round(box.top + box.height / 2), image.src.split('?')[0], image.naturalWidth]; }})()""")
+                return window_part(pop, x, y, 1, 1)[0][0], *picture
+
+            def answer_late(request, name, file):
+                return held.append((request, name, file)) if file == blue and held is not None else native_answer(request, name, file)
+            # The app that is lit, and whether the pointer does it.
+            lit = "[el('apps').querySelector('.hovered')?.dataset.craft, el('apps').classList.contains('pointer')]"
+            shows("launcher")
+            wait(lambda: painted_now()[2] > 0)
+            point("[...el('apps').children].find((one) => one.dataset.craft === 'FilmCraft').firstChild")
+            rests = [wait(lambda: js(lit) == ["FilmCraft", True])]
+            wait(lambda: False, .3)
+            old = painted_now()
+            with patch.object(pop, "answer", answer_late):
+                told_too["apps"] = has_picture(blue)
+                redraw()
+                asked = wait(lambda: bool(held), 5)
+                wait(lambda: False, .3)
+                meanwhile = [painted_now()]
+                redraw()
+                wait(lambda: False, .3)
+                meanwhile.append(painted_now())
+            for request in held:
+                native_answer(*request)
+            changed = wait(lambda: painted_now()[1:] == (app.art(blue), 64) and nearest(painted_now()[0], ["#2060c0", *theme("surface")]) == "#2060c0", 5)
+            broken.chmod(0)
+            told_too["apps"] = has_picture(broken)
+            redraw()
+            kept = js(f"[{photo_tile}.firstChild.src.split('?')[0], {photo_tile}.classList.contains('noArt')]")
+            framed = wait(lambda: js(f"{photo_tile}.classList.contains('noArt')"), 8)
+            others = js("[...el('apps').children].filter((one) => one.classList.contains('noArt')).length")
+            redraw()
+            stays = js(f"{photo_tile}.classList.contains('noArt')")
+            told(asked and old[2] > 0 and meanwhile == [old, old] and changed and kept == [app.art(blue), False] and framed and others == 1 and stays,
+                 asked, old, meanwhile, changed, kept, framed, others, stays)
+            broken.chmod(0o600)
+            rests.append(js(lit))
+            told_too["apps"] = lambda apps: apps[::-1]
+            redraw()
+            rests.append(js(lit))
+            told(rests == [True, ["FilmCraft", True], ["PhotoCraft", True]], rests)
+
+            # ---- Look now.
+            shows("settings")
+            js("el('lookAgain').scrollIntoView({block: 'center'}); el('lookAgain').focus(); true")
+            state = "[el('lookAgain').textContent, document.activeElement.id, [...document.querySelectorAll('#popup button, #popup input')].filter((one) => one.disabled || one.closest('[inert]')).map((one) => one.id)]"
+            before = js(state)
+            told_too["looking"] = True
+            redraw()
+            during, asked = js(state), len(actions)
+            point("el('lookAgain')")
+            xdo("click", 1)
+            wait(lambda: False, .3)
+            quiet = len(actions) == asked
+            told_too["looking"] = False
+            redraw()
+            after = js(state)
+            told(before == after and before[:2] == ["Look now", "lookAgain"] and during[:2] == ["Looking…", "settingsBack"] and set(during[2]) - set(before[2]) == {"lookAgain"} and quiet,
+                 before, during, after, quiet)
+            told_too.update(work="Looking for icon packs…", looking=True)
+            redraw()
+            js("requestTab('launcher'); true")
+            wait(lambda: js("document.body.dataset.page") == "launcher")
+            ends = [js(line)]
+            told_too.clear()
+            app.status = "You have 2 apps and 130 packs."
+            redraw()
+            ends.append(js(line))
+            js("forgetResult(); true")
+            app.status = "News of something else."
+            redraw()
+            ends.append(js(line))
+            told(ends == ["Looking for icon packs…", "You have 2 apps and 130 packs.", ""], ends)
+
+            # ---- The feet, at every size.
+            result = "24 apps have Satin’s icons. 2 apps are as they were, because their icons were changed outside BetterIcon."
+            shortcuts = ("Off", "Ctrl+Alt+A", "Ctrl+Alt+Shift+Super+Space (unavailable)", "⌃⌥⇧⌘Space (unavailable)")
+            states = {"launcher": [*(dict(shortcut=one, names=names) for one in shortcuts for names in (True, False)), dict(typed="ph"), dict(result=result), dict(work=changing)],
+                      "manage": [dict(note=note) for note in (False, True)],
+                      "settings": [dict(note=note, status=words) for note in (False, True) for words in ("", "You have the latest version.", result)]}
+            feet = {}
+            for tab, looks in states.items():
+                shows(tab)
+                look = f"{FEET}({list(range(70, 170, 10))}, {json.dumps(looks)})"
+                if tab == "launcher":
+                    # The smallest one, which is a little higher on a Mac, and one that is wide and low.
+                    open_at("launcher", (300, 240))
+                    feet[tab] = [js(look)]
+                    open_at("launcher", (620, 240))
+                    feet[tab].append(js(look))
+                    continue
+                feet[tab] = [js(look)]
+                # A system's large text makes the page of the same window narrower.
+                settings.set_property("gtk-xft-dpi", 144 * 1024)
+                try:
+                    if wait(lambda: js("innerWidth") < 540, 20):
+                        feet[tab].append(js(look))
+                finally:
+                    settings.set_property("gtk-xft-dpi", dpi)
+                wait(lambda: js("innerWidth") == 790, 20)
+            told(feet == {tab: [[10 * len(looks), []]] * 2 for tab, looks in states.items()}, feet)
+            measures, icons = {}, {}
+            for tab in states:
+                shows(tab, appUpdate=dict(offered=True, tip=""))
+                measures[tab] = js("""(() => { const line = foot(settingsFrom ? 'settings' : page), size = (one) => [one.offsetWidth || one.clientWidth, one.offsetHeight || one.clientHeight].join(' '),
+                        all = (query, look) => [...new Set([...line.querySelectorAll(query)].filter((one) => one.getClientRects().length).map(look))], css = (name) => (one) => getComputedStyle(one)[name];
+                    return [line.offsetHeight, all('.gear, .help, #launcherEye, #appearance, #brand', size), all('svg', (one) => one.getBoundingClientRect().width), all('img', size), all('.footer-link', css('fontSize')),
+                        all('.update-tag', css('fontSize')), all('.update-tag', css('padding')), all('.update-tag', (one) => one.offsetHeight)]; })()""")
+            large = app.art(desktop.RES / "Brand/betterIcon_icon_sage_light.png")
+            for percent in (70, 100, 110, 120, 160):
+                shows("manage", prefs=sized(percent), brand=large)
+                # The small picture has 32 pixels.
+                wanted = js("model.brands.sage_light") if percent <= 110 else large + "?size=64"
+                icons[percent] = wait(lambda: js("el('brand').firstChild.getAttribute('src')") == wanted, 5) and js("[el('brand').firstChild.naturalWidth, el('brand').firstChild.offsetWidth]")
+            note = [["12px"], ["2px 10px"], [22]]
+            told(measures == {"launcher": [46, ["40 40"], [26], [], ["14px"], [], [], []], "manage": [58, ["40 40"], [26], ["28 28"], ["14px"], *note], "settings": [58, ["40 40"], [26], [], ["14px"], *note]} and
+                 icons == {70: [32, 20], 100: [32, 28], 110: [32, 31], 120: [64, 34], 160: [64, 45]}, measures, icons)
+
+            # ---- The slider for them.
+            now = "[footSize, +foot('settings').dataset.size, el('footerSize').value, el('footerSize').getAttribute('aria-valuetext'), el('footerHint').textContent.split(': ')[1], document.body.dataset.page]"
+
+            def stand(percent, tab="settings"):
+                return [percent, percent, str(percent), f"{percent}%", f"{percent}%", tab]
+
+            def sent():
+                return [v["value"] for name, v in asked_for if name == "footerSize"]
+
+            def take(*steps):
+                """Hold the slider's thumb, which stands at 100%, and drag it by these steps."""
+                asked_for.clear()
+                spot = point("el('footerSize')", (7.5 + 165 * 30 / 90) / 180)
+                xdo("mousedown", 1)
+                for step in steps:
+                    xdo("mousemove", spot[0] + step, spot[1])
+                return spot
+            shows("settings")
+            row = js("""(() => { const row = el('footerRow'), box = el('footerSize').getBoundingClientRect(), words = el('footerHint').getBoundingClientRect();
+                return [row.previousElementSibling.id, row.parentElement.id, row.title, el('footerSize').labels[0].firstChild.textContent, el('footerHint').textContent, box.left > words.right]; })()""")
+            take(8, 30, 56)
+            steps = [wait(lambda: js(now) == stand(130), 3), sent()]
+            # The app still tells of the size from before.
+            redraw()
+            steps.append(js(now) == stand(130))
+            xdo("mouseup", 1)
+            steps += [wait(lambda: sent() == [130], 3)]
+            redraw()
+            steps.append(js(now) == stand(130))
+            key("Escape")
+            steps += [wait(lambda: js(now) == stand(100), 3), sent()]
+            key("Escape")
+            steps.append(wait(lambda: js("document.body.dataset.page") == "manage", 3))
+            shows("settings")
+            spot = take(8, 30, 56)
+            wait(lambda: js(now) == stand(130), 3)
+            key("Escape")
+            steps.append(wait(lambda: js(now) == stand(100), 3))
+            xdo("mousemove", spot[0] + 80, spot[1])
+            wait(lambda: False, .3)
+            xdo("mouseup", 1)
+            wait(lambda: False, .4)
+            steps += [js(now) == stand(100), sent()]
+            js("el('footerSize').focus(); true")
+            key("Right", "Right")
+            steps += [wait(lambda: js(now) == stand(120), 3), wait(lambda: sent() == [110, 120], 3)]
+            xdo("keydown", "Right")
+            held = wait(lambda: js("footSize") > 130, 4), sent()
+            xdo("keyup", "Right")
+            wait(lambda: len(sent()) > 2, 3)
+            wait(lambda: False, .3)
+            steps += [held == (True, [110, 120]), len(sent()) == 3 and js(now) == stand(sent()[-1])]
+            key("Escape")
+            steps.append(wait(lambda: js(now) == stand(100) and sent()[3:] == [100], 3))
+            key("Escape")
+            steps.append(wait(lambda: js("document.body.dataset.page") == "manage", 3))
+            told(row == ["updatesRow", "generalSettings", "Make the text and the buttons at the bottom of the window smaller or larger.", "Footer size",
+                         "The text and buttons at the bottom of the window: 100%", True] and
+                 steps == [True, [], True, True, True, True, [130, 100], True, True, True, [], True, True, True, True, True, True], row, steps, js(now), sent())
         finally:
             if slow is not None:
                 slow.stop()
