@@ -10018,6 +10018,20 @@ import WebKit
         try check(
             listed(three) == "PhotoCraft red, FilmCraft red, GridCraft red" && single == ["PhotoCraft red", "FilmCraft red", "GridCraft teal"] && wrong == ["FilmCraft: It went wrong."],
             "where a step goes wrong each of its changes is tried by itself, but not where a newer one waits, and only one that fails again is told: \(single) \(wrong)")
+        // A newer one whose image is still being looked at, and can't be used.
+        queue = IconQueue()
+        for change in [red, film] {
+            queue.add(change)
+            queue.looked(at: seen(change))
+        }
+        _ = queue.next()
+        queue.add(broken)
+        queue.failed { _ in "Nobody hears of this." }
+        queue.looked(at: seen(broken, "The image could not be decoded."))
+        let spared = run(&queue), said = queue.line()
+        try check(
+            spared == ["PhotoCraft red", "FilmCraft red", "PhotoCraft broken"] && said == "2 apps now have the icons you chose. PhotoCraft: The image could not be decoded.",
+            "nor is one given up for a newer one whose image turns out to be no use: \(spared) \(said)")
 
         /// What is told of these changes, each with the copies of its app, and whether each went wrong. `refused`: macOS declines these copies.
         func line(_ all: [(IconChange, [ReviewRow])], refused: [ReviewRow] = []) -> String {
@@ -10229,7 +10243,15 @@ import WebKit
         try check(
             one.gate.writes.map(\.app).first == "PhotoCraft" && saves.count == 4 && Set(saves.dropFirst()).count == 1 && saves[0] != saves[1],
             "what waited together is saved in the pack once: \(one.gate.writes)")
-
+        // Another account is changing the icon of AniCraft, which never had one of BetterIcon's.
+        let taken = open(one.app("AniCraft").path, O_RDONLY | O_NOFOLLOW)
+        guard taken >= 0, flock(taken, LOCK_EX | LOCK_NB) == 0 else { throw Problem("the app could not be held") }
+        for (craft, color) in [("PhotoCraft", "purple"), ("AniCraft", "red")] { await one.choose(craft, color) }
+        let partly = await one.over().line, own = await one.tiles(["PhotoCraft", "AniCraft"]), plain = one.has("AniCraft")
+        close(taken)
+        try check(
+            partly.contains("no copy of AniCraft could be changed.") && own == ["purple", "own"] && plain == "own",
+            "the tile of an app that did not get its icon shows the one the app has, also where the pack has the image: \(partly) \(own) \(plain)")
 
         // The same app several times, also the one that is being written.
         one.gate.shut()
@@ -10391,6 +10413,16 @@ import WebKit
             looked == ink && used.hasPrefix("User/") && used != ink && during == Pack.defaults.id && new.hasPrefix("User/") && ![ink, used].contains(new) && follows == new
                 && storedPrefs(one.bench.install)?.selected == new,
             "the pack looked at in Manage Icons stays, and where it was the one in use the one that has the icons takes its place: \(looked) \(used) \(during) \(follows) \(new)")
+
+        // A published pack is the one in use and the chosen one as Remove is asked for. The icon that is on its way makes a copy of it.
+        let sea = Pack(id: "Craft-Icons-Checks/Sea", name: "Sea", author: "Checks", icons: ["PhotoCraft": one.images["teal"]!], status: "Downloaded")
+        one.host.builtins += [sea]
+        _ = try updatePreferences(one.bench.install.state) { $0.appliedPack = sea.id }
+        (one.host.prefs.appliedPack, one.host.prefs.selected) = (sea.id, sea.id)
+        let removal = await waits("'remove', {group: 'apps'}", "red") { ModalStub.alerts.last?.title ?? "" }, copied = one.host.library.visible([]).contains { $0.name == "Sea custom" }
+        try check(
+            removal == (finishing, 0, "Remove Sea?") && copied && one.host.prefs.selected != sea.id,
+            "Remove is about the pack that was chosen when it was asked for, and not about the one that has the icons since: \(removal) \(copied)")
 
         // The window is closed: what went well needs no message, and what went wrong is one.
         let asked = ModalStub.alerts.count
@@ -10609,6 +10641,15 @@ import WebKit
         let ended = await jsUntil(host, "!model.looking && !model.work", 20), now = host.builtins.map(\.id)
         try check(
             ended && asked == 2 && now == list.map(\.id), "a list that changed since it was asked for is read again: \(ended) \(asked) \(now.count) \(list.count)")
+        // An icon that could not be used is told of just before the look ends.
+        _ = await js(host, "send('lookAgain'); true")
+        _ = await jsUntil(host, looking, 20)
+        await one.choose("GridCraft", "broken")
+        let why = "GridCraft: The file contents do not match the image extension.", failed = await statusUntil(host, why, 20)
+        goes.signal()
+        _ = await jsUntil(host, "!model.looking && !model.work", 20)
+        let both = await js(host, "model.statusLine") as? String ?? ""
+        try check(failed && both == why + " Found 1 new pack.", "what Look now found takes no place from what went wrong with an icon: \(failed) \(both)")
         // An added app that was hidden is shown once it is found, and nothing waits for that.
         host.prefs.hiddenApps = ["Whale"]
         let whale = try one.bench.app("Elsewhere/Whale", "whale")
@@ -10616,6 +10657,42 @@ import WebKit
         _ = await js(host, "window.held = []; { const busy = betterIcon.busy; betterIcon.busy = (message, light) => { held.push(message); busy(message, light); }; } send('addApp'); true")
         let added = await jsUntil(host, "model.apps.some((app) => app.name === 'Whale' && !app.hidden)", 20), held = await js(host, "held.join()") as? String
         try check(added && held == "", "an app that was added is found and shown without holding the window: \(added) \(held ?? "?")")
+    }
+    /// Apply offers other apps first. From the yes until its own question nothing else gets in, however fast somebody clicks.
+    @MainActor static func offerHoldsChecks(resources: URL, root: URL) async throws {
+        ModalStub.install()
+        let one = try IconBench(resources, root, "offer")
+        defer {
+            one.gate?.remove()
+            ModalStub.remove()
+            ModalStub.answer = { _, _ in nil }
+            ModalStub.response = .cancel
+            Craft.useCustom([])
+            retire([one.bench.host].compactMap { $0 })
+        }
+        try one.bench.app("Applications/Krita", "krita")
+        let red = try Data(contentsOf: one.images["red"]!)
+        let ink = try PackLibrary(one.bench.install.state.appendingPathComponent("Packs")).importPack(folder(root.appendingPathComponent("Ink"), ["FilmCraft.png": red, "Beyond/krita.png": red]))
+        try await one.start()
+        await one.choose("PhotoCraft", "teal")
+        _ = await one.over()
+        _ = await selectPack(one.host, ink)
+        one.gate.shut()
+        var asked = [String]()
+        ModalStub.answer = { title, buttons in
+            asked.append(title + (one.gate.holds ? " (an icon is being written)" : ""))
+            if title.hasPrefix("Icons for") { return buttons.first }
+            one.host.web.evaluateJavaScript("clearInterval(window.poke); true", completionHandler: nil)
+            return nil
+        }
+        _ = await js(one.host, "send('review', {restore: false}); window.poke = setInterval(() => send('restoreIcon', {craft: 'PhotoCraft'}), 5); true")
+        let came = await waitUntil(20) { asked.count > 1 }
+        _ = await js(one.host, "clearInterval(window.poke); true")
+        one.gate.shut(false)
+        _ = await settled(one.host)
+        try check(
+            came && asked == ["Icons for more of your apps", "Apply Ink?"],
+            "between the apps that an Apply offers and its own question nothing else begins: \(asked)")
     }
     /// After a Restore of everything, an icon that is then chosen for one app is BetterIcon's to keep up: it comes back after that app's update,
     /// also one while BetterIcon was closed. The other apps keep their own icons after theirs.
@@ -17492,6 +17569,7 @@ import WebKit
         try await part("update after icon changes") { try await updateAfterChangeChecks(resources: resources, root: out.appendingPathComponent("update-after")) }
         try await part("quit during icon changes") { try await quitChangeChecks(resources: resources, root: out.appendingPathComponent("quit-changes")) }
         try await part("look beside the window") { try await lookBesideChecks(resources: resources, root: out.appendingPathComponent("look-beside")) }
+        try await part("an Apply that offers apps") { try await offerHoldsChecks(resources: resources, root: out.appendingPathComponent("offer-holds")) }
         try await part("chosen after a Restore") { try await chosenAfterRestoreChecks(resources: resources, root: out.appendingPathComponent("chosen-again")) }
         try await part("page state") { try await pageStateChecks(resources: resources, root: out.appendingPathComponent("page-state")) }
         try await part("pack menus") { try await packMenuChecks(resources: resources, root: out.appendingPathComponent("pack-menus")) }

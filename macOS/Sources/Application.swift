@@ -191,6 +191,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
     private var changing: Changing?
     /// What goes on once they are done: an operation that holds the window meanwhile, or the end of BetterIcon.
     private var afterwards: (() -> Void)?, quitting: (() -> Void)?
+    /// What the status line said of them last, where something went wrong: a look for apps and packs that ends next adds to it.
+    private var changeProblem: String?
     /// How long a quit waits for them at most. The checks shorten it.
     static var quitAfter: TimeInterval = 10
     /// Copies that should carry BetterIcon's icon and do not: path to the reason, empty when macOS refused the change.
@@ -1642,6 +1644,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             if folder != nil { refresh(asked: true) }
             return
         }
+        changeProblem = nil
         let shown = launched.map(\.name)
         look = Look(
             apps: appsSearched ? shown + Self.newNames(knownApps, beside: shown) : nil, packs: folder == nil ? builtins : nil, folder: folder)
@@ -1686,7 +1689,8 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         // Of a folder that did not answer nothing is known, nor of one that was added during the first search.
         let silent = told.problem != nil || told.folder != nil && told.apps == nil || now.missing.contains { $0.name == told.folder }
         let result = !found.isEmpty ? "Found \(Self.listing(found))." : silent ? "" : told.folder.map { "No new apps in \($0)." } ?? "No new apps or packs."
-        status = ([result, told.problem ?? ""].filter { !$0.isEmpty }.joined(separator: " ") + Self.leftOut(now.missing)).trimmingCharacters(in: .whitespaces)
+        let before = changeProblem == status ? status : ""
+        status = ([before, result, told.problem ?? ""].filter { !$0.isEmpty }.joined(separator: " ") + Self.leftOut(now.missing)).trimmingCharacters(in: .whitespaces)
         told.told = status
         look = now.over ? nil : told
     }
@@ -3301,8 +3305,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         keepFoldersUpToDate(rescan: .changed)
         removeUnusedArtwork()
     }
-    private func exportPack(group: String = "apps") {
-        let chosen = group == "files" ? fileSelection : selected
+    private func exportPack(_ chosen: Pack) {
         guard chosen.personal else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.zip]
@@ -3446,6 +3449,12 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 done.pack.map { "The icon is saved in \($0.name), but \(change.name) was left as it is. \(why)" } ?? "\(change.name): \(why)"
             }
         }
+        // The pack has the image by now. A copy that has never had an icon of BetterIcon's, and did not get this one, goes on showing its own.
+        if done.pack != nil {
+            let changed = Set(done.result?.changed ?? [])
+            let without = step.flatMap { $0.copies ?? [] }.filter { !changed.contains($0) && !icons.hasRecord($0) && fm.fileExists(atPath: $0) }
+            if !without.isEmpty { savePrefs(adding: without) }
+        }
         if !changes.isEmpty, goesOn { render() }
         writeChanges()
     }
@@ -3467,6 +3476,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         let wrong = changes.outcomes.contains(where: \.isWrong), line = changes.line(told: Set(outstanding.keys)) + Self.leftOut(all.left)
         changes = IconQueue()
         status = line
+        changeProblem = wrong ? line : nil
         if let quitting { return quitting() }
         let then = afterwards
         afterwards = nil
@@ -3547,20 +3557,30 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
             then?()
             return
         }
-        // The choice shows with the packs' art for these apps, and the apps follow it.
-        let published = self.published
+        // The choice shows with the packs' art for these apps, and the apps follow it. Whoever added the app goes on meanwhile. The Apply that
+        // follows the apps it offered holds the window.
+        listAgain(holding: then != nil && !adding) {
+            if let told { self.status = told }
+            // Folders kept up to date follow at once: an app that left no longer gives its files its art.
+            self.keepFoldersUpToDate(rescan: .changed)
+            self.refresh()
+            self.render()
+            if let then { self.whenFound(holding: !adding, then) }
+        }
+    }
+    /// Read the packs again that are on this Mac, now that BetterIcon knows other apps, and go on. With `holding` the window waits.
+    private func listAgain(holding: Bool, _ then: @escaping () -> Void) {
+        let changes = listChanges, published = self.published, read = { try? published.list() }
+        let use = { (rows: [Pack]?) in
+            // A download that ended meanwhile may be missing in these.
+            guard changes == self.listChanges else { return self.listAgain(holding: holding, then) }
+            if let rows { self.builtins = rows }
+            then()
+        }
+        if holding, background(Self.finding, light: true, work: read, done: use) { return }
         DispatchQueue.global(qos: .userInitiated).async {
-            let rows = try? published.list()
-            DispatchQueue.main.async {
-                if let told { self.status = told }
-                if let rows { self.builtins = rows }
-                // Folders kept up to date follow at once: an app that left no longer gives its files its art.
-                self.keepFoldersUpToDate(rescan: .changed)
-                self.refresh()
-                self.render()
-                // Whoever added the app goes on meanwhile. The Apply that follows the apps it offered holds the window.
-                if let then { self.whenFound(holding: !adding, then) }
-            }
+            let rows = read()
+            DispatchQueue.main.async { use(rows) }
         }
     }
     /// A search has seen every place. Where each added app is now and which file it is there is noted, by which BetterIcon knows
@@ -4454,8 +4474,13 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                 call("doneDialog", ["id": "hotkey"])
             } catch { call("showError", ["id": "keyError", "message": error.localizedDescription]) }
         case "import": afterChanges { self.importPack(zip: data["zip"] as? Bool ?? true) }
-        case "export": afterChanges { self.exportPack(group: data["group"] as? String ?? "apps") }
-        case "remove": afterChanges { self.removePack(data["group"] as? String == "files" ? self.fileSelection : self.selected) }
+        // These are about the pack that was chosen then. Another one can be when the icon changes are done.
+        case "export", "remove":
+            let pack = data["group"] as? String == "files" ? fileSelection : selected
+            afterChanges {
+                let pack = self.packs.first { $0.id == pack.id } ?? pack
+                if action == "export" { self.exportPack(pack) } else { self.removePack(pack) }
+            }
         case "unhide": afterChanges { self.unhide() }
         // The rows of the Settings page that the menu bar menu held before it.
         case "lookAgain": if !modal { lookAgain() }

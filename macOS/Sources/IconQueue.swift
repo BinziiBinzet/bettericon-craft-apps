@@ -80,8 +80,8 @@ struct IconQueue {
     /// is said of one that was by itself.
     mutating func failed(_ why: (IconChange) -> String) {
         if writing.count > 1 {
-            // Not where a newer one waits.
-            let newer = Set(waiting.filter { $0.problem == nil }.map(\.craft))
+            // Not where a newer one waits. One that was not looked at yet may turn out to have an image that can't be used.
+            let newer = Set(waiting.filter { $0.copies != nil }.map(\.craft))
             waiting = writing.filter { !newer.contains($0.craft) }.map { change in
                 var change = change
                 change.alone = true
