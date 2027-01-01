@@ -110,7 +110,7 @@ Rest the pointer on a pack to see its icons and who made it. Click it, or press 
 
 **A list opens as a menu.** Your own packs come first, each name on a field of color. Below them are the creators. Rest the pointer on one, or press the right arrow key, to see their packs. The left arrow key goes back. Creators with a single pack are together under **More creators**. Beside a creator's name you see when one of their packs is in use, is new or has an update.
 
-[![On Linux the list of app packs is open. Beside it are the icons of Cryogenn’s dark pack with the line Created by Cryogenn.](screenshots/help/preview-app-pack-linux.png)](screenshots/help/preview-app-pack-linux.png)
+[![On Linux the menu of app packs is open at the creator Cryogenn. Beside it are the icons of Cryogenn’s dark pack with the line Created by Cryogenn.](screenshots/help/preview-app-pack-linux.png)](screenshots/help/preview-app-pack-linux.png)
 
 *Rest the pointer on a pack to look at it. Click it to choose it.*
 

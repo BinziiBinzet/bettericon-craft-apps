@@ -22,7 +22,7 @@ Open your ArtCraft apps from the tray on Windows and Linux or from the menu bar 
 
 *Manage Icons on a Mac: a pack for apps on the left, a pack for files on the right.*
 
-<img src="docs/screenshots/pack-preview-linux.webp" width="900" alt="The list of app packs on Linux. Beside it are the icons of Icon Lab - 3D - Original with the line Created by Dead-Pianist.">
+<img src="docs/screenshots/pack-preview-linux.webp" width="900" alt="The menu of app packs on Linux: a pack of your own, the creators, and the packs of Dead-Pianist. Beside them are the icons of Icon Lab - Tahoe - Pastel.">
 
 *The list of packs on Linux, with a look at Icon Lab - 3D - Original by Dead-Pianist.*
 
