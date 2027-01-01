@@ -173,8 +173,8 @@ function tellCut(menu) {
 // ---- Where the menus and the samples stand ----
 // All of it is inside the window. The list lines up with its button and opens the creators' packs towards the other side of the
 // window, and the sample icons stand beyond them, so that they cover neither menu. sampleWide: how wide the samples are, and how
-// small they get beside long names.
-const menuEdge = 8, menuSeam = 3, sampleGap = 5, sampleWide = { apps: [250, 180], files: [214, 145] };
+// small they get beside long names where the window is smaller than usual and the two menus have less than menusWide.
+const menuEdge = 8, menuSeam = 3, sampleGap = 5, menusWide = 590, sampleWide = { apps: [250, 180], files: [214, 145] };
 // As wide as the widest row asks for, between these widths, and as high as the rows, up to high. Then it scrolls. It stays as
 // wide while it is open, whatever its rows say by then.
 function sizeMenu(menu, least, most, high) {
@@ -187,16 +187,16 @@ function sizeMenu(menu, least, most, high) {
 function placeList(menu, group) {
   const box = packAnchor.getBoundingClientRect(), below = innerHeight - box.bottom - menuSeam - menuEdge, above = box.top - menuSeam - menuEdge;
   opensRight = box.left + box.right < innerWidth;
-  // What the two menus have beside whole samples, and beside the smallest. The list goes by the first. The packs of a creator can take
-  // the rest: the names of many differ only at their end. In a narrow page, as with a system's large text, no samples show at all.
-  const room = (opensRight ? innerWidth - box.left : box.right) - menuEdge, [wide, widest] = sampleWide[group].map(samples => Math.max(room - samples - sampleGap, Math.min(room, 400)));
-  bothWide = widest;
+  // The list goes by what the two menus have beside whole samples. The packs of a creator can take more in a small window: the names of
+  // many differ only at their end. In a narrow page, as with a system's large text, no samples show at all.
+  const room = (opensRight ? innerWidth - box.left : box.right) - menuEdge, [whole, least] = sampleWide[group], wide = Math.max(room - whole - sampleGap, Math.min(room, 400));
+  bothWide = Math.max(wide, Math.min(room - least - sampleGap, menusWide));
   // Under its button, or over it where not all rows have room below and there is more above.
   const up = sizeMenu(menu, 0, wide, innerHeight).height > below && above > below;
   // It is as wide as its button where the packs of a creator have room beside that. Otherwise it gets less than half: only what
   // is said of the creators takes more, and a long name of the user's own ends in an ellipsis.
   const creators = menuRows(menu).filter(packsOf).map(row => row.firstChild.offsetWidth + row.lastChild.offsetWidth + 54),
-    most = Math.min(Math.max(wide / 2, wide - 215), Math.max(wide * 0.48, ...creators));
+    most = Math.min(Math.max(wide / 2, wide - 215), Math.max(wide * 0.46, ...creators));
   sizeMenu(menu, Math.min(most, Math.max(170, Math.min(box.width, 360, wide - 345))), most, up ? above : below);
   Object.assign(menu.style, { left: opensRight ? box.left + "px" : "auto", right: opensRight ? "auto" : innerWidth - box.right + "px",
     top: up ? "auto" : box.bottom + menuSeam + "px", bottom: up ? innerHeight - box.top + menuSeam + "px" : "auto" });

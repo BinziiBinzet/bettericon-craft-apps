@@ -7712,7 +7712,8 @@ PAGE_TITLES = (
     "in the smallest window both lists, a creator's packs and the sample icons stand inside it, and the samples cover neither menu. They have their "
     "whole size but beside long names",
     "with a system's large text both lists and a creator's packs are still inside the window, one beside the other",
-    "in the smallest window no two packs of a creator read the same where their names have no room for the end, in both lists",
+    "where the packs of a creator have no room for the end of their names no two of them read the same, in the smallest window and in one of the usual "
+    "size, which has room for the samples in their whole size",
     "after a pack was chosen by key the keys stay on the pack list's button",
     "the button that puts the original file icons back says so when the pointer rests on it",
     "a size chosen with the slider or with the wheel while the page is drawn again is saved as it was chosen",
@@ -8501,9 +8502,17 @@ def page_session():
                     for (const menu of [...el('packOptions').children].slice(1)) { showPacks(creatorOf(menu));
                         const names = menuRows(menu).map((row) => reads(row.firstChild)); same.push(...names.filter((name, at) => names.indexOf(name) !== at)); }
                     return [same, cut]; })()""")
-            names_read = {button: alike(button) for button in ("packs", "filePacks")}
+            names_read, samples = [], {}
+            for size in ((790, 570), (900, 818)):
+                open_at("manage", manage=size)
+                # A long name of the user's own makes the list wider.
+                js(f"update({{...model, packs: [...model.packs, {json.dumps(made('OmegaDarling', 'Ink Expanded copy', **own))}]}}); true")
+                names_read += [[size[0], button, *alike(button)] for button in ("packs", "filePacks")]
+            with patch.object(app, "load_preview", lambda key, display, file_list=False: display(strip if file_list else square)):
+                samples = {button: [row[1] for row in stands(button)[:2]] for button in ("packs", "filePacks")}
             # Some are so long that they are cut all the same, so this has something to look at.
-            told(all(same == [] and cut for same, cut in names_read.values()), names_read)
+            told(all(same == [] and cut for *_, same, cut in names_read) and samples == dict(packs=[250, 250], filePacks=[214, 214]), names_read, samples)
+            open_at("manage")
 
             open_list()
             key("Home")
