@@ -2335,12 +2335,13 @@ class BetterIcon(Gtk.Application):
             change = waiting(entry)
             if change is not None:
                 art = change.picture
-            elif not self.icons.follows(entry, records):
-                art = self.system_icon(entry)
             elif p.get("appliedPack") != DEFAULT_ID and entry.id not in (p.get("restored") or []) and given:
                 # When the pack's artwork is not on this computer, the entry's own icon is the one that was applied.
                 art = artwork(entry.craft) or self.system_icon(entry)
                 shown.setdefault(entry.craft, art)
+            if change is None and not self.icons.follows(entry, records):
+                # It can be ArtCraft Launcher that changed the entry just now (launcher_icons.take_back). It keeps its picture of the app.
+                art = self.system_icon(entry)
             # What a tile starts tells it from another of its name. The files of both can be BetterIcon's copies.
             hint = [str(entry.file)] if tile.key == tile.plain else [described(entry.command, entry.file), str(entry.file)]
             if tile.given:
@@ -2797,10 +2798,12 @@ class BetterIcon(Gtk.Application):
             if found.entries is not None or found.rows is not None:
                 # The tiles tell how many apps have come.
                 self.render()
-        finally:
-            if at_once:
-                self.looks.remove(words)
-                self.window_goes_on()
+        except Exception as exc:  # noqa: BLE001 - whatever it is, a look has an end
+            log("BetterIcon:", traceback.format_exc())
+            trouble = trouble or exc
+        if at_once:
+            self.looks.remove(words)
+            self.window_goes_on()
         if then:
             self.follow(then, sum((names() - before).values()), packs, updated, trouble)
         if not at_once:

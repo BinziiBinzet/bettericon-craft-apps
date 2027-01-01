@@ -3035,6 +3035,16 @@ def launcher_pictures(app, settle):
             (pictures[0] / "deckcraft.png").unlink()
             look()
             away = has(pictures[0])
+            # The Launcher changes the entry, and BetterIcon draws its tiles before a check has come.
+            with patch.object(app, "reconcile_files", lambda *_: None):
+                launcher_starts(pictures[0], apps)
+                looked(app, app.read)
+                wait(lambda: not app.giving_icons, 10)
+                app.worker.submit(lambda: None).result(30)
+                between = [has(pictures[0]) == away, str(pictures[0]) in entry_icon(word.read_bytes())]
+            app.reconcile_files("the checks", 0)
+            settle()
+            between.append(word.read_bytes() == themed)
             app.status = "Something was done."
             launcher_starts(pictures[0], apps)
             changed = entry_icon(word.read_bytes())
@@ -3099,6 +3109,8 @@ def launcher_pictures(app, settle):
     ok = changed.startswith(str(pictures[0])) and back and said == "Something was done." and another
     check(ok, "a menu entry that the Launcher gave its copy of BetterIcon's picture is as BetterIcon left it again, without a word, also right "
           "before another Apply" + ("" if ok else f"; {changed}, {back}, {said!r}, {another}"))
+    check(between == [True] * 3, "the Launcher keeps its picture of an app where BetterIcon draws its tiles before a check has come to that entry" +
+          ("" if between == [True] * 3 else f"; {between}"))
     ok = (plainly and one == {"deckcraft": "Q", "filmcraft": "own", "photocraft": "Q"} and restored and
           last == [{"filmcraft": "own"}, {"filmcraft": "own"}] and not any(kept.values()))
     check(ok, "an app that has its own icon back has no picture in the Launcher, and with the original icons only the user's own is left there" +
@@ -13417,6 +13429,7 @@ LOOK_TITLES = (
     "meanwhile is on its app before the answer comes, which the line says in front of what was found",
     "a pack list that is open as the answer comes stays as it is, and has the new pack once it has been closed",
     "an app that went while the apps were looked for isn't back with what had been read before that",
+    "a look that goes wrong at its very end is over all the same: the line says so, and Look now can be pressed again",
     "the window goes on, and says that it looks for the apps, while they and the packs are read after icons beyond ArtCraft were turned on and "
     "after an app was added or removed")
 
@@ -13526,6 +13539,20 @@ def look_now_in_app(app, js, settle):
         seen += [read, there("VectorCraft"), there("SoundCraft")]
         check(seen == [False, [True], False, True], LOOK_TITLES[2] + ("" if seen == [False, [True], False, True] else f"; {seen}"))
 
+        seen = []
+        with patch.object(app, "take_list", side_effect=OSError("The disk is full.")):
+            for look in (app.look_again, app.look_for_packs):
+                # Another list, so that there is something to take in.
+                app.packs.rows = []
+                look()
+                seen.append([wait(lambda: idle(app) and not app.looking and not app.pack_check_active, 10), js("[model.looking, model.work]")])
+        app.packs.rows = known
+        want = [[True, [False, ""]]] * 2
+        ok = seen == want and "the disk is full." in app.status
+        check(ok, LOOK_TITLES[3] + ("" if ok else f"; {seen}, {app.status!r}"))
+        app.looks.clear()
+        app.looking = app.pack_check_active = False
+
         settle()
         seen = []
         held.append("list")
@@ -13547,7 +13574,7 @@ def look_now_in_app(app, js, settle):
                 [[True, looks, False, []], True, True, False, texts.ADDED.format("Bitest Also"), True, True],
                 [[True, looks, False, [texts.REMOVING.format("Bitest Also")] * 2], False, True, False, texts.REMOVED.format("Bitest Also"), True, False]]
         ok = seen == want and question.get("title") == texts.REMOVE_TITLE.format("Bitest Also")
-        check(ok, LOOK_TITLES[3] + ("" if ok else f"; {seen}, {question}"))
+        check(ok, LOOK_TITLES[4] + ("" if ok else f"; {seen}, {question}"))
     finally:
         gate.set()
         held.clear()
