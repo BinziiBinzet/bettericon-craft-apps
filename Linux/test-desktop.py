@@ -7789,7 +7789,7 @@ PAGE_TITLES = (
     "what is done to an app that was found by typing is told in the place of the letters, until the next one is typed",
     "an action that fails, as with damaged backups, a damaged pack or a full disk, says why in the Launcher's foot",
     "while packs download the foot tells what an action came to without their progress and for nine seconds, a pack that arrives while a "
-    "file is chosen or an icon is saved is told as no result, and the status line goes on with the progress",
+    "file is chosen or an icon is saved is told as no result, and the status line goes on with the progress, but for the time the icon takes",
     "an open pack list tells a pack's new state in its row and in its creator's, with the rows, the choice and the place the menu is scrolled to "
     "kept",
     "on the Launcher an app's own icon is asked back at once, as its menu item says, also for an app the user added. In a pack's preview the item "
@@ -9232,7 +9232,7 @@ def page_session():
                 """Change icon now… on a tile, with a file for it. Returns what the chooser was, and what the foot says then."""
                 seen = use_chooser(art)
                 by_menu(name, "Change icon now…")
-                wait(lambda: seen["done"] and not pop.native and not app.catalog_busy, 30)
+                wait(lambda: seen["done"] and not pop.native and not app.queue, 30)
                 wait(lambda: js(foot)[0] == app.status, 5)
                 return [seen["title"], seen["late"], *js(foot)]
 
@@ -9250,17 +9250,11 @@ def page_session():
 
             has = "{} now has the icon you chose.".format
             again = [pick_icon("PhotoCraft")[1:], cleared(), pick_icon("PhotoCraft")[1:], pick_icon("FilmCraft")[1:]]
-            # What the app does for this order is checked elsewhere. Here it only says that it has.
-            notes_only.append(True)
-            for name in ("PhotoCraft", "FilmCraft", "FilmCraft"):
+            for name in ("PhotoCraft", "FilmCraft"):
                 by_menu(name, "Restore ArtCraft default")
-                again += [asked_for[-1], js(foot)]
-                app.status = "The icon is back."
-                app.render()
-                again.append(wait(lambda: js(foot) == ["The icon is back.", True], 5))
-            notes_only.clear()
+                again += [wait(lambda: js(foot) == [f"{name} has its own icon back.", True], 15), app.status]
             told(again == [[False, has("PhotoCraft"), True], True, [False, has("PhotoCraft"), True], [False, has("FilmCraft"), True],
-                           *[part for name in ("PhotoCraft", "FilmCraft", "FilmCraft") for part in (("restoreIcon", {"craft": name}), shortcut, True)]], again)
+                           True, "PhotoCraft has its own icon back.", True, "FilmCraft has its own icon back."], again)
 
             letters = "Apps matching ‘photo’ · Escape shows all"
             cleared()
@@ -9276,8 +9270,9 @@ def page_session():
             cleared()
             backups = app.icons.file.read_bytes()
             app.icons.file.write_text("{")
-            js("askLauncher('review', {restore: true, only: 'PhotoCraft'}); true")
-            failed = [wait(lambda: js(foot)[0].startswith("BetterIcon can’t read ~/.local/share/bettericon/desktop-backups.json, "), 5), js(foot)[0] == app.status]
+            by_menu("PhotoCraft", "Restore ArtCraft default")
+            failed = [wait(lambda: js(foot)[0].startswith("PhotoCraft: BetterIcon can’t read ~/.local/share/bettericon/desktop-backups.json, "), 5),
+                      js(foot)[0] == app.status]
             app.icons.file.write_bytes(backups)
             record, choosers = app.packs.record(app.packs.all[app.catalog.prefs["appliedPack"]]), []
 
@@ -9291,7 +9286,7 @@ def page_session():
             record.write_text("{")
             GLib.timeout_add(200, unasked)
             by_menu("PhotoCraft", "Change icon now…")
-            failed.append(wait(lambda: js(foot)[0].startswith("My icon pack (personal) can’t be read. Its file is ~/"), 5) and not choosers)
+            failed.append(wait(lambda: js(foot)[0].startswith("My icon pack can’t be read. Its file is ~/"), 5) and not choosers)
             record.write_bytes(whole)
 
             def full(**_):
@@ -9312,7 +9307,10 @@ def page_session():
             def save_late(*args, **more):
                 time.sleep(2.5)
                 return usual_save(*args, **more)
-            feet, lines = {}, {}
+            feet, lines, changing = {}, {}, "Changing the icon of PhotoCraft…"
+
+            def phase():
+                return "choosing" if pop.native else "saving" if app.queue else "free"
 
             def watch():
                 """Notes what the foot and the status line show, also while a dialog of GTK's is open, until the downloads are to end."""
@@ -9320,8 +9318,8 @@ def page_session():
                     return False
                 # A dialog that opens while this waits for the page holds it up. The next look goes on inside.
                 GLib.timeout_add(200, watch)
-                when = "choosing" if pop.native else "saving" if app.catalog_busy else "free"
-                for shows, seen in ((js(foot)[0], feet), (js("el('status').textContent"), lines)):
+                when, now = phase(), js("[el('filter').textContent, el('status').textContent]")
+                for shows, seen in zip(now, (feet, lines)) if when == phase() else ():
                     if shows not in seen.setdefault(when, []):
                         seen[when].append(shows)
                 return False
@@ -9339,7 +9337,7 @@ def page_session():
                 seen = []
                 GLib.timeout_add(4000, lambda: seen.append(use_chooser(art)) and False)
                 by_menu("PhotoCraft", "Change icon now…")
-                wait(lambda: bool(seen) and seen[0]["done"] and not pop.native and not app.catalog_busy, 30)
+                wait(lambda: bool(seen) and seen[0]["done"] and not pop.native and not app.queue, 30)
                 after = wait(lambda: js(foot) == [has("PhotoCraft"), True])
                 wait(lambda: False, .5)
                 going.clear()
@@ -9350,8 +9348,8 @@ def page_session():
             quiet = app.status_count == written
             app.show_app("FilmCraft")
             told(shown and gone and 7 <= took <= 11 and after and ended and quiet and
-                 feet == {"free": ["", hidden, has("PhotoCraft")], "choosing": [""], "saving": [""]} and
-                 all(len(lines.get(when, [])) >= least for when, least in (("free", 8), ("choosing", 2), ("saving", 2))) and
+                 feet == {"free": ["", hidden, has("PhotoCraft")], "choosing": [""], "saving": [changing]} and lines.pop("saving", []) == [changing] and
+                 all(len(lines.get(when, [])) >= least for when, least in (("free", 8), ("choosing", 2))) and
                  all("Downloading icon pack" in line for all_of in lines.values() for line in all_of),
                  shown, gone, round(took, 1), seen, after, ended, quiet, feet, {when: len(all_of) for when, all_of in lines.items()}, lines.get("saving"))
 
@@ -11117,7 +11115,7 @@ def switching_in_app(app, js):
         opened()
         first = ["switchToOpen" in app.catalog.prefs, js("model.settings.switching"), js("model.apps.some((one) => 'switch' in one)"), held("GridCraft")]
         steps = [switch(False), switch(True)]
-        ok = (first == [False, True, False, ["Change icon now…", "Restore ArtCraft default…", "Rename…", "Hide from Launcher"]] and
+        ok = (first == [False, True, False, ["Change icon now…", "Restore ArtCraft default", "Rename…", "Hide from Launcher"]] and
               steps == [[False, [False, False, "The Launcher opens an app each time, also while it is open."]],
                         [True, [False, True, "The Launcher switches to apps that are already open."]]])
         check(ok, SWITCH_TITLES[0] + ("" if ok else f"; {first}, {steps}"))
@@ -11207,7 +11205,7 @@ BEYOND_APP_TITLES = (
     "pack's preview Edit icon in pack and Restore original icon",
     "an icon chosen on a Launcher tile goes onto that app at once, with no review: with the original icons applied it "
     "starts a pack of the user's own, which the status line names and the Launcher then shows as applied",
-    "Restore original icon on an added app's tile shows its review and gives the app its own icon back, and an icon "
+    "Restore original icon on an added app's tile asks nothing and gives the app its own icon back, and an icon "
     "chosen for it afterwards goes onto it again",
     "the next icon chosen on a tile is saved in that pack, and one chosen while a published pack is applied in a "
     "personal copy of it, each onto its app alone",
@@ -11450,8 +11448,8 @@ def beyond_in_app(app, js, settle):
         marked = js("model.preview.map((one) => [one.craft, Boolean(one.added)])")
         js("closeMenu(); el('launcherTab').click(); true")
         ok = (at_launcher and at_manage and shown("launcher", launcher) and
-              on_tile == ["Change icon now…", "Restore original icon…", "Rename…", "Hide from Launcher", "Remove from BetterIcon…"] and
-              other == ["Change icon now…", "Restore ArtCraft default…", "Rename…", "Hide from Launcher"] and
+              on_tile == ["Change icon now…", "Restore original icon", "Rename…", "Hide from Launcher", "Remove from BetterIcon…"] and
+              other == ["Change icon now…", "Restore ArtCraft default", "Rename…", "Hide from Launcher"] and
               in_preview == ["Edit icon in pack…", "Restore original icon…"] and marked == [["GridCraft", False], ["blender", True]])
         check(ok, BEYOND_APP_TITLES[3] + ("" if ok else f"; {on_tile}, {other}, {in_preview}, {marked}"))
 
@@ -11472,17 +11470,15 @@ def beyond_in_app(app, js, settle):
                                                          f"{app.catalog.prefs.get('appliedArt')}"))
         check(ok and fixtures["Blender"].read_text().endswith(extra), BEYOND_APP_TITLES[19])
 
-        restoring = answers("Restore")
+        questions = []
         menu_of("apps", "Blender")
-        js("[...el('menu').querySelectorAll('button')].find((item) => item.textContent.trim() === 'Restore original icon…').click(); true")
-        restored = wait(lambda: len(restoring) == 1 and not pop.native and fixtures["Blender"].read_bytes() == plain["Blender"], 20)
+        with patch.object(BetterIcon, "confirm", lambda *args, **more: questions.append(args[1:]) or False):
+            js("[...el('menu').querySelectorAll('button')].find((item) => item.textContent.trim() === 'Restore original icon').click(); true")
+            restored = wait(lambda: fixtures["Blender"].read_bytes() == plain["Blender"] and idle(app), 20)
         entry_id = next((name for name, entry in app.catalog.entries.items() if entry.craft == "blender"), None)
-        asked = restoring[0] if restoring else {}
-        own_again = [asked.get("title"), asked.get("text"), asked.get("apps"), app.status,
-                     entry_id in (app.catalog.prefs.get("restored") or []), tile("Blender") == own_icon]
+        own_again = [questions, app.status, entry_id in (app.catalog.prefs.get("restored") or []), tile("Blender") == own_icon]
         chosen = pick_icon("Blender", arts["first"])
-        ok = (restored and own_again == ["Restore Blender’s icon?", "Blender gets its own icon back.", ["Blender"],
-                                         "Blender has its own icon back.", True, True] and chosen and
+        ok = (restored and own_again == [[], "Blender has its own icon back.", True, True] and chosen and
               icon_of("Blender") == arts["first"].read_bytes() and entry_id not in (app.catalog.prefs.get("restored") or []) and
               app.catalog.prefs.get("appliedPack") == own and tile("Blender") == app.art(app.packs.all[own].icons["blender"]))
         check(ok, BEYOND_APP_TITLES[5] + ("" if ok else f"; {restored}, {own_again}, {chosen}, {app.status!r}"))
@@ -13023,7 +13019,8 @@ def review_names(app, js, settle):
 
 QUEUE_APP_TITLES = (
     "an icon chosen on a tile shows there at once, while the app's menu entry is as it was. Nothing waits for that: another tile's menu opens, "
-    "the tabs change and an app opens. Nor does it wait for other work, such as a download",
+    "the tabs change and an app opens. Nor does it wait for other work, such as a download. The Launcher's foot tells what goes on, and then what "
+    "came of it",
     "what is chosen while a change is under way waits for its turn: the tiles show it at once, it goes into the pack in one save and onto the "
     "apps in one go, also from a file that is gone by then, and one sentence tells of all of them. Of two images for one app the last one "
     "counts, and the other is never made",
@@ -13136,6 +13133,7 @@ def queue_in_app(app, js, settle):
         wait(lambda: pop.win.get_visible() and js("page") == "launcher", 15)
 
         app.status, opened, waits = "", [], "[working, ...['#launcher', 'nav', '#manage'].map((part) => document.querySelector(part).inert)]"
+        at_foot = "[el('filter').textContent, document.querySelector('#launcher .work').hidden]"
         app.render()
         app.worker.submit(download.wait, 60)
         with module.locked(app.icons.file):
@@ -13148,12 +13146,15 @@ def queue_in_app(app, js, settle):
                 js("closeMenu(); [...el('apps').children].find((one) => one.getAttribute('aria-label') === 'GridCraft').click(); true")
                 wait(lambda: bool(opened), 5)
             wait(lambda: False, .5)
-            seen += [opened, files["sound"].read_bytes() == plain["sound"], bool(app.queue), list(tiles("SoundCraft").values())]
+            seen += [opened, files["sound"].read_bytes() == plain["sound"], bool(app.queue), list(tiles("SoundCraft").values()), js(at_foot)]
         ended, own = done(), app.packs.all.get(app.catalog.prefs["appliedPack"])
         download.set()
-        want = [True, [False] * 4, ["Changing the icon of SoundCraft…", ""], True, True, True, [False] * 4, True, ["GridCraft"], True, True, ["red"]]
+        line = texts.APPLIED.format("SoundCraft") + texts.IN_NEW.format(own.name)
+        seen.append(wait(lambda: js(at_foot) == [line, True], 5))
+        want = [True, [False] * 4, ["Changing the icon of SoundCraft…", ""], True, True, True, [False] * 4, True, ["GridCraft"], True, True, ["red"],
+                ["Changing the icon of SoundCraft…", False], True]
         ok = (picked and seen == want and ended and has("sound", "copy") == ["red"] * 2 and show(SoundCraft="red") and own.personal and
-              sorted(own.icons) == ["SoundCraft"] and app.status == texts.APPLIED.format("SoundCraft") + texts.IN_NEW.format(own.name) and js("model.work") == "")
+              sorted(own.icons) == ["SoundCraft"] and app.status == line and js("model.work") == "")
         check(ok, QUEUE_APP_TITLES[0] + ("" if ok else f"; {picked}, {seen}, {ended}, {has('sound', 'copy')}, {own.name}, {app.status!r}, {js('model.work')!r}"))
 
         saves, writes, passing = [], [], folder / "passing.png"
@@ -13193,7 +13194,7 @@ def queue_in_app(app, js, settle):
         with module.locked(app.icons.file):
             choose("GridCraft", "gold")
             begun()
-            restore("SoundCraft")
+            offered = menu_of("SoundCraft", "Restore ArtCraft default")
             choose("VectorCraft", "green")
             restore("VectorCraft")
             restore("DeckCraft")
@@ -13205,7 +13206,8 @@ def queue_in_app(app, js, settle):
         counts = app.status
         restore("SoundCraft")
         done()
-        ok = (seen == [True, "Changing the icon of GridCraft, then 3 more…", ["DeckCraft", "GridCraft"], False] and ended and
+        ok = ("Restore ArtCraft default" in offered and
+              seen == [True, "Changing the icon of GridCraft, then 3 more…", ["DeckCraft", "GridCraft"], False] and ended and
               all(files[key].read_bytes() == plain[key] for key in ("sound", "copy", "vector")) and has("grid", "deck") == ["gold", "red"] and
               restored == [True] * 3 + [False] * 2 and counts == "2 apps now have the icons you chose. 2 apps have their own icons back." and
               app.status == desktop.RT.HAS_ALREADY.format("SoundCraft") and not (app.packs.images / (sha(arts["green"]) + ".png")).is_file() and
@@ -13411,8 +13413,8 @@ def queue_in_app(app, js, settle):
 
 
 LOOK_TITLES = (
-    "while Look now asks GitHub nothing is held and nothing waits for it. A second press asks nothing more, and an icon chosen meanwhile is on "
-    "its app before the answer comes, which the line says in front of what was found",
+    "while Look now asks GitHub nothing is held but its own button, and nothing waits for it. A second press asks nothing more, and an icon chosen "
+    "meanwhile is on its app before the answer comes, which the line says in front of what was found",
     "a pack list that is open as the answer comes stays as it is, and has the new pack once it has been closed",
     "an app that went while the apps were looked for isn't back with what had been read before that",
     "the window goes on, and says that it looks for the apps, while they and the packs are read after icons beyond ArtCraft were turned on and "
@@ -13468,11 +13470,14 @@ def look_now_in_app(app, js, settle):
         wait(lambda: js("document.body.dataset.page") == "settings", 5)
 
         held.append("refresh")
+        button = "[el('lookAgain').disabled, el('lookAgain').textContent]"
+        off = "[...el('settings').querySelectorAll('button, input')].filter((one) => one.disabled && one.getClientRects().length).map((one) => one.id)"
+        before_it = js(off)
         js("el('lookAgain').click(); el('lookAgain').click(); true")
         began = wait(lambda: asked == ["refresh"], 10)
         js("send('lookAgain'); true")
         wait(lambda: False, .3)
-        seen = [began, list(asked), js("[model.looking, model.work, working]"), list(calls)]
+        seen = [began, list(asked), js("[model.looking, model.work, working]"), list(calls), js(button), sorted(set(js(off)) ^ set(before_it))]
         with patch.object(app, "choose_image", lambda title: art):
             js("send('chooseIcon', {craft: 'SoundCraft', now: true}); true")
             wait(lambda: bool(app.queue), 5)
@@ -13492,8 +13497,9 @@ def look_now_in_app(app, js, settle):
         js("closePackPicker(); true")
         closed = wait(lambda: not app.looking and idle(app), 10)
         after = [closed, js("model.packs.some((one) => one.id === 'Craft-Icons-Bitest/Now')"), js("[model.looking, model.work]"), asked.count("refresh")]
-        want = [True, ["refresh"], [True, "Looking for icon packs…", False], [], True, True, [True, "Looking for icon packs…", False], []]
-        ok = seen == want and app.status == chosen + " Found 1 new pack."
+        want = [True, ["refresh"], [True, "Looking for icon packs…", False], [], [True, "Looking…"], ["lookAgain"], True, True,
+                [True, "Looking for icon packs…", False], []]
+        ok = seen == want and app.status == chosen + " Found 1 new pack." and js(button) == [False, "Look now"]
         check(ok, LOOK_TITLES[0] + ("" if ok else f"; {seen}, {app.status!r}"))
         ok = while_open == [True, False, True, False] and after == [True, True, [False, ""], 1]
         check(ok, LOOK_TITLES[1] + ("" if ok else f"; {while_open}, {after}"))
@@ -14434,7 +14440,7 @@ def fresh_lists(app, js):
 
     def row(pack):
         """What stands at the end of a pack's row in the open list."""
-        return js(f"[...el('packOptions').children].find((one) => one.dataset.id === {json.dumps(pack)})?.lastElementChild.textContent.trim() || null")
+        return js(f"el('packOptions').querySelector('[data-id={json.dumps(pack)}]')?.lastElementChild.textContent.trim() || null")
     both, files, updated = "Craft-Icons-Bitest/Both", "Craft-Icons-Bitest/Files", next(
         pack.id for pack in app.packs.all.values() if pack.status == "Downloaded" and pack.can_apps and not pack.can_files)
     gate, widget = Event(), Path(os.environ["XDG_DATA_HOME"]) / "applications/bitest-widget.desktop"
@@ -14934,9 +14940,12 @@ def scroll_bars(pop, js, choose_icon):
           {entry[0] for entry in faint_thumbs(themes, webkit_shades) if entry[2] == "scrollTrack"} == set(colored))
     check(ok, SCROLL_TITLES[0] + ("" if ok else f"; too faint: {faint[:6]}"))
     clay = themes["clay"]["light"]
-    js("el('packs').click();true")
+    # The packs of the creator who has the most: more than the window has room for.
+    open_list = """el('packs').click(); showPacks([...el('packOptions').querySelectorAll('[aria-controls]')]
+        .reduce((most, one) => (menuRows(packsOf(one)).length > menuRows(packsOf(most)).length ? one : most))); true"""
+    js(open_list)
     bar = js("""(() => {
-        const list = el('packOptions'), box = list.getBoundingClientRect(), root = getComputedStyle(document.documentElement);
+        const list = packsOf(shownCreator()), box = list.getBoundingClientRect(), root = getComputedStyle(document.documentElement);
         const hex = color => '#' + color.match(/\\d+/g).slice(0, 3).map(v => Number(v).toString(16).padStart(2, '0')).join('');
         return {x: Math.round(box.right) - 7, top: Math.round(box.top) + 2, bottom: Math.round(box.bottom) - 2,
             gtk: document.documentElement.dataset.gtk, color: root.scrollbarColor || 'auto',
@@ -14953,16 +14962,15 @@ def scroll_bars(pop, js, choose_icon):
         shot = Gdk.pixbuf_get_from_window(pop.win.get_window(), 0, 0, *pop.win.get_size())
         return [rgba(shot, *pixel)[:3] for pixel in beyond_corners(*bar["edge"])]
     _, x, y = pop.web.get_window().get_origin()
-    # A place in the window where the pointer changes nothing: the empty middle of the foot, between the version at its
-    # left and the three buttons at its right.
-    aside = (x + pop.win.get_size()[0] // 2, y + pop.win.get_size()[1] - 40)
+    # A place in the window where the pointer changes nothing: in the foot, between the menus at its left and the four buttons at its right.
+    aside = (x + pop.win.get_size()[0] * 7 // 10, y + pop.win.get_size()[1] - 40)
     xdo("mousemove", *aside)
     rest = wait(lambda: thumb(clay["scrollThumb"])) and thumb(clay["scrollThumb"])
     ok = ((bar["gtk"], bar["color"], bar["wide"], bar["beside"]) == ("true", "auto", "12px", 12) and
           bar["shades"] == [clay[state] for state in THUMB_STATES] + [clay["scrollTrack"]] and
           bar["thumb"] == clay["scrollThumb"] and rest and rest[0] == clay["surface"])
     check(ok, SCROLL_TITLES[1] + ("" if ok else f"; {bar}, {rest}"))
-    start = js("el('packOptions').scrollTop")
+    start = js("packsOf(shownCreator()).scrollTop")
     xdo("mousemove", x + bar["x"], y + rest[1] + rest[2] // 2)
     hot = wait(lambda: thumb(clay["scrollThumbHot"])) and thumb(clay["scrollThumbHot"])
     check(hot and hot[0] == clay["scrollTrack"], SCROLL_TITLES[2])
@@ -14972,11 +14980,11 @@ def scroll_bars(pop, js, choose_icon):
         held = wait(lambda: thumb(clay["scrollThumbPressed"])) and thumb(clay["scrollThumbPressed"])
         xdo("mousemove", x + bar["x"], y + rest[1] + rest[2] // 2 + 25)
         check(held and wait(lambda: (thumb(clay["scrollThumbPressed"]) or held)[1] > held[1] and
-                            js("el('packOptions').scrollTop") > start), SCROLL_TITLES[3])
+                            js("packsOf(shownCreator()).scrollTop") > start), SCROLL_TITLES[3])
     finally:
         xdo("mouseup", 1)
     xdo("mousemove", *aside)
-    check(wait(lambda: thumb(clay["scrollThumb"])) and js("!el('packOptions').hidden && el('packHover').hidden"),
+    check(wait(lambda: thumb(clay["scrollThumb"])) and js("Boolean(shownCreator()) && el('packHover').hidden"),
           SCROLL_TITLES[4])
     # WebKit paints a bar over its scroller's rounded corners. The track's color, which the bar shows under the
     # pointer, must leave the pixels there as they are without it.
@@ -14996,7 +15004,7 @@ def scroll_bars(pop, js, choose_icon):
         rows = []
         for button in ("packs", "filePacks"):
             js(f"closePackPicker();el('{button}').click();true")
-            rows.append(js("[...el('packOptions').children].map(row => row.offsetHeight)"))
+            rows.append(js("menuRows(el('packOptions').firstChild).map(row => [row.offsetWidth, row.offsetHeight])"))
         js("closePackPicker();el('brand').click();true")
         rows.append(js("[...el('menu').children].map(row => [row.offsetWidth, row.offsetHeight])"))
         js("closeMenu();true")
@@ -15007,7 +15015,7 @@ def scroll_bars(pop, js, choose_icon):
         again = looks(True)
     room = {"preview": 12, "filePreview": 12, "settings": -12}
     moved = [(mine, theirs) for mine, theirs in zip(own[0], overlay[0]) if mine != theirs]
-    ok = (own == again and len(own[0]) == len(overlay[0]) > 60 and own[1] == overlay[1] and len(own[1][2]) == 21 and
+    ok = (own == again and len(own[0]) == len(overlay[0]) > 60 and own[1] == overlay[1] and len(own[1][2]) == 33 and
           sorted(mine[0] for mine, _ in moved) == sorted(room) and
           all(mine[:3] + mine[4:] == theirs[:3] + theirs[4:] and mine[3] == theirs[3] + room[mine[0]]
               for mine, theirs in moved))
@@ -15016,7 +15024,7 @@ def scroll_bars(pop, js, choose_icon):
     night = themes["clay"]["dark"]
     choose_icon("Clay Dark")
     wait(lambda: js("model.prefs.color==='clay' && model.prefs.variant==='dark' && model.dark===true"))
-    js("el('packs').click();true")
+    js(open_list)
     rest = hot = wait(lambda: thumb(night["scrollThumb"])) and thumb(night["scrollThumb"])
     if rest:
         xdo("mousemove", x + bar["x"], y + rest[1] + rest[2] // 2)
@@ -15608,8 +15616,7 @@ def without_network():
 
 def pick(pack, group):
     """What clicks a pack in its list, also the one that is chosen already."""
-    return (f"el('{'filePacks' if group == 'files' else 'packs'}').click(); [...el('packOptions').children].find("
-            f"row => row.dataset.id === {json.dumps(pack)}).click(); true")
+    return f"el('{'filePacks' if group == 'files' else 'packs'}').click(); el('packOptions').querySelector('[data-id={json.dumps(pack)}]').click(); true"
 
 
 PLAIN_TITLES = (
@@ -17640,16 +17647,16 @@ def gui():
     fresh_lists(app, js)
     js("el('filePacks').click();true")
     check(js("""(() => {
-        const rows = [...el('packOptions').children], ids = rows.map(r => r.dataset.id);
+        const rows = [...el('packOptions').querySelectorAll('[data-id]')], ids = rows.map(r => r.dataset.id);
         return rows[0].dataset.id === 'ArtCraft/Default' && rows[0].firstChild.textContent === 'Original file icons' &&
             ids.includes('Craft-Icons-Komplett/Standard') && !ids.includes('Craft-Icons-Zach/Cardboard') &&
-            !ids.includes('""" + flat + """') && el('packOptions').getAttribute('aria-label') === 'File type icon packs';
+            !ids.includes('""" + flat + """') && el('packOptions').firstChild.getAttribute('aria-label') === 'File type icon packs';
     })()"""), "the file type list offers the original file icons and file type packs, without app icon packs")
     def hover_strip(pack, width=204):
         """Roll over one row of the open pack list and return the address of the preview it shows: a strip 204 wide, or
         an app pack's square one 240 wide."""
-        js("""(()=>{clearPackHover();const row=[...el('packOptions').children].find(r=>r.dataset.id==='""" + pack + """');
-              row.scrollIntoView({block:'nearest'});const r=row.getBoundingClientRect();row.dispatchEvent(
+        js("""(()=>{clearPackHover();const row=el('packOptions').querySelector('[data-id="' + '""" + pack + """' + '"]');
+              goToRow(row);const r=row.getBoundingClientRect();row.dispatchEvent(
               new MouseEvent('pointerover',{bubbles:true,clientX:r.left+12,clientY:r.top+r.height/2}));return true})()""")
         if not wait(lambda: js("!el('packHover').hidden && el('hoverPreview').naturalWidth===" + str(width)), 35):
             raise AssertionError("no hover preview for " + pack)
@@ -17657,8 +17664,8 @@ def gui():
     both = "Craft-Icons-Mike22/CraftApps AIO November - Dark"
     file_strip = hover_strip(both)
     js("clearPackHover();true")
-    js("""(()=>{const row=[...el('packOptions').children].find(r=>r.dataset.id==='Craft-Icons-Komplett/Standard');
-              row.scrollIntoView({block:'nearest'});const r=row.getBoundingClientRect();row.dispatchEvent(
+    js("""(()=>{const row=el('packOptions').querySelector('[data-id="Craft-Icons-Komplett/Standard"]');
+              goToRow(row);const r=row.getBoundingClientRect();row.dispatchEvent(
               new MouseEvent('pointerover',{bubbles:true,clientX:r.left+12,clientY:r.top+r.height/2}));return true})()""")
     check(wait(lambda: js("!el('packHover').hidden && el('hoverPreview').naturalWidth===204"), 35) and
           set(base.glob("*")) == prior, "hover renders one verified WebP without acquiring a pack")
@@ -17676,8 +17683,8 @@ def gui():
           "Komplett's document artwork previews as file type icons for the apps it draws")
     js("el('packs').click();true")
     check(js("""(() => {
-        const ids = [...el('packOptions').children].map(r => r.dataset.id);
-        return ids[0] === 'ArtCraft/Default' && el('packOptions').firstElementChild.firstChild.textContent === 'ArtCraft default' &&
+        const rows = [...el('packOptions').querySelectorAll('[data-id]')], ids = rows.map(r => r.dataset.id);
+        return ids[0] === 'ArtCraft/Default' && rows[0].firstChild.textContent === 'ArtCraft default' &&
             ids.includes('Craft-Icons-Zach/Cardboard') && !ids.some(id => id.startsWith('Craft-Icons-Komplett/'));
     })()"""), "the app icon list leaves out packs that only draw file types")
     named = js("model.packs.filter((pack) => pack.id.includes('_filetypes')).map((pack) => pack.title)")
@@ -17688,13 +17695,17 @@ def gui():
     check(file_strip != app_strip and file_strip == app.art(file_art) and file_art.name.endswith("-FileTypes.webp") and
           app_strip == app.art(app_art), "a pack with app icons and file artwork previews each in its own list")
     # In the app list a published pack shows its whole set in a square, as on Windows. The box takes the square's size,
-    # stays inside the window and leaves the hovered row in view.
+    # stays inside the window and leaves the hovered row in view. In a window as small as this one that is so beside short names
+    # (page_session has the long ones).
+    short = "Craft-Icons-Zach/Cardboard"
+    hover_strip(short, 240)
+    app_art = Path(app.packs.preview(app.packs.all[short], False))
     # The app takes a newer picture from GitHub for the one it came with, as soon as there is one.
     check(app_art.parent.name in ("LargeApps", "previews") and js("""(() => {
         const card = el('packHover'), image = el('hoverPreview').getBoundingClientRect(), credit = el('hoverCredit').getBoundingClientRect(),
           box = card.getBoundingClientRect(), row = hoverRow.getBoundingClientRect();
         return el('hoverPreview').naturalHeight === 240 && card.classList.contains('square') && image.width === 240 && image.height === 240 &&
-          Math.round(box.width) === 250 && el('hoverCredit').textContent === 'Created by Mike22' && credit.top >= image.bottom && credit.bottom <= box.bottom &&
+          Math.round(box.width) === 250 && el('hoverCredit').textContent === 'Created by OmegaDarling' && credit.top >= image.bottom && credit.bottom <= box.bottom &&
             box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight &&
             (box.left >= row.right || box.right <= row.left || box.top >= row.bottom || box.bottom <= row.top);
     })()"""), "an app pack's square preview is shown whole, 240 by 240, with who made the pack under it, inside the window and clear of its row")
@@ -17703,7 +17714,7 @@ def gui():
     check(wait(lambda: js("!el('packHover').hidden && el('hoverPreview').naturalWidth===204"), 35) and js("""(() => {
         const card = el('packHover'), image = el('hoverPreview').getBoundingClientRect(), box = card.getBoundingClientRect();
         return !card.classList.contains('square') && image.width === 204 && image.height === 64 && Math.round(box.width) === 214 &&
-          el('hoverCredit').textContent === 'Created by Mike22' &&
+          el('hoverCredit').textContent === 'Created by OmegaDarling' &&
             box.right <= innerWidth && box.bottom <= innerHeight;
     })()"""), "a strip shown after a square preview has the strip's box again")
     js("closePackPicker();true")
