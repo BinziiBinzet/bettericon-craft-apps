@@ -1400,9 +1400,8 @@ class BetterIcon(Gtk.Application):
     def before_show(self):
         """What may have changed outside BetterIcon since the page was drawn: the developer builds, and whether it opens at login."""
         if self.leaving is not None:
-            # Opened again before the icon changes were done: it stays.
-            self.leaving = None
-            self.tray.set_visible(True)
+            # Opened again before the icon changes were done.
+            self.left(stays=True)
         self.show_current_dev_builds()
         if self.popup.ready and self.login_shown != self.opens_at_login():
             self.render()
@@ -3358,19 +3357,25 @@ class BetterIcon(Gtk.Application):
         elif self.leaving is not None:
             self.leaving.append(command)
         else:
-            self.leaving, end = [command], time.monotonic() + LEAVE_WAIT
+            asked = self.leaving = [command]
             self.popup.hide()
             self.tray.set_visible(False)
 
-            def look():
-                if self.leaving is not None and self.queue and time.monotonic() < end:
-                    return GLib.SOURCE_CONTINUE
-                if self.leaving is not None:
+            def late():
+                if self.leaving is asked:
                     # What the thread has begun it finishes all the same, and saves what goes with it.
-                    self.leaving = None
-                    self.quit()
+                    self.left()
                 return GLib.SOURCE_REMOVE
-            GLib.timeout_add(50, look)
+            GLib.timeout_add(LEAVE_WAIT * 1000, late)
+
+    def left(self, stays=False):
+        """The end of leave. A command line that asked for it ends once nobody has it any more, and the timer there has the list as well."""
+        self.leaving.clear()
+        self.leaving = None
+        if stays:
+            self.tray.set_visible(True)
+        else:
+            self.quit()
 
     def use_lists(self):
         """The apps and file types beyond BetterIcon's own: those of ArtCraft Launcher's catalog, and those main's lists
@@ -4130,7 +4135,9 @@ class BetterIcon(Gtk.Application):
             if then:
                 self.follow(then)
             return False
-        if self.leaving is None:
+        if self.leaving is not None:
+            self.left()
+        else:
             GLib.idle_add(go)
 
     def take_written(self, done):

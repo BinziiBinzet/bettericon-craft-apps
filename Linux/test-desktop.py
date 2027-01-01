@@ -16001,6 +16001,13 @@ def start_session(scenario):
             for number, art in enumerate(arts.values()):
                 art.write_bytes(png_square(64, (shade + number * 0x203000) * 256 + 255))
             app, seen, taken, free = BetterIcon(), dict(left=leftover.exists()), Event(), Event()
+            last = app.icons_done
+
+            def done():
+                last()
+                # Opened between the last change and the exit, the window would wait for what is never told.
+                seen["ends"] = app.leaving is None
+            app.icons_done = done
 
             def hold():
                 with locked(records):
@@ -16068,7 +16075,7 @@ def start_session(scenario):
         check(ok, START_TITLES[17] + ("" if ok else f"; {seen}, {after}"))
         runs = [leave(0x209020, lambda app: app.safe_quit())[0], leave(0x202090, lambda app: program(entry, "--quit"))[0],
                 leave(0x909020, lambda app: program(installer, str(Path(__file__).with_name("setup-desktop.py")), str(command)))[0]]
-        want = [dict(begins, left=left, then=every, **asked) for left, asked in ((True, {}), (True, dict(asked=[0, every])), (True, dict(asked=[0, every])))]
+        want = [dict(begins, left=True, then=every, ends=True, **asked) for asked in ({}, *[dict(asked=[0, every])] * 2)]
         ok = runs == want and saved() == every
         check(ok, START_TITLES[18] + ("" if ok else f"; {runs}, {saved()}"))
 
@@ -16079,7 +16086,7 @@ def start_session(scenario):
             seen["done"] = [wait(lambda: idle(app), 20), have(), app.popup.win.get_visible()]
             app.safe_quit()
         seen = leave(0x208080, lambda app: app.safe_quit(), again)[0]
-        want = dict(begins, left=True, stays=[True, None, True], done=[True, every, True], then=every)
+        want = dict(begins, left=True, stays=[True, None, True], done=[True, every, True], then=every, ends=True)
         check(seen == want, START_TITLES[19] + ("" if seen == want else f"; {seen}"))
     elif scenario == "message":
         def job(app, js):
